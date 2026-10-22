@@ -1,9 +1,298 @@
 import { APP_NAME } from "@workbench/domain";
+import { Component, useEffect, useRef, useState, type ReactNode } from "react";
+import { loadModules, setModuleEnabled, type ModuleView } from "./api";
+import { hrefFor, pageFromHash, pages, type ShellPage } from "./nav";
+import { ParticleField } from "./particles";
+
+class PageBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+
+  static getDerivedStateFromError(): { failed: boolean } {
+    return { failed: true };
+  }
+
+  render() {
+    if (this.state.failed) {
+      return <p role="alert">这一页出错了</p>;
+    }
+    return this.props.children;
+  }
+}
+
+function useHash(): string {
+  const [hash, setHash] = useState(() => window.location.hash);
+  useEffect(() => {
+    const onChange = () => setHash(window.location.hash);
+    window.addEventListener("hashchange", onChange);
+    return () => window.removeEventListener("hashchange", onChange);
+  }, []);
+  return hash;
+}
+
+function useNarrow(): boolean {
+  const query = "(max-width: 559px)";
+  const [narrow, setNarrow] = useState(() => window.matchMedia(query).matches);
+  useEffect(() => {
+    const media = window.matchMedia(query);
+    const onChange = () => setNarrow(media.matches);
+    onChange();
+    media.addEventListener("change", onChange);
+    window.addEventListener("resize", onChange);
+    return () => {
+      media.removeEventListener("change", onChange);
+      window.removeEventListener("resize", onChange);
+    };
+  }, []);
+  return narrow;
+}
+
+function FaultPage(): ReactNode {
+  throw new Error("shell fault");
+}
+
+function MissingPage() {
+  return (
+    <>
+      <h1>没有这一页</h1>
+      <p className="note">
+        <a href="#/">回首页</a>
+      </p>
+    </>
+  );
+}
+
+function EmptyView({ label }: { label: string }) {
+  return (
+    <>
+      <h1>{label}</h1>
+      <p className="card">这里还没有内容</p>
+    </>
+  );
+}
+
+function Board({ label }: { label: string }) {
+  const [modules, setModules] = useState<ModuleView[] | null>(null);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    loadModules().then(
+      (rows) => {
+        if (alive) setModules(rows);
+      },
+      () => {
+        if (alive) setFailed(true);
+      },
+    );
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const enabled = modules?.some((item) => item.enabled) ?? false;
+
+  return (
+    <>
+      <h1>{label}</h1>
+      <div className="board">
+        {modules === null && !failed ? <p role="status">正在读取</p> : null}
+        {failed ? <p role="alert">没能读取模块</p> : null}
+        {modules !== null && !enabled ? (
+          <section className="card">
+            <p>暂无记录</p>
+            <a href="#/settings">去设置开启模块</a>
+          </section>
+        ) : null}
+        {modules !== null && enabled ? (
+          <section className="card">
+            <p>暂无记录</p>
+          </section>
+        ) : null}
+      </div>
+    </>
+  );
+}
+
+function Settings({ label }: { label: string }) {
+  const [modules, setModules] = useState<ModuleView[] | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [saveFailed, setSaveFailed] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    loadModules().then(
+      (rows) => {
+        if (alive) setModules(rows);
+      },
+      () => {
+        if (alive) setLoadFailed(true);
+      },
+    );
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  async function onToggle(mod: ModuleView, next: boolean) {
+    setSaveFailed(false);
+    setBusyId(mod.id);
+    try {
+      const enabled = await setModuleEnabled(mod.id, next);
+      setModules((current) => current?.map((item) => (item.id === mod.id ? { ...item, enabled } : item)) ?? current);
+    } catch {
+      setSaveFailed(true);
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  return (
+    <>
+      <h1>{label}</h1>
+      {modules === null && !loadFailed ? <p role="status">正在读取</p> : null}
+      {loadFailed ? <p role="alert">没能读取模块</p> : null}
+      {saveFailed ? <p role="alert">没能保存开关</p> : null}
+      {modules !== null && modules.length === 0 ? <p className="card">这里还没有内容</p> : null}
+      {modules !== null && modules.length > 0 ? (
+        <div className="settings">
+          <ul>
+            {modules.map((mod) => (
+              <li key={mod.id}>
+                <label className="switch">
+                  <span>{mod.title}</span>
+                  <input
+                    type="checkbox"
+                    checked={mod.enabled}
+                    disabled={busyId === mod.id}
+                    onChange={(event) => {
+                      void onToggle(mod, event.currentTarget.checked);
+                    }}
+                  />
+                </label>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+function PageView({ page }: { page: ShellPage | null }) {
+  if (page === null) {
+    return <MissingPage />;
+  }
+  if (page.kind === "board") {
+    return <Board label={page.label} />;
+  }
+  if (page.kind === "empty") {
+    return <EmptyView label={page.label} />;
+  }
+  if (page.kind === "settings") {
+    return <Settings label={page.label} />;
+  }
+  if (page.kind === "fault") {
+    return <FaultPage />;
+  }
+  return <MissingPage />;
+}
 
 export function App() {
+  const hash = useHash();
+  const page = pageFromHash(hash);
+  const narrow = useNarrow();
+  const [open, setOpen] = useState(false);
+  const menuRef = useRef<HTMLButtonElement>(null);
+  const navRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    document.title = page ? `${page.label} ${APP_NAME}` : APP_NAME;
+  }, [page]);
+
+  useEffect(() => {
+    if (!narrow) {
+      setOpen(false);
+    }
+  }, [narrow]);
+
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setOpen(false);
+        menuRef.current?.focus();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open]);
+
+  useEffect(() => {
+    if (open && narrow) {
+      navRef.current?.querySelector("a")?.focus();
+    }
+  }, [open, narrow]);
+
   return (
-    <main>
-      <h1>{APP_NAME}</h1>
-    </main>
+    <>
+      {page?.kind === "board" ? <ParticleField /> : null}
+      <a
+        className="skip"
+        href="#content"
+        onClick={(event) => {
+          event.preventDefault();
+          document.getElementById("content")?.focus();
+        }}
+      >
+        跳到内容
+      </a>
+      <div className="shell">
+        <header className="top">
+          <button
+            ref={menuRef}
+            type="button"
+            className="nav-toggle"
+            hidden={!narrow}
+            aria-expanded={narrow ? open : undefined}
+            aria-controls="nav"
+            onClick={() => setOpen((value) => !value)}
+          >
+            菜单
+          </button>
+          <p className="brand">{APP_NAME}</p>
+        </header>
+        <div className="body">
+          <nav
+            id="nav"
+            className="side"
+            ref={navRef}
+            aria-label="页面"
+            hidden={narrow && !open}
+            onClick={(event) => {
+              const target = event.target;
+              if (target instanceof Element && target.closest("a")) {
+                setOpen(false);
+              }
+            }}
+          >
+            {pages
+              .filter((item) => item.nav)
+              .map((item) => (
+                <a key={item.id} href={hrefFor(item)} aria-current={page?.id === item.id ? "page" : undefined}>
+                  {item.label}
+                </a>
+              ))}
+          </nav>
+          <main id="content" tabIndex={-1}>
+            <PageBoundary key={page?.id ?? "missing"}>
+              <PageView page={page} />
+            </PageBoundary>
+          </main>
+        </div>
+      </div>
+    </>
   );
 }

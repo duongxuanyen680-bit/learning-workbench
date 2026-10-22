@@ -1,0 +1,327 @@
+:root {
+  color-scheme: light;
+  --page: #f4f6fa;
+  --card: rgba(255, 255, 255, 0.8);
+  --solid: #fcfcfb;
+  --ink: #1b2532;
+  --muted: #6c7888;
+  --line: rgba(20, 40, 70, 0.08);
+  --accent: #3b6fe0;
+  --soft: rgba(59, 111, 224, 0.08);
+  --shadow: 0 1px 2px rgba(20, 40, 70, 0.04), 0 8px 24px rgba(20, 40, 70, 0.06);
+  --glow-1: #c9dbff;
+  --glow-2: #ffd9c7;
+  --glow-3: #c6f0e0;
+  /* Reserved palette slots. They are not subject names. */
+  --tone-1: #3b6fe0;
+  --tone-2: #22a36b;
+  --tone-3: #e0663a;
+  --tone-4: #0f9a96;
+  --sans: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+  --bar: 52px;
+  --side: 220px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --page: #0e131a;
+    --card: rgba(26, 33, 43, 0.8);
+    --solid: #1a1f27;
+    --ink: #ecf1f6;
+    --muted: #8995a3;
+    --line: rgba(255, 255, 255, 0.07);
+    --accent: #79a8ff;
+    --soft: rgba(121, 168, 255, 0.12);
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.2), 0 8px 24px rgba(0, 0, 0, 0.25);
+    --glow-1: #1c3263;
+    --glow-2: #4a2617;
+    --glow-3: #10392f;
+    --tone-1: #5f8ae8;
+    --tone-2: #2ea872;
+    --tone-3: #de6c38;
+    --tone-4: #1fa39e;
+  }
+}
+
+* { box-sizing: border-box; }
+
+/* Author display rules must not override the hidden attribute. */
+[hidden] { display: none !important; }
+
+html { background: var(--page); }
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  color: var(--ink);
+  font: 14px/1.6 var(--sans);
+  background: var(--page);
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  scroll-margin-top: calc(var(--bar) + 8px);
+}
+
+.skip {
+  position: absolute;
+  left: 12px;
+  top: -40px;
+  z-index: 40;
+  padding: 8px 12px;
+  background: var(--solid);
+  color: var(--ink);
+}
+
+.skip:focus { top: 8px; }
+
+.shell {
+  position: relative;
+  z-index: 1;
+  min-height: 100vh;
+}
+
+.top {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: var(--bar);
+  padding: 0 20px;
+  background: color-mix(in srgb, var(--page) 86%, transparent);
+  border-bottom: 1px solid var(--line);
+  backdrop-filter: blur(12px);
+}
+
+.brand { margin: 0; font-weight: 600; }
+
+.nav-toggle {
+  min-width: 44px;
+  min-height: 40px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--solid);
+  color: var(--ink);
+  font: inherit;
+}
+
+.body {
+  display: grid;
+  grid-template-columns: var(--side) minmax(0, 1fr);
+  align-items: start;
+}
+
+.side {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px;
+}
+
+.side a {
+  display: flex;
+  align-items: center;
+  min-height: 40px;
+  padding: 0 12px;
+  border-radius: 10px;
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.side a[aria-current="page"] {
+  background: var(--soft);
+  font-weight: 600;
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+main {
+  min-width: 0;
+  padding: 24px;
+}
+
+a { color: var(--ink); }
+
+h1 {
+  margin: 0 0 12px;
+  font: 600 14px/1.4 var(--sans);
+}
+
+.board {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr));
+  gap: 12px;
+}
+
+.card,
+.settings {
+  margin: 0;
+  max-width: 32rem;
+  padding: 16px 18px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--card);
+  box-shadow: var(--shadow);
+}
+
+.card p { margin: 0 0 8px; }
+
+.card a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  color: var(--ink);
+  text-decoration-color: var(--accent);
+  text-underline-offset: 3px;
+}
+
+.settings { padding: 0; }
+
+.settings ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.settings li + li { border-top: 1px solid var(--line); }
+
+.switch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 48px;
+  padding: 8px 16px;
+  cursor: pointer;
+}
+
+.switch input {
+  width: 44px;
+  height: 26px;
+  margin: 0;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--page);
+  appearance: none;
+  position: relative;
+  flex: none;
+}
+
+.switch input::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--ink);
+}
+
+.switch input:checked {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+.switch input:checked::after {
+  transform: translateX(18px);
+  background: var(--solid);
+}
+
+.switch input:disabled { opacity: 0.6; }
+
+.note { margin: 0 0 12px; }
+
+.bg {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.bg canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.bg i {
+  position: absolute;
+  width: 46vmax;
+  height: 46vmax;
+  border-radius: 50%;
+  opacity: 0.3;
+  filter: blur(70px);
+}
+
+.bg i:nth-child(1) {
+  top: -16vmax;
+  left: -12vmax;
+  background: var(--glow-1);
+}
+
+.bg i:nth-child(2) {
+  top: 10vmax;
+  right: -14vmax;
+  background: var(--glow-2);
+}
+
+.bg i:nth-child(3) {
+  bottom: -22vmax;
+  left: 20vmax;
+  background: var(--glow-3);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .bg i:nth-child(1) { animation: drift-a 26s ease-in-out infinite alternate; }
+  .bg i:nth-child(2) { animation: drift-b 32s ease-in-out infinite alternate; }
+  .bg i:nth-child(3) { animation: drift-c 38s ease-in-out infinite alternate; }
+}
+
+@keyframes drift-a { to { transform: translate(14vmax, 10vmax) scale(1.15); } }
+@keyframes drift-b { to { transform: translate(-12vmax, 14vmax) scale(0.9); } }
+@keyframes drift-c { to { transform: translate(-10vmax, -12vmax) scale(1.1); } }
+
+html[data-paused] .bg i:nth-child(1),
+html[data-paused] .bg i:nth-child(2),
+html[data-paused] .bg i:nth-child(3) {
+  animation-play-state: paused;
+}
+
+@media (max-width: 1000px) {
+  :root { --side: 188px; }
+  main { padding: 18px; }
+}
+
+@media (max-width: 760px) {
+  :root { --side: 152px; }
+  .top { padding: 0 14px; }
+  main { padding: 14px; }
+}
+
+/* 560px still shows the sidebar. Collapse only when narrower. */
+@media (max-width: 559px) {
+  .body { grid-template-columns: minmax(0, 1fr); }
+  .side {
+    position: fixed;
+    z-index: 25;
+    top: var(--bar);
+    right: 0;
+    left: 0;
+    padding: 8px;
+    background: var(--solid);
+    border-bottom: 1px solid var(--line);
+    box-shadow: var(--shadow);
+  }
+  main { padding: 14px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .switch input::after { transition: none; }
+}

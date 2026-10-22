@@ -1,0 +1,35 @@
+// Hash routes keep every screen on /, which the asset binding already serves.
+// fault stays out of the nav. It exists so a thrown page can be opened on purpose.
+
+export const pages = [
+  { id: "home", hash: "", label: "首页", nav: true, kind: "board" },
+  { id: "today", hash: "today", label: "今天", nav: true, kind: "empty" },
+  { id: "trend", hash: "trend", label: "趋势", nav: true, kind: "empty" },
+  { id: "weak", hash: "weak", label: "薄弱点", nav: true, kind: "empty" },
+  { id: "library", hash: "library", label: "资料", nav: true, kind: "empty" },
+  { id: "settings", hash: "settings", label: "设置", nav: true, kind: "settings" },
+  { id: "fault", hash: "fault", label: "故障", nav: false, kind: "fault" },
+] as const;
+
+export type ShellPage = (typeof pages)[number];
+
+export function pageFromHash(hash: string): ShellPage | null {
+  let name = hash.startsWith("#") ? hash.slice(1) : hash;
+  if (name.startsWith("/")) {
+    name = name.slice(1);
+  }
+  const head = name.split("/")[0] ?? "";
+  try {
+    name = decodeURIComponent(head);
+  } catch {
+    return null;
+  }
+  if (name === "") {
+    return pages.find((page) => page.hash === "") ?? null;
+  }
+  return pages.find((page) => page.hash === name) ?? null;
+}
+
+export function hrefFor(page: ShellPage): string {
+  return page.hash === "" ? "#/" : `#/${page.hash}`;
+}
