@@ -408,3 +408,75 @@ test("重点色保存后刷新仍在，过浅的颜色不会拿来画线", async
   await dark.close();
   await page.close();
 });
+
+test("恢复默认后刷新仍是黑白，且不改其他用户", async () => {
+  const otherSaved = await fetch(`${server.origin}/api/preferences`, {
+    method: "PUT",
+    headers: {
+      "content-type": "application/json",
+      "x-workbench-test-user": "usr_test_b",
+    },
+    body: JSON.stringify({ accent: "#b42318" }),
+  });
+  assert.equal(otherSaved.status, 200);
+
+  const page = await browser.newPage({ viewport: { width: 1100, height: 800 }, colorScheme: "light" });
+  await page.goto(`${server.origin}/#/settings`);
+  await until(() => page.getByRole("heading", { level: 1, name: "设置", exact: true }).isVisible(), "settings");
+  await until(async () => (await page.locator("main [role=status]").count()) === 0, "ready");
+  const indigo = page.getByRole("radio", { name: "靛蓝", exact: true });
+  await until(() => indigo.isVisible(), "accent");
+  await indigo.check();
+  await until(
+    () => page.locator("html").evaluate((root) => getComputedStyle(root).getPropertyValue("--accent").trim() === "#1d4e89"),
+    "painted",
+  );
+
+  const reset = page.getByRole("radio", { name: "恢复默认（黑白）", exact: true });
+  assert.equal(await reset.isVisible(), true);
+  await indigo.focus();
+  for (let step = 0; step < 8; step += 1) {
+    if (await reset.evaluate((element) => element === document.activeElement)) {
+      break;
+    }
+    await page.keyboard.press("ArrowDown");
+  }
+  assert.equal(await reset.evaluate((element) => element === document.activeElement), true);
+  assert.equal(await reset.isChecked(), true);
+  await until(async () => {
+    const response = await fetch(`${server.origin}/api/preferences`);
+    return response.ok && (await response.json()).accent === null;
+  }, "stored default");
+  await until(
+    () => page.locator("html").evaluate((root) => getComputedStyle(root).getPropertyValue("--accent").trim() === "#000000"),
+    "painted default",
+  );
+  await until(
+    () => page.locator("html").evaluate((root) => getComputedStyle(root).getPropertyValue("--accent-ink").trim() === "#000000"),
+    "line default",
+  );
+
+  await page.reload();
+  await until(() => page.getByRole("radio", { name: "恢复默认（黑白）", exact: true }).isChecked(), "still default");
+  await until(
+    () => page.locator("html").evaluate((root) => getComputedStyle(root).getPropertyValue("--accent").trim() === "#000000"),
+    "still painted default",
+  );
+  assert.equal(await page.getByRole("radio", { name: "靛蓝", exact: true }).isChecked(), false);
+  const dark = await browser.newContext({ colorScheme: "dark", viewport: { width: 1100, height: 800 } });
+  const darkPage = await dark.newPage();
+  await darkPage.goto(`${server.origin}/#/settings`);
+  await until(() => darkPage.getByRole("radio", { name: "恢复默认（黑白）", exact: true }).isChecked(), "dark default");
+  await until(
+    () => darkPage.locator("html").evaluate((root) => getComputedStyle(root).getPropertyValue("--accent").trim() === "#ffffff"),
+    "dark paint follows ink",
+  );
+  await dark.close();
+  const mine = await fetch(`${server.origin}/api/preferences`);
+  assert.deepEqual(await mine.json(), { accent: null });
+  const other = await fetch(`${server.origin}/api/preferences`, {
+    headers: { "x-workbench-test-user": "usr_test_b" },
+  });
+  assert.deepEqual(await other.json(), { accent: "#b42318" });
+  await page.close();
+});

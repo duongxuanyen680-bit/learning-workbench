@@ -60,6 +60,18 @@ export async function loadAccent(): Promise<string | null> {
   return readAccent(await response.json());
 }
 
+export async function clearAccent(): Promise<null> {
+  const response = await fetch("/api/preferences", { method: "DELETE" });
+  if (!response.ok) {
+    throw new Error("save accent");
+  }
+  const saved = readAccent(await response.json());
+  if (saved !== null) {
+    throw new Error("save accent");
+  }
+  return saved;
+}
+
 export async function saveAccent(accent: string): Promise<string> {
   const response = await fetch("/api/preferences", {
     method: "PUT",

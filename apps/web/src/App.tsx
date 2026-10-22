@@ -1,7 +1,7 @@
 import { APP_NAME } from "@workbench/domain";
 import { Component, useEffect, useRef, useState, type ReactNode } from "react";
 import { ACCENT_PRESETS, paintAccent } from "./accent";
-import { loadAccent, loadModules, saveAccent, setModuleEnabled, type ModuleView } from "./api";
+import { clearAccent, loadAccent, loadModules, saveAccent, setModuleEnabled, type ModuleView } from "./api";
 import { hrefFor, pageFromHash, pages, type ShellPage } from "./nav";
 import { ParticleField } from "./particles";
 
@@ -125,7 +125,7 @@ function Settings({
   accent: string | null;
   accentReady: boolean;
   accentFailed: boolean;
-  onAccent: (hex: string) => Promise<void>;
+  onAccent: (hex: string | null) => Promise<void>;
 }) {
   const [modules, setModules] = useState<ModuleView[] | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -148,7 +148,7 @@ function Settings({
     };
   }, []);
 
-  async function pick(hex: string) {
+  async function pick(hex: string | null) {
     setAccentSaveFailed(false);
     try {
       await onAccent(hex);
@@ -219,6 +219,19 @@ function Settings({
             </label>
           ))}
           <label>
+            <input
+              type="radio"
+              name="accent"
+              value="default"
+              checked={accent === null}
+              onChange={() => {
+                void pick(null);
+              }}
+            />
+            <span className="chip chip-default" aria-hidden="true" />
+            恢复默认（黑白）
+          </label>
+          <label>
             自定义
             <input
               type="color"
@@ -245,7 +258,7 @@ function PageView({
   accent: string | null;
   accentReady: boolean;
   accentFailed: boolean;
-  onAccent: (hex: string) => Promise<void>;
+  onAccent: (hex: string | null) => Promise<void>;
 }) {
   if (page === null) {
     return <MissingPage />;
@@ -283,7 +296,7 @@ export function App() {
   const [accentFailed, setAccentFailed] = useState(false);
   const menuRef = useRef<HTMLButtonElement>(null);
   const navRef = useRef<HTMLElement>(null);
-  const desiredAccent = useRef<string | null>(null);
+  const desiredAccent = useRef<string | null | undefined>(undefined);
   const acknowledgedAccent = useRef<string | null>(null);
   const accentSaveTail = useRef<Promise<void>>(Promise.resolve());
 
@@ -291,7 +304,7 @@ export function App() {
     let alive = true;
     loadAccent().then(
       (value) => {
-        if (alive && desiredAccent.current === null) {
+        if (alive && desiredAccent.current === undefined) {
           acknowledgedAccent.current = value;
           setAccent(value);
         }
@@ -324,11 +337,11 @@ export function App() {
 
   async function persistLatestAccent(): Promise<void> {
     const hex = desiredAccent.current;
-    if (hex === null || hex === acknowledgedAccent.current) {
+    if (hex === undefined || hex === acknowledgedAccent.current) {
       return;
     }
     try {
-      const saved = await saveAccent(hex);
+      const saved = hex === null ? await clearAccent() : await saveAccent(hex);
       acknowledgedAccent.current = saved;
       if (desiredAccent.current !== hex) {
         await persistLatestAccent();
@@ -346,7 +359,7 @@ export function App() {
     }
   }
 
-  function onAccent(hex: string): Promise<void> {
+  function onAccent(hex: string | null): Promise<void> {
     desiredAccent.current = hex;
     setAccent(hex);
     const run = accentSaveTail.current.then(persistLatestAccent);

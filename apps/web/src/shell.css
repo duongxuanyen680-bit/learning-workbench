@@ -294,6 +294,10 @@ main [role="alert"] {
   flex: none;
 }
 
+.chip-default {
+  background: linear-gradient(90deg, #000000 50%, #ffffff 50%);
+}
+
 .accent-picker input[type="color"] {
   width: 44px;
   height: 44px;
