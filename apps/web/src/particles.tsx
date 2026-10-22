@@ -23,12 +23,17 @@ export function ParticleField() {
     let height = 0;
     let dpr = 1;
     let dots: Dot[] = [];
+    let ink = "#1c1917";
+    let speckAlpha = 0.09;
 
     const moving = () => alive && !motion.matches && !document.hidden;
 
+    const readInk = () => {
+      ink = getComputedStyle(document.documentElement).getPropertyValue("--ink").trim() || "#1c1917";
+      speckAlpha = scheme.matches ? 0.06 : 0.09;
+    };
+
     const paint = (move: boolean) => {
-      const ink =
-        getComputedStyle(document.documentElement).getPropertyValue("--ink").trim() || "#1c1917";
       context.clearRect(0, 0, width, height);
       if (move) {
         for (const dot of dots) {
@@ -37,7 +42,7 @@ export function ParticleField() {
         }
       }
       context.fillStyle = ink;
-      context.globalAlpha = scheme.matches ? 0.06 : 0.09;
+      context.globalAlpha = speckAlpha;
       const radius = 2.2 * dpr;
       for (const dot of dots) {
         context.beginPath();
@@ -71,6 +76,7 @@ export function ParticleField() {
     };
 
     const start = () => {
+      readInk();
       window.cancelAnimationFrame(frame);
       tick();
     };

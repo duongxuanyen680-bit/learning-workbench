@@ -5,14 +5,11 @@
   --muted: #5c564c;
   --line: rgba(28, 25, 23, 0.14);
   --select: rgba(28, 25, 23, 0.12);
-  --glow-1: #f7f1e6;
-  --glow-2: #e7edf5;
-  --glow-3: #e8f0ea;
   --tone-1: #3b6fe0;
   --tone-2: #22a36b;
   --tone-3: #e0663a;
   --tone-4: #0f9a96;
-  --serif: "Noto Serif CJK SC", "Songti SC", "STSong", "PMingLiU", "Noto Serif CJK TC", serif;
+  --serif: "Noto Serif CJK SC", "Source Han Serif SC", "Songti SC", "Songti TC", "STSong", "SimSun", "NSimSun", "PMingLiU", serif;
   --sans: "Noto Sans CJK SC", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK TC", sans-serif;
   --bar: 64px;
   --side: 220px;
@@ -26,9 +23,6 @@
     --muted: #a89884;
     --line: rgba(244, 239, 230, 0.16);
     --select: rgba(244, 239, 230, 0.16);
-    --glow-1: #1a1712;
-    --glow-2: #121820;
-    --glow-3: #101614;
     --tone-1: #5f8ae8;
     --tone-2: #2ea872;
     --tone-3: #de6c38;
@@ -153,6 +147,14 @@ main {
 
 a { color: var(--ink); }
 
+h1,
+.board,
+.card,
+.settings,
+.note {
+  max-width: 44rem;
+}
+
 h1 {
   margin: 0 0 32px;
   padding-bottom: 18px;
@@ -175,11 +177,6 @@ h1 {
   border-radius: 0;
   background: transparent;
   box-shadow: none;
-}
-
-.card p,
-.note {
-  max-width: 40rem;
 }
 
 .card p {
@@ -280,28 +277,9 @@ main [role="alert"] {
 
 .bg i {
   position: absolute;
-  width: 46vmax;
-  height: 46vmax;
-  border-radius: 50%;
+  width: 0;
+  height: 0;
   opacity: 0;
-}
-
-.bg i:nth-child(1) {
-  top: -16vmax;
-  left: -12vmax;
-  background: var(--glow-1);
-}
-
-.bg i:nth-child(2) {
-  top: 10vmax;
-  right: -14vmax;
-  background: var(--glow-2);
-}
-
-.bg i:nth-child(3) {
-  bottom: -22vmax;
-  left: 20vmax;
-  background: var(--glow-3);
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -348,6 +326,9 @@ html[data-paused] .bg i:nth-child(3) {
     border-right: 0;
     border-bottom: 1px solid var(--line);
     box-shadow: none;
+    max-height: calc(100vh - var(--bar));
+    max-height: calc(100dvh - var(--bar));
+    overflow: auto;
   }
   main { padding: 28px 18px 48px; }
 }
