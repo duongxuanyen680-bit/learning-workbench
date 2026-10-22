@@ -192,7 +192,7 @@ export type UserData = {
   enable(moduleId: ModuleId, version: number): Promise<ModuleStatus>;
   disable(moduleId: ModuleId): Promise<ModuleStatus>;
   preference(): Promise<AccentPreference>;
-  setAccent(accent: AccentHex): Promise<AccentPreference>;
+  setAccent(accent: AccentHex | null): Promise<AccentPreference>;
   records(moduleId: ModuleId): ModuleRecords;
   listPages(query?: ListQuery): Promise<CursorPage<PageRow>>;
   listBlocks(pageId: string, query?: ListQuery): Promise<CursorPage<BlockRow>>;

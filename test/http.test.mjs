@@ -362,6 +362,32 @@ describe("worker http", { concurrency: false }, () => {
     assert.deepEqual(body(other), { accent: null });
   });
 
+  test("清空重点色后重启仍是默认，另一个用户的颜色还在", async () => {
+    const saved = await send(USER_A, "/api/preferences", {
+      method: "PUT",
+      body: JSON.stringify({ accent: "#1d4e89" }),
+    });
+    assert.deepEqual(body(saved), { accent: "#1d4e89" });
+    const otherSaved = await send(USER_B, "/api/preferences", {
+      method: "PUT",
+      body: JSON.stringify({ accent: "#b42318" }),
+    });
+    assert.deepEqual(body(otherSaved), { accent: "#b42318" });
+
+    const cleared = await send(USER_A, "/api/preferences", { method: "DELETE" });
+    assert.equal(cleared.status, 200);
+    assert.deepEqual(body(cleared), { accent: null });
+
+    await restart();
+    const again = await send(USER_A, "/api/preferences");
+    assert.deepEqual(body(again), { accent: null });
+    const still = await send(USER_B, "/api/preferences");
+    assert.deepEqual(body(still), { accent: "#b42318" });
+
+    const twice = await send(USER_A, "/api/preferences", { method: "DELETE" });
+    assert.deepEqual(body(twice), { accent: null });
+  });
+
   test("Worker 同源返回网页并且页面脚本含应用名", async () => {
     const page = await send(null, "/");
     assert.equal(page.status, 200);

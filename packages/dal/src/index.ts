@@ -312,7 +312,7 @@ export function forUser(db: D1Database, userId: UserId): UserData {
     return { accent: asAccent(row.accent) };
   }
 
-  async function setAccent(accent: AccentHex): Promise<AccentPreference> {
+  async function setAccent(accent: AccentHex | null): Promise<AccentPreference> {
     const written = await db.prepare("UPDATE users SET accent = ? WHERE id = ?").bind(accent, userId).run();
     if ((written.meta?.changes ?? 0) > 0) {
       return { accent };

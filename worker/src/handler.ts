@@ -94,6 +94,9 @@ export async function handle(
       if (request.method === "PUT") {
         return Response.json(await data.setAccent(readAccent(await readJson(request))));
       }
+      if (request.method === "DELETE") {
+        return Response.json(await data.setAccent(null));
+      }
     }
     if (request.method === "GET" && path === "/api/modules") {
       const modules = [];
