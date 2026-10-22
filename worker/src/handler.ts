@@ -4,6 +4,7 @@ import {
   ModuleDisabledError,
   ROW_ID_PATTERN,
   ValidationError,
+  parseAccent,
   type UserData,
   type UserId,
 } from "@workbench/domain";
@@ -45,6 +46,13 @@ function pageSizeOf(url: URL): number | undefined {
   return Number(raw);
 }
 
+function readAccent(value: unknown) {
+  if (typeof value !== "object" || value === null || Array.isArray(value) || !("accent" in value)) {
+    throw new ValidationError("Accent must be #rrggbb");
+  }
+  return parseAccent(value.accent);
+}
+
 async function readJson(request: Request): Promise<unknown> {
   const declared = request.headers.get("content-length");
   if (declared !== null && /^[0-9]+$/.test(declared) && Number(declared) > MAX_RECORD_JSON_BYTES) {
@@ -78,6 +86,14 @@ export async function handle(
     }
     if (request.method === "GET" && path === "/api/me") {
       return Response.json({ id: userId });
+    }
+    if (path === "/api/preferences") {
+      if (request.method === "GET") {
+        return Response.json(await data.preference());
+      }
+      if (request.method === "PUT") {
+        return Response.json(await data.setAccent(readAccent(await readJson(request))));
+      }
     }
     if (request.method === "GET" && path === "/api/modules") {
       const modules = [];

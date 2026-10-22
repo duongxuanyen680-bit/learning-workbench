@@ -4,6 +4,9 @@ import {
   ModuleDisabledError,
   ROW_ID_PATTERN,
   ValidationError,
+  parseAccent,
+  type AccentHex,
+  type AccentPreference,
   enableWritesInstalledFirst,
   moduleTransition,
   type CursorPage,
@@ -98,6 +101,20 @@ function asStatus(value: unknown): ModuleStatus {
     return value;
   }
   throw new Error("Unexpected module status");
+}
+
+function asAccent(value: unknown): AccentHex | null {
+  if (value === null) {
+    return null;
+  }
+  try {
+    return parseAccent(value);
+  } catch (error) {
+    if (error instanceof ValidationError) {
+      throw new Error("Unexpected accent column");
+    }
+    throw error;
+  }
 }
 
 function slicePage<T>(rows: T[], pageSize: number, cursorOf: (row: T) => string): CursorPage<T> {
@@ -287,8 +304,30 @@ export function forUser(db: D1Database, userId: UserId): UserData {
     return { pageSize: page.pageSize, position: Number(positionText), id: parseRowId(id) };
   }
 
+  async function preference(): Promise<AccentPreference> {
+    const row = await db.prepare("SELECT accent FROM users WHERE id = ?").bind(userId).first<Row>();
+    if (!row) {
+      throw new Error("User is missing");
+    }
+    return { accent: asAccent(row.accent) };
+  }
+
+  async function setAccent(accent: AccentHex): Promise<AccentPreference> {
+    const written = await db.prepare("UPDATE users SET accent = ? WHERE id = ?").bind(accent, userId).run();
+    if ((written.meta?.changes ?? 0) > 0) {
+      return { accent };
+    }
+    const stored = await preference();
+    if (stored.accent !== accent) {
+      throw new Error("Accent write did not persist");
+    }
+    return stored;
+  }
+
   return {
     moduleState: readStatus,
+    preference,
+    setAccent,
 
     async enable(moduleId, version) {
       const current = await readStatus(moduleId);

@@ -303,6 +303,65 @@ describe("worker http", { concurrency: false }, () => {
     assert.equal(record.text.includes("should-not-land"), false);
   });
 
+  test("重点色保存后换进程仍在，且另一个用户看不到", async () => {
+    const before = await send(USER_A, "/api/preferences");
+    assert.equal(before.status, 200);
+    assert.deepEqual(body(before), { accent: null });
+
+    const saved = await send(USER_A, "/api/preferences", {
+      method: "PUT",
+      body: JSON.stringify({ accent: "#1d4e89" }),
+    });
+    assert.equal(saved.status, 200);
+    assert.deepEqual(body(saved), { accent: "#1d4e89" });
+
+    await restart();
+    const again = await send(USER_A, "/api/preferences");
+    assert.deepEqual(body(again), { accent: "#1d4e89" });
+
+    const other = await send(USER_B, "/api/preferences");
+    assert.equal(other.status, 200);
+    assert.deepEqual(body(other), { accent: null });
+    assert.equal(other.text.includes("#1d4e89"), false);
+
+    const repeat = await send(USER_A, "/api/preferences", {
+      method: "PUT",
+      body: JSON.stringify({ accent: "#1d4e89" }),
+    });
+    assert.deepEqual(body(repeat), { accent: "#1d4e89" });
+  });
+
+  test("非法重点色被拒绝且原值不变", async () => {
+    const kept = await send(USER_A, "/api/preferences", {
+      method: "PUT",
+      body: JSON.stringify({ accent: "#1d4e89" }),
+    });
+    assert.deepEqual(body(kept), { accent: "#1d4e89" });
+
+    const payloads = ["#fff", "#1D4E89", "1d4e89", "#1d4e89ff", "red", "", " #1d4e89", null, 0];
+    for (const accent of payloads) {
+      const result = await send(USER_A, "/api/preferences", {
+        method: "PUT",
+        body: JSON.stringify({ accent }),
+      });
+      assertError(result, 400, "VALIDATION_ERROR");
+    }
+    const missing = await send(USER_A, "/api/preferences", {
+      method: "PUT",
+      body: JSON.stringify({}),
+    });
+    assertError(missing, 400, "VALIDATION_ERROR");
+    const broken = await send(USER_A, "/api/preferences", {
+      method: "PUT",
+      body: "{",
+    });
+    assertError(broken, 400, "VALIDATION_ERROR");
+    const still = await send(USER_A, "/api/preferences");
+    assert.deepEqual(body(still), { accent: "#1d4e89" });
+    const other = await send(USER_B, "/api/preferences");
+    assert.deepEqual(body(other), { accent: null });
+  });
+
   test("Worker 同源返回网页并且页面脚本含应用名", async () => {
     const page = await send(null, "/");
     assert.equal(page.status, 200);
