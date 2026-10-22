@@ -8,7 +8,6 @@
   --glow-1: #f7f1e6;
   --glow-2: #e7edf5;
   --glow-3: #e8f0ea;
-  /* Reserved palette slots. They are not subject names. */
   --tone-1: #3b6fe0;
   --tone-2: #22a36b;
   --tone-3: #e0663a;
@@ -17,7 +16,6 @@
   --sans: "Noto Sans CJK SC", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK TC", sans-serif;
   --bar: 64px;
   --side: 220px;
-  --measure: 46rem;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -149,9 +147,8 @@ body {
 }
 
 main {
-  width: min(var(--measure), 100%);
   min-width: 0;
-  padding: 72px 56px 96px;
+  padding: 72px 64px 96px;
 }
 
 a { color: var(--ink); }
@@ -173,12 +170,16 @@ h1 {
 .card,
 .settings {
   margin: 0;
-  max-width: 36rem;
   padding: 0;
   border: 0;
   border-radius: 0;
   background: transparent;
   box-shadow: none;
+}
+
+.card p,
+.note {
+  max-width: 40rem;
 }
 
 .card p {
@@ -282,8 +283,7 @@ main [role="alert"] {
   width: 46vmax;
   height: 46vmax;
   border-radius: 50%;
-  opacity: 0.05;
-  filter: blur(70px);
+  opacity: 0;
 }
 
 .bg i:nth-child(1) {
@@ -335,7 +335,6 @@ html[data-paused] .bg i:nth-child(3) {
   h1 { font-size: 2.15rem; }
 }
 
-/* 560px still shows the sidebar. Collapse only when narrower. */
 @media (max-width: 559px) {
   .body { grid-template-columns: minmax(0, 1fr); }
   .side {

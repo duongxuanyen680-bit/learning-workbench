@@ -30,38 +30,18 @@ export function ParticleField() {
       const ink =
         getComputedStyle(document.documentElement).getPropertyValue("--ink").trim() || "#1c1917";
       context.clearRect(0, 0, width, height);
-      const reach = 84 * dpr;
       if (move) {
         for (const dot of dots) {
           dot.x = (dot.x + dot.vx + width) % width;
           dot.y = (dot.y + dot.vy + height) % height;
         }
       }
-      context.strokeStyle = ink;
       context.fillStyle = ink;
-      for (let i = 0; i < dots.length; i += 1) {
-        const a = dots[i];
-        if (!a) {
-          continue;
-        }
-        for (let j = i + 1; j < dots.length; j += 1) {
-          const b = dots[j];
-          if (!b) {
-            continue;
-          }
-          const distance = Math.hypot(a.x - b.x, a.y - b.y);
-          if (distance < reach) {
-            context.globalAlpha = (1 - distance / reach) * 0.08;
-            context.lineWidth = dpr * 0.5;
-            context.beginPath();
-            context.moveTo(a.x, a.y);
-            context.lineTo(b.x, b.y);
-            context.stroke();
-          }
-        }
-        context.globalAlpha = 0.16;
+      context.globalAlpha = scheme.matches ? 0.06 : 0.09;
+      const radius = 2.2 * dpr;
+      for (const dot of dots) {
         context.beginPath();
-        context.arc(a.x, a.y, 1.05 * dpr, 0, Math.PI * 2);
+        context.arc(dot.x, dot.y, radius, 0, Math.PI * 2);
         context.fill();
       }
       context.globalAlpha = 1;
@@ -71,8 +51,8 @@ export function ParticleField() {
       dpr = Math.min(2, window.devicePixelRatio || 1);
       width = canvas.width = Math.floor(window.innerWidth * dpr);
       height = canvas.height = Math.floor(window.innerHeight * dpr);
-      const count = Math.round(Math.min(70, (window.innerWidth * window.innerHeight) / 18000));
-      dots = Array.from({ length: Math.max(count, 1) }, () => ({
+      const count = Math.round(Math.min(18, (window.innerWidth * window.innerHeight) / 64000));
+      dots = Array.from({ length: Math.max(count, 8) }, () => ({
         x: Math.random() * width,
         y: Math.random() * height,
         vx: (Math.random() - 0.5) * 0.25 * dpr,
