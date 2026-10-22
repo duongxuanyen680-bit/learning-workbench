@@ -142,8 +142,7 @@ body {
 }
 
 .side a[aria-current="page"] {
-  border-bottom-color: var(--accent-ink);
-  box-shadow: inset 0 -2px 0 var(--accent-ink);
+  box-shadow: inset 3px 0 0 var(--accent-ink);
   color: var(--ink);
   font-family: var(--serif);
   font-size: 17px;
