@@ -27,18 +27,18 @@ export function ParticleField() {
     const moving = () => alive && !motion.matches && !document.hidden;
 
     const paint = (move: boolean) => {
-      const accent =
-        getComputedStyle(document.documentElement).getPropertyValue("--accent").trim() || "#3b6fe0";
+      const ink =
+        getComputedStyle(document.documentElement).getPropertyValue("--ink").trim() || "#1c1917";
       context.clearRect(0, 0, width, height);
-      const reach = 130 * dpr;
+      const reach = 84 * dpr;
       if (move) {
         for (const dot of dots) {
           dot.x = (dot.x + dot.vx + width) % width;
           dot.y = (dot.y + dot.vy + height) % height;
         }
       }
-      context.strokeStyle = accent;
-      context.fillStyle = accent;
+      context.strokeStyle = ink;
+      context.fillStyle = ink;
       for (let i = 0; i < dots.length; i += 1) {
         const a = dots[i];
         if (!a) {
@@ -51,17 +51,17 @@ export function ParticleField() {
           }
           const distance = Math.hypot(a.x - b.x, a.y - b.y);
           if (distance < reach) {
-            context.globalAlpha = (1 - distance / reach) * 0.22;
-            context.lineWidth = dpr * 0.8;
+            context.globalAlpha = (1 - distance / reach) * 0.08;
+            context.lineWidth = dpr * 0.5;
             context.beginPath();
             context.moveTo(a.x, a.y);
             context.lineTo(b.x, b.y);
             context.stroke();
           }
         }
-        context.globalAlpha = 0.45;
+        context.globalAlpha = 0.16;
         context.beginPath();
-        context.arc(a.x, a.y, 1.6 * dpr, 0, Math.PI * 2);
+        context.arc(a.x, a.y, 1.05 * dpr, 0, Math.PI * 2);
         context.fill();
       }
       context.globalAlpha = 1;
