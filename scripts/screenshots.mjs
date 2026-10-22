@@ -54,6 +54,27 @@ try {
     }
     await context.close();
   }
+
+  const accentContext = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+    colorScheme: "light",
+    reducedMotion: "no-preference",
+  });
+  const accentPage = await accentContext.newPage();
+  await accentPage.goto(`${server.origin}/#/settings`, { waitUntil: "networkidle" });
+  await accentPage.waitForFunction(() => document.querySelector("main [role=status]") === null);
+  await accentPage.getByRole("radio", { name: "朱红", exact: true }).check();
+  await accentPage.waitForFunction(
+    () => getComputedStyle(document.documentElement).getPropertyValue("--accent").trim() === "#b42318",
+  );
+  await accentPage.screenshot({ path: path.join(outDir, "settings-accent.png") });
+  await accentPage.goto(`${server.origin}/#/`, { waitUntil: "networkidle" });
+  await accentPage.waitForFunction(() => document.querySelector("main [role=status]") === null);
+  await accentPage.waitForFunction(
+    () => getComputedStyle(document.documentElement).getPropertyValue("--accent-ink").trim() === "#b42318",
+  );
+  await accentPage.screenshot({ path: path.join(outDir, "home-accent.png") });
+  await accentContext.close();
 } finally {
   await browser.close();
   await server.stop();
