@@ -337,7 +337,7 @@ test("配色变量跟随系统，并且不写成科目名", async () => {
   const lightPage = await light.newPage();
   await lightPage.goto(`${server.origin}/#/`);
   assert.deepEqual(await tones(lightPage), ["#3b6fe0", "#22a36b", "#e0663a", "#0f9a96"]);
-  assert.equal(await lightPage.evaluate(() => getComputedStyle(document.body).backgroundColor), "rgb(244, 246, 250)");
+  assert.equal(await lightPage.evaluate(() => getComputedStyle(document.body).backgroundColor), "rgb(255, 255, 255)");
   await light.close();
 
   const dark = await browser.newContext({ colorScheme: "dark", viewport: { width: 800, height: 600 } });
