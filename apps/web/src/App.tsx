@@ -1,6 +1,7 @@
 import { APP_NAME } from "@workbench/domain";
 import { Component, useEffect, useRef, useState, type ReactNode } from "react";
-import { loadModules, setModuleEnabled, type ModuleView } from "./api";
+import { ACCENT_PRESETS, paintAccent } from "./accent";
+import { loadAccent, loadModules, saveAccent, setModuleEnabled, type ModuleView } from "./api";
 import { hrefFor, pageFromHash, pages, type ShellPage } from "./nav";
 import { ParticleField } from "./particles";
 
@@ -113,10 +114,23 @@ function Board({ label }: { label: string }) {
   );
 }
 
-function Settings({ label }: { label: string }) {
+function Settings({
+  label,
+  accent,
+  accentReady,
+  accentFailed,
+  onAccent,
+}: {
+  label: string;
+  accent: string | null;
+  accentReady: boolean;
+  accentFailed: boolean;
+  onAccent: (hex: string) => Promise<void>;
+}) {
   const [modules, setModules] = useState<ModuleView[] | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
+  const [accentSaveFailed, setAccentSaveFailed] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -133,6 +147,15 @@ function Settings({ label }: { label: string }) {
       alive = false;
     };
   }, []);
+
+  async function pick(hex: string) {
+    setAccentSaveFailed(false);
+    try {
+      await onAccent(hex);
+    } catch {
+      setAccentSaveFailed(true);
+    }
+  }
 
   async function onToggle(mod: ModuleView, next: boolean) {
     setSaveFailed(false);
@@ -153,6 +176,8 @@ function Settings({ label }: { label: string }) {
       {modules === null && !loadFailed ? <p role="status">正在读取</p> : null}
       {loadFailed ? <p role="alert">没能读取模块</p> : null}
       {saveFailed ? <p role="alert">没能保存开关</p> : null}
+      {accentFailed ? <p role="alert">没能读取重点色</p> : null}
+      {accentSaveFailed ? <p role="alert">没能保存重点色</p> : null}
       {modules !== null && modules.length === 0 ? <p className="card">这里还没有内容</p> : null}
       {modules !== null && modules.length > 0 ? (
         <div className="settings">
@@ -175,11 +200,53 @@ function Settings({ label }: { label: string }) {
           </ul>
         </div>
       ) : null}
+      {accentReady && !accentFailed ? (
+        <fieldset className="accent-picker">
+          <legend>重点色</legend>
+          {ACCENT_PRESETS.map((item) => (
+            <label key={item.hex}>
+              <input
+                type="radio"
+                name="accent"
+                value={item.hex}
+                checked={accent === item.hex}
+                onChange={() => {
+                  void pick(item.hex);
+                }}
+              />
+              <span className="chip" style={{ backgroundColor: item.hex }} aria-hidden="true" />
+              {item.name}
+            </label>
+          ))}
+          <label>
+            自定义
+            <input
+              type="color"
+              value={accent ?? "#000000"}
+              onChange={(event) => {
+                void pick(event.currentTarget.value);
+              }}
+            />
+          </label>
+        </fieldset>
+      ) : null}
     </>
   );
 }
 
-function PageView({ page }: { page: ShellPage | null }) {
+function PageView({
+  page,
+  accent,
+  accentReady,
+  accentFailed,
+  onAccent,
+}: {
+  page: ShellPage | null;
+  accent: string | null;
+  accentReady: boolean;
+  accentFailed: boolean;
+  onAccent: (hex: string) => Promise<void>;
+}) {
   if (page === null) {
     return <MissingPage />;
   }
@@ -190,7 +257,15 @@ function PageView({ page }: { page: ShellPage | null }) {
     return <EmptyView label={page.label} />;
   }
   if (page.kind === "settings") {
-    return <Settings label={page.label} />;
+    return (
+      <Settings
+        label={page.label}
+        accent={accent}
+        accentReady={accentReady}
+        accentFailed={accentFailed}
+        onAccent={onAccent}
+      />
+    );
   }
   if (page.kind === "fault") {
     return <FaultPage />;
@@ -203,8 +278,84 @@ export function App() {
   const page = pageFromHash(hash);
   const narrow = useNarrow();
   const [open, setOpen] = useState(false);
+  const [accent, setAccent] = useState<string | null>(null);
+  const [accentReady, setAccentReady] = useState(false);
+  const [accentFailed, setAccentFailed] = useState(false);
   const menuRef = useRef<HTMLButtonElement>(null);
   const navRef = useRef<HTMLElement>(null);
+  const desiredAccent = useRef<string | null>(null);
+  const acknowledgedAccent = useRef<string | null>(null);
+  const accentSaveTail = useRef<Promise<void>>(Promise.resolve());
+
+  useEffect(() => {
+    let alive = true;
+    loadAccent().then(
+      (value) => {
+        if (alive && desiredAccent.current === null) {
+          acknowledgedAccent.current = value;
+          setAccent(value);
+        }
+      },
+      () => {
+        if (alive) {
+          setAccentFailed(true);
+        }
+      },
+    ).finally(() => {
+      if (alive) {
+        setAccentReady(true);
+      }
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!accentReady || accentFailed) {
+      return;
+    }
+    const apply = () => paintAccent(accent);
+    apply();
+    const media = window.matchMedia("(prefers-color-scheme: dark)");
+    media.addEventListener("change", apply);
+    return () => media.removeEventListener("change", apply);
+  }, [accent, accentReady, accentFailed]);
+
+  async function persistLatestAccent(): Promise<void> {
+    const hex = desiredAccent.current;
+    if (hex === null || hex === acknowledgedAccent.current) {
+      return;
+    }
+    try {
+      const saved = await saveAccent(hex);
+      acknowledgedAccent.current = saved;
+      if (desiredAccent.current !== hex) {
+        await persistLatestAccent();
+        return;
+      }
+      setAccent(saved);
+    } catch (error) {
+      if (desiredAccent.current !== hex) {
+        await persistLatestAccent();
+        return;
+      }
+      desiredAccent.current = acknowledgedAccent.current;
+      setAccent(acknowledgedAccent.current);
+      throw error;
+    }
+  }
+
+  function onAccent(hex: string): Promise<void> {
+    desiredAccent.current = hex;
+    setAccent(hex);
+    const run = accentSaveTail.current.then(persistLatestAccent);
+    accentSaveTail.current = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
 
   useEffect(() => {
     document.title = page ? `${page.label} ${APP_NAME}` : APP_NAME;
@@ -288,7 +439,13 @@ export function App() {
           </nav>
           <main id="content" tabIndex={-1}>
             <PageBoundary key={page?.id ?? "missing"}>
-              <PageView page={page} />
+              <PageView
+                page={page}
+                accent={accent}
+                accentReady={accentReady}
+                accentFailed={accentFailed}
+                onAccent={onAccent}
+              />
             </PageBoundary>
           </main>
         </div>

@@ -1,3 +1,5 @@
+import { ValidationError, parseAccent } from "@workbench/domain";
+
 export type ModuleView = {
   id: string;
   title: string;
@@ -31,6 +33,47 @@ export async function loadModules(): Promise<ModuleView[]> {
     throw new Error("load");
   }
   return readModules(await response.json());
+}
+
+function readAccent(value: unknown): string | null {
+  if (typeof value !== "object" || value === null || !("accent" in value)) {
+    throw new Error("accent");
+  }
+  if (value.accent === null) {
+    return null;
+  }
+  try {
+    return parseAccent(value.accent);
+  } catch (error) {
+    if (error instanceof ValidationError) {
+      throw new Error("accent");
+    }
+    throw error;
+  }
+}
+
+export async function loadAccent(): Promise<string | null> {
+  const response = await fetch("/api/preferences");
+  if (!response.ok) {
+    throw new Error("load accent");
+  }
+  return readAccent(await response.json());
+}
+
+export async function saveAccent(accent: string): Promise<string> {
+  const response = await fetch("/api/preferences", {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ accent }),
+  });
+  if (!response.ok) {
+    throw new Error("save accent");
+  }
+  const saved = readAccent(await response.json());
+  if (saved === null) {
+    throw new Error("save accent");
+  }
+  return saved;
 }
 
 export async function setModuleEnabled(id: string, enabled: boolean): Promise<boolean> {

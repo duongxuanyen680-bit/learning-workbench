@@ -351,3 +351,60 @@ test("配色变量跟随系统，并且不写成科目名", async () => {
   }
   await dark.close();
 });
+
+test("重点色保存后刷新仍在，过浅的颜色不会拿来画线", async () => {
+  const page = await browser.newPage({ viewport: { width: 1100, height: 800 }, colorScheme: "light" });
+  await page.goto(`${server.origin}/#/settings`);
+  await until(() => page.getByRole("heading", { level: 1, name: "设置", exact: true }).isVisible(), "settings");
+  await until(async () => (await page.locator("main [role=status]").count()) === 0, "ready");
+  const indigo = page.getByRole("radio", { name: "靛蓝", exact: true });
+  await until(() => indigo.isVisible(), "accent");
+  await indigo.check();
+  await until(
+    () => page.locator("html").evaluate((root) => getComputedStyle(root).getPropertyValue("--accent").trim() === "#1d4e89"),
+    "painted",
+  );
+  await until(
+    () => page.locator("html").evaluate((root) => getComputedStyle(root).getPropertyValue("--accent-ink").trim() === "#1d4e89"),
+    "line uses accent",
+  );
+  await page.reload();
+  await until(() => page.getByRole("radio", { name: "靛蓝", exact: true }).isChecked(), "kept");
+
+  await page.locator('input[type="color"]').fill("#f4f6fa");
+  await until(
+    () => page.locator("html").evaluate((root) => getComputedStyle(root).getPropertyValue("--accent-ink").trim() === "#000000"),
+    "line falls back",
+  );
+  await until(
+    () => page.locator("html").evaluate((root) => getComputedStyle(root).getPropertyValue("--on-accent").trim() === "#000000"),
+    "ink on pale fill",
+  );
+  const inkRadio = page.getByRole("radio", { name: "墨黑", exact: true });
+  for (let step = 0; step < 20; step += 1) {
+    if (await inkRadio.evaluate((element) => element === document.activeElement)) {
+      break;
+    }
+    await page.keyboard.press("Tab");
+  }
+  assert.equal(await inkRadio.evaluate((element) => element === document.activeElement), true);
+  assert.equal(await inkRadio.evaluate((element) => getComputedStyle(element).outlineColor), "rgb(0, 0, 0)");
+  await page.reload();
+  await until(
+    () => page.locator('input[type="color"]').evaluate((element) => element.value === "#f4f6fa"),
+    "custom kept",
+  );
+  assert.equal(await page.getByRole("radio", { name: "靛蓝", exact: true }).isChecked(), false);
+
+  const dark = await browser.newContext({ colorScheme: "dark", viewport: { width: 1100, height: 800 } });
+  const darkPage = await dark.newPage();
+  await darkPage.goto(`${server.origin}/#/settings`);
+  await until(() => darkPage.locator('input[type="color"]').evaluate((element) => element.value === "#f4f6fa"), "dark kept");
+  await darkPage.locator('input[type="color"]').fill("#0e131a");
+  await until(
+    () => darkPage.locator("html").evaluate((root) => getComputedStyle(root).getPropertyValue("--accent-ink").trim() === "#ffffff"),
+    "dark line falls back",
+  );
+  await dark.close();
+  await page.close();
+});
