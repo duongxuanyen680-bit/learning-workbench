@@ -1,0 +1,13 @@
+{
+  "name": "@workbench/modules",
+  "private": true,
+  "version": "0.0.0",
+  "license": "UNLICENSED",
+  "type": "module",
+  "exports": {
+    ".": "./registry.ts"
+  },
+  "dependencies": {
+    "@workbench/domain": "*"
+  }
+}

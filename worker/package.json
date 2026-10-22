@@ -1,0 +1,17 @@
+{
+  "name": "@workbench/worker",
+  "private": true,
+  "version": "0.0.0",
+  "license": "UNLICENSED",
+  "type": "module",
+  "scripts": {
+    "build": "wrangler deploy --dry-run --outdir dist --minify",
+    "types": "wrangler types"
+  },
+  "dependencies": {
+    "@cloudflare/workers-types": "4.20250718.0",
+    "@workbench/dal": "*",
+    "@workbench/domain": "*",
+    "@workbench/modules": "*"
+  }
+}

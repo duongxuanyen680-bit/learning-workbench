@@ -1,0 +1,17 @@
+import { StrictMode } from "react";
+import { createRoot } from "react-dom/client";
+import { APP_NAME } from "@workbench/domain";
+import { App } from "./App";
+
+document.title = APP_NAME;
+
+const root = document.getElementById("root");
+if (!root) {
+  throw new Error("Missing root");
+}
+
+createRoot(root).render(
+  <StrictMode>
+    <App />
+  </StrictMode>,
+);

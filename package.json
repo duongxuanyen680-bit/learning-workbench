@@ -1,0 +1,25 @@
+{
+  "name": "workbench",
+  "private": true,
+  "version": "0.0.0",
+  "license": "UNLICENSED",
+  "type": "module",
+  "engines": {
+    "node": ">=20.19.2"
+  },
+  "workspaces": [
+    "apps/*",
+    "worker",
+    "packages/*"
+  ],
+  "scripts": {
+    "build": "npm run typecheck && npm run build -w @workbench/web",
+    "typecheck": "tsc -p packages/domain --noEmit && tsc -p packages/modules --noEmit && tsc -p apps/web --noEmit",
+    "test": "node scripts/check-licenses.mjs && npm run build -w @workbench/web && node --test --test-concurrency=1 test/licenses.test.mjs",
+    "check-licenses": "node scripts/check-licenses.mjs"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.3",
+    "wrangler": "3.114.17"
+  }
+}
