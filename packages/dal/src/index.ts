@@ -1,0 +1,429 @@
+import {
+  MAX_PAGE_SIZE,
+  MAX_RECORD_JSON_BYTES,
+  ModuleDisabledError,
+  ROW_ID_PATTERN,
+  ValidationError,
+  enableWritesInstalledFirst,
+  moduleTransition,
+  type CursorPage,
+  type DatabaseRow,
+  type DatabaseViewRow,
+  type ListQuery,
+  type ModuleId,
+  type ModuleRecords,
+  type ModuleStatus,
+  type StoredRecord,
+  type UserData,
+  type UserId,
+} from "@workbench/domain";
+
+type Row = Record<string, unknown>;
+
+type PageRequest = {
+  pageSize: number;
+  cursor: string | null;
+};
+
+function validation(message: string): ValidationError {
+  return new ValidationError(message);
+}
+
+function resolvePage(query: ListQuery | undefined): PageRequest {
+  const pageSize = query?.pageSize ?? MAX_PAGE_SIZE;
+  if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > MAX_PAGE_SIZE) {
+    throw validation(`pageSize must be an integer from 1 to ${MAX_PAGE_SIZE}`);
+  }
+  const cursor = query?.cursor ?? null;
+  if (cursor === null || cursor === "") {
+    return { pageSize, cursor: null };
+  }
+  if (typeof cursor !== "string" || cursor.length > 256) {
+    throw validation("Invalid cursor");
+  }
+  return { pageSize, cursor: decodeCursor(cursor) };
+}
+
+function encodeCursor(value: string): string {
+  const bytes = new TextEncoder().encode(value);
+  let binary = "";
+  for (const byte of bytes) {
+    binary += String.fromCharCode(byte);
+  }
+  return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+}
+
+function decodeCursor(cursor: string): string {
+  if (!/^[A-Za-z0-9_-]+$/.test(cursor)) {
+    throw validation("Invalid cursor");
+  }
+  const padded = cursor.replaceAll("-", "+").replaceAll("_", "/") + "=".repeat((4 - (cursor.length % 4)) % 4);
+  let binary: string;
+  try {
+    binary = atob(padded);
+  } catch {
+    throw validation("Invalid cursor");
+  }
+  const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
+  return new TextDecoder().decode(bytes);
+}
+
+function parseRowId(value: string): string {
+  if (!ROW_ID_PATTERN.test(value)) {
+    throw validation("Invalid id");
+  }
+  return value;
+}
+
+function asText(value: unknown): string {
+  if (typeof value !== "string") {
+    throw new Error("Unexpected text column");
+  }
+  return value;
+}
+
+function asInt(value: unknown): number {
+  if (typeof value !== "number" || !Number.isInteger(value)) {
+    throw new Error("Unexpected integer column");
+  }
+  return value;
+}
+
+function parseJson(value: unknown): unknown {
+  return JSON.parse(asText(value));
+}
+
+function asStatus(value: unknown): ModuleStatus {
+  if (value === "installed" || value === "enabled" || value === "disabled") {
+    return value;
+  }
+  throw new Error("Unexpected module status");
+}
+
+function slicePage<T>(rows: T[], pageSize: number, cursorOf: (row: T) => string): CursorPage<T> {
+  const hasMore = rows.length > pageSize;
+  const items = hasMore ? rows.slice(0, pageSize) : rows;
+  const last = items[items.length - 1];
+  return {
+    items,
+    nextCursor: hasMore && last !== undefined ? cursorOf(last) : null,
+  };
+}
+
+function storedJson(body: unknown): string {
+  let text: string;
+  try {
+    const encoded = JSON.stringify(body);
+    if (typeof encoded !== "string") {
+      throw validation("Record body must be JSON");
+    }
+    text = encoded;
+  } catch (error) {
+    if (error instanceof ValidationError) {
+      throw error;
+    }
+    throw validation("Record body must be JSON");
+  }
+  if (new TextEncoder().encode(text).byteLength > MAX_RECORD_JSON_BYTES) {
+    throw validation("Record JSON is too large");
+  }
+  return text;
+}
+
+function mapRecord(row: Row): StoredRecord {
+  return {
+    id: asText(row.id),
+    body: parseJson(row.body_json),
+    updatedAt: new Date(asInt(row.updated_at)).toISOString(),
+  };
+}
+
+export function forUser(db: D1Database, userId: UserId): UserData {
+  async function readStatus(moduleId: ModuleId): Promise<ModuleStatus> {
+    const row = await db
+      .prepare("SELECT status FROM user_modules WHERE user_id = ? AND module_id = ?")
+      .bind(userId, moduleId)
+      .first<Row>();
+    if (!row) {
+      return "absent";
+    }
+    return asStatus(row.status);
+  }
+
+  function records(moduleId: ModuleId): ModuleRecords {
+    async function readOne(recordId: string): Promise<StoredRecord | null> {
+      const row = await db
+        .prepare(
+          `SELECT id, body_json, updated_at
+           FROM module_records
+           WHERE user_id = ? AND module_id = ? AND id = ?`,
+        )
+        .bind(userId, moduleId, recordId)
+        .first<Row>();
+      return row ? mapRecord(row) : null;
+    }
+
+    return {
+      async list(query) {
+        const page = resolvePage(query);
+        let after = "";
+        if (page.cursor !== null) {
+          after = parseRowId(page.cursor);
+        }
+        const result = await db
+          .prepare(
+            `SELECT id, body_json, updated_at
+             FROM module_records
+             WHERE user_id = ? AND module_id = ? AND id > ?
+             ORDER BY id ASC
+             LIMIT ?`,
+          )
+          .bind(userId, moduleId, after, page.pageSize + 1)
+          .all<Row>();
+        return slicePage(result.results.map(mapRecord), page.pageSize, (row) => encodeCursor(row.id));
+      },
+
+      async get(recordId) {
+        return readOne(parseRowId(recordId));
+      },
+
+      async put(recordId, body) {
+        const id = parseRowId(recordId);
+        const bodyJson = storedJson(body);
+        const updatedAt = Date.now();
+        const written = await db
+          .prepare(
+            `INSERT INTO module_records (user_id, module_id, id, schema_version, body_json, updated_at)
+             SELECT ?, ?, ?, schema_version, ?, ?
+             FROM user_modules
+             WHERE user_id = ? AND module_id = ? AND status = 'enabled'
+             ON CONFLICT (user_id, module_id, id) DO UPDATE SET
+               body_json = excluded.body_json,
+               updated_at = excluded.updated_at,
+               schema_version = excluded.schema_version`,
+          )
+          .bind(userId, moduleId, id, bodyJson, updatedAt, userId, moduleId)
+          .run();
+        if ((written.meta?.changes ?? 0) > 0) {
+          const stored = await readOne(id);
+          if (!stored) {
+            throw new Error("Record write did not persist");
+          }
+          return stored;
+        }
+        if ((await readStatus(moduleId)) !== "enabled") {
+          throw new ModuleDisabledError();
+        }
+        const stored = await readOne(id);
+        if (stored && JSON.stringify(stored.body) === bodyJson) {
+          return stored;
+        }
+        throw new Error("Record write did not persist");
+      },
+
+      async remove(recordId) {
+        const id = parseRowId(recordId);
+        const removed = await db
+          .prepare(
+            `DELETE FROM module_records
+             WHERE user_id = ? AND module_id = ? AND id = ?
+             AND EXISTS (
+               SELECT 1 FROM user_modules
+               WHERE user_modules.user_id = module_records.user_id
+                 AND user_modules.module_id = module_records.module_id
+                 AND user_modules.status = 'enabled'
+             )`,
+          )
+          .bind(userId, moduleId, id)
+          .run();
+        if ((removed.meta?.changes ?? 0) > 0) {
+          return true;
+        }
+        if ((await readStatus(moduleId)) !== "enabled") {
+          throw new ModuleDisabledError();
+        }
+        return false;
+      },
+    };
+  }
+
+  async function listById<T>(
+    sql: string,
+    binds: unknown[],
+    query: ListQuery | undefined,
+    map: (row: Row) => T,
+    cursorOf: (row: T) => string,
+  ): Promise<CursorPage<T>> {
+    const page = resolvePage(query);
+    let after = "";
+    if (page.cursor !== null) {
+      after = parseRowId(page.cursor);
+    }
+    const result = await db
+      .prepare(sql)
+      .bind(...binds, after, page.pageSize + 1)
+      .all<Row>();
+    return slicePage(result.results.map(map), page.pageSize, cursorOf);
+  }
+
+  function positionCursor(position: number, id: string): string {
+    return encodeCursor(`${position}\n${id}`);
+  }
+
+  function positionStart(query: ListQuery | undefined): { pageSize: number; position: number; id: string } {
+    const page = resolvePage(query);
+    if (page.cursor === null) {
+      return { pageSize: page.pageSize, position: -1, id: "" };
+    }
+    const splitAt = page.cursor.indexOf("\n");
+    if (splitAt <= 0) {
+      throw validation("Invalid cursor");
+    }
+    const positionText = page.cursor.slice(0, splitAt);
+    const id = page.cursor.slice(splitAt + 1);
+    if (!/^[0-9]+$/.test(positionText)) {
+      throw validation("Invalid cursor");
+    }
+    return { pageSize: page.pageSize, position: Number(positionText), id: parseRowId(id) };
+  }
+
+  return {
+    moduleState: readStatus,
+
+    async enable(moduleId, version) {
+      const current = await readStatus(moduleId);
+      const next = moduleTransition(current, "enable");
+      if (next === current) {
+        return current;
+      }
+      if (enableWritesInstalledFirst(current)) {
+        await db.batch([
+          db
+            .prepare(
+              `INSERT INTO user_modules (user_id, module_id, status, schema_version)
+               VALUES (?, ?, 'installed', ?)
+               ON CONFLICT (user_id, module_id) DO NOTHING`,
+            )
+            .bind(userId, moduleId, version),
+          db
+            .prepare(
+              `UPDATE user_modules SET status = 'enabled'
+               WHERE user_id = ? AND module_id = ?`,
+            )
+            .bind(userId, moduleId),
+        ]);
+        return next;
+      }
+      await db
+        .prepare(
+          `UPDATE user_modules SET status = 'enabled'
+           WHERE user_id = ? AND module_id = ?`,
+        )
+        .bind(userId, moduleId)
+        .run();
+      return next;
+    },
+
+    async disable(moduleId) {
+      const current = await readStatus(moduleId);
+      const next = moduleTransition(current, "disable");
+      if (next === current) {
+        return current;
+      }
+      await db
+        .prepare(
+          `UPDATE user_modules SET status = 'disabled'
+           WHERE user_id = ? AND module_id = ?`,
+        )
+        .bind(userId, moduleId)
+        .run();
+      return next;
+    },
+
+    records,
+
+    async listPages(query) {
+      const start = positionStart(query);
+      const result = await db
+        .prepare(
+          `SELECT id, parent_id, position
+           FROM pages
+           WHERE user_id = ?
+             AND (position > ? OR (position = ? AND id > ?))
+           ORDER BY position ASC, id ASC
+           LIMIT ?`,
+        )
+        .bind(userId, start.position, start.position, start.id, start.pageSize + 1)
+        .all<Row>();
+      return slicePage(
+        result.results.map((row) => ({
+          id: asText(row.id),
+          parentId: row.parent_id === null ? null : asText(row.parent_id),
+          position: asInt(row.position),
+        })),
+        start.pageSize,
+        (row) => positionCursor(row.position, row.id),
+      );
+    },
+
+    async listBlocks(pageId, query) {
+      const id = parseRowId(pageId);
+      const start = positionStart(query);
+      const result = await db
+        .prepare(
+          `SELECT id, page_id, position, type, content_json
+           FROM blocks
+           WHERE user_id = ? AND page_id = ?
+             AND (position > ? OR (position = ? AND id > ?))
+           ORDER BY position ASC, id ASC
+           LIMIT ?`,
+        )
+        .bind(userId, id, start.position, start.position, start.id, start.pageSize + 1)
+        .all<Row>();
+      return slicePage(
+        result.results.map((row) => ({
+          id: asText(row.id),
+          pageId: asText(row.page_id),
+          position: asInt(row.position),
+          type: asText(row.type),
+          content: parseJson(row.content_json),
+        })),
+        start.pageSize,
+        (row) => positionCursor(row.position, row.id),
+      );
+    },
+
+    listDatabases(query) {
+      return listById(
+        `SELECT id FROM databases
+         WHERE user_id = ? AND id > ?
+         ORDER BY id ASC
+         LIMIT ?`,
+        [userId],
+        query,
+        (row): DatabaseRow => ({ id: asText(row.id) }),
+        (row) => encodeCursor(row.id),
+      );
+    },
+
+    listDatabaseViews(databaseId, query) {
+      const id = parseRowId(databaseId);
+      return listById(
+        `SELECT id, database_id, type, config_json
+         FROM database_views
+         WHERE user_id = ? AND database_id = ? AND id > ?
+         ORDER BY id ASC
+         LIMIT ?`,
+        [userId, id],
+        query,
+        (row): DatabaseViewRow => ({
+          id: asText(row.id),
+          databaseId: asText(row.database_id),
+          type: asText(row.type),
+          config: parseJson(row.config_json),
+        }),
+        (row) => encodeCursor(row.id),
+      );
+    },
+  };
+}
