@@ -561,9 +561,9 @@ export function SidebarPages({ hash }: { hash: string }) {
         <p className="side-label">收藏</p>
         {favorites.length === 0 ? <p className="side-note">还没有收藏</p> : null}
         {favorites.map((page) => (
-          <a key={page.id} href={pageHref(page.id)} aria-current={page.id === currentId ? "page" : undefined}>
+          <a key={page.id} href={pageHref(page.id)} aria-label={pageLabel(page.title)} aria-current={page.id === currentId ? "page" : undefined}>
             <PageGlyph />
-            {pageLabel(page.title)}
+            <span className="side-title" data-label={pageLabel(page.title)} />
           </a>
         ))}
       </section>
@@ -658,9 +658,9 @@ function TreeBranch(props: {
             }}
           />
         ) : (
-          <a className="tree-link" href={pageHref(page.id)}>
+          <a className="tree-link" href={pageHref(page.id)} aria-label={label}>
             <PageGlyph />
-            <span>{label}</span>
+            <span className="side-title" data-label={label} />
           </a>
         )}
         <span className="tree-actions">

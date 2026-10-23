@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdir, readFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { launchBrowser } from "./browser.mjs";
@@ -42,6 +42,93 @@ function assertInside(box, viewport, label) {
     throw new Error(`${label} outside ${viewport.width}x${viewport.height}: ${JSON.stringify(box)}`);
   }
   return box;
+}
+
+const TINY_PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAFAAAAAwCAIAAAAJh2qgAAAAUUlEQVR4nO3PAQ0AIAzAsDvBv0tcnGS0CrY5n5nXAdsM1xmuM1xnuM5wneE6w3WG6wzXGa4zXGe4znCd4TrDdYbrDNcZrjNcZ7jOcJ3hOsN1F6xbc0y43RSHAAAAAElFTkSuQmCC",
+  "base64",
+);
+const OFFICE_ZIP = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00]);
+
+function onePagePdf() {
+  const stream = "0.12 0.12 0.12 rg\n16 16 100 50 re\nf\n";
+  const objects = [
+    "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+    "2 0 obj\n<< /Type /Pages /Count 1 /Kids [3 0 R] >>\nendobj\n",
+    "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 140 90] /Contents 4 0 R /Resources << >> >>\nendobj\n",
+    `4 0 obj\n<< /Length ${Buffer.byteLength(stream)} >>\nstream\n${stream}endstream\nendobj\n`,
+  ];
+  let body = "%PDF-1.4\n";
+  const offsets = [0];
+  for (const object of objects) {
+    offsets.push(Buffer.byteLength(body));
+    body += object;
+  }
+  const start = Buffer.byteLength(body);
+  let xref = `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (let index = 1; index < offsets.length; index += 1) {
+    xref += `${String(offsets[index]).padStart(10, "0")} 00000 n \n`;
+  }
+  const trailer = `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${start}\n%%EOF\n`;
+  return Buffer.from(body + xref + trailer);
+}
+
+async function uploadReady(origin, name, type, bytes) {
+  const reserved = await fetch(`${origin}/api/files`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ name, contentType: type, byteCount: bytes.length }),
+  });
+  if (!reserved.ok) {
+    throw new Error(await reserved.text());
+  }
+  const slot = await reserved.json();
+  if (typeof slot.uploadPath !== "string" || slot.uploadPath.includes("://")) {
+    throw new Error(`upload path ${slot.uploadPath}`);
+  }
+  const put = await fetch(`${origin}${slot.uploadPath}`, { method: "PUT", body: bytes });
+  if (!put.ok) {
+    throw new Error(await put.text());
+  }
+}
+
+async function dropFiles(page, selector, files) {
+  const prevented = await page.locator(selector).evaluate((element, payload) => {
+    const transfer = new DataTransfer();
+    for (const item of payload) {
+      transfer.items.add(new File([Uint8Array.from(item.bytes)], item.name, { type: item.type }));
+    }
+    const over = new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: transfer });
+    if (!over.dataTransfer) {
+      Object.defineProperty(over, "dataTransfer", { value: transfer });
+    }
+    element.dispatchEvent(over);
+    const drop = new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: transfer });
+    if (!drop.dataTransfer) {
+      Object.defineProperty(drop, "dataTransfer", { value: transfer });
+    }
+    element.dispatchEvent(drop);
+    return drop.defaultPrevented;
+  }, files.map((file) => ({ name: file.name, type: file.type, bytes: [...file.bytes] })));
+  if (!prevented) {
+    throw new Error(`drop on ${selector} was not handled`);
+  }
+}
+
+async function waitForText(check, message) {
+  const deadline = Date.now() + 20000;
+  let last = null;
+  while (Date.now() < deadline) {
+    try {
+      if (await check()) {
+        return;
+      }
+    } catch (error) {
+      last = error;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  }
+  throw new Error(last ? `${message}: ${last}` : message);
 }
 
 const shots = [
@@ -560,6 +647,290 @@ try {
     </div>`);
   await editorComparePage.locator(".row").screenshot({ path: path.join(outDir, "compare-editor.png") });
   await editorCompare.close();
+
+  const pdfBytes = onePagePdf();
+  await uploadReady(server.origin, "课堂笔记.png", "image/png", TINY_PNG);
+  await uploadReady(server.origin, "特征值.txt", "text/plain", Buffer.from("笔记特征值\n"));
+
+  const filesContext = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+    colorScheme: "light",
+    reducedMotion: "reduce",
+  });
+  const filesPage = await filesContext.newPage();
+  await filesPage.goto(`${server.origin}/#/files`, { waitUntil: "networkidle" });
+  await filesPage.getByRole("heading", { level: 1, name: "资料库", exact: true }).waitFor();
+  await filesPage.waitForFunction(() => document.querySelector("main [role=status]") === null);
+  await filesPage.getByRole("cell", { name: /课堂笔记\.png/ }).waitFor();
+  if ((await filesPage.locator("main .primary").count()) !== 1) {
+    throw new Error("files view does not have exactly one primary button");
+  }
+  const uploadLabel = (await filesPage.locator("main .primary").innerText()).trim();
+  if (uploadLabel !== "上传") {
+    throw new Error(`primary button is ${uploadLabel}`);
+  }
+  await filesPage.screenshot({ path: path.join(outDir, "files-1280.png") });
+  await filesContext.close();
+
+  const progressContext = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+    colorScheme: "light",
+    reducedMotion: "reduce",
+  });
+  const progressPage = await progressContext.newPage();
+  await progressPage.goto(`${server.origin}/#/files`, { waitUntil: "networkidle" });
+  await progressPage.getByRole("heading", { level: 1, name: "资料库", exact: true }).waitFor();
+  await progressPage.waitForFunction(() => document.querySelector("main [role=status]") === null);
+  const cdp = await progressContext.newCDPSession(progressPage);
+  await cdp.send("Network.emulateNetworkConditions", {
+    offline: false,
+    latency: 0,
+    downloadThroughput: -1,
+    uploadThroughput: 32 * 1024,
+  });
+  const slowPng = Buffer.concat([TINY_PNG, Buffer.alloc(256 * 1024, 7)]);
+  const progressBar = progressPage.getByRole("progressbar");
+  await progressPage.locator("main input[type=file]").setInputFiles({
+    name: "进度.png",
+    mimeType: "image/png",
+    buffer: slowPng,
+  });
+  await progressBar.waitFor();
+  let progressSeen = "missing";
+  const progressDeadline = Date.now() + 20000;
+  while (Date.now() < progressDeadline) {
+    progressSeen = await progressPage.evaluate(() => {
+      const node = document.querySelector("[role=progressbar]");
+      if (!node) {
+        return "missing";
+      }
+      const fill = node.querySelector("span");
+      const transform = fill ? getComputedStyle(fill).transform : "";
+      const box = node.getBoundingClientRect();
+      return `${node.getAttribute("aria-valuenow")} ${transform} ${box.width}x${box.height}`;
+    });
+    const value = Number(progressSeen.split(" ")[0]);
+    if (value >= 8 && value <= 92) {
+      break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  }
+  const progressValue = Number(progressSeen.split(" ")[0]);
+  if (!(progressValue >= 8 && progressValue <= 92)) {
+    throw new Error(`upload progress did not stay mid-bar: ${progressSeen}`);
+  }
+  const progressBox = await progressBar.boundingBox();
+  if (!progressBox || progressBox.height < 2 || progressBox.width < 40) {
+    throw new Error(`progress bar box ${JSON.stringify(progressBox)}`);
+  }
+  await progressPage.screenshot({ path: path.join(outDir, "files-upload-progress.png") });
+  await writeFile("/tmp/step4-progress.txt", progressSeen);
+  await cdp.send("Network.emulateNetworkConditions", {
+    offline: false,
+    latency: 0,
+    downloadThroughput: -1,
+    uploadThroughput: -1,
+  });
+  await progressPage.getByRole("cell", { name: /进度\.png/ }).waitFor();
+  await progressContext.close();
+
+  const mixed = await seedPage(server.origin, "图和文件", null);
+  const mixedContext = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+    colorScheme: "light",
+    reducedMotion: "reduce",
+  });
+  const mixedPage = await mixedContext.newPage();
+  await mixedPage.goto(`${server.origin}/#/library/${encodeURIComponent(mixed.id)}`, { waitUntil: "networkidle" });
+  await mixedPage.locator(".bn-editor").waitFor();
+  await dropFiles(mixedPage, ".page-editor", [
+    { name: "课堂图.png", type: "image/png", bytes: TINY_PNG },
+    { name: "第一页.pdf", type: "application/pdf", bytes: pdfBytes },
+    {
+      name: "讲义.docx",
+      type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      bytes: OFFICE_ZIP,
+    },
+  ]);
+  await waitForText(async () => {
+    const response = await fetch(`${server.origin}/api/pages/${mixed.id}/blocks`);
+    const dumped = await response.text();
+    return response.ok && dumped.includes("课堂图.png") && dumped.includes("第一页.pdf") && dumped.includes("讲义.docx");
+  }, "editor file blocks saved");
+  await mixedPage.reload({ waitUntil: "networkidle" });
+  const shotImage = mixedPage.locator(".file-block img");
+  await shotImage.waitFor();
+  if ((await shotImage.getAttribute("alt")) !== "课堂图.png") {
+    throw new Error("editor image alt");
+  }
+  if (!(await shotImage.evaluate((node) => node.complete && node.naturalWidth > 0))) {
+    throw new Error("editor image has no pixels");
+  }
+  await waitForText(async () => mixedPage.locator(".pdf-view canvas").evaluate((canvas) => {
+    if (!(canvas instanceof HTMLCanvasElement) || canvas.width < 8 || canvas.height < 8) {
+      return false;
+    }
+    const data = canvas.getContext("2d")?.getImageData(0, 0, canvas.width, canvas.height).data;
+    if (!data) {
+      return false;
+    }
+    for (let index = 0; index < data.length; index += 4) {
+      const alpha = data[index + 3] ?? 0;
+      const red = data[index] ?? 255;
+      const green = data[index + 1] ?? 255;
+      const blue = data[index + 2] ?? 255;
+      if (alpha > 8 && (red < 250 || green < 250 || blue < 250)) {
+        return true;
+      }
+    }
+    return false;
+  }), "pdf first page ink");
+  await mixedPage.getByText("讲义.docx", { exact: true }).waitFor();
+  await mixedPage.getByRole("link", { name: "下载", exact: true }).waitFor();
+  if ((await mixedPage.locator("iframe").count()) !== 0) {
+    throw new Error("office block rendered an iframe");
+  }
+  if ((await mixedPage.locator("canvas").count()) !== 1) {
+    throw new Error("office block rendered an extra canvas");
+  }
+  const canvasBox = await mixedPage.locator(".pdf-view canvas").evaluate((canvas) => {
+    const style = getComputedStyle(canvas);
+    return { margin: style.margin, width: style.width, height: style.height };
+  });
+  await writeFile("/tmp/step4-pdf-canvas.txt", JSON.stringify(canvasBox));
+  await mixedPage.screenshot({ path: path.join(outDir, "editor-files-1280.png") });
+  await mixedContext.close();
+
+  const found = await seedPage(server.origin, "特征值笔记", null);
+  await putBlocks(server.origin, found.id, [
+    {
+      id: "searchpara",
+      parentBlockId: null,
+      sortKey: "a0",
+      type: "paragraph",
+      props: {},
+      content: [{ type: "text", text: "正文里的特征值。", styles: {} }],
+      baseVersion: null,
+    },
+  ]);
+  const searchContext = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+    colorScheme: "light",
+    reducedMotion: "reduce",
+  });
+  const searchPage = await searchContext.newPage();
+  await searchPage.goto(`${server.origin}/#/library/${encodeURIComponent(found.id)}`, { waitUntil: "networkidle" });
+  await searchPage.locator(".bn-editor").waitFor();
+  await searchPage.getByText("正文里的特征值", { exact: false }).waitFor();
+  await searchPage.keyboard.press("Control+k");
+  const searchDialog = searchPage.getByRole("dialog", { name: "搜索" });
+  await searchDialog.waitFor();
+  await searchDialog.getByLabel("搜索").fill("特征值");
+  await searchDialog.getByRole("option", { name: /特征值笔记/ }).first().waitFor();
+  await searchDialog.getByRole("option", { name: /特征值\.txt/ }).waitFor();
+  await searchDialog.getByText("正文里的特征值").first().waitFor();
+  const searchPaint = await searchDialog.evaluate((element) => {
+    const style = getComputedStyle(element);
+    return { background: style.backgroundColor, shadow: style.boxShadow, color: style.color };
+  });
+  if (searchPaint.background !== "rgb(255, 255, 255)") {
+    throw new Error(`search background ${searchPaint.background}`);
+  }
+  if (!searchPaint.shadow.includes("rgba(31, 31, 31, 0.05)")) {
+    throw new Error(`search shadow ${searchPaint.shadow}`);
+  }
+  await writeFile("/tmp/step4-search-paint.txt", JSON.stringify(searchPaint));
+  await searchPage.screenshot({ path: path.join(outDir, "search-palette-1280.png") });
+  await searchContext.close();
+
+  const filesDark = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+    colorScheme: "dark",
+    reducedMotion: "reduce",
+  });
+  const filesDarkPage = await filesDark.newPage();
+  await filesDarkPage.goto(`${server.origin}/#/files`, { waitUntil: "networkidle" });
+  await filesDarkPage.getByRole("heading", { level: 1, name: "资料库", exact: true }).waitFor();
+  await filesDarkPage.getByRole("cell", { name: /课堂笔记\.png/ }).waitFor();
+  const darkPaint = await filesDarkPage.evaluate(() => {
+    const side = document.querySelector(".side");
+    const title = document.querySelector("h1");
+    return {
+      page: getComputedStyle(document.body).backgroundColor,
+      side: side ? getComputedStyle(side).backgroundColor : "",
+      title: title ? getComputedStyle(title).color : "",
+    };
+  });
+  if (darkPaint.page !== "rgb(14, 19, 26)" || darkPaint.side !== "rgb(23, 28, 36)" || darkPaint.title !== "rgb(255, 255, 255)") {
+    throw new Error(`files dark paint ${JSON.stringify(darkPaint)}`);
+  }
+  await writeFile("/tmp/step4-files-dark.txt", JSON.stringify(darkPaint));
+  await filesDarkPage.screenshot({ path: path.join(outDir, "files-dark.png") });
+  await filesDark.close();
+
+  const filesNarrow = await browser.newContext({
+    viewport: { width: 560, height: 800 },
+    colorScheme: "light",
+    reducedMotion: "reduce",
+  });
+  const filesNarrowPage = await filesNarrow.newPage();
+  const filesViewport = { width: 560, height: 800 };
+  await filesNarrowPage.goto(`${server.origin}/#/files`, { waitUntil: "networkidle" });
+  await filesNarrowPage.getByRole("heading", { level: 1, name: "资料库", exact: true }).waitFor();
+  await filesNarrowPage.getByRole("cell", { name: /课堂笔记\.png/ }).waitFor();
+  const filesClosed = await filesNarrowPage.locator(".side").evaluate((element) => {
+    const style = getComputedStyle(element);
+    return { position: style.position, visibility: style.visibility };
+  });
+  if (filesClosed.position !== "fixed" || filesClosed.visibility !== "hidden") {
+    throw new Error(`files sidebar ${JSON.stringify(filesClosed)}`);
+  }
+  const narrowUpload = filesNarrowPage.locator("main .primary");
+  const narrowUploadBox = assertInside(await narrowUpload.boundingBox(), filesViewport, "files upload");
+  if (narrowUploadBox.height < 44) {
+    throw new Error(`files upload target ${JSON.stringify(narrowUploadBox)}`);
+  }
+  assertInside(await filesNarrowPage.locator("main table").boundingBox(), filesViewport, "files table");
+  const uploadHit = await filesNarrowPage.evaluate((point) => {
+    const node = document.elementFromPoint(point.x, point.y);
+    return node && "closest" in node ? node.closest("button")?.textContent?.trim() ?? "" : "";
+  }, { x: narrowUploadBox.x + narrowUploadBox.width / 2, y: narrowUploadBox.y + narrowUploadBox.height / 2 });
+  if (uploadHit !== "上传") {
+    throw new Error(`upload hit target is ${uploadHit}`);
+  }
+  await filesNarrowPage.screenshot({ path: path.join(outDir, "files-560.png") });
+  await filesNarrow.close();
+
+  const filesShot = await readFile(path.join(outDir, "files-1280.png"));
+  const filesCompare = await browser.newContext({ viewport: { width: 2400, height: 900 }, colorScheme: "light" });
+  const filesComparePage = await filesCompare.newPage();
+  await filesComparePage.setContent(`<!doctype html>
+    <meta charset="utf-8">
+    <style>
+      html, body { margin: 0; background: #fff; }
+      .row { display: flex; align-items: flex-start; gap: 12px; width: max-content; background: #fff; }
+      img { height: 800px; width: auto; display: block; }
+    </style>
+    <div class="row">
+      <img alt="" src="data:image/png;base64,${ref.toString("base64")}">
+      <img alt="" src="data:image/png;base64,${filesShot.toString("base64")}">
+    </div>`);
+  await filesComparePage.locator(".row").screenshot({ path: path.join(outDir, "compare-files.png") });
+  await filesCompare.close();
+
+  const stepShots = "/workspace/workbench-plan/step4-shots";
+  await mkdir(stepShots, { recursive: true });
+  for (const name of [
+    "files-1280.png",
+    "files-upload-progress.png",
+    "editor-files-1280.png",
+    "search-palette-1280.png",
+    "files-dark.png",
+    "files-560.png",
+    "compare-files.png",
+  ]) {
+    await copyFile(path.join(outDir, name), path.join(stepShots, name));
+  }
 } finally {
   await browser.close();
   await server.stop();

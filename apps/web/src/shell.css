@@ -582,10 +582,16 @@ html[data-paused] .bg i:nth-child(3) {
   color: inherit;
 }
 
-.side .tree-link span {
+.side-title {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* 编辑器提及用同样的字。这里若是文本节点，标题会精确匹配到两次。 */
+.side-title::before {
+  content: attr(data-label);
 }
 
 .side .tree-row[data-current="true"] .tree-link { font-weight: 600; }
