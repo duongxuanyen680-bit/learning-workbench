@@ -371,3 +371,105 @@ test("窄屏从菜单仍能打开页面树", async () => {
   await until(() => page.getByRole("treeitem", { name: "窄栏页", exact: true }).isVisible(), "tree");
   await page.close();
 });
+
+function assertAligned(columns, width, table) {
+  assert.ok(columns.length >= 2, `${table} ${width} columns`);
+  for (const column of columns) {
+    assert.ok(
+      column.delta <= 2,
+      `${table} ${width}px ${column.name} header ${column.headerAlign} cell ${column.cellAlign} delta ${column.delta}`,
+    );
+  }
+}
+
+async function columnEdges(page) {
+  return page.locator("main table.pages").evaluate((table) => {
+    const headers = [...table.querySelectorAll("thead th")];
+    const rows = [...table.querySelectorAll("tbody tr")];
+    const textEdge = (element, side) => {
+      const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+      let value = null;
+      let node = walker.nextNode();
+      while (node) {
+        if (node.textContent.trim()) {
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          const box = range.getBoundingClientRect();
+          if (box.width > 0) {
+            const next = side === "right" ? box.right : box.left;
+            value = value === null ? next : side === "right" ? Math.max(value, next) : Math.min(value, next);
+          }
+        }
+        node = walker.nextNode();
+      }
+      return value;
+    };
+    const edgeOf = (element) => {
+      const align = getComputedStyle(element).textAlign;
+      const right = align === "right" || align === "end";
+      if (right) {
+        const ink = textEdge(element, "right");
+        if (ink !== null) {
+          return { align, value: ink };
+        }
+      }
+      const kids = [...element.children].filter((node) => node.getClientRects().length > 0);
+      let value;
+      if (kids.length > 0) {
+        const boxes = kids.map((node) => node.getBoundingClientRect());
+        value = Math.min(...boxes.map((box) => box.left));
+      } else {
+        const range = document.createRange();
+        range.selectNodeContents(element);
+        value = range.getBoundingClientRect().left;
+      }
+      return { align, value };
+    };
+    return rows.flatMap((row) => {
+      const cells = [...row.children];
+      return headers.map((header, index) => {
+        const headerEdge = edgeOf(header);
+        const cellEdge = edgeOf(cells[index]);
+        return {
+          name: header.textContent.trim(),
+          headerAlign: headerEdge.align,
+          cellAlign: cellEdge.align,
+          delta: Math.abs(headerEdge.value - cellEdge.value),
+        };
+      });
+    });
+  });
+}
+
+test("资料表和垃圾箱表头与单元格对齐", async () => {
+  await createPage("对齐页");
+  const widths = [1280, 560];
+  for (const width of widths) {
+    const page = await browser.newPage({ viewport: { width, height: 800 }, colorScheme: "light" });
+    await openLibrary(page);
+    await until(() => page.locator("main table.pages tbody tr").first().isVisible(), "library table");
+    const library = await columnEdges(page);
+    assert.ok(library.some((column) => column.name === "上次编辑时间"), "edited header");
+    assertAligned(library, width, "资料");
+    await page.close();
+  }
+
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, colorScheme: "light" });
+  await openLibrary(page);
+  await page.getByRole("button", { name: "对齐页的菜单", exact: true }).click();
+  await page.getByRole("menuitem", { name: "移到垃圾箱", exact: true }).click();
+  await until(async () => (await page.getByRole("treeitem", { name: "对齐页", exact: true }).count()) === 0, "trashed");
+  await page.close();
+
+  for (const width of widths) {
+    const trash = await browser.newPage({ viewport: { width, height: 800 }, colorScheme: "light" });
+    await trash.goto(`${server.origin}/#/trash`);
+    await until(() => trash.getByRole("heading", { level: 1, name: "垃圾箱", exact: true }).isVisible(), "trash");
+    await until(async () => (await trash.locator("main [role=status]").count()) === 0, "trash ready");
+    await until(() => trash.getByRole("columnheader", { name: "页面", exact: true }).isVisible(), "page column");
+    const edges = await columnEdges(trash);
+    assert.equal(edges.some((column) => column.name === "删除根"), false);
+    assertAligned(edges, width, "垃圾箱");
+    await trash.close();
+  }
+});

@@ -717,13 +717,15 @@ html[data-paused] .bg i:nth-child(3) {
 .pages .when {
   color: var(--muted);
   white-space: nowrap;
+}
+
+.pages .row-actions {
+  white-space: nowrap;
   text-align: right;
 }
 
-.row-actions {
-  padding: 0 4px;
-  white-space: nowrap;
-  text-align: right;
+.pages .row-actions .ghost:last-child {
+  padding-right: 0;
 }
 
 .ghost {

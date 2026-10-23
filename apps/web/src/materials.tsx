@@ -1060,10 +1060,10 @@ export function TrashPage() {
         <table className="pages">
           <thead>
             <tr>
-              <th scope="col">删除根</th>
+              <th scope="col">页面</th>
               <th scope="col">删除时间</th>
               <th scope="col">剩余天数</th>
-              <th scope="col">操作</th>
+              <th scope="col" className="row-actions">操作</th>
             </tr>
           </thead>
           <tbody>
