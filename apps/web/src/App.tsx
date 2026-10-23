@@ -2,7 +2,8 @@ import { APP_NAME } from "@workbench/domain";
 import { Component, Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { ACCENT_PRESETS, paintAccent } from "./accent";
 import { clearAccent, loadAccent, loadModules, saveAccent, setModuleEnabled, type ModuleView } from "./api";
-import { hrefFor, pageFromHash, pages, type ShellPage } from "./nav";
+import { LibraryPage, PageProvider, SidebarPages, TrashPage } from "./materials";
+import { hrefFor, libraryPageId, pageFromHash, pages, type ShellPage } from "./nav";
 import { ParticleField } from "./particles";
 
 const ICONS: Record<string, string> = {
@@ -12,6 +13,7 @@ const ICONS: Record<string, string> = {
   weak: "M12 8v5M12 16.5v.5M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18",
   library: "M5 4.5h11.5A1.5 1.5 0 0 1 18 6v13.5H7A2 2 0 0 0 5 21.5Z",
   settings: "M4 7h16M4 12h16M4 17h16M8 7v.01M16 12v.01M11 17v.01",
+  trash: "M5 7h14M9 7V5h6v2M8 7l1 13h6l1-13",
 };
 
 const DEMO_CARDS = [
@@ -37,7 +39,7 @@ function Icon({ id }: { id: string }) {
   );
 }
 
-class PageBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+class PageBoundary extends Component<{ children: ReactNode; label?: string }, { failed: boolean }> {
   state = { failed: false };
 
   static getDerivedStateFromError(): { failed: boolean } {
@@ -46,10 +48,20 @@ class PageBoundary extends Component<{ children: ReactNode }, { failed: boolean 
 
   render() {
     if (this.state.failed) {
-      return <p role="alert">这一页出错了</p>;
+      return <p role="alert">{this.props.label ?? "这一页出错了"}</p>;
     }
     return this.props.children;
   }
+}
+
+function linkCurrent(item: ShellPage, page: ShellPage | null, hash: string): boolean {
+  if (page === null || item.id !== page.id) {
+    return false;
+  }
+  if (item.id === "library") {
+    return libraryPageId(hash) === null;
+  }
+  return true;
 }
 
 function useHash(): string {
@@ -299,12 +311,14 @@ function Settings({
 
 function PageView({
   page,
+  hash,
   accent,
   accentReady,
   accentFailed,
   onAccent,
 }: {
   page: ShellPage | null;
+  hash: string;
   accent: string | null;
   accentReady: boolean;
   accentFailed: boolean;
@@ -315,6 +329,12 @@ function PageView({
   }
   if (page.kind === "board") {
     return <Board label={page.label} />;
+  }
+  if (page.kind === "library") {
+    return <LibraryPage hash={hash} />;
+  }
+  if (page.kind === "trash") {
+    return <TrashPage />;
   }
   if (page.kind === "empty") {
     return <EmptyView page={page} />;
@@ -450,8 +470,10 @@ export function App() {
     }
   }, [open, narrow]);
 
+  const settings = pages.find((item) => item.id === "settings");
+
   return (
-    <>
+    <PageProvider>
       {page?.kind === "board" ? <ParticleField /> : null}
       <a
         className="skip"
@@ -488,7 +510,7 @@ export function App() {
             hidden={narrow && !open}
             onClick={(event) => {
               const target = event.target;
-              if (!(target instanceof Element) || !target.closest("a")) {
+              if (!(target instanceof Element) || !target.closest("a, [data-nav]")) {
                 return;
               }
               setOpen(false);
@@ -500,25 +522,47 @@ export function App() {
           >
             <span className="rule rule-y" data-rule="side" />
             {pages
-              .filter((item) => item.nav)
+              .filter((item) => item.nav && item.id !== "settings")
               .map((item) => (
                 <Fragment key={item.id}>
                   {item.id === "today" ? <p className="side-label">视图</p> : null}
-                  <a
-                    className={item.id === "settings" ? "side-end" : undefined}
-                    href={hrefFor(item)}
-                    aria-current={page?.id === item.id ? "page" : undefined}
-                  >
+                  <a href={hrefFor(item)} aria-current={linkCurrent(item, page, hash) ? "page" : undefined}>
                     <Icon id={item.id} />
                     {item.label}
                   </a>
+                  {item.id === "library" ? (
+                    <PageBoundary label="资料树出错了">
+                      <SidebarPages hash={hash} />
+                    </PageBoundary>
+                  ) : null}
                 </Fragment>
               ))}
+            <div className="side-foot">
+              <button
+                type="button"
+                className="navish"
+                data-nav
+                aria-current={page?.id === "trash" ? "page" : undefined}
+                onClick={() => {
+                  window.location.hash = "#/trash";
+                }}
+              >
+                <Icon id="trash" />
+                垃圾箱
+              </button>
+              {settings ? (
+                <a href={hrefFor(settings)} aria-current={linkCurrent(settings, page, hash) ? "page" : undefined}>
+                  <Icon id={settings.id} />
+                  {settings.label}
+                </a>
+              ) : null}
+            </div>
           </nav>
           <main id="content" tabIndex={-1}>
             <PageBoundary key={page?.id ?? "missing"}>
               <PageView
                 page={page}
+                hash={hash}
                 accent={accent}
                 accentReady={accentReady}
                 accentFailed={accentFailed}
@@ -528,6 +572,6 @@ export function App() {
           </main>
         </div>
       </div>
-    </>
+    </PageProvider>
   );
 }

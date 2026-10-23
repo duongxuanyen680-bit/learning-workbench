@@ -6,8 +6,9 @@ export const pages = [
   { id: "today", hash: "today", label: "今天", nav: true, kind: "empty" },
   { id: "trend", hash: "trend", label: "趋势", nav: true, kind: "empty" },
   { id: "weak", hash: "weak", label: "薄弱点", nav: true, kind: "empty" },
-  { id: "library", hash: "library", label: "资料", nav: true, kind: "empty" },
+  { id: "library", hash: "library", label: "资料", nav: true, kind: "library" },
   { id: "settings", hash: "settings", label: "设置", nav: true, kind: "settings" },
+  { id: "trash", hash: "trash", label: "垃圾箱", nav: false, kind: "trash" },
   { id: "fault", hash: "fault", label: "故障", nav: false, kind: "fault" },
 ] as const;
 
@@ -32,4 +33,20 @@ export function pageFromHash(hash: string): ShellPage | null {
 
 export function hrefFor(page: ShellPage): string {
   return page.hash === "" ? "#/" : `#/${page.hash}`;
+}
+
+export function libraryPageId(hash: string): string | null {
+  let name = hash.startsWith("#") ? hash.slice(1) : hash;
+  if (name.startsWith("/")) {
+    name = name.slice(1);
+  }
+  const parts = name.split("/");
+  if (parts[0] !== "library" || parts.length < 2 || parts[1] === "") {
+    return null;
+  }
+  try {
+    return decodeURIComponent(parts[1] ?? "");
+  } catch {
+    return null;
+  }
 }
