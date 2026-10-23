@@ -276,7 +276,7 @@ test("560 及更窄时侧栏收成按钮，断点会收窄侧栏", async () => {
   await until(() => page.getByRole("link", { name: "资料", exact: true }).isVisible(), "menu opened");
   await page.keyboard.press("Escape");
   await until(async () => !(await page.getByRole("link", { name: "资料", exact: true }).isVisible()), "menu closed");
-  assert.equal(await menu.evaluate((element) => element === document.activeElement), true);
+  await until(() => menu.evaluate((element) => element === document.activeElement), "focus returned to toggle");
   await page.close();
 });
 
