@@ -2,9 +2,11 @@ import { APP_NAME } from "@workbench/domain";
 import { Component, Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { ACCENT_PRESETS, paintAccent } from "./accent";
 import { clearAccent, loadAccent, loadModules, saveAccent, setModuleEnabled, type ModuleView } from "./api";
+import { FilesPage } from "./files";
 import { LibraryPage, PageProvider, SidebarPages, TrashPage } from "./materials";
 import { hrefFor, libraryPageId, pageFromHash, pages, type ShellPage } from "./nav";
 import { ParticleField } from "./particles";
+import { SearchHost } from "./search";
 
 const ICONS: Record<string, string> = {
   home: "M3 11 12 3l9 8v10h-6v-7H9v7H3Z",
@@ -14,6 +16,7 @@ const ICONS: Record<string, string> = {
   library: "M5 4.5h11.5A1.5 1.5 0 0 1 18 6v13.5H7A2 2 0 0 0 5 21.5Z",
   settings: "M4 7h16M4 12h16M4 17h16M8 7v.01M16 12v.01M11 17v.01",
   trash: "M5 7h14M9 7V5h6v2M8 7l1 13h6l1-13",
+  files: "M4 7h6l2 2h8v9H4Z",
 };
 
 const DEMO_CARDS = [
@@ -336,6 +339,9 @@ function PageView({
   if (page.kind === "trash") {
     return <TrashPage />;
   }
+  if (page.kind === "files") {
+    return <FilesPage hash={hash} />;
+  }
   if (page.kind === "empty") {
     return <EmptyView page={page} />;
   }
@@ -458,7 +464,14 @@ export function App() {
 
   const openSidebar = () => {
     setOpen(true);
-    requestAnimationFrame(() => navRef.current?.querySelector("a")?.focus());
+    requestAnimationFrame(() => {
+      const nav = navRef.current;
+      // Opening moves focus to the first link. If focus is already inside the nav, leave it there.
+      if (!nav || nav.contains(document.activeElement)) {
+        return;
+      }
+      nav.querySelector("a")?.focus();
+    });
   };
 
   useEffect(() => {
@@ -466,9 +479,10 @@ export function App() {
       return;
     }
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        closeSidebar();
+      if (event.key !== "Escape" || document.querySelector("dialog[open]")) {
+        return;
       }
+      closeSidebar();
     };
     const onPointer = (event: PointerEvent) => {
       const target = event.target;
@@ -511,6 +525,7 @@ export function App() {
 
   return (
     <PageProvider>
+      <SearchHost />
       {page?.kind === "board" ? <ParticleField /> : null}
       <a
         className="skip"
@@ -576,6 +591,18 @@ export function App() {
                 </Fragment>
               ))}
             <div className="side-foot">
+              <button
+                type="button"
+                className="navish hit"
+                data-nav
+                aria-current={page?.id === "files" ? "page" : undefined}
+                onClick={() => {
+                  window.location.hash = "#/files";
+                }}
+              >
+                <Icon id="files" />
+                资料库
+              </button>
               <button
                 type="button"
                 className="navish"

@@ -42,9 +42,11 @@ import {
 import { BlockNoteView } from "@blocknote/ariakit";
 import katex from "katex";
 import { Plugin, PluginKey, TextSelection } from "prosemirror-state";
-import { Component, createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Component, createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type ReactNode } from "react";
 import { BlockSaveError, loadPageBlocks, putBlockDiff, type ServerBlock } from "./api";
+import { StoredFileBlock } from "./file-block";
 import { pageLabel } from "./page-tree";
+import { filesFromTransfer, UploadJobList, useUploadQueue, type FileBlockType, type ReadyUpload } from "./uploads";
 
 const UNREADABLE = "这一页有一块读不出来，没有打开编辑器，也没有保存。";
 const OFFLINE = "没能保存正文。这段还在页面上，恢复网络后再试。";
@@ -65,6 +67,12 @@ const INLINE_TYPES = new Set([
 ]);
 const PLAIN_TYPES = new Set(["codeBlock", "mathBlock"]);
 const NONE_TYPES = new Set(["divider"]);
+const FILE_TYPES = new Set(["imageBlock", "fileBlock", "pdfBlock"]);
+const FILE_ACCEPT: Record<FileBlockType, string> = {
+  imageBlock: ".png,.jpg,.jpeg,.gif,.webp,image/png,image/jpeg,image/gif,image/webp",
+  pdfBlock: ".pdf,application/pdf",
+  fileBlock: ".png,.jpg,.jpeg,.gif,.webp,.pdf,.docx,.pptx,.xlsx,.md,.markdown,.txt",
+};
 const STYLE_KEYS = new Set(["bold", "italic", "underline", "strike", "code"]);
 const SLASH_KEYS = new Set([
   "paragraph",
@@ -306,6 +314,27 @@ const pageMentionSpec = createReactInlineContentSpec(
   },
 );
 
+function storedFileSpec(type: FileBlockType) {
+  return createReactBlockSpec(
+    {
+      type,
+      content: "none",
+      propSchema: {
+        fileId: { default: "" },
+        name: { default: "" },
+        contentType: { default: "" },
+      },
+    },
+    {
+      render: (props) => <StoredFileBlock blockType={type} fileId={props.block.props.fileId} name={props.block.props.name} />,
+    },
+  )();
+}
+
+const imageBlockSpec = storedFileSpec("imageBlock");
+const pdfBlockSpec = storedFileSpec("pdfBlock");
+const fileBlockSpec = storedFileSpec("fileBlock");
+
 const { audio: _audio, file: _file, image: _image, video: _video, heading: _heading, ...builtinBlocks } = defaultBlockSpecs;
 const { textColor: _textColor, backgroundColor: _backgroundColor, ...styleSpecs } = defaultStyleSpecs;
 
@@ -315,6 +344,9 @@ const schema = BlockNoteSchema.create({
     heading: createHeadingBlockSpec({ levels: [1, 2, 3], allowToggleHeadings: false }),
     callout: calloutSpec,
     mathBlock: mathBlockSpec,
+    imageBlock: imageBlockSpec,
+    pdfBlock: pdfBlockSpec,
+    fileBlock: fileBlockSpec,
   },
   inlineContentSpecs: {
     ...defaultInlineContentSpecs,
@@ -481,11 +513,22 @@ function canonicalInline(content: unknown): unknown {
   });
 }
 
+function storedProps(type: string, props: Record<string, unknown>): Record<string, unknown> {
+  if (!FILE_TYPES.has(type)) {
+    return props;
+  }
+  return {
+    fileId: typeof props.fileId === "string" ? props.fileId : "",
+    name: typeof props.name === "string" ? props.name : "",
+    contentType: typeof props.contentType === "string" ? props.contentType : "",
+  };
+}
+
 function canonicalContent(type: string, content: unknown): unknown {
   if (PLAIN_TYPES.has(type)) {
     return plainToString(content);
   }
-  if (NONE_TYPES.has(type)) {
+  if (NONE_TYPES.has(type) || FILE_TYPES.has(type)) {
     return null;
   }
   if (INLINE_TYPES.has(type)) {
@@ -557,6 +600,13 @@ function contentShapeOk(block: ServerBlock): boolean {
   }
   if (NONE_TYPES.has(block.type)) {
     return block.content == null;
+  }
+  if (FILE_TYPES.has(block.type)) {
+    if (block.content != null) {
+      return false;
+    }
+    const keys = Object.keys(block.props);
+    return keys.length === 3 && typeof block.props.fileId === "string" && typeof block.props.name === "string" && typeof block.props.contentType === "string";
   }
   if (block.type === "table") {
     return block.content == null || (typeof block.content === "object" && !Array.isArray(block.content));
@@ -652,7 +702,7 @@ function serverRows(blocks: readonly ServerBlock[]): Map<string, Snap> {
       parentBlockId: block.parentBlockId,
       sortKey: block.sortKey,
       type: block.type,
-      props: normalize(block.props) as Record<string, unknown>,
+      props: storedProps(block.type, (normalize(block.props) as Record<string, unknown>) ?? {}),
       content: canonicalContent(block.type, block.content),
       version: block.version,
       loaded: true,
@@ -672,7 +722,7 @@ function rowsFromDocument(nodes: readonly EditorNode[], previous: ReadonlyMap<st
         parentBlockId: parent,
         sortKey: keys[index] ?? sortKeyBetween(null, null),
         type: node.type,
-        props: (normalize(node.props) as Record<string, unknown>) ?? {},
+        props: storedProps(node.type, (normalize(node.props) as Record<string, unknown>) ?? {}),
         content: canonicalContent(node.type, node.content),
         version: prev?.version ?? null,
         loaded: prev?.loaded ?? false,
@@ -792,7 +842,7 @@ function toInitial(blocks: readonly ServerBlock[]): EditorNode[] {
     if (PLAIN_TYPES.has(block.type)) {
       return plainToString(block.content);
     }
-    if (NONE_TYPES.has(block.type)) {
+    if (NONE_TYPES.has(block.type) || FILE_TYPES.has(block.type)) {
       return undefined;
     }
     if (block.content == null && INLINE_TYPES.has(block.type)) {
@@ -818,7 +868,7 @@ function toInitial(blocks: readonly ServerBlock[]): EditorNode[] {
   return walk(null);
 }
 
-function slashItems(editor: BlockNoteEditor<any, any, any>, query: string) {
+function slashItems(editor: BlockNoteEditor<any, any, any>, query: string, onAttach: (blockType: FileBlockType) => void) {
   const defaults = getDefaultSlashMenuItems(editor).filter((item) => SLASH_KEYS.has(String(item.key)));
   const extras = [
     {
@@ -844,6 +894,24 @@ function slashItems(editor: BlockNoteEditor<any, any, any>, query: string) {
       onItemClick: () => {
         editor.insertInlineContent([{ type: "mathInline", props: { formula: "" } }] as never);
       },
+    },
+    {
+      title: "图片",
+      aliases: ["image", "图片", "png"],
+      subtext: "上传图片",
+      onItemClick: () => onAttach("imageBlock"),
+    },
+    {
+      title: "文件",
+      aliases: ["file", "文件"],
+      subtext: "上传文件",
+      onItemClick: () => onAttach("fileBlock"),
+    },
+    {
+      title: "PDF",
+      aliases: ["pdf", "PDF"],
+      subtext: "上传 PDF",
+      onItemClick: () => onAttach("pdfBlock"),
     },
   ];
   return filterSuggestionItems([...defaults, ...extras], query);
@@ -898,7 +966,7 @@ function EditorSideMenu(props: SideMenuProps) {
   );
 }
 
-function EditorMenus({ editor }: { editor: BlockNoteEditor<any, any, any> }) {
+function EditorMenus({ editor, onAttach }: { editor: BlockNoteEditor<any, any, any>; onAttach: (blockType: FileBlockType) => void }) {
   const pages = useContext(PageListContext);
   return (
     <>
@@ -915,7 +983,7 @@ function EditorMenus({ editor }: { editor: BlockNoteEditor<any, any, any> }) {
           </FormattingToolbar>
         )}
       />
-      <SuggestionMenuController triggerCharacter="/" getItems={async (query) => slashItems(editor, query)} />
+      <SuggestionMenuController triggerCharacter="/" getItems={async (query) => slashItems(editor, query, onAttach)} />
       <SuggestionMenuController triggerCharacter="@" getItems={async (query) => mentionItems(editor, pages, query)} />
       <SideMenuController sideMenu={EditorSideMenu} />
     </>
@@ -935,6 +1003,21 @@ class EditorGuard extends Component<{ children: ReactNode }, { failed: boolean }
     }
     return this.props.children;
   }
+}
+
+function paragraphIsSlashSlot(block: { type: string; content: unknown }): boolean {
+  if (block.type !== "paragraph" || !Array.isArray(block.content)) {
+    return false;
+  }
+  if (block.content.length === 0) {
+    return true;
+  }
+  if (block.content.length !== 1) {
+    return false;
+  }
+  const item = block.content[0] as { type?: string; text?: string };
+  const text = item?.type === "text" ? item.text : undefined;
+  return text === "/" || (text !== undefined && text.trim() === "");
 }
 
 function EditorSession({ pageId, blocks }: { pageId: string; blocks: ServerBlock[] }) {
@@ -963,6 +1046,102 @@ function EditorSession({ pageId, blocks }: { pageId: string; blocks: ServerBlock
   const alive = useRef(true);
   const timer = useRef(0);
   const tail = useRef<Promise<void>>(Promise.resolve());
+  const rootRef = useRef<HTMLDivElement>(null);
+  const pickRef = useRef<HTMLInputElement>(null);
+  const replaceRef = useRef<string | undefined>(undefined);
+  const pickKind = useRef<FileBlockType>("fileBlock");
+
+  function placeFile(saved: ReadyUpload, replaceId?: string) {
+    userChanged.current = true;
+    const spec = {
+      type: saved.blockType,
+      props: { fileId: saved.id, name: saved.name, contentType: saved.contentType },
+    };
+    const target = replaceId ? editor.getBlock(replaceId) : undefined;
+    if (target) {
+      try {
+        // The slash menu already removed the "/query". Replace only a paragraph that is still empty.
+        // A paragraph that still has text, or that the user typed into while the upload ran, stays.
+        if (replaceId && paragraphIsSlashSlot(target)) {
+          editor.updateBlock(replaceId, spec);
+        } else {
+          editor.insertBlocks([spec], target, "after");
+        }
+        return;
+      } catch {
+        // The slash block can be gone by the time the bytes finish uploading.
+      }
+    }
+    const doc = editor.document;
+    const last = doc[doc.length - 1];
+    if (!last) {
+      return;
+    }
+    const content = last.content;
+    const empty = last.type === "paragraph" && Array.isArray(content) && content.length === 0;
+    editor.insertBlocks([spec], last, empty ? "before" : "after");
+  }
+
+  const queue = useUploadQueue(pageId, (saved, replaceId) => {
+    placeFile(saved, replaceId);
+  });
+  const enqueueRef = useRef(queue.enqueue);
+  enqueueRef.current = queue.enqueue;
+
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!root) {
+      return;
+    }
+    const allow = (event: DragEvent) => {
+      if (event.dataTransfer?.types.includes("Files")) {
+        event.preventDefault();
+      }
+    };
+    const take = (event: DragEvent | ClipboardEvent) => {
+      const transfer = event instanceof DragEvent ? event.dataTransfer : event.clipboardData;
+      const files = filesFromTransfer(transfer);
+      if (files.length === 0) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      userChanged.current = true;
+      enqueueRef.current(files);
+    };
+    root.addEventListener("dragover", allow, true);
+    root.addEventListener("drop", take, true);
+    root.addEventListener("paste", take, true);
+    return () => {
+      root.removeEventListener("dragover", allow, true);
+      root.removeEventListener("drop", take, true);
+      root.removeEventListener("paste", take, true);
+    };
+  }, []);
+
+  function onAttach(blockType: FileBlockType) {
+    const input = pickRef.current;
+    if (!input) {
+      return;
+    }
+    replaceRef.current = editor.getTextCursorPosition().block.id;
+    pickKind.current = blockType;
+    input.accept = FILE_ACCEPT[blockType];
+    input.value = "";
+    input.click();
+  }
+
+  function onPicked(event: ChangeEvent<HTMLInputElement>) {
+    const files = event.target.files ? Array.from(event.target.files) : [];
+    const replaceId = replaceRef.current;
+    const blockType = pickKind.current;
+    event.target.value = "";
+    if (files.length === 0) {
+      return;
+    }
+    userChanged.current = true;
+    queue.enqueue(files, { replaceId, blockType });
+  }
 
   useEffect(() => {
     alive.current = true;
@@ -1099,13 +1278,15 @@ function EditorSession({ pageId, blocks }: { pageId: string; blocks: ServerBlock
   }
 
   return (
-    <div className="page-editor">
+    <div className="page-editor" ref={rootRef}>
       {alert ? <p role="alert">{alert}</p> : null}
       {saved && !alert ? (
         <p role="status" className="note">
           已保存
         </p>
       ) : null}
+      <UploadJobList jobs={queue.jobs} />
+      <input ref={pickRef} type="file" hidden onChange={onPicked} />
       <BlockNoteView
         editor={editor}
         theme={scheme === "dark" ? "dark" : "light"}
@@ -1118,7 +1299,7 @@ function EditorSession({ pageId, blocks }: { pageId: string; blocks: ServerBlock
         attributionTooltip={false}
         onChange={poke}
       >
-        <EditorMenus editor={editor} />
+        <EditorMenus editor={editor} onAttach={onAttach} />
       </BlockNoteView>
     </div>
   );

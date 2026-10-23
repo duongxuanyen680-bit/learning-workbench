@@ -9,6 +9,7 @@ export const pages = [
   { id: "library", hash: "library", label: "资料", nav: true, kind: "library" },
   { id: "settings", hash: "settings", label: "设置", nav: true, kind: "settings" },
   { id: "trash", hash: "trash", label: "垃圾箱", nav: false, kind: "trash" },
+  { id: "files", hash: "files", label: "资料库", nav: false, kind: "files" },
   { id: "fault", hash: "fault", label: "故障", nav: false, kind: "fault" },
 ] as const;
 
@@ -35,13 +36,17 @@ export function hrefFor(page: ShellPage): string {
   return page.hash === "" ? "#/" : `#/${page.hash}`;
 }
 
-export function libraryPageId(hash: string): string | null {
+function pathParts(hash: string): string[] {
   let name = hash.startsWith("#") ? hash.slice(1) : hash;
   if (name.startsWith("/")) {
     name = name.slice(1);
   }
-  const parts = name.split("/");
-  if (parts[0] !== "library" || parts.length < 2 || parts[1] === "") {
+  return name.split("/");
+}
+
+function secondPart(hash: string, head: string): string | null {
+  const parts = pathParts(hash);
+  if (parts[0] !== head || parts.length < 2 || parts[1] === "") {
     return null;
   }
   try {
@@ -49,4 +54,12 @@ export function libraryPageId(hash: string): string | null {
   } catch {
     return null;
   }
+}
+
+export function libraryPageId(hash: string): string | null {
+  return secondPart(hash, "library");
+}
+
+export function filesFileId(hash: string): string | null {
+  return secondPart(hash, "files");
 }

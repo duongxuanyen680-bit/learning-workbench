@@ -306,6 +306,190 @@ export async function purgePage(id: string): Promise<void> {
   }
 }
 
+export type StoredFile = {
+  id: string;
+  name: string;
+  contentType: string;
+  byteCount: number;
+  pageId: string | null;
+  updatedAt: string;
+};
+
+export type SearchHitView = {
+  kind: "page" | "block" | "file";
+  id: string;
+  pageId: string | null;
+  title: string;
+  snippet: string;
+};
+
+export function fileContentPath(id: string): string {
+  return `/api/files/${encodeURIComponent(id)}/content`;
+}
+
+function readStoredFile(value: unknown): StoredFile {
+  if (typeof value !== "object" || value === null) {
+    throw new Error("file");
+  }
+  const record = value as Record<string, unknown>;
+  const pageId = record.pageId;
+  if (pageId !== null && typeof pageId !== "string") {
+    throw new Error("pageId");
+  }
+  if (typeof record.byteCount !== "number") {
+    throw new Error("byteCount");
+  }
+  return {
+    id: readString(record, "id"),
+    name: readString(record, "name"),
+    contentType: readString(record, "contentType"),
+    byteCount: record.byteCount,
+    pageId,
+    updatedAt: readString(record, "updatedAt"),
+  };
+}
+
+async function readErrorMessage(response: Response): Promise<string> {
+  try {
+    const body: unknown = await response.json();
+    if (typeof body === "object" && body !== null && "error" in body) {
+      const detail = body.error;
+      if (typeof detail === "object" && detail !== null && "message" in detail && typeof detail.message === "string") {
+        return detail.message;
+      }
+    }
+  } catch {
+    return "";
+  }
+  return "";
+}
+
+export class ReserveError extends Error {
+  readonly status: number;
+  readonly serverMessage: string;
+
+  constructor(status: number, serverMessage: string) {
+    super(serverMessage);
+    this.name = "ReserveError";
+    this.status = status;
+    this.serverMessage = serverMessage;
+  }
+}
+
+export async function loadAllFiles(): Promise<StoredFile[]> {
+  const items: StoredFile[] = [];
+  const seen = new Set<string>();
+  let cursor: string | null = null;
+  for (let hop = 0; hop < 40; hop += 1) {
+    const url = new URL("/api/files", window.location.origin);
+    url.searchParams.set("pageSize", "50");
+    if (cursor) {
+      url.searchParams.set("cursor", cursor);
+    }
+    const response = await fetch(`${url.pathname}${url.search}`);
+    if (!response.ok) {
+      throw new Error("files");
+    }
+    const body: unknown = await response.json();
+    if (typeof body !== "object" || body === null || !("files" in body) || !Array.isArray(body.files) || !("nextCursor" in body)) {
+      throw new Error("files");
+    }
+    items.push(...body.files.map(readStoredFile));
+    const next = readCursor(body.nextCursor);
+    if (next === null || seen.has(next)) {
+      return items;
+    }
+    seen.add(next);
+    cursor = next;
+  }
+  return items;
+}
+
+export async function reserveFile(input: {
+  name: string;
+  contentType: string;
+  byteCount: number;
+  pageId?: string | null;
+}): Promise<{ id: string; uploadPath: string }> {
+  const payload: Record<string, unknown> = {
+    name: input.name,
+    contentType: input.contentType,
+    byteCount: input.byteCount,
+  };
+  if (input.pageId) {
+    payload.pageId = input.pageId;
+  }
+  let response: Response;
+  try {
+    response = await fetch("/api/files", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  } catch {
+    throw new ReserveError(0, "network");
+  }
+  if (!response.ok) {
+    throw new ReserveError(response.status, await readErrorMessage(response));
+  }
+  const body: unknown = await response.json();
+  if (typeof body !== "object" || body === null) {
+    throw new ReserveError(response.status, "network");
+  }
+  const record = body as Record<string, unknown>;
+  const uploadPath = record.uploadPath;
+  if (typeof record.id !== "string" || typeof uploadPath !== "string" || record.method !== "PUT") {
+    throw new ReserveError(response.status, "network");
+  }
+  if (!uploadPath.startsWith("/api/files/") || uploadPath.includes("://") || uploadPath.startsWith("//")) {
+    throw new ReserveError(response.status, "network");
+  }
+  return { id: record.id, uploadPath };
+}
+
+export async function deleteStoredFile(id: string): Promise<void> {
+  const response = await fetch(`/api/files/${encodeURIComponent(id)}`, { method: "DELETE" });
+  if (!response.ok) {
+    throw new Error("delete");
+  }
+}
+
+function readSearchHit(value: unknown): SearchHitView {
+  if (typeof value !== "object" || value === null) {
+    throw new Error("hit");
+  }
+  const record = value as Record<string, unknown>;
+  const kind = record.kind;
+  if (kind !== "page" && kind !== "block" && kind !== "file") {
+    throw new Error("kind");
+  }
+  const pageId = record.pageId;
+  if (pageId !== null && typeof pageId !== "string") {
+    throw new Error("pageId");
+  }
+  return {
+    kind,
+    id: readString(record, "id"),
+    pageId,
+    title: readString(record, "title"),
+    snippet: readString(record, "snippet"),
+  };
+}
+
+export async function searchWorkbench(query: string): Promise<SearchHitView[]> {
+  const url = new URL("/api/search", window.location.origin);
+  url.searchParams.set("q", query);
+  const response = await fetch(`${url.pathname}${url.search}`);
+  if (!response.ok) {
+    throw new Error("search");
+  }
+  const body: unknown = await response.json();
+  if (typeof body !== "object" || body === null || !("results" in body) || !Array.isArray(body.results)) {
+    throw new Error("search");
+  }
+  return body.results.map(readSearchHit);
+}
+
 export type ServerBlock = {
   id: string;
   parentBlockId: string | null;

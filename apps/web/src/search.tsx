@@ -1,0 +1,208 @@
+import { useEffect, useRef, useState } from "react";
+import { searchWorkbench, type SearchHitView } from "./api";
+
+function resultHref(hit: SearchHitView): string {
+  if (hit.kind === "file") {
+    return `#/files/${encodeURIComponent(hit.id)}`;
+  }
+  const pageId = hit.pageId ?? (hit.kind === "page" ? hit.id : "");
+  return pageId ? `#/library/${encodeURIComponent(pageId)}` : "#/library";
+}
+
+function resultLabel(hit: SearchHitView): string {
+  if (hit.title.trim() !== "") {
+    return hit.title;
+  }
+  if (hit.snippet.trim() !== "") {
+    return hit.snippet;
+  }
+  return "无标题";
+}
+
+export function SearchHost() {
+  const [open, setOpen] = useState(false);
+  const back = useRef<HTMLElement | null>(null);
+  const openRef = useRef(false);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.isComposing || event.key === "Process" || event.altKey || event.shiftKey || !(event.metaKey || event.ctrlKey)) {
+        return;
+      }
+      if (event.key.toLowerCase() !== "k") {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      if (openRef.current) {
+        openRef.current = false;
+        setOpen(false);
+        return;
+      }
+      const active = document.activeElement;
+      back.current = active instanceof HTMLElement ? active : null;
+      openRef.current = true;
+      setOpen(true);
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, []);
+
+  if (!open) {
+    return null;
+  }
+
+  return (
+    <SearchDialog
+      back={back.current}
+      onClose={() => {
+        openRef.current = false;
+        setOpen(false);
+      }}
+    />
+  );
+}
+
+function SearchDialog({ back, onClose }: { back: HTMLElement | null; onClose: () => void }) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [query, setQuery] = useState("");
+  const [hits, setHits] = useState<SearchHitView[]>([]);
+  const [phase, setPhase] = useState<"idle" | "loading" | "ready" | "empty" | "error">("idle");
+  const [active, setActive] = useState(0);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) {
+      return;
+    }
+    dialog.showModal();
+    inputRef.current?.focus();
+    return () => {
+      dialog.close();
+      if (back?.isConnected) {
+        back.focus();
+      }
+    };
+  }, [back]);
+
+  useEffect(() => {
+    const needle = query.trim();
+    if (needle === "") {
+      setHits([]);
+      setPhase("idle");
+      setActive(0);
+      return;
+    }
+    let cancelled = false;
+    setHits([]);
+    setActive(0);
+    setPhase("loading");
+    const timer = window.setTimeout(() => {
+      searchWorkbench(needle).then(
+        (next) => {
+          if (cancelled) {
+            return;
+          }
+          setHits(next);
+          setActive(0);
+          setPhase(next.length === 0 ? "empty" : "ready");
+        },
+        () => {
+          if (!cancelled) {
+            setHits([]);
+            setPhase("error");
+          }
+        },
+      );
+    }, 200);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [query]);
+
+  function openHit(index: number) {
+    const hit = hits[index];
+    if (!hit) {
+      return;
+    }
+    window.location.hash = resultHref(hit);
+    onClose();
+  }
+
+  return (
+    <dialog
+      ref={dialogRef}
+      className="search-dialog"
+      aria-labelledby="search-title"
+      onCancel={(event) => {
+        event.preventDefault();
+        onClose();
+      }}
+    >
+      <h2 id="search-title">
+        <label htmlFor="search-input">搜索</label>
+      </h2>
+      <input
+        ref={inputRef}
+        id="search-input"
+        className="hit"
+        autoComplete="off"
+        role="combobox"
+        aria-autocomplete="list"
+        aria-expanded={phase === "ready"}
+        aria-controls="search-hits"
+        aria-activedescendant={phase === "ready" && hits[active] ? `search-hit-${active}` : undefined}
+        value={query}
+        onChange={(event) => {
+          const next = event.target.value;
+          setQuery(next);
+          setHits([]);
+          setActive(0);
+          setPhase(next.trim() === "" ? "idle" : "loading");
+        }}
+        onKeyDown={(event) => {
+          if (event.nativeEvent.isComposing || event.key === "Process") {
+            return;
+          }
+          if (phase !== "ready") {
+            return;
+          }
+          if (event.key === "ArrowDown") {
+            event.preventDefault();
+            setActive((index) => (hits.length === 0 ? 0 : (index + 1) % hits.length));
+          } else if (event.key === "ArrowUp") {
+            event.preventDefault();
+            setActive((index) => (hits.length === 0 ? 0 : (index - 1 + hits.length) % hits.length));
+          } else if (event.key === "Enter") {
+            event.preventDefault();
+            openHit(active);
+          }
+        }}
+      />
+      {phase === "idle" ? <p className="note">输入关键字</p> : null}
+      {phase === "loading" ? <p role="status">正在搜索</p> : null}
+      {phase === "empty" ? <p className="note">没有匹配</p> : null}
+      {phase === "error" ? <p role="alert">没能搜索。再试一次。</p> : null}
+      {phase === "ready" ? (
+        <ul id="search-hits" role="listbox" className="search-hits">
+          {hits.map((hit, index) => (
+            <li key={`${hit.kind}-${hit.id}`}>
+              <a
+                id={`search-hit-${index}`}
+                role="option"
+                aria-selected={index === active}
+                href={resultHref(hit)}
+                onClick={() => onClose()}
+              >
+                <span>{resultLabel(hit)}</span>
+                {hit.snippet.trim() !== "" && hit.snippet.trim() !== resultLabel(hit) ? <span className="search-snippet">{hit.snippet}</span> : null}
+              </a>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </dialog>
+  );
+}
