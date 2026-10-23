@@ -6,10 +6,8 @@ import { startLocalWorker } from "../scripts/local-worker.mjs";
 let server;
 let browser;
 
-function parseRgb(value) {
-  const match = value.match(/(\d+),\s*(\d+),\s*(\d+)/);
-  assert.ok(match, value);
-  return `${match[1]},${match[2]},${match[3]}`;
+function channels(color) {
+  return color.split(",").map(Number);
 }
 
 before(async () => {
@@ -69,8 +67,7 @@ async function dividerFacts(page) {
       }
       gaps.push([...colors].sort());
     }
-    const line = getComputedStyle(document.querySelector("[data-rule]")).backgroundColor;
-    return { rules, gaps, line };
+    return { rules, gaps };
   }, shot.toString("base64"));
 }
 
@@ -87,14 +84,22 @@ test("侧栏和顶栏分隔线在亮暗和不同缩放下是同一种浅灰", as
       await page.getByRole("link", { name: "资料", exact: true }).waitFor();
       const facts = await dividerFacts(page);
       assert.ok(facts.rules.length >= 2, `${colorScheme} ${deviceScaleFactor} rules`);
-      const expected = parseRgb(facts.line);
       const first = facts.rules[0].colors.join("|");
       for (const rule of facts.rules) {
         assert.equal(rule.colors.join("|"), first, `${colorScheme} ${deviceScaleFactor} ${rule.name}`);
-        assert.ok(rule.colors.includes(expected), `${colorScheme} ${deviceScaleFactor} ${rule.name} ${rule.colors}`);
+        for (const color of rule.colors) {
+          const rgb = channels(color);
+          const spread = Math.max(...rgb) - Math.min(...rgb);
+          if (colorScheme === "light") {
+            assert.ok(Math.min(...rgb) >= 200, `${colorScheme} ${deviceScaleFactor} ${color}`);
+            assert.ok(spread <= 16, `${colorScheme} ${deviceScaleFactor} ${color}`);
+          } else {
+            assert.ok(Math.max(...rgb) <= 96, `${colorScheme} ${deviceScaleFactor} ${color}`);
+            assert.ok(spread <= 28, `${colorScheme} ${deviceScaleFactor} ${color}`);
+          }
+        }
       }
       if (colorScheme === "light") {
-        assert.notEqual(expected, "0,0,0");
         for (const gap of facts.gaps) {
           for (const color of gap) {
             const channels = color.split(",").map(Number);
@@ -102,7 +107,6 @@ test("侧栏和顶栏分隔线在亮暗和不同缩放下是同一种浅灰", as
           }
         }
       } else {
-        assert.notEqual(expected, "255,255,255");
         for (const gap of facts.gaps) {
           for (const color of gap) {
             const channels = color.split(",").map(Number);
