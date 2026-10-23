@@ -52,6 +52,7 @@ function Filters({ current }: { current: string }) {
               if (window.location.hash !== next) {
                 window.location.hash = next;
               }
+              document.getElementById("content")?.focus();
             }}
           >
             {item.label}

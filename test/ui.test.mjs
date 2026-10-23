@@ -409,6 +409,18 @@ test("重点色保存后刷新仍在，过浅的颜色不会拿来画线", async
   await page.close();
 });
 
+test("视图胶囊切页后焦点留在内容区", async () => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  await page.goto(`${server.origin}/#/`);
+  const today = page.getByRole("button", { name: "今天", exact: true });
+  await until(() => today.isVisible(), "filter");
+  await today.focus();
+  await page.keyboard.press("Enter");
+  await until(() => page.getByRole("heading", { level: 1, name: "今天", exact: true }).isVisible(), "today");
+  assert.equal(await page.evaluate(() => document.activeElement?.id), "content");
+  await page.close();
+});
+
 test("恢复默认后刷新仍是黑白，且不改其他用户", async () => {
   const otherSaved = await fetch(`${server.origin}/api/preferences`, {
     method: "PUT",
