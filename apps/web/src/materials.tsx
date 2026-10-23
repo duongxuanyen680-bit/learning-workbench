@@ -39,6 +39,7 @@ import {
   restorePage,
   trashPage,
 } from "./api";
+import { PageEditor } from "./editor";
 import { libraryPageId } from "./nav";
 import {
   INDENT,
@@ -900,6 +901,7 @@ function PageDetail({ id }: { id: string }) {
   const [failed, setFailed] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const ancestors = page ? ancestorPages(store.index, page.id) : [];
+  const pages = useMemo(() => [...store.index.byId.values()], [store.index]);
 
   useEffect(() => {
     setDraft(page?.title ?? "");
@@ -973,7 +975,7 @@ function PageDetail({ id }: { id: string }) {
           }
         }}
       />
-      <p className="note">正文编辑稍后上线</p>
+      <PageEditor pageId={page.id} pages={pages} />
     </div>
   );
 }

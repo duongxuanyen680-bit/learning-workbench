@@ -1,0 +1,1194 @@
+import {
+  BLOCK_TYPES,
+  MAX_BLOCK_OPS,
+  MAX_RECORD_JSON_BYTES,
+  ROW_ID_PATTERN,
+  sortKeyBetween,
+  type LivePage,
+} from "@workbench/domain";
+import {
+  BlockNoteSchema,
+  createExtension,
+  createHeadingBlockSpec,
+  defaultBlockSpecs,
+  defaultInlineContentSpecs,
+  defaultStyleSpecs,
+  filterSuggestionItems,
+  getDefaultSlashMenuItems,
+  insertOrUpdateBlockForSlashMenu,
+  type BlockNoteEditor,
+} from "@blocknote/core";
+import { zh } from "@blocknote/core/locales";
+import {
+  BasicTextStyleButton,
+  BlockTypeSelect,
+  CreateLinkButton,
+  DragHandleButton,
+  FormattingToolbar,
+  FormattingToolbarController,
+  RemoveBlockItem,
+  SideMenu,
+  SideMenuController,
+  SuggestionMenuController,
+  createReactBlockSpec,
+  createReactInlineContentSpec,
+  SourceBlockWithPreview,
+  useBlockNoteEditor,
+  useComponentsContext,
+  useCreateBlockNote,
+  usePrefersColorScheme,
+  type SideMenuProps,
+} from "@blocknote/react";
+import { BlockNoteView } from "@blocknote/ariakit";
+import katex from "katex";
+import { Plugin, PluginKey, TextSelection } from "prosemirror-state";
+import { Component, createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { BlockSaveError, loadPageBlocks, putBlockDiff, type ServerBlock } from "./api";
+import { pageLabel } from "./page-tree";
+
+const UNREADABLE = "这一页有一块读不出来，没有打开编辑器，也没有保存。";
+const OFFLINE = "没能保存正文。这段还在页面上，恢复网络后再试。";
+const TOO_BIG = "这一块超过 32KB，没有写入。内容还在编辑器里。";
+const TOO_MANY = "一次改动超过 50 块，没有写入。内容还在编辑器里。";
+const CONFLICT = "没能保存。这一页在别处被改过。你输入的还在。";
+const FORMULA_CAP = 4000;
+const BLOCK_TYPES_SET = new Set<string>(BLOCK_TYPES);
+const INLINE_TYPES = new Set([
+  "paragraph",
+  "heading",
+  "bulletListItem",
+  "numberedListItem",
+  "checkListItem",
+  "toggleListItem",
+  "quote",
+  "callout",
+]);
+const PLAIN_TYPES = new Set(["codeBlock", "mathBlock"]);
+const NONE_TYPES = new Set(["divider"]);
+const STYLE_KEYS = new Set(["bold", "italic", "underline", "strike", "code"]);
+const SLASH_KEYS = new Set([
+  "paragraph",
+  "heading",
+  "heading_2",
+  "heading_3",
+  "quote",
+  "numbered_list",
+  "bullet_list",
+  "check_list",
+  "toggle_list",
+  "code_block",
+  "table",
+  "divider",
+]);
+
+const PageListContext = createContext<readonly LivePage[]>([]);
+
+type EditorNode = {
+  id: string;
+  type: string;
+  props: Record<string, unknown>;
+  content?: unknown;
+  children?: EditorNode[];
+};
+
+type Snap = {
+  id: string;
+  parentBlockId: string | null;
+  sortKey: string;
+  type: string;
+  props: Record<string, unknown>;
+  content: unknown;
+  version: number | null;
+  loaded: boolean;
+};
+
+function renderMath(source: string, displayMode: boolean): { html: string } | { error: true } | { empty: true } {
+  if (source.trim() === "") {
+    return { empty: true };
+  }
+  if (source.length > FORMULA_CAP) {
+    return { error: true };
+  }
+  try {
+    return {
+      html: katex.renderToString(source, {
+        throwOnError: true,
+        displayMode,
+        trust: false,
+        maxExpand: 100,
+        maxSize: 10,
+        output: "htmlAndMathml",
+      }),
+    };
+  } catch {
+    return { error: true };
+  }
+}
+
+function MathHtml({ source, displayMode }: { source: string; displayMode: boolean }) {
+  const rendered = renderMath(source, displayMode);
+  if (!("html" in rendered)) {
+    return null;
+  }
+  return <span className={displayMode ? "math-display" : "math-inline"} dangerouslySetInnerHTML={{ __html: rendered.html }} />;
+}
+
+function FormulaError() {
+  return (
+    <span className="math-error" role="alert">
+      公式有误
+    </span>
+  );
+}
+
+function MathInlineView(props: {
+  inlineContent: { props: { formula: string } };
+  updateInlineContent: (update: { type: "mathInline"; props: { formula: string } }) => void;
+}) {
+  const formula = props.inlineContent.props.formula ?? "";
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(formula);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const done = useRef(false);
+  const rendered = renderMath(formula, false);
+
+  useLayoutEffect(() => {
+    if (editing) {
+      inputRef.current?.focus();
+    }
+  }, [editing]);
+
+  function open() {
+    done.current = false;
+    setDraft(formula);
+    setEditing(true);
+  }
+
+  function commit(next: string) {
+    if (done.current) {
+      return;
+    }
+    done.current = true;
+    setEditing(false);
+    if (next !== formula) {
+      props.updateInlineContent({ type: "mathInline", props: { formula: next } });
+    }
+  }
+
+  if (editing) {
+    return (
+      <span className="math-inline-edit" contentEditable={false}>
+        <input
+          ref={inputRef}
+          aria-label="公式源码"
+          className="math-inline-source"
+          value={draft}
+          spellCheck={false}
+          onChange={(event) => setDraft(event.target.value)}
+          onMouseDownCapture={(event) => event.stopPropagation()}
+          onBeforeInputCapture={(event) => event.stopPropagation()}
+          onKeyDownCapture={(event) => {
+            event.stopPropagation();
+            if (event.key === "Enter") {
+              event.preventDefault();
+              commit(event.currentTarget.value);
+            } else if (event.key === "Escape") {
+              event.preventDefault();
+              done.current = true;
+              setDraft(formula);
+              setEditing(false);
+            }
+          }}
+          onBlur={(event) => commit(event.currentTarget.value)}
+        />
+      </span>
+    );
+  }
+
+  return (
+    <span
+      className="bn-preview-container math-inline-preview"
+      role="button"
+      tabIndex={0}
+      contentEditable={false}
+      onMouseDownCapture={(event) => event.preventDefault()}
+      onClick={open}
+      onKeyDown={(event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          event.stopPropagation();
+          open();
+        }
+      }}
+    >
+      {"html" in rendered ? <MathHtml source={formula} displayMode={false} /> : "error" in rendered ? <FormulaError /> : <span className="bn-preview-placeholder-text">添加公式</span>}
+    </span>
+  );
+}
+
+// Atom so the caret cannot enter the formula. Text typed after $$ stays in the paragraph.
+const mathInlineSpec = createReactInlineContentSpec(
+  {
+    type: "mathInline",
+    content: "none",
+    propSchema: {
+      formula: { default: "" },
+    },
+  },
+  {
+    render: MathInlineView,
+  },
+);
+
+const mathBlockSpec = createReactBlockSpec(
+  {
+    type: "mathBlock",
+    content: "plain",
+    propSchema: {},
+  },
+  {
+    meta: { hasPreview: true },
+    render: (props) => {
+      const source = plainToString(props.block.content);
+      const rendered = renderMath(source, true);
+      return (
+        <SourceBlockWithPreview
+          block={props.block}
+          editor={props.editor}
+          contentRef={props.contentRef}
+          source={source}
+          preview={"html" in rendered ? <MathHtml source={source} displayMode /> : undefined}
+          error={"error" in rendered ? <FormulaError /> : undefined}
+          errorPreview={<FormulaError />}
+          emptySourcePlaceholder="添加公式"
+          sourcePlaceholder="公式源码"
+        />
+      );
+    },
+  },
+)();
+
+const calloutSpec = createReactBlockSpec(
+  {
+    type: "callout",
+    content: "inline",
+    propSchema: {},
+  },
+  {
+    render: (props) => (
+      <div className="callout">
+        <span className="callout-label">提示</span>
+        <div ref={props.contentRef} />
+      </div>
+    ),
+  },
+)();
+
+const pageMentionSpec = createReactInlineContentSpec(
+  {
+    type: "pageMention",
+    content: "none",
+    propSchema: {
+      pageId: { default: "" },
+    },
+  },
+  {
+    render: (props) => {
+      const pages = useContext(PageListContext);
+      const pageId = props.inlineContent.props.pageId;
+      const title = pages.find((page) => page.id === pageId)?.title ?? "";
+      return (
+        <span className="page-mention" data-page-id={pageId}>
+          {pageLabel(title)}
+        </span>
+      );
+    },
+  },
+);
+
+const { audio: _audio, file: _file, image: _image, video: _video, heading: _heading, ...builtinBlocks } = defaultBlockSpecs;
+const { textColor: _textColor, backgroundColor: _backgroundColor, ...styleSpecs } = defaultStyleSpecs;
+
+const schema = BlockNoteSchema.create({
+  blockSpecs: {
+    ...builtinBlocks,
+    heading: createHeadingBlockSpec({ levels: [1, 2, 3], allowToggleHeadings: false }),
+    callout: calloutSpec,
+    mathBlock: mathBlockSpec,
+  },
+  inlineContentSpecs: {
+    ...defaultInlineContentSpecs,
+    mathInline: mathInlineSpec,
+    pageMention: pageMentionSpec,
+  },
+  styleSpecs,
+});
+
+const mathDollar = new PluginKey("mathDollar");
+
+const workbenchExtension = createExtension({
+  key: "workbenchEditor",
+  keyboardShortcuts: {
+    "Alt-ArrowUp": ({ editor }) => {
+      editor.moveBlocksUp();
+      return true;
+    },
+    "Alt-ArrowDown": ({ editor }) => {
+      editor.moveBlocksDown();
+      return true;
+    },
+    ArrowDown: ({ editor }) => {
+      const { block, nextBlock } = editor.getTextCursorPosition();
+      if (block.type !== "mathBlock" || nextBlock) {
+        return false;
+      }
+      const [paragraph] = editor.insertBlocks([{ type: "paragraph" }], block, "after");
+      if (!paragraph) {
+        return false;
+      }
+      editor.setTextCursorPosition(paragraph, "start");
+      return true;
+    },
+  },
+  prosemirrorPlugins: [
+    new Plugin({
+      key: mathDollar,
+      props: {
+        handleKeyDown(view, event) {
+          if (event.key !== "Enter" || event.shiftKey || event.altKey || event.metaKey || event.ctrlKey) {
+            return false;
+          }
+          const { selection } = view.state;
+          if (selection.empty) {
+            return false;
+          }
+          const node = view.state.doc.nodeAt(selection.from);
+          if (!node || node.type.name !== "mathInline" || selection.from + node.nodeSize !== selection.to) {
+            return false;
+          }
+          const dom = view.nodeDOM(selection.from);
+          const preview = dom instanceof HTMLElement ? dom.querySelector(".math-inline-preview") : null;
+          if (!(preview instanceof HTMLElement)) {
+            return false;
+          }
+          preview.click();
+          return true;
+        },
+      },
+      appendTransaction(transactions, _old, state) {
+        if (!transactions.some((transaction) => transaction.docChanged)) {
+          return null;
+        }
+        if (transactions.some((transaction) => transaction.getMeta("mathDollar"))) {
+          return null;
+        }
+        const { selection } = state;
+        if (!selection.empty) {
+          return null;
+        }
+        const parent = selection.$from.parent;
+        if (!parent.isTextblock) {
+          return null;
+        }
+        const parentName = parent.type.name;
+        if (parentName === "mathInline" || parentName === "mathBlock" || parentName === "codeBlock") {
+          return null;
+        }
+        const before = parent.textBetween(0, selection.$from.parentOffset, "\n", "\u0000");
+        const match = /\$\$([^$\n\u0000]+)\$\$$/.exec(before);
+        const latex = match?.[1];
+        if (!match || !latex || latex.length > FORMULA_CAP) {
+          return null;
+        }
+        const type = state.schema.nodes.mathInline;
+        if (!type) {
+          return null;
+        }
+        let node;
+        try {
+          node = type.create({ formula: latex });
+        } catch {
+          return null;
+        }
+        const from = selection.$from.pos - match[0].length;
+        const tr = state.tr.replaceWith(from, selection.$from.pos, node);
+        const after = tr.mapping.map(selection.$from.pos, 1);
+        tr.setSelection(TextSelection.create(tr.doc, after));
+        tr.setMeta("mathDollar", true);
+        return tr;
+      },
+    }),
+  ],
+});
+
+function plainToString(content: unknown): string {
+  if (typeof content === "string") {
+    return content;
+  }
+  if (!Array.isArray(content)) {
+    return "";
+  }
+  let text = "";
+  for (const item of content) {
+    if (typeof item === "string") {
+      text += item;
+    } else if (item && typeof item === "object" && "text" in item && typeof item.text === "string") {
+      text += item.text;
+    }
+  }
+  return text;
+}
+
+function normalize(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(normalize);
+  }
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      const item = (value as Record<string, unknown>)[key];
+      if (item !== undefined) {
+        out[key] = normalize(item);
+      }
+    }
+    return out;
+  }
+  return value;
+}
+
+function canon(value: unknown): string {
+  return JSON.stringify(normalize(value));
+}
+
+function canonicalInline(content: unknown): unknown {
+  if (!Array.isArray(content)) {
+    return content ?? [];
+  }
+  return content.map((item) => {
+    if (!item || typeof item !== "object") {
+      return item;
+    }
+    const node = item as Record<string, unknown>;
+    if (node.type === "mathInline") {
+      const props = node.props && typeof node.props === "object" ? (node.props as Record<string, unknown>) : {};
+      const formula = typeof props.formula === "string" ? props.formula : plainToString(node.content);
+      return { type: "mathInline", props: { formula } };
+    }
+    if (node.type === "link") {
+      return { ...normalize(node) as Record<string, unknown>, content: canonicalInline(node.content ?? []) };
+    }
+    return normalize(node);
+  });
+}
+
+function canonicalContent(type: string, content: unknown): unknown {
+  if (PLAIN_TYPES.has(type)) {
+    return plainToString(content);
+  }
+  if (NONE_TYPES.has(type)) {
+    return null;
+  }
+  if (INLINE_TYPES.has(type)) {
+    return content == null ? [] : canonicalInline(content);
+  }
+  return content == null ? null : normalize(content);
+}
+
+function stylesOk(value: unknown): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return false;
+  }
+  return Object.keys(value).every((key) => STYLE_KEYS.has(key));
+}
+
+function inlineOk(value: unknown): boolean {
+  if (!Array.isArray(value)) {
+    return false;
+  }
+  for (const item of value) {
+    if (!item || typeof item !== "object") {
+      return false;
+    }
+    const node = item as Record<string, unknown>;
+    if (node.type === "text") {
+      if (typeof node.text !== "string" || (node.styles != null && !stylesOk(node.styles))) {
+        return false;
+      }
+    } else if (node.type === "link") {
+      const props = node.props;
+      const href = node.href ?? (props && typeof props === "object" ? (props as Record<string, unknown>).href : undefined);
+      if (typeof href !== "string" || !inlineOk(node.content ?? [])) {
+        return false;
+      }
+    } else if (node.type === "mathInline") {
+      const props = node.props;
+      const formula = props && typeof props === "object" && !Array.isArray(props) ? (props as Record<string, unknown>).formula : undefined;
+      const legacy = typeof node.content === "string" || Array.isArray(node.content);
+      if (typeof formula !== "string" && !legacy && formula != null) {
+        return false;
+      }
+      if (props != null && (typeof props !== "object" || Array.isArray(props))) {
+        return false;
+      }
+    } else if (node.type === "pageMention") {
+      const props = node.props;
+      if (!props || typeof props !== "object" || typeof (props as Record<string, unknown>).pageId !== "string") {
+        return false;
+      }
+    } else {
+      return false;
+    }
+  }
+  return true;
+}
+
+function contentShapeOk(block: ServerBlock): boolean {
+  if (block.type === "heading" && "level" in block.props) {
+    const level = block.props.level;
+    if (level !== 1 && level !== 2 && level !== 3) {
+      return false;
+    }
+  }
+  if (INLINE_TYPES.has(block.type)) {
+    return block.content == null || inlineOk(block.content);
+  }
+  if (PLAIN_TYPES.has(block.type)) {
+    return block.content == null || typeof block.content === "string" || Array.isArray(block.content);
+  }
+  if (NONE_TYPES.has(block.type)) {
+    return block.content == null;
+  }
+  if (block.type === "table") {
+    return block.content == null || (typeof block.content === "object" && !Array.isArray(block.content));
+  }
+  return false;
+}
+
+function readable(blocks: readonly ServerBlock[]): boolean {
+  const ids = new Set<string>();
+  for (const block of blocks) {
+    if (!ROW_ID_PATTERN.test(block.id) || ids.has(block.id) || !BLOCK_TYPES_SET.has(block.type)) {
+      return false;
+    }
+    ids.add(block.id);
+  }
+  const parentOf = new Map(blocks.map((block) => [block.id, block.parentBlockId]));
+  for (const parent of parentOf.values()) {
+    if (parent !== null && !ids.has(parent)) {
+      return false;
+    }
+  }
+  const mark = new Map<string, number>();
+  function visit(id: string): boolean {
+    const state = mark.get(id) ?? 0;
+    if (state === 1) {
+      return true;
+    }
+    if (state === 2) {
+      return false;
+    }
+    mark.set(id, 1);
+    const parent = parentOf.get(id);
+    if (parent && visit(parent)) {
+      return true;
+    }
+    mark.set(id, 2);
+    return false;
+  }
+  for (const id of ids) {
+    if (visit(id)) {
+      return false;
+    }
+  }
+  return blocks.every(contentShapeOk);
+}
+
+function canKeep(key: string, prev: string | null): boolean {
+  if (prev !== null && key <= prev) {
+    return false;
+  }
+  try {
+    sortKeyBetween(key, null);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function assignKeys(nodes: readonly { id: string }[], previous: ReadonlyMap<string, Snap>): string[] {
+  const assigned: string[] = [];
+  let prev: string | null = null;
+  for (let index = 0; index < nodes.length; index += 1) {
+    const existing = previous.get(nodes[index]!.id)?.sortKey;
+    if (existing && canKeep(existing, prev)) {
+      assigned.push(existing);
+      prev = existing;
+      continue;
+    }
+    let upper: string | null = null;
+    for (let next = index + 1; next < nodes.length; next += 1) {
+      const candidate = previous.get(nodes[next]!.id)?.sortKey;
+      if (candidate && canKeep(candidate, prev)) {
+        upper = candidate;
+        break;
+      }
+    }
+    const key = sortKeyBetween(prev, upper);
+    assigned.push(key);
+    prev = key;
+  }
+  return assigned;
+}
+
+function asBlocks(value: unknown): EditorNode[] {
+  return Array.isArray(value) ? (value as EditorNode[]) : [];
+}
+
+function serverRows(blocks: readonly ServerBlock[]): Map<string, Snap> {
+  const map = new Map<string, Snap>();
+  for (const block of blocks) {
+    map.set(block.id, {
+      id: block.id,
+      parentBlockId: block.parentBlockId,
+      sortKey: block.sortKey,
+      type: block.type,
+      props: normalize(block.props) as Record<string, unknown>,
+      content: canonicalContent(block.type, block.content),
+      version: block.version,
+      loaded: true,
+    });
+  }
+  return map;
+}
+
+function rowsFromDocument(nodes: readonly EditorNode[], previous: ReadonlyMap<string, Snap>): Snap[] {
+  const out: Snap[] = [];
+  function walk(children: readonly EditorNode[], parent: string | null) {
+    const keys = assignKeys(children, previous);
+    children.forEach((node, index) => {
+      const prev = previous.get(node.id);
+      out.push({
+        id: node.id,
+        parentBlockId: parent,
+        sortKey: keys[index] ?? sortKeyBetween(null, null),
+        type: node.type,
+        props: (normalize(node.props) as Record<string, unknown>) ?? {},
+        content: canonicalContent(node.type, node.content),
+        version: prev?.version ?? null,
+        loaded: prev?.loaded ?? false,
+      });
+      walk(node.children ?? [], node.id);
+    });
+  }
+  walk(nodes, null);
+  return out;
+}
+
+function signature(rows: readonly Snap[]): string {
+  return JSON.stringify(rows.map((row) => [row.id, row.parentBlockId, row.sortKey, row.type, canon(row.props), canon(row.content)]));
+}
+
+function emptyUnsaved(row: Snap, rows: readonly Snap[]): boolean {
+  if (row.loaded || row.type !== "paragraph" || rows.some((item) => item.parentBlockId === row.id)) {
+    return false;
+  }
+  return row.content == null || row.content === "" || (Array.isArray(row.content) && row.content.length === 0);
+}
+
+function orderServer(blocks: readonly ServerBlock[]): ServerBlock[] {
+  const groups = new Map<string | null, ServerBlock[]>();
+  for (const block of blocks) {
+    const list = groups.get(block.parentBlockId) ?? [];
+    list.push(block);
+    groups.set(block.parentBlockId, list);
+  }
+  for (const list of groups.values()) {
+    list.sort((a, b) => (a.sortKey < b.sortKey ? -1 : a.sortKey > b.sortKey ? 1 : a.id < b.id ? -1 : 1));
+  }
+  const out: ServerBlock[] = [];
+  function walk(parent: string | null) {
+    for (const block of groups.get(parent) ?? []) {
+      out.push(block);
+      walk(block.id);
+    }
+  }
+  walk(null);
+  return out;
+}
+
+function sameVisible(server: readonly ServerBlock[], local: readonly Snap[]): boolean {
+  const filtered = local.filter((row) => !emptyUnsaved(row, local));
+  const ordered = orderServer(server);
+  if (ordered.length !== filtered.length) {
+    return false;
+  }
+  for (let index = 0; index < ordered.length; index += 1) {
+    const left = ordered[index]!;
+    const right = filtered[index]!;
+    if (left.id !== right.id || left.parentBlockId !== right.parentBlockId || left.type !== right.type) {
+      return false;
+    }
+    if (canon(normalize(left.props)) !== canon(right.props) || canon(canonicalContent(left.type, left.content)) !== canon(right.content)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+type DiffRow = {
+  id: string;
+  parentBlockId: string | null;
+  sortKey: string;
+  type: string;
+  props: Record<string, unknown>;
+  content: unknown;
+  baseVersion: number | null;
+};
+
+function diffRows(current: readonly Snap[], previous: ReadonlyMap<string, Snap>): { upserts: DiffRow[]; deletes: { id: string; baseVersion: number }[] } {
+  const upserts: DiffRow[] = [];
+  const seen = new Set<string>();
+  for (const row of current) {
+    seen.add(row.id);
+    const prev = previous.get(row.id);
+    const changed = !prev || prev.parentBlockId !== row.parentBlockId || prev.sortKey !== row.sortKey || prev.type !== row.type || canon(prev.props) !== canon(row.props) || canon(prev.content) !== canon(row.content);
+    if (!changed) {
+      continue;
+    }
+    upserts.push({
+      id: row.id,
+      parentBlockId: row.parentBlockId,
+      sortKey: row.sortKey,
+      type: row.type,
+      props: row.props,
+      content: row.content === undefined ? null : row.content,
+      baseVersion: prev?.version ?? null,
+    });
+  }
+  const deletes: { id: string; baseVersion: number }[] = [];
+  for (const [id, prev] of previous) {
+    if (prev.loaded && !seen.has(id) && prev.version !== null) {
+      deletes.push({ id, baseVersion: prev.version });
+    }
+  }
+  return { upserts, deletes };
+}
+
+function recordBytes(props: unknown, content: unknown): number {
+  return new TextEncoder().encode(JSON.stringify({ props, content })).length;
+}
+
+function toInitial(blocks: readonly ServerBlock[]): EditorNode[] {
+  const groups = new Map<string | null, ServerBlock[]>();
+  for (const block of blocks) {
+    const list = groups.get(block.parentBlockId) ?? [];
+    list.push(block);
+    groups.set(block.parentBlockId, list);
+  }
+  for (const list of groups.values()) {
+    list.sort((a, b) => (a.sortKey < b.sortKey ? -1 : a.sortKey > b.sortKey ? 1 : a.id < b.id ? -1 : 1));
+  }
+  function contentOf(block: ServerBlock): unknown {
+    if (PLAIN_TYPES.has(block.type)) {
+      return plainToString(block.content);
+    }
+    if (NONE_TYPES.has(block.type)) {
+      return undefined;
+    }
+    if (block.content == null && INLINE_TYPES.has(block.type)) {
+      return [];
+    }
+    return block.content;
+  }
+  function walk(parent: string | null): EditorNode[] {
+    return (groups.get(parent) ?? []).map((block) => {
+      const node: EditorNode = {
+        id: block.id,
+        type: block.type,
+        props: block.props,
+        children: walk(block.id),
+      };
+      const content = contentOf(block);
+      if (content !== undefined) {
+        node.content = content;
+      }
+      return node;
+    });
+  }
+  return walk(null);
+}
+
+function slashItems(editor: BlockNoteEditor<any, any, any>, query: string) {
+  const defaults = getDefaultSlashMenuItems(editor).filter((item) => SLASH_KEYS.has(String(item.key)));
+  const extras = [
+    {
+      title: "提示",
+      aliases: ["callout", "提示"],
+      subtext: "浅灰提示",
+      onItemClick: () => {
+        insertOrUpdateBlockForSlashMenu(editor, { type: "callout" } as never);
+      },
+    },
+    {
+      title: "公式",
+      aliases: ["math", "公式"],
+      subtext: "公式块",
+      onItemClick: () => {
+        insertOrUpdateBlockForSlashMenu(editor, { type: "mathBlock" } as never);
+      },
+    },
+    {
+      title: "行内公式",
+      aliases: ["math", "行内"],
+      subtext: "插入行内公式",
+      onItemClick: () => {
+        editor.insertInlineContent([{ type: "mathInline", props: { formula: "" } }] as never);
+      },
+    },
+  ];
+  return filterSuggestionItems([...defaults, ...extras], query);
+}
+
+function mentionItems(editor: BlockNoteEditor<any, any, any>, pages: readonly LivePage[], query: string) {
+  const items = pages.map((page) => ({
+    title: pageLabel(page.title),
+    aliases: [page.title, page.id],
+    onItemClick: () => {
+      editor.insertInlineContent([{ type: "pageMention", props: { pageId: page.id } }] as never);
+    },
+  }));
+  return filterSuggestionItems(items, query);
+}
+
+function MoveItems() {
+  const editor = useBlockNoteEditor();
+  const components = useComponentsContext();
+  const Item = components?.Generic.Menu.Item;
+  if (!Item) {
+    return null;
+  }
+  return (
+    <>
+      <Item
+        onClick={() => {
+          editor.moveBlocksUp();
+        }}
+      >
+        上移
+      </Item>
+      <Item
+        onClick={() => {
+          editor.moveBlocksDown();
+        }}
+      >
+        下移
+      </Item>
+    </>
+  );
+}
+
+function EditorSideMenu(props: SideMenuProps) {
+  return (
+    <SideMenu {...props}>
+      <DragHandleButton {...props}>
+        <MoveItems />
+        <RemoveBlockItem>删除</RemoveBlockItem>
+      </DragHandleButton>
+    </SideMenu>
+  );
+}
+
+function EditorMenus({ editor }: { editor: BlockNoteEditor<any, any, any> }) {
+  const pages = useContext(PageListContext);
+  return (
+    <>
+      <FormattingToolbarController
+        formattingToolbar={() => (
+          <FormattingToolbar>
+            <BlockTypeSelect />
+            <BasicTextStyleButton basicTextStyle="bold" />
+            <BasicTextStyleButton basicTextStyle="italic" />
+            <BasicTextStyleButton basicTextStyle="underline" />
+            <BasicTextStyleButton basicTextStyle="strike" />
+            <BasicTextStyleButton basicTextStyle="code" />
+            <CreateLinkButton />
+          </FormattingToolbar>
+        )}
+      />
+      <SuggestionMenuController triggerCharacter="/" getItems={async (query) => slashItems(editor, query)} />
+      <SuggestionMenuController triggerCharacter="@" getItems={async (query) => mentionItems(editor, pages, query)} />
+      <SideMenuController sideMenu={EditorSideMenu} />
+    </>
+  );
+}
+
+class EditorGuard extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+
+  static getDerivedStateFromError(): { failed: boolean } {
+    return { failed: true };
+  }
+
+  render() {
+    if (this.state.failed) {
+      return <p role="alert">{UNREADABLE}</p>;
+    }
+    return this.props.children;
+  }
+}
+
+function EditorSession({ pageId, blocks }: { pageId: string; blocks: ServerBlock[] }) {
+  const initial = toInitial(blocks);
+  const editor = useCreateBlockNote(
+    {
+      schema,
+      dictionary: zh,
+      animations: false,
+      defaultStyles: false,
+      autofocus: false,
+      trailingBlock: true,
+      tabBehavior: "prefer-navigate-ui",
+      tables: { splitCells: false, cellBackgroundColor: false, cellTextColor: false, headers: false },
+      extensions: [workbenchExtension],
+      ...(initial.length > 0 ? { initialContent: initial as never } : {}),
+    },
+    [],
+  );
+  const scheme = usePrefersColorScheme();
+  const [alert, setAlert] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
+  const acknowledged = useRef<Map<string, Snap>>(new Map());
+  const ready = useRef(false);
+  const userChanged = useRef(false);
+  const alive = useRef(true);
+  const timer = useRef(0);
+  const tail = useRef<Promise<void>>(Promise.resolve());
+
+  useEffect(() => {
+    alive.current = true;
+    acknowledged.current = new Map(rowsFromDocument(asBlocks(editor.document), serverRows(blocks)).map((row) => [row.id, row]));
+    ready.current = true;
+    return () => {
+      alive.current = false;
+      ready.current = false;
+      window.clearTimeout(timer.current);
+    };
+  }, [blocks, editor]);
+
+  useEffect(() => {
+    const mark = (event: Event) => {
+      const target = event.target;
+      const element = target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
+      if (!element) {
+        return;
+      }
+      if (element.closest(".bn-editor, .bn-ak-menu, .bn-suggestion-menu, .bn-side-menu, .bn-formatting-toolbar, .bn-source-block-popup")) {
+        userChanged.current = true;
+      }
+    };
+    document.addEventListener("beforeinput", mark, true);
+    document.addEventListener("keydown", mark, true);
+    document.addEventListener("drop", mark, true);
+    document.addEventListener("pointerdown", mark, true);
+    return () => {
+      document.removeEventListener("beforeinput", mark, true);
+      document.removeEventListener("keydown", mark, true);
+      document.removeEventListener("drop", mark, true);
+      document.removeEventListener("pointerdown", mark, true);
+    };
+  }, []);
+
+  async function reconcile() {
+    try {
+      const server = await loadPageBlocks(pageId);
+      if (!alive.current) {
+        return;
+      }
+      const local = rowsFromDocument(asBlocks(editor.document), acknowledged.current);
+      if (!sameVisible(server, local)) {
+        setAlert(CONFLICT);
+        return;
+      }
+      const base = serverRows(server);
+      const adopted = rowsFromDocument(asBlocks(editor.document), base);
+      acknowledged.current = new Map(
+        adopted.map((row) => {
+          const savedRow = base.get(row.id);
+          return [row.id, savedRow ? { ...row, version: savedRow.version, loaded: true } : row];
+        }),
+      );
+      setAlert(null);
+      setSaved(true);
+    } catch {
+      if (alive.current) {
+        setAlert(OFFLINE);
+      }
+    }
+  }
+
+  async function persist(depth: number): Promise<void> {
+    if (!ready.current || !alive.current) {
+      return;
+    }
+    const sent = rowsFromDocument(asBlocks(editor.document), acknowledged.current);
+    const change = diffRows(sent, acknowledged.current);
+    const count = change.upserts.length + change.deletes.length;
+    if (count === 0) {
+      return;
+    }
+    // shortcut: a single edit over 50 blocks is refused instead of split, because a split delete can orphan a parent and 400
+    if (count > MAX_BLOCK_OPS) {
+      setAlert(TOO_MANY);
+      return;
+    }
+    if (change.upserts.some((item) => recordBytes(item.props, item.content) > MAX_RECORD_JSON_BYTES)) {
+      setAlert(TOO_BIG);
+      return;
+    }
+    try {
+      const written = await putBlockDiff(pageId, change);
+      if (!alive.current) {
+        return;
+      }
+      const versions = new Map(written.map((block) => [block.id, block.version]));
+      acknowledged.current = new Map(
+        sent.map((row) => {
+          const version = versions.get(row.id);
+          return [row.id, version === undefined ? row : { ...row, version, loaded: true }];
+        }),
+      );
+      const latest = rowsFromDocument(asBlocks(editor.document), acknowledged.current);
+      if (depth < 4 && signature(latest) !== signature(sent)) {
+        await persist(depth + 1);
+        return;
+      }
+      setAlert(null);
+      setSaved(true);
+    } catch (error) {
+      if (!alive.current) {
+        return;
+      }
+      if (error instanceof BlockSaveError && (error.status === 409 || error.message === "Block version conflict")) {
+        await reconcile();
+        return;
+      }
+      if (error instanceof BlockSaveError && error.message === "Block is larger than 32KB") {
+        setAlert(TOO_BIG);
+        return;
+      }
+      setAlert(OFFLINE);
+    }
+  }
+
+  function enqueue() {
+    const run = tail.current.then(() => persist(0));
+    tail.current = run.then(
+      () => undefined,
+      () => undefined,
+    );
+  }
+
+  function poke() {
+    if (!ready.current || !userChanged.current) {
+      return;
+    }
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => {
+      enqueue();
+    }, 800);
+  }
+
+  return (
+    <div className="page-editor">
+      {alert ? <p role="alert">{alert}</p> : null}
+      {saved && !alert ? (
+        <p role="status" className="note">
+          已保存
+        </p>
+      ) : null}
+      <BlockNoteView
+        editor={editor}
+        theme={scheme === "dark" ? "dark" : "light"}
+        slashMenu={false}
+        formattingToolbar={false}
+        sideMenu={false}
+        filePanel={false}
+        emojiPicker={false}
+        comments={false}
+        attributionTooltip={false}
+        onChange={poke}
+      >
+        <EditorMenus editor={editor} />
+      </BlockNoteView>
+    </div>
+  );
+}
+
+function useEditorStyles(): boolean {
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    let live = true;
+    (async () => {
+      try {
+        await import("@blocknote/ariakit/style.css");
+        await import("katex/dist/katex.min.css");
+        await import("./editor.css");
+      } catch {
+        // A missing stylesheet must not trap the page on 正在读取.
+      }
+      if (live) {
+        setReady(true);
+      }
+    })();
+    return () => {
+      live = false;
+    };
+  }, []);
+  return ready;
+}
+
+export function PageEditor({ pageId, pages }: { pageId: string; pages: readonly LivePage[] }) {
+  const cssReady = useEditorStyles();
+  const [state, setState] = useState<{ kind: "loading" | "error" | "bad" | "ready"; blocks: ServerBlock[] }>({
+    kind: "loading",
+    blocks: [],
+  });
+
+  useEffect(() => {
+    let alive = true;
+    setState({ kind: "loading", blocks: [] });
+    loadPageBlocks(pageId).then(
+      (blocks) => {
+        if (!alive) {
+          return;
+        }
+        setState(readable(blocks) ? { kind: "ready", blocks } : { kind: "bad", blocks: [] });
+      },
+      () => {
+        if (alive) {
+          setState({ kind: "error", blocks: [] });
+        }
+      },
+    );
+    return () => {
+      alive = false;
+    };
+  }, [pageId]);
+
+  if (state.kind === "loading" || (state.kind === "ready" && !cssReady)) {
+    return <p role="status">正在读取</p>;
+  }
+  if (state.kind === "error") {
+    return <p role="alert">没能读取正文。刷新后再试。</p>;
+  }
+  if (state.kind === "bad") {
+    return <p role="alert">{UNREADABLE}</p>;
+  }
+  return (
+    <PageListContext.Provider value={pages}>
+      <EditorGuard key={pageId}>
+        <EditorSession pageId={pageId} blocks={state.blocks} />
+      </EditorGuard>
+    </PageListContext.Provider>
+  );
+}

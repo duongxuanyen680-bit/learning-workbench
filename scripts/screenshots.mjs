@@ -158,7 +158,7 @@ try {
   await libraryPage.screenshot({ path: path.join(outDir, "materials-list-1280.png") });
   await libraryPage.screenshot({ path: path.join(outDir, "polish-1280.png") });
   await libraryPage.goto(`${server.origin}/#/library/${encodeURIComponent(chapter.id)}`, { waitUntil: "networkidle" });
-  await libraryPage.getByText("正文编辑稍后上线", { exact: true }).waitFor();
+  await libraryPage.locator(".bn-editor").waitFor();
   await libraryPage.screenshot({ path: path.join(outDir, "materials-page-1280.png") });
   await libraryPage.goto(`${server.origin}/#/trash`, { waitUntil: "networkidle" });
   await libraryPage.waitForFunction(() => document.querySelector("main [role=status]") === null);

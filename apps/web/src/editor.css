@@ -1,0 +1,224 @@
+/* Loaded after BlockNote and KaTeX so these rules win, and the home page never sees them. */
+.page-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.bn-root,
+.bn-root[data-color-scheme="dark"] {
+  --bn-colors-editor-text: var(--text);
+  --bn-colors-editor-background: var(--page);
+  --bn-colors-menu-text: var(--text);
+  --bn-colors-menu-background: var(--page);
+  --bn-colors-tooltip-text: var(--text);
+  --bn-colors-tooltip-background: var(--page);
+  --bn-colors-hovered-text: var(--text);
+  --bn-colors-hovered-background: var(--hover);
+  --bn-colors-selected-text: var(--text);
+  --bn-colors-selected-background: var(--hover);
+  --bn-colors-disabled-text: var(--muted);
+  --bn-colors-disabled-background: var(--hover);
+  --bn-colors-shadow: rgba(31, 31, 31, 0.05);
+  --bn-colors-border: var(--line);
+  --bn-colors-side-menu: var(--muted);
+  --bn-font-family: var(--sans);
+  --bn-border-radius-small: 6px;
+  --bn-border-radius: 8px;
+  --bn-border-radius-medium: 8px;
+  --bn-border-radius-large: 12px;
+  --bn-shadow-medium: 0 18px 40px rgba(31, 31, 31, 0.05);
+}
+
+@media (prefers-color-scheme: dark) {
+  .bn-root,
+  .bn-root[data-color-scheme="dark"] {
+    --bn-colors-shadow: rgba(0, 0, 0, 0.18);
+    --bn-shadow-medium: 0 18px 40px rgba(0, 0, 0, 0.18);
+  }
+}
+
+.bn-editor {
+  padding-inline: 54px;
+  color: var(--text);
+  background: var(--page);
+  font-family: var(--sans);
+  font-size: 15px;
+  font-weight: 400;
+  line-height: 1.65;
+}
+
+.bn-editor .bn-block-content[data-content-type="heading"] {
+  --level: 16px;
+  padding-top: 0;
+}
+
+.bn-editor .bn-block-content[data-content-type="heading"][data-level="2"],
+.bn-editor .bn-block-content[data-content-type="heading"][data-level="3"] {
+  --level: 15px;
+}
+
+.bn-editor a {
+  color: var(--accent);
+}
+
+.bn-editor ::selection {
+  background: var(--select);
+  color: var(--text);
+}
+
+.bn-editor .bn-block-content.ProseMirror-selectednode > :after,
+.bn-editor .ProseMirror-selectednode > .bn-block-content > :after,
+.bn-editor .bn-inline-content .ProseMirror-selectednode:after,
+.bn-editor .bn-block-outer[data-drop-target="true"]:after {
+  background-color: var(--select);
+  box-shadow: none;
+}
+
+.bn-editor .bn-block-content[data-content-type="codeBlock"],
+.bn-editor .bn-block-content[data-content-type="codeBlock"] > pre {
+  color: var(--text);
+  background: var(--hover);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.bn-editor [data-content-type="quote"] blockquote {
+  color: var(--text);
+  border-left: 1px solid var(--line);
+}
+
+.bn-editor [data-content-type="divider"] hr {
+  border: 0;
+  border-top: 1px solid var(--line);
+}
+
+.bn-editor [data-content-type="callout"] .callout {
+  background: var(--hover);
+  border-radius: 12px;
+  padding: 8px 12px;
+}
+
+.callout-label {
+  display: block;
+  margin: 0 0 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.bn-ak-menu,
+.bn-suggestion-menu {
+  background: var(--page);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: 0 18px 40px rgba(31, 31, 31, 0.05);
+}
+
+@media (prefers-color-scheme: dark) {
+  .bn-ak-menu,
+  .bn-suggestion-menu {
+    box-shadow: 0 18px 40px rgba(0, 0, 0, 0.18);
+  }
+}
+
+.bn-ak-menu-item,
+.bn-ak-suggestion-menu-item {
+  color: var(--text);
+  border-radius: 8px;
+}
+
+.bn-ak-menu-item:hover,
+.bn-ak-menu-item[aria-selected="true"],
+.bn-ak-suggestion-menu-item:hover,
+.bn-ak-suggestion-menu-item[aria-selected="true"] {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.bn-side-menu {
+  height: auto;
+  min-height: 44px;
+}
+
+.bn-side-menu .bn-button,
+.bn-side-menu .bn-ak-button,
+.bn-side-menu button {
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
+}
+
+.bn-editor:focus-visible,
+.bn-ak-menu-item:focus-visible,
+.bn-ak-suggestion-menu-item:focus-visible,
+.bn-side-menu .bn-button:focus-visible,
+.bn-side-menu button:focus-visible,
+.bn-code-block-source-popup-ok-button:focus-visible,
+.math-inline-source:focus-visible,
+.math-inline-preview:focus-visible {
+  outline: 2px solid var(--accent-ink);
+  outline-offset: 3px;
+}
+
+.bn-code-block-source-popup-ok-button {
+  background: transparent;
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.bn-preview-placeholder-text {
+  font-size: 12px;
+}
+
+.bn-inline-content-section .bn-preview-with-source-popup {
+  vertical-align: middle;
+}
+
+.bn-editor .katex {
+  color: inherit;
+  font-size: 1em;
+}
+
+.math-inline-preview {
+  display: inline-block;
+  vertical-align: middle;
+  cursor: pointer;
+}
+
+.math-inline-source {
+  font: inherit;
+  color: var(--text);
+  background: var(--page);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 0 6px;
+  min-width: 12em;
+  max-width: 100%;
+}
+
+.math-error {
+  color: var(--text);
+  background: var(--hover);
+  border-radius: 6px;
+  padding: 0 6px;
+  font-size: 12px;
+}
+
+.page-mention {
+  color: var(--text);
+  background: var(--hover);
+  border-radius: 6px;
+  padding: 0 4px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bn-editor,
+  .bn-editor *,
+  .bn-ak-menu,
+  .bn-ak-menu * {
+    transition: none;
+    animation: none;
+  }
+}
