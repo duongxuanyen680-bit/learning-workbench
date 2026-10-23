@@ -6,8 +6,28 @@ import { startLocalWorker } from "../scripts/local-worker.mjs";
 let server;
 let browser;
 
+const HAIRLINE = {
+  light: "230,229,225",
+  dark: "50,58,70",
+};
+const SIDE = {
+  light: "247,247,245",
+  dark: "23,28,36",
+};
+
 function channels(color) {
   return color.split(",").map(Number);
+}
+
+function blendOf(color, scheme) {
+  const rgb = channels(color);
+  const line = channels(HAIRLINE[scheme]);
+  const side = channels(SIDE[scheme]);
+  return rgb.every((channel, index) => {
+    const lo = Math.min(line[index], side[index]);
+    const hi = Math.max(line[index], side[index]);
+    return channel > lo && channel < hi;
+  });
 }
 
 before(async () => {
@@ -43,7 +63,13 @@ async function dividerFacts(page) {
       for (let index = 0; index < data.length; index += 4) {
         colors.add(`${data[index]},${data[index + 1]},${data[index + 2]}`);
       }
-      return { name: el.getAttribute("data-rule"), colors: [...colors].sort() };
+      const spanX = x1 - x0;
+      const spanY = y1 - y0;
+      return {
+        name: el.getAttribute("data-rule"),
+        colors: [...colors].sort(),
+        thin: Math.min(spanX, spanY),
+      };
     });
     const links = [...document.querySelectorAll("nav a")];
     const gaps = [];
@@ -71,7 +97,7 @@ async function dividerFacts(page) {
   }, shot.toString("base64"));
 }
 
-test("侧栏和顶栏分隔线在亮暗和不同缩放下是同一种浅灰", async () => {
+test("侧栏和顶栏分隔线在各主题里是同一条发丝线", async () => {
   for (const colorScheme of ["light", "dark"]) {
     for (const deviceScaleFactor of [1, 1.25, 2]) {
       const context = await browser.newContext({
@@ -85,34 +111,22 @@ test("侧栏和顶栏分隔线在亮暗和不同缩放下是同一种浅灰", as
       const facts = await dividerFacts(page);
       assert.ok(facts.rules.length >= 2, `${colorScheme} ${deviceScaleFactor} rules`);
       const first = facts.rules[0].colors.join("|");
+      const hairline = HAIRLINE[colorScheme];
       for (const rule of facts.rules) {
         assert.equal(rule.colors.join("|"), first, `${colorScheme} ${deviceScaleFactor} ${rule.name}`);
+        assert.ok(rule.colors.includes(hairline), `${colorScheme} ${deviceScaleFactor} ${rule.name} ${rule.colors}`);
+        assert.ok(rule.thin >= 1 && rule.thin <= Math.floor(deviceScaleFactor) + 1, `${colorScheme} ${deviceScaleFactor} thin ${rule.thin}`);
         for (const color of rule.colors) {
-          const rgb = channels(color);
-          const spread = Math.max(...rgb) - Math.min(...rgb);
-          if (colorScheme === "light") {
-            assert.ok(Math.min(...rgb) >= 200, `${colorScheme} ${deviceScaleFactor} ${color}`);
-            assert.ok(spread <= 16, `${colorScheme} ${deviceScaleFactor} ${color}`);
-          } else {
-            assert.ok(Math.max(...rgb) <= 96, `${colorScheme} ${deviceScaleFactor} ${color}`);
-            assert.ok(spread <= 28, `${colorScheme} ${deviceScaleFactor} ${color}`);
-          }
+          const onLine = color === hairline || blendOf(color, colorScheme);
+          assert.ok(onLine, `${colorScheme} ${deviceScaleFactor} ${color}`);
+        }
+        if (deviceScaleFactor === 1 || deviceScaleFactor === 2) {
+          assert.deepEqual(rule.colors, [hairline], `${colorScheme} ${deviceScaleFactor} ${rule.name}`);
         }
       }
-      if (colorScheme === "light") {
-        for (const gap of facts.gaps) {
-          for (const color of gap) {
-            const channels = color.split(",").map(Number);
-            assert.ok(Math.min(...channels) > 236, `light gap ${color}`);
-          }
-        }
-      } else {
-        for (const gap of facts.gaps) {
-          for (const color of gap) {
-            const channels = color.split(",").map(Number);
-            assert.ok(Math.max(...channels) < 48, `dark gap ${color}`);
-          }
-        }
+      assert.ok(facts.gaps.length >= 1, `${colorScheme} ${deviceScaleFactor} gaps`);
+      for (const gap of facts.gaps) {
+        assert.deepEqual(gap, [SIDE[colorScheme]], `${colorScheme} ${deviceScaleFactor} gap ${gap}`);
       }
       await context.close();
     }
