@@ -1,9 +1,65 @@
 import { APP_NAME } from "@workbench/domain";
-import { Component, useEffect, useRef, useState, type ReactNode } from "react";
+import { Component, Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { ACCENT_PRESETS, paintAccent } from "./accent";
 import { clearAccent, loadAccent, loadModules, saveAccent, setModuleEnabled, type ModuleView } from "./api";
 import { hrefFor, pageFromHash, pages, type ShellPage } from "./nav";
 import { ParticleField } from "./particles";
+
+const ICONS: Record<string, string> = {
+  home: "M3 11 12 3l9 8v10h-6v-7H9v7H3Z",
+  today: "M12 8v4l3 2M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18",
+  trend: "M4 16l5-5 3.5 3.5L20 7M15 7h5v5",
+  weak: "M12 8v5M12 16.5v.5M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18",
+  library: "M5 4.5h11.5A1.5 1.5 0 0 1 18 6v13.5H7A2 2 0 0 0 5 21.5Z",
+  settings: "M4 7h16M4 12h16M4 17h16M8 7v.01M16 12v.01M11 17v.01",
+};
+
+const DEMO_CARDS = [
+  { title: "待整理的笔记", note: "先记下，再归类" },
+  { title: "本周要看的材料", note: "还没开始" },
+  { title: "想搞懂的一处", note: "先标出来" },
+  { title: "稍后回看", note: "先放在这里" },
+] as const;
+
+function showDemoCards(): boolean {
+  return new URLSearchParams(window.location.search).get("demo") === "1";
+}
+
+function Icon({ id }: { id: string }) {
+  const d = ICONS[id];
+  if (!d) {
+    return null;
+  }
+  return (
+    <svg className="icon" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+      <path d={d} />
+    </svg>
+  );
+}
+
+function Filters({ current }: { current: string }) {
+  return (
+    <div className="filters" role="group" aria-label="视图">
+      {pages
+        .filter((item) => item.kind === "empty")
+        .map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            aria-current={current === item.id ? "page" : undefined}
+            onClick={() => {
+              const next = hrefFor(item);
+              if (window.location.hash !== next) {
+                window.location.hash = next;
+              }
+            }}
+          >
+            {item.label}
+          </button>
+        ))}
+    </div>
+  );
+}
 
 class PageBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
   state = { failed: false };
@@ -62,16 +118,22 @@ function MissingPage() {
   );
 }
 
-function EmptyView({ label }: { label: string }) {
+function EmptyView({ page }: { page: ShellPage }) {
   return (
-    <>
-      <h1>{label}</h1>
-      <p className="card">这里还没有内容</p>
-    </>
+    <div className="sheet">
+      <h1>{page.label}</h1>
+      <Filters current={page.id} />
+      <div className="board">
+        <section className="card">
+          <p>这里还没有内容</p>
+        </section>
+      </div>
+    </div>
   );
 }
 
 function Board({ label }: { label: string }) {
+  const demo = showDemoCards();
   const [modules, setModules] = useState<ModuleView[] | null>(null);
   const [failed, setFailed] = useState(false);
 
@@ -93,24 +155,34 @@ function Board({ label }: { label: string }) {
   const enabled = modules?.some((item) => item.enabled) ?? false;
 
   return (
-    <>
+    <div className="sheet">
       <h1>{label}</h1>
+      <Filters current="home" />
       <div className="board">
-        {modules === null && !failed ? <p role="status">正在读取</p> : null}
-        {failed ? <p role="alert">没能读取模块</p> : null}
-        {modules !== null && !enabled ? (
+        {demo
+          ? DEMO_CARDS.map((card) => (
+              <article className="card" key={card.title}>
+                <p className="badge">示例</p>
+                <h2>{card.title}</h2>
+                <p className="note">{card.note}</p>
+              </article>
+            ))
+          : null}
+        {!demo && modules === null && !failed ? <p role="status">正在读取</p> : null}
+        {!demo && failed ? <p role="alert">没能读取模块</p> : null}
+        {!demo && modules !== null && !enabled ? (
           <section className="card">
             <p>暂无记录</p>
-            <a href="#/settings">去设置开启模块</a>
+            <a className="primary" href="#/settings">去设置开启模块</a>
           </section>
         ) : null}
-        {modules !== null && enabled ? (
+        {!demo && modules !== null && enabled ? (
           <section className="card">
             <p>暂无记录</p>
           </section>
         ) : null}
       </div>
-    </>
+    </div>
   );
 }
 
@@ -171,8 +243,9 @@ function Settings({
   }
 
   return (
-    <>
+    <div className="sheet">
       <h1>{label}</h1>
+      <div className="stack">
       {modules === null && !loadFailed ? <p role="status">正在读取</p> : null}
       {loadFailed ? <p role="alert">没能读取模块</p> : null}
       {saveFailed ? <p role="alert">没能保存开关</p> : null}
@@ -243,7 +316,8 @@ function Settings({
           </label>
         </fieldset>
       ) : null}
-    </>
+      </div>
+    </div>
   );
 }
 
@@ -267,7 +341,7 @@ function PageView({
     return <Board label={page.label} />;
   }
   if (page.kind === "empty") {
-    return <EmptyView label={page.label} />;
+    return <EmptyView page={page} />;
   }
   if (page.kind === "settings") {
     return (
@@ -415,6 +489,7 @@ export function App() {
       </a>
       <div className="shell">
         <header className="top">
+          <span className="rule rule-x" data-rule="top" />
           <button
             ref={menuRef}
             type="button"
@@ -442,12 +517,21 @@ export function App() {
               }
             }}
           >
+            <span className="rule rule-y" data-rule="side" />
             {pages
               .filter((item) => item.nav)
               .map((item) => (
-                <a key={item.id} href={hrefFor(item)} aria-current={page?.id === item.id ? "page" : undefined}>
-                  {item.label}
-                </a>
+                <Fragment key={item.id}>
+                  {item.id === "today" ? <p className="side-label">视图</p> : null}
+                  <a
+                    className={item.id === "settings" ? "side-end" : undefined}
+                    href={hrefFor(item)}
+                    aria-current={page?.id === item.id ? "page" : undefined}
+                  >
+                    <Icon id={item.id} />
+                    {item.label}
+                  </a>
+                </Fragment>
               ))}
           </nav>
           <main id="content" tabIndex={-1}>
