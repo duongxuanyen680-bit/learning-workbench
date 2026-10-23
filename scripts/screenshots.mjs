@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdir } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { launchBrowser } from "./browser.mjs";
@@ -75,6 +75,35 @@ try {
   );
   await accentPage.screenshot({ path: path.join(outDir, "home-accent.png") });
   await accentContext.close();
+
+  const demoContext = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+    colorScheme: "light",
+    reducedMotion: "reduce",
+  });
+  const demoPage = await demoContext.newPage();
+  await demoPage.goto(`${server.origin}/?demo=1#/`, { waitUntil: "networkidle" });
+  await demoPage.getByText("示例", { exact: true }).first().waitFor();
+  await demoPage.screenshot({ path: path.join(outDir, "home-demo.png") });
+  await demoContext.close();
+
+  const ref = await readFile("/workspace/workbench-plan/ref/notion-ref.png");
+  const home = await readFile(path.join(outDir, "home-demo.png"));
+  const compare = await browser.newContext({ viewport: { width: 2400, height: 900 }, colorScheme: "light" });
+  const comparePage = await compare.newPage();
+  await comparePage.setContent(`<!doctype html>
+    <meta charset="utf-8">
+    <style>
+      html, body { margin: 0; background: #fff; }
+      .row { display: flex; align-items: flex-start; gap: 12px; width: max-content; background: #fff; }
+      img { height: 800px; width: auto; display: block; }
+    </style>
+    <div class="row">
+      <img alt="" src="data:image/png;base64,${ref.toString("base64")}">
+      <img alt="" src="data:image/png;base64,${home.toString("base64")}">
+    </div>`);
+  await comparePage.locator(".row").screenshot({ path: path.join(outDir, "compare-ref.png") });
+  await compare.close();
 } finally {
   await browser.close();
   await server.stop();
