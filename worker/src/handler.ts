@@ -6,6 +6,7 @@ import {
   type UserId,
 } from "@workbench/domain";
 import { manifestById, registry } from "@workbench/modules";
+import { routeBlocks } from "./blocks";
 import { jsonError, mapError, pageSizeOf, parsePathId, readJson } from "./http";
 import { routePages } from "./pages";
 
@@ -131,6 +132,10 @@ export async function handle(
       }
     }
 
+    const blocks = await routeBlocks(request, url, data);
+    if (blocks) {
+      return blocks;
+    }
     const pages = await routePages(request, url, data);
     if (pages) {
       return pages;

@@ -29,6 +29,21 @@ function assertSortKey(key: string): void {
   }
 }
 
+const SORT_KEY_PATTERN = /^[0-9A-Za-z]+$/;
+
+export function isSortKey(key: string): boolean {
+  // shortcut: keys longer than 256 characters are rejected, raise the cap if repeated mid-list inserts outgrow it
+  if (key.length === 0 || key.length > 256 || !SORT_KEY_PATTERN.test(key)) {
+    return false;
+  }
+  try {
+    assertSortKey(key);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function midpoint(left: string, right: string | null): string {
   const zero = DIGITS[0]!;
   if (right !== null && left >= right) {

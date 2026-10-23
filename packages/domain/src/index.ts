@@ -1,3 +1,5 @@
+import type { BlockDiff, PageBlock } from "./blocks";
+
 declare const userIdBrand: unique symbol;
 declare const moduleIdBrand: unique symbol;
 
@@ -16,6 +18,24 @@ export const MAX_PAGE_ICON_LENGTH = 32;
 export const TRASH_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 
 export { sortKeyBetween } from "./sort-key";
+export {
+  BLOCK_TYPES,
+  MAX_BLOCK_DIFF_BYTES,
+  MAX_BLOCK_OPS,
+  parseBlockDiff,
+  planBlockDiff,
+  readBlockContent,
+} from "./blocks";
+export type {
+  BlockDelete,
+  BlockDiff,
+  BlockSnapshot,
+  BlockType,
+  BlockUpsert,
+  PageBlock,
+  PlannedDelete,
+  PlannedUpsert,
+} from "./blocks";
 
 export function asUserId(value: string): UserId {
   if (!USER_ID_PATTERN.test(value)) {
@@ -341,6 +361,8 @@ export type UserData = {
   purgePage(id: string): Promise<boolean>;
   purgeExpired(): Promise<void>;
   listBlocks(pageId: string, query?: ListQuery): Promise<CursorPage<BlockRow>>;
+  listPageBlocks(pageId: string, query?: ListQuery): Promise<CursorPage<PageBlock> | null>;
+  applyBlockDiff(pageId: string, diff: BlockDiff): Promise<PageBlock[] | null>;
   listDatabases(query?: ListQuery): Promise<CursorPage<DatabaseRow>>;
   listDatabaseViews(databaseId: string, query?: ListQuery): Promise<CursorPage<DatabaseViewRow>>;
 };

@@ -9,6 +9,8 @@ import {
   type AccentPreference,
   enableWritesInstalledFirst,
   moduleTransition,
+  planBlockDiff,
+  readBlockContent,
   type CursorPage,
   type DatabaseRow,
   type DatabaseViewRow,
@@ -16,6 +18,7 @@ import {
   type ModuleId,
   type ModuleRecords,
   type ModuleStatus,
+  type PageBlock,
   type StoredRecord,
   type UserData,
   type UserId,
@@ -35,7 +38,7 @@ function validation(message: string): ValidationError {
   return new ValidationError(message);
 }
 
-function resolvePage(query: ListQuery | undefined): PageRequest {
+function resolvePage(query: ListQuery | undefined, maxCursor = 256): PageRequest {
   const pageSize = query?.pageSize ?? MAX_PAGE_SIZE;
   if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > MAX_PAGE_SIZE) {
     throw validation(`pageSize must be an integer from 1 to ${MAX_PAGE_SIZE}`);
@@ -44,7 +47,7 @@ function resolvePage(query: ListQuery | undefined): PageRequest {
   if (cursor === null || cursor === "") {
     return { pageSize, cursor: null };
   }
-  if (typeof cursor !== "string" || cursor.length > 256) {
+  if (typeof cursor !== "string" || cursor.length > maxCursor) {
     throw validation("Invalid cursor");
   }
   return { pageSize, cursor: decodeCursor(cursor) };
@@ -127,6 +130,54 @@ function slicePage<T>(rows: T[], pageSize: number, cursorOf: (row: T) => string)
   return {
     items,
     nextCursor: hasMore && last !== undefined ? cursorOf(last) : null,
+  };
+}
+
+// 80-character parent, 256-character sort key, 80-character id, and two separators encode to 558 characters.
+const MAX_BLOCK_CURSOR = 768;
+
+function blockCursor(parentId: string | null, sortKey: string, id: string): string {
+  return encodeCursor(`${parentId ?? ""}\n${sortKey}\n${id}`);
+}
+
+function blockStart(query: ListQuery | undefined): {
+  pageSize: number;
+  parentId: string;
+  sortKey: string;
+  id: string;
+} {
+  const page = resolvePage(query, MAX_BLOCK_CURSOR);
+  if (page.cursor === null) {
+    return { pageSize: page.pageSize, parentId: "", sortKey: "", id: "" };
+  }
+  const parts = page.cursor.split("\n");
+  if (parts.length !== 3) {
+    throw validation("Invalid cursor");
+  }
+  const [parentId, sortKey, id] = parts;
+  if (parentId === undefined || sortKey === undefined || id === undefined) {
+    throw validation("Invalid cursor");
+  }
+  if (parentId !== "" && !ROW_ID_PATTERN.test(parentId)) {
+    throw validation("Invalid cursor");
+  }
+  if (!/^[0-9A-Za-z]+$/.test(sortKey) || !ROW_ID_PATTERN.test(id)) {
+    throw validation("Invalid cursor");
+  }
+  return { pageSize: page.pageSize, parentId, sortKey, id };
+}
+
+function mapPageBlock(row: Row): PageBlock {
+  const stored = readBlockContent(parseJson(row.content_json));
+  return {
+    id: asText(row.id),
+    parentBlockId: row.parent_block_id === null ? null : asText(row.parent_block_id),
+    sortKey: asText(row.sort_key),
+    type: asText(row.type),
+    props: stored.props,
+    content: stored.content,
+    version: asInt(row.version),
+    updatedAt: new Date(asInt(row.updated_at)).toISOString(),
   };
 }
 
@@ -433,6 +484,171 @@ export function forUser(db: D1Database, userId: UserId, now: () => number = Date
         start.pageSize,
         (row) => positionCursor(row.position, row.id),
       );
+    },
+
+    async listPageBlocks(pageId, query) {
+      const id = parseRowId(pageId);
+      const page = await db
+        .prepare("SELECT id FROM pages WHERE user_id = ? AND id = ? AND deleted_at IS NULL")
+        .bind(userId, id)
+        .first<Row>();
+      if (!page) {
+        return null;
+      }
+      const start = blockStart(query);
+      const result = await db
+        .prepare(
+          `SELECT id, parent_block_id, sort_key, type, content_json, version, updated_at
+           FROM blocks
+           WHERE user_id = ? AND page_id = ?
+             AND (
+               COALESCE(parent_block_id, '') > ?
+               OR (
+                 COALESCE(parent_block_id, '') = ?
+                 AND (sort_key > ? OR (sort_key = ? AND id > ?))
+               )
+             )
+           ORDER BY COALESCE(parent_block_id, ''), sort_key, id
+           LIMIT ?`,
+        )
+        .bind(
+          userId,
+          id,
+          start.parentId,
+          start.parentId,
+          start.sortKey,
+          start.sortKey,
+          start.id,
+          start.pageSize + 1,
+        )
+        .all<Row>();
+      return slicePage(result.results.map(mapPageBlock), start.pageSize, (row) =>
+        blockCursor(row.parentBlockId, row.sortKey, row.id),
+      );
+    },
+
+    async applyBlockDiff(pageId, diff) {
+      const id = parseRowId(pageId);
+      const page = await db
+        .prepare("SELECT id FROM pages WHERE user_id = ? AND id = ? AND deleted_at IS NULL")
+        .bind(userId, id)
+        .first<Row>();
+      if (!page) {
+        return null;
+      }
+      const stored = await db
+        .prepare(
+          `SELECT id, parent_block_id, version
+           FROM blocks
+           WHERE user_id = ? AND page_id = ?`,
+        )
+        .bind(userId, id)
+        .all<Row>();
+      const existing = stored.results.map((row) => ({
+        id: asText(row.id),
+        parentBlockId: row.parent_block_id === null ? null : asText(row.parent_block_id),
+        version: asInt(row.version),
+      }));
+      const opIds = [...diff.upserts.map((item) => item.id), ...diff.deletes.map((item) => item.id)];
+      const foreign = new Set<string>();
+      if (opIds.length > 0) {
+        const placeholders = opIds.map(() => "?").join(", ");
+        const others = await db
+          .prepare(
+            `SELECT id FROM blocks
+             WHERE id IN (${placeholders}) AND NOT (user_id = ? AND page_id = ?)`,
+          )
+          .bind(...opIds, userId, id)
+          .all<Row>();
+        for (const row of others.results) {
+          foreign.add(asText(row.id));
+        }
+      }
+      const plan = planBlockDiff(existing, foreign, diff);
+      if (!plan) {
+        return null;
+      }
+      const timestamp = now();
+      // A 0-row write still counts as batch success. This statement throws so D1 rolls the batch back.
+      const rollback = () =>
+        db.prepare(
+          `INSERT INTO blocks (user_id, id, page_id, position, type, content_json)
+           SELECT NULL, NULL, NULL, NULL, NULL, NULL
+           WHERE changes() = 0`,
+        );
+      const statements: D1PreparedStatement[] = [];
+      for (const item of plan.deletes) {
+        statements.push(
+          db
+            .prepare(
+              `DELETE FROM blocks
+               WHERE user_id = ? AND page_id = ? AND id = ? AND version = ?`,
+            )
+            .bind(userId, id, item.id, item.baseVersion),
+          rollback(),
+        );
+      }
+      for (const item of plan.upserts) {
+        if (item.previousVersion === null) {
+          statements.push(
+            db
+              .prepare(
+                // Primary key is (user_id, id). This keeps another user's row with the same id from committing.
+                `INSERT INTO blocks (
+                   user_id, id, page_id, parent_block_id, sort_key, position, type, content_json, updated_at, version
+                 )
+                 SELECT ?, ?, ?, ?, ?, 0, ?, ?, ?, 1
+                 WHERE NOT EXISTS (SELECT 1 FROM blocks WHERE id = ?)`,
+              )
+              .bind(
+                userId,
+                item.id,
+                id,
+                item.parentBlockId,
+                item.sortKey,
+                item.type,
+                item.contentJson,
+                timestamp,
+                item.id,
+              ),
+            rollback(),
+          );
+          continue;
+        }
+        statements.push(
+          db
+            .prepare(
+              `UPDATE blocks
+               SET parent_block_id = ?, sort_key = ?, position = 0, type = ?, content_json = ?,
+                   updated_at = ?, version = version + 1
+               WHERE user_id = ? AND page_id = ? AND id = ? AND version = ?`,
+            )
+            .bind(
+              item.parentBlockId,
+              item.sortKey,
+              item.type,
+              item.contentJson,
+              timestamp,
+              userId,
+              id,
+              item.id,
+              item.previousVersion,
+            ),
+          rollback(),
+        );
+      }
+      await db.batch(statements);
+      const updatedAt = new Date(timestamp).toISOString();
+      return plan.upserts.map((item) => ({
+        id: item.id,
+        parentBlockId: item.parentBlockId,
+        sortKey: item.sortKey,
+        type: item.type,
+        props: item.props,
+        content: item.content,
+        version: item.version,
+        updatedAt,
+      }));
     },
 
     listDatabases(query) {
