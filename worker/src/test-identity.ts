@@ -1,4 +1,4 @@
-import { DEFAULT_USER_ID, asUserId, type UserId } from "@workbench/domain";
+import { DEFAULT_USER_ID, ValidationError, asUserId, type UserId } from "@workbench/domain";
 
 const TEST_HEADER = "x-workbench-test-user";
 const TEST_USER_A = "usr_test_a";
@@ -10,6 +10,19 @@ export function resolveTestIdentity(request: Request): UserId {
     return asUserId(raw);
   }
   return DEFAULT_USER_ID;
+}
+
+const NOW_HEADER = "x-workbench-test-now";
+
+export function resolveTestNow(request: Request): number {
+  const raw = request.headers.get(NOW_HEADER);
+  if (raw === null || raw === "") {
+    return Date.now();
+  }
+  if (!/^[0-9]+$/.test(raw) || !Number.isSafeInteger(Number(raw))) {
+    throw new ValidationError("Invalid test clock");
+  }
+  return Number(raw);
 }
 
 export async function ensureTestUser(db: D1Database, userId: UserId): Promise<void> {

@@ -1,15 +1,13 @@
 import {
-  MAX_PAGE_SIZE,
-  MAX_RECORD_JSON_BYTES,
   ModuleDisabledError,
-  ROW_ID_PATTERN,
   ValidationError,
   parseAccent,
   type UserData,
   type UserId,
 } from "@workbench/domain";
 import { manifestById, registry } from "@workbench/modules";
-import { jsonError, mapError } from "./http";
+import { jsonError, mapError, pageSizeOf, parsePathId, readJson } from "./http";
+import { routePages } from "./pages";
 
 const PLANNED = [
   /^\/api\/auth\/register$/,
@@ -22,51 +20,11 @@ const PLANNED = [
   /^\/api\/layout$/,
 ];
 
-function parseRowId(value: string): string {
-  let decoded: string;
-  try {
-    decoded = decodeURIComponent(value);
-  } catch {
-    throw new ValidationError("Invalid id");
-  }
-  if (!ROW_ID_PATTERN.test(decoded)) {
-    throw new ValidationError("Invalid id");
-  }
-  return decoded;
-}
-
-function pageSizeOf(url: URL): number | undefined {
-  const raw = url.searchParams.get("pageSize");
-  if (raw === null) {
-    return undefined;
-  }
-  if (!/^[0-9]+$/.test(raw)) {
-    throw new ValidationError(`pageSize must be an integer from 1 to ${MAX_PAGE_SIZE}`);
-  }
-  return Number(raw);
-}
-
 function readAccent(value: unknown) {
   if (typeof value !== "object" || value === null || Array.isArray(value) || !("accent" in value)) {
     throw new ValidationError("Accent must be #rrggbb");
   }
   return parseAccent(value.accent);
-}
-
-async function readJson(request: Request): Promise<unknown> {
-  const declared = request.headers.get("content-length");
-  if (declared !== null && /^[0-9]+$/.test(declared) && Number(declared) > MAX_RECORD_JSON_BYTES) {
-    throw new ValidationError("Record JSON is too large");
-  }
-  const text = await request.text();
-  if (new TextEncoder().encode(text).byteLength > MAX_RECORD_JSON_BYTES) {
-    throw new ValidationError("Record JSON is too large");
-  }
-  try {
-    return JSON.parse(text);
-  } catch {
-    throw new ValidationError("Record body must be JSON");
-  }
 }
 
 export async function handle(
@@ -149,7 +107,7 @@ export async function handle(
       if (recordId === undefined) {
         return jsonError(404, "NOT_FOUND", "Not found");
       }
-      const id = parseRowId(recordId);
+      const id = parsePathId(recordId);
       if (request.method === "GET") {
         const record = await handleRecords.get(id);
         if (!record) {
@@ -173,6 +131,10 @@ export async function handle(
       }
     }
 
+    const pages = await routePages(request, url, data);
+    if (pages) {
+      return pages;
+    }
     return jsonError(404, "NOT_FOUND", "Not found");
   } catch (error) {
     return mapError(error);

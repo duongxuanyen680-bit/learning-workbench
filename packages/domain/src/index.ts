@@ -11,6 +11,11 @@ export const ROW_ID_PATTERN = /^[A-Za-z0-9_-]{1,80}$/;
 export const APP_NAME = "学习工作台";
 export const MAX_PAGE_SIZE = 50;
 export const MAX_RECORD_JSON_BYTES = 32768;
+export const MAX_PAGE_TITLE_LENGTH = 2000;
+export const MAX_PAGE_ICON_LENGTH = 32;
+export const TRASH_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+
+export { sortKeyBetween } from "./sort-key";
 
 export function asUserId(value: string): UserId {
   if (!USER_ID_PATTERN.test(value)) {
@@ -44,6 +49,114 @@ export class ValidationError extends Error {
     super(message);
     this.name = "ValidationError";
   }
+}
+
+export class ConflictError extends Error {
+  readonly code = "CONFLICT";
+
+  constructor(message: string) {
+    super(message);
+    this.name = "ConflictError";
+  }
+}
+
+function codePointLength(value: string): number {
+  return Array.from(value).length;
+}
+
+export function parseRowId(value: unknown): string {
+  if (typeof value !== "string" || !ROW_ID_PATTERN.test(value)) {
+    throw new ValidationError("Invalid id");
+  }
+  return value;
+}
+
+export function parsePageTitle(value: unknown): string {
+  if (typeof value !== "string") {
+    throw new ValidationError("Title must be a string");
+  }
+  if (codePointLength(value) > MAX_PAGE_TITLE_LENGTH) {
+    throw new ValidationError("Title is too long");
+  }
+  return value;
+}
+
+export function parsePageIcon(value: unknown): string | null {
+  if (value === null || value === "") {
+    return null;
+  }
+  if (typeof value !== "string") {
+    throw new ValidationError("Icon must be a string");
+  }
+  if (codePointLength(value) > MAX_PAGE_ICON_LENGTH) {
+    throw new ValidationError("Icon is too long");
+  }
+  return value;
+}
+
+export type PageCreate = {
+  title: string;
+  icon: string | null;
+  parentId: string | null;
+};
+
+export type PagePatch = {
+  title?: string;
+  icon?: string | null;
+};
+
+export type PageMove = {
+  parentId: string | null;
+  beforeId: string | null;
+};
+
+function readRecord(value: unknown): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new ValidationError("Invalid page");
+  }
+  return value as Record<string, unknown>;
+}
+
+export function parsePageCreate(value: unknown): PageCreate {
+  const body = readRecord(value);
+  if (!("title" in body)) {
+    throw new ValidationError("Title is required");
+  }
+  const title = parsePageTitle(body.title);
+  const icon = "icon" in body ? parsePageIcon(body.icon) : null;
+  const parentId = !("parentId" in body) || body.parentId === null ? null : parseRowId(body.parentId);
+  return { title, icon, parentId };
+}
+
+export function parsePagePatch(value: unknown): PagePatch {
+  const body = readRecord(value);
+  const patch: PagePatch = {};
+  if ("title" in body) {
+    patch.title = parsePageTitle(body.title);
+  }
+  if ("icon" in body) {
+    patch.icon = parsePageIcon(body.icon);
+  }
+  if (!("title" in body) && !("icon" in body)) {
+    throw new ValidationError("Page update needs a title or an icon");
+  }
+  return patch;
+}
+
+export function parsePageMove(value: unknown): PageMove {
+  const body = readRecord(value);
+  if (!("parentId" in body)) {
+    throw new ValidationError("parentId is required");
+  }
+  const parentId = body.parentId === null ? null : parseRowId(body.parentId);
+  const beforeId = !("beforeId" in body) || body.beforeId === null ? null : parseRowId(body.beforeId);
+  return { parentId, beforeId };
+}
+
+export function parseFavoritePlace(value: unknown): { beforeId: string | null } {
+  const body = readRecord(value);
+  const beforeId = !("beforeId" in body) || body.beforeId === null ? null : parseRowId(body.beforeId);
+  return { beforeId };
 }
 
 declare const accentBrand: unique symbol;
@@ -168,6 +281,25 @@ export type PageRow = {
   position: number;
 };
 
+export type LivePage = {
+  id: string;
+  parentId: string | null;
+  title: string;
+  icon: string | null;
+  isFavorite: boolean;
+  createdAt: string;
+  updatedAt: string;
+  version: number;
+};
+
+export type TrashPage = {
+  id: string;
+  parentId: string | null;
+  title: string;
+  icon: string | null;
+  deletedAt: string;
+};
+
 export type BlockRow = {
   id: string;
   pageId: string;
@@ -195,6 +327,19 @@ export type UserData = {
   setAccent(accent: AccentHex | null): Promise<AccentPreference>;
   records(moduleId: ModuleId): ModuleRecords;
   listPages(query?: ListQuery): Promise<CursorPage<PageRow>>;
+  listPageTree(query?: ListQuery): Promise<CursorPage<LivePage>>;
+  listFavoritePages(query?: ListQuery): Promise<CursorPage<LivePage>>;
+  listTrash(query?: ListQuery): Promise<CursorPage<TrashPage>>;
+  getPage(id: string): Promise<LivePage | null>;
+  createPage(input: PageCreate): Promise<LivePage | null>;
+  updatePage(id: string, patch: PagePatch): Promise<LivePage | null>;
+  movePage(id: string, move: PageMove): Promise<LivePage | null>;
+  favoritePage(id: string, beforeId: string | null): Promise<LivePage | null>;
+  unfavoritePage(id: string): Promise<LivePage | null>;
+  trashPage(id: string): Promise<boolean>;
+  restorePage(id: string): Promise<LivePage | null>;
+  purgePage(id: string): Promise<boolean>;
+  purgeExpired(): Promise<void>;
   listBlocks(pageId: string, query?: ListQuery): Promise<CursorPage<BlockRow>>;
   listDatabases(query?: ListQuery): Promise<CursorPage<DatabaseRow>>;
   listDatabaseViews(databaseId: string, query?: ListQuery): Promise<CursorPage<DatabaseViewRow>>;

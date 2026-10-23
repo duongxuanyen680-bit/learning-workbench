@@ -20,6 +20,9 @@ import {
   type UserData,
   type UserId,
 } from "@workbench/domain";
+import { pageMethods, purgeExpiredPages } from "./pages";
+
+export { purgeExpiredPages };
 
 type Row = Record<string, unknown>;
 
@@ -155,7 +158,7 @@ function mapRecord(row: Row): StoredRecord {
   };
 }
 
-export function forUser(db: D1Database, userId: UserId): UserData {
+export function forUser(db: D1Database, userId: UserId, now: () => number = Date.now): UserData {
   async function readStatus(moduleId: ModuleId): Promise<ModuleStatus> {
     const row = await db
       .prepare("SELECT status FROM user_modules WHERE user_id = ? AND module_id = ?")
@@ -387,7 +390,7 @@ export function forUser(db: D1Database, userId: UserId): UserData {
         .prepare(
           `SELECT id, parent_id, position
            FROM pages
-           WHERE user_id = ?
+           WHERE user_id = ? AND deleted_at IS NULL
              AND (position > ? OR (position = ? AND id > ?))
            ORDER BY position ASC, id ASC
            LIMIT ?`,
@@ -464,5 +467,7 @@ export function forUser(db: D1Database, userId: UserId): UserData {
         (row) => encodeCursor(row.id),
       );
     },
+
+    ...pageMethods(db, userId, now),
   };
 }

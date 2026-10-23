@@ -1,8 +1,8 @@
-import { forUser } from "@workbench/dal";
+import { forUser, purgeExpiredPages } from "@workbench/dal";
 import type { UserId } from "@workbench/domain";
 import { handle } from "./handler";
 import { mapError } from "./http";
-import { ensureTestUser, resolveTestIdentity } from "./test-identity";
+import { ensureTestUser, resolveTestIdentity, resolveTestNow } from "./test-identity";
 
 const TEST_WORKSPACE = "/api/x-workbench-test-workspace";
 
@@ -28,13 +28,17 @@ export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     try {
       const userId = resolveTestIdentity(request);
+      const now = resolveTestNow(request);
       await ensureTestUser(env.DB, userId);
       if (new URL(request.url).pathname === TEST_WORKSPACE) {
         return workspace(env, userId);
       }
-      return handle(request, env.ASSETS, userId, forUser(env.DB, userId));
+      return handle(request, env.ASSETS, userId, forUser(env.DB, userId, () => now));
     } catch (error) {
       return mapError(error);
     }
+  },
+  async scheduled(controller: ScheduledController, env: Env): Promise<void> {
+    await purgeExpiredPages(env.DB, controller.scheduledTime);
   },
 } satisfies ExportedHandler<Env>;

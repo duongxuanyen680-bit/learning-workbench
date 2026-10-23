@@ -29,6 +29,7 @@ test("模块包不依赖数据层，SQL 只留在数据层和测试入口", () =
 
   const allowed = new Set([
     path.join(root, "packages", "dal", "src", "index.ts"),
+    path.join(root, "packages", "dal", "src", "pages.ts"),
     path.join(root, "worker", "src", "test-identity.ts"),
   ]);
   const files = [

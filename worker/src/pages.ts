@@ -1,0 +1,94 @@
+import {
+  parseFavoritePlace,
+  parsePageCreate,
+  parsePageMove,
+  parsePagePatch,
+  type UserData,
+} from "@workbench/domain";
+import { jsonError, pageSizeOf, parsePathId, readJson, readJsonOrEmpty } from "./http";
+
+function listQuery(url: URL) {
+  return {
+    cursor: url.searchParams.get("cursor"),
+    pageSize: pageSizeOf(url),
+  };
+}
+
+function missing(): Response {
+  return jsonError(404, "NOT_FOUND", "Not found");
+}
+
+export async function routePages(request: Request, url: URL, data: UserData): Promise<Response | null> {
+  const path = url.pathname;
+  if (request.method === "GET" && path === "/api/pages") {
+    const page = await data.listPageTree(listQuery(url));
+    return Response.json({ pages: page.items, nextCursor: page.nextCursor });
+  }
+  if (request.method === "POST" && path === "/api/pages") {
+    const created = await data.createPage(parsePageCreate(await readJson(request)));
+    if (!created) {
+      return missing();
+    }
+    return Response.json(created, { status: 201 });
+  }
+  if (request.method === "GET" && path === "/api/favorites") {
+    const page = await data.listFavoritePages(listQuery(url));
+    return Response.json({ pages: page.items, nextCursor: page.nextCursor });
+  }
+  if (request.method === "GET" && path === "/api/trash") {
+    const page = await data.listTrash(listQuery(url));
+    return Response.json({ pages: page.items, nextCursor: page.nextCursor });
+  }
+
+  const move = path.match(/^\/api\/pages\/([^/]+)\/move$/);
+  if (move && request.method === "POST") {
+    const page = await data.movePage(parsePathId(move[1] ?? ""), parsePageMove(await readJson(request)));
+    return page ? Response.json(page) : missing();
+  }
+
+  const favorite = path.match(/^\/api\/pages\/([^/]+)\/favorite$/);
+  if (favorite) {
+    const id = parsePathId(favorite[1] ?? "");
+    if (request.method === "POST") {
+      const place = parseFavoritePlace(await readJsonOrEmpty(request));
+      const page = await data.favoritePage(id, place.beforeId);
+      return page ? Response.json(page) : missing();
+    }
+    if (request.method === "DELETE") {
+      const page = await data.unfavoritePage(id);
+      return page ? Response.json(page) : missing();
+    }
+  }
+
+  const page = path.match(/^\/api\/pages\/([^/]+)$/);
+  if (page) {
+    const id = parsePathId(page[1] ?? "");
+    if (request.method === "GET") {
+      const stored = await data.getPage(id);
+      return stored ? Response.json(stored) : missing();
+    }
+    if (request.method === "PATCH") {
+      const stored = await data.updatePage(id, parsePagePatch(await readJson(request)));
+      return stored ? Response.json(stored) : missing();
+    }
+    if (request.method === "DELETE") {
+      const removed = await data.trashPage(id);
+      return removed ? Response.json({ id, deleted: true }) : missing();
+    }
+  }
+
+  const restore = path.match(/^\/api\/trash\/([^/]+)\/restore$/);
+  if (restore && request.method === "POST") {
+    const stored = await data.restorePage(parsePathId(restore[1] ?? ""));
+    return stored ? Response.json(stored) : missing();
+  }
+
+  const purge = path.match(/^\/api\/trash\/([^/]+)$/);
+  if (purge && request.method === "DELETE") {
+    const id = parsePathId(purge[1] ?? "");
+    const removed = await data.purgePage(id);
+    return removed ? Response.json({ id, deleted: true }) : missing();
+  }
+
+  return null;
+}

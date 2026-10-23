@@ -14,6 +14,7 @@ const banned = [
   "usr_test_b",
   "test-identity",
   "test-main",
+  "x-workbench-test-now",
 ];
 
 function walk(dir, files = []) {
