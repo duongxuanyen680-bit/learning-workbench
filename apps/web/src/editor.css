@@ -129,10 +129,47 @@
 
 .bn-ak-menu-item:hover,
 .bn-ak-menu-item[aria-selected="true"],
+.bn-ak-menu-item[data-active-item],
+.bn-ak-menu-item[data-active],
+.bn-ak-menu-item:active,
 .bn-ak-suggestion-menu-item:hover,
 .bn-ak-suggestion-menu-item[aria-selected="true"] {
   background: var(--hover);
   color: var(--text);
+}
+
+.bn-ak-suggestion-menu-item-title,
+.bn-suggestion-menu-item-small .bn-ak-suggestion-menu-item-title {
+  font-size: 14px;
+}
+
+.bn-ak-group-label {
+  padding: 8px 8px 2px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+  opacity: 1;
+}
+
+.bn-ak-suggestion-menu-item-subtitle,
+.bn-suggestion-menu-item-small .bn-ak-suggestion-menu-item-subtitle {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.bn-ak-suggestion-menu-item-section[data-position="right"] {
+  border-radius: 6px;
+  background: var(--hover);
+  color: var(--muted);
+  font-size: 12px;
+  box-shadow: none;
+}
+
+.bn-ariakit .bn-side-menu,
+.bn-ariakit .bn-table-handle,
+.bn-ariakit .bn-extend-button,
+.bn-ariakit .bn-table-cell-handle {
+  color: var(--muted);
 }
 
 .bn-side-menu {
@@ -157,7 +194,8 @@
 .bn-code-block-source-popup-ok-button:focus-visible,
 .math-inline-source:focus-visible,
 .math-inline-preview:focus-visible {
-  outline: 2px solid var(--accent-ink);
+  /* Ariakit sets outline: none !important on menu items. */
+  outline: 2px solid var(--accent-ink) !important;
   outline-offset: 3px;
 }
 
