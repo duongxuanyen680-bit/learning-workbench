@@ -37,31 +37,6 @@ function Icon({ id }: { id: string }) {
   );
 }
 
-function Filters({ current }: { current: string }) {
-  return (
-    <div className="filters" role="group" aria-label="视图">
-      {pages
-        .filter((item) => item.kind === "empty")
-        .map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            aria-current={current === item.id ? "page" : undefined}
-            onClick={() => {
-              const next = hrefFor(item);
-              if (window.location.hash !== next) {
-                window.location.hash = next;
-              }
-              document.getElementById("content")?.focus();
-            }}
-          >
-            {item.label}
-          </button>
-        ))}
-    </div>
-  );
-}
-
 class PageBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
   state = { failed: false };
 
@@ -123,7 +98,6 @@ function EmptyView({ page }: { page: ShellPage }) {
   return (
     <div className="sheet">
       <h1>{page.label}</h1>
-      <Filters current={page.id} />
       <div className="board">
         <section className="card">
           <p>这里还没有内容</p>
@@ -158,7 +132,6 @@ function Board({ label }: { label: string }) {
   return (
     <div className="sheet">
       <h1>{label}</h1>
-      <Filters current="home" />
       <div className="board">
         {demo
           ? DEMO_CARDS.map((card) => (
@@ -244,7 +217,7 @@ function Settings({
   }
 
   return (
-    <div className="sheet">
+    <div className="sheet settings-sheet">
       <h1>{label}</h1>
       <div className="stack">
       {modules === null && !loadFailed ? <p role="status">正在读取</p> : null}
@@ -275,7 +248,8 @@ function Settings({
         </div>
       ) : null}
       {accentReady && !accentFailed ? (
-        <fieldset className="accent-picker">
+        <div className="card">
+          <fieldset className="accent-picker">
           <legend>重点色</legend>
           {ACCENT_PRESETS.map((item) => (
             <label key={item.hex}>
@@ -315,7 +289,8 @@ function Settings({
               }}
             />
           </label>
-        </fieldset>
+          </fieldset>
+        </div>
       ) : null}
       </div>
     </div>
@@ -513,9 +488,14 @@ export function App() {
             hidden={narrow && !open}
             onClick={(event) => {
               const target = event.target;
-              if (target instanceof Element && target.closest("a")) {
-                setOpen(false);
+              if (!(target instanceof Element) || !target.closest("a")) {
+                return;
               }
+              setOpen(false);
+              if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+                return;
+              }
+              document.getElementById("content")?.focus();
             }}
           >
             <span className="rule rule-y" data-rule="side" />

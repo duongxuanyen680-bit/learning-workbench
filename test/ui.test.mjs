@@ -409,15 +409,20 @@ test("重点色保存后刷新仍在，过浅的颜色不会拿来画线", async
   await page.close();
 });
 
-test("视图胶囊切页后焦点留在内容区", async () => {
+test("从侧栏打开视图后焦点留在内容区", async () => {
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   await page.goto(`${server.origin}/#/`);
-  const today = page.getByRole("button", { name: "今天", exact: true });
-  await until(() => today.isVisible(), "filter");
+  await until(() => page.getByRole("heading", { level: 1, name: "首页", exact: true }).isVisible(), "home");
+  for (const name of ["今天", "趋势", "薄弱点", "资料"]) {
+    assert.equal(await page.locator("main").getByRole("button", { name, exact: true }).count(), 0, name);
+  }
+  const today = page.getByRole("link", { name: "今天", exact: true });
+  await until(() => today.isVisible(), "nav");
   await today.focus();
   await page.keyboard.press("Enter");
   await until(() => page.getByRole("heading", { level: 1, name: "今天", exact: true }).isVisible(), "today");
   assert.equal(await page.evaluate(() => document.activeElement?.id), "content");
+  assert.equal(await page.locator("main").getByRole("button", { name: "今天", exact: true }).count(), 0);
   await page.close();
 });
 

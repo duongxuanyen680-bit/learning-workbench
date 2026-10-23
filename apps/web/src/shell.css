@@ -208,6 +208,8 @@ main {
 
 .sheet { max-width: 880px; }
 
+.settings-sheet { max-width: 720px; }
+
 a { color: var(--text); }
 
 h1 {
@@ -215,30 +217,6 @@ h1 {
   color: var(--text);
   font: 700 36px/1.2 var(--sans);
   letter-spacing: -0.03em;
-}
-
-.filters {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin: 0 0 20px;
-}
-
-.filters button {
-  min-height: 32px;
-  padding: 0 12px;
-  border: 0;
-  border-radius: 999px;
-  background: transparent;
-  color: var(--muted);
-  font: inherit;
-  cursor: pointer;
-}
-
-.filters button:hover,
-.filters button[aria-current="page"] {
-  background: var(--hover);
-  color: var(--text);
 }
 
 .board {
@@ -294,7 +272,7 @@ h1 {
 .stack {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 16px;
 }
 
 .settings ul {
@@ -374,13 +352,15 @@ main [role="alert"] {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  margin: 20px 0 0;
+  margin: 0;
   padding: 0;
   border: 0;
+  min-inline-size: 0;
 }
 
 .accent-picker legend {
   flex: 1 0 100%;
+  margin: 0;
   padding: 0;
   color: var(--text);
   font-weight: 600;
