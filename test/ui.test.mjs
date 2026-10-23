@@ -258,11 +258,15 @@ test("560 及更窄时侧栏收成按钮，断点会收窄侧栏", async () => {
   const toggleAt560 = page.getByRole("button", { name: "打开侧栏", exact: true });
   await until(() => toggleAt560.isVisible(), "toggle at 560");
   await until(async () => !(await page.getByRole("link", { name: "资料", exact: true }).isVisible()), "sidebar collapsed at 560");
+  await until(async () => (await page.locator(".side").evaluate((element) => getComputedStyle(element).visibility)) === "hidden", "sidebar visibility at 560");
+  assert.equal(await page.locator(".side").evaluate((element) => getComputedStyle(element).visibility), "hidden");
 
   await page.setViewportSize({ width: 540, height: 800 });
   const menu = page.getByRole("button", { name: "打开侧栏", exact: true });
   await until(() => menu.isVisible(), "menu button");
   await until(async () => !(await page.getByRole("link", { name: "资料", exact: true }).isVisible()), "nav hidden");
+  await until(async () => (await page.locator(".side").evaluate((element) => getComputedStyle(element).visibility)) === "hidden", "sidebar visibility at 540");
+  assert.equal(await page.locator(".side").evaluate((element) => getComputedStyle(element).visibility), "hidden");
   let reached = false;
   for (let step = 0; step < 8; step += 1) {
     reached = await menu.evaluate((element) => element === document.activeElement);

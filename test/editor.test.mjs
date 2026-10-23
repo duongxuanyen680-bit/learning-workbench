@@ -615,3 +615,163 @@ test("公式块可渲染，行内公式可删除并撤销", async () => {
     await page.close();
   }
 });
+
+test("行内公式的竖直中心落在文字行里", async () => {
+  const created = await createPage("同行");
+  await putBlocks(created.id, [
+    {
+      id: "lineformula",
+      parentBlockId: null,
+      sortKey: "a0",
+      type: "paragraph",
+      props: {},
+      content: [
+        { type: "text", text: "当 x 趋近于 0 时，", styles: {} },
+        { type: "mathInline", props: { formula: "\\lim_{x \\to 0} \\frac{\\sin x}{x} = 1" } },
+        { type: "text", text: "。这行公式和文字在同一行。", styles: {} },
+      ],
+      baseVersion: null,
+    },
+  ]);
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  try {
+    await openPage(page, created.id);
+    await page.locator(".katex").waitFor();
+    const aligned = await page.evaluate(() => {
+      const formula = document.querySelector(".bn-editor .katex");
+      const host = formula?.closest(".bn-inline-content");
+      if (!formula || !host) {
+        return { onLine: false, lines: [] };
+      }
+      const box = formula.getBoundingClientRect();
+      const center = box.top + box.height / 2;
+      const lines = [];
+      const walker = document.createTreeWalker(host, NodeFilter.SHOW_TEXT);
+      while (walker.nextNode()) {
+        const node = walker.currentNode;
+        if (!node.textContent?.trim()) {
+          continue;
+        }
+        if (node.parentElement?.closest(".katex, .math-inline, .math-inline-source, .math-error")) {
+          continue;
+        }
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        for (const rect of range.getClientRects()) {
+          if (rect.width > 0 && rect.height > 0) {
+            lines.push({ top: rect.top, bottom: rect.bottom, height: rect.height });
+          }
+        }
+      }
+      return {
+        onLine: lines.some((rect) => center >= rect.top - 1 && center <= rect.bottom + 1),
+        lines,
+      };
+    });
+    assert.equal(aligned.onLine, true);
+    assert.ok(aligned.lines.length >= 1);
+    assert.ok(aligned.lines.every((rect) => rect.height < 96), JSON.stringify(aligned.lines));
+  } finally {
+    await page.close();
+  }
+});
+
+test("聚焦正文没有外框，菜单项按钮和公式输入仍有焦点环", async () => {
+  const created = await createPage("焦点");
+  await putBlocks(created.id, [paragraph("focus1", "a0", "一句")]);
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  try {
+    await openPage(page, created.id);
+    const editor = page.locator(".bn-editor");
+    await editor.click();
+    const editorRing = await editor.evaluate((element) => {
+      const offenders = [];
+      let node = element;
+      while (node && node !== document.body) {
+        const style = getComputedStyle(node);
+        const width = Number.parseFloat(style.outlineWidth) || 0;
+        if (style.outlineStyle !== "none" && width >= 1) {
+          offenders.push(String(node.className));
+        }
+        node = node.parentElement;
+      }
+      return offenders;
+    });
+    assert.deepEqual(editorRing, []);
+
+    await page.getByText("一句", { exact: true }).hover();
+    const handle = page.getByRole("button", { name: "打开菜单" });
+    await handle.waitFor();
+    await page.keyboard.press("Shift");
+    await handle.focus();
+    const handleRing = await handle.evaluate((element) => {
+      const style = getComputedStyle(element);
+      return {
+        active: document.activeElement === element,
+        style: style.outlineStyle,
+        width: Number.parseFloat(style.outlineWidth) || 0,
+        color: style.outlineColor,
+      };
+    });
+    assert.equal(handleRing.active, true);
+    assert.equal(handleRing.style, "solid");
+    assert.ok(handleRing.width >= 2);
+    assert.equal(handleRing.color, "rgb(0, 0, 0)");
+
+    await page.keyboard.press("Escape");
+    await page.getByText("一句", { exact: true }).hover();
+    await handle.waitFor();
+    await handle.click();
+    await page.getByText("上移", { exact: true }).waitFor();
+    await page.keyboard.press("Shift");
+    const itemRing = await page.evaluate(() => {
+      const item = document.querySelector(".bn-ak-menu-item");
+      if (!(item instanceof HTMLElement)) {
+        return null;
+      }
+      let recorded = null;
+      const onFocus = () => {
+        const style = getComputedStyle(item);
+        recorded = {
+          matches: item.matches(":focus-visible"),
+          style: style.outlineStyle,
+          width: Number.parseFloat(style.outlineWidth) || 0,
+          color: style.outlineColor,
+        };
+      };
+      item.addEventListener("focus", onFocus, true);
+      item.focus();
+      item.removeEventListener("focus", onFocus, true);
+      return recorded;
+    });
+    assert.ok(itemRing);
+    assert.equal(itemRing.matches, true);
+    assert.equal(itemRing.style, "solid");
+    assert.ok(itemRing.width >= 2);
+    assert.equal(itemRing.color, "rgb(0, 0, 0)");
+    await page.keyboard.press("Escape");
+
+    await editor.click();
+    await page.keyboard.press("End");
+    await page.keyboard.type(" $$a$$");
+    await page.locator(".katex").waitFor();
+    await page.locator(".math-inline-preview").first().click();
+    const source = page.getByLabel("公式源码");
+    await source.waitFor();
+    const sourceRing = await source.evaluate((element) => {
+      const style = getComputedStyle(element);
+      return {
+        active: document.activeElement === element,
+        style: style.outlineStyle,
+        width: Number.parseFloat(style.outlineWidth) || 0,
+        color: style.outlineColor,
+      };
+    });
+    assert.equal(sourceRing.active, true);
+    assert.equal(sourceRing.style, "solid");
+    assert.ok(sourceRing.width >= 2);
+    assert.equal(sourceRing.color, "rgb(0, 0, 0)");
+  } finally {
+    await page.close();
+  }
+});

@@ -236,21 +236,77 @@ try {
   await libraryCompare.close();
 
   const note = await seedPage(server.origin, "极限", null);
-  await putBlocks(server.origin, note.id, [
-    {
-      id: "shotpara",
-      parentBlockId: null,
-      sortKey: "a0",
-      type: "paragraph",
-      props: {},
-      content: [
-        { type: "text", text: "当 x 趋近于 0 时，", styles: {} },
-        { type: "mathInline", props: { formula: "\\lim_{x \\to 0} \\frac{\\sin x}{x} = 1" } },
-        { type: "text", text: "。这行公式和文字在同一行。", styles: {} },
-      ],
-      baseVersion: null,
-    },
-  ]);
+  let slashNote = null;
+  const formulaBlock = (id) => ({
+    id,
+    parentBlockId: null,
+    sortKey: "a0",
+    type: "paragraph",
+    props: {},
+    content: [
+      { type: "text", text: "当 x 趋近于 0 时，", styles: {} },
+      { type: "mathInline", props: { formula: "\\lim_{x \\to 0} \\frac{\\sin x}{x} = 1" } },
+      { type: "text", text: "。这行公式和文字在同一行。", styles: {} },
+    ],
+    baseVersion: null,
+  });
+  await putBlocks(server.origin, note.id, [formulaBlock("shotpara")]);
+
+  function formulaOnTextLine() {
+    const formula = document.querySelector(".bn-editor .katex");
+    const host = formula && formula.closest(".bn-inline-content");
+    if (!formula || !host) {
+      return { onLine: false, reason: "missing" };
+    }
+    const box = formula.getBoundingClientRect();
+    const center = box.top + box.height / 2;
+    const lines = [];
+    const walker = document.createTreeWalker(host, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+      const node = walker.currentNode;
+      if (!node.textContent || !node.textContent.trim()) {
+        continue;
+      }
+      if (node.parentElement && node.parentElement.closest(".katex, .math-inline, .math-inline-source, .math-error")) {
+        continue;
+      }
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      for (const rect of range.getClientRects()) {
+        if (rect.width > 0 && rect.height > 0 && rect.height < 96) {
+          lines.push({ top: rect.top, bottom: rect.bottom, height: rect.height });
+        }
+      }
+    }
+    return {
+      onLine: lines.some((rect) => center >= rect.top - 1 && center <= rect.bottom + 1),
+      center,
+      lines,
+    };
+  }
+
+  function editorFocusRing() {
+    const editor = document.querySelector(".bn-editor");
+    if (!editor) {
+      return [{ className: "missing" }];
+    }
+    const already = document.activeElement === editor;
+    editor.focus();
+    const offenders = [];
+    let node = editor;
+    while (node && node !== document.body) {
+      const style = getComputedStyle(node);
+      const width = Number.parseFloat(style.outlineWidth) || 0;
+      if (style.outlineStyle !== "none" && width >= 1) {
+        offenders.push({ className: String(node.className), width, style: style.outlineStyle });
+      }
+      node = node.parentElement;
+    }
+    if (!already && document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+    return offenders;
+  }
 
   async function openEditor(page, viewport) {
     await page.goto(`${server.origin}/#/library/${encodeURIComponent(note.id)}`, { waitUntil: "networkidle" });
@@ -266,36 +322,23 @@ try {
     if (title !== "极限") {
       throw new Error(`title is ${title}`);
     }
-    const aligned = await page.evaluate(() => {
-      const formula = document.querySelector(".bn-editor .katex");
-      const root = document.querySelector(".bn-editor");
-      if (!formula || !root) {
-        return false;
-      }
-      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-      let textNode = null;
-      while (walker.nextNode()) {
-        if (walker.currentNode.textContent.includes("当 x 趋近于 0 时")) {
-          textNode = walker.currentNode;
-          break;
-        }
-      }
-      if (!textNode) {
-        return false;
-      }
-      const range = document.createRange();
-      range.selectNodeContents(textNode);
-      const box = formula.getBoundingClientRect();
-      const center = box.top + box.height / 2;
-      return [...range.getClientRects()].some((rect) => center >= rect.top - 1 && center <= rect.bottom + 1);
-    });
-    if (!aligned) {
-      throw new Error("inline formula is not on the text line");
+    const aligned = await page.evaluate(formulaOnTextLine);
+    if (!aligned.onLine) {
+      throw new Error(`inline formula is not on the text line ${JSON.stringify(aligned)}`);
+    }
+    const ring = await page.evaluate(editorFocusRing);
+    if (ring.length > 0) {
+      throw new Error(`editor focus ring ${JSON.stringify(ring)}`);
     }
     assertInside(await page.locator(".bn-editor").boundingBox(), viewport, "editor");
   }
 
   async function openSlash(page) {
+    await page.goto(`${server.origin}/#/library`, { waitUntil: "networkidle" });
+    await page.reload({ waitUntil: "networkidle" });
+    await page.goto(`${server.origin}/#/library/${encodeURIComponent(slashNote.id)}`, { waitUntil: "networkidle" });
+    await page.locator(".bn-editor").waitFor();
+    await page.getByText("当 x 趋近于 0 时", { exact: false }).waitFor();
     const editor = page.locator(".bn-editor");
     const box = await editor.boundingBox();
     await page.mouse.click(box.x + 80, box.y + box.height - 12);
@@ -303,7 +346,40 @@ try {
     await page.getByText("段落", { exact: true }).waitFor();
     const menu = page.locator(".bn-suggestion-menu");
     await menu.waitFor();
+    await page.waitForFunction(() => {
+      const open = document.querySelector(".bn-suggestion-menu");
+      if (!open) {
+        return false;
+      }
+      let node = open;
+      while (node) {
+        if (Number.parseFloat(getComputedStyle(node).opacity) < 0.99) {
+          return false;
+        }
+        node = node.parentElement;
+      }
+      const title = open.querySelector(".bn-ak-suggestion-menu-item-title");
+      return title !== null && getComputedStyle(title).color === "rgb(31, 31, 31)";
+    });
+    await page.evaluate(() => new Promise((resolve) => {
+      requestAnimationFrame(() => requestAnimationFrame(resolve));
+    }));
     return menu;
+  }
+
+  async function closeSlash(page) {
+    await page.keyboard.press("Escape");
+    await page.locator(".bn-suggestion-menu").waitFor({ state: "hidden" });
+    if ((await page.locator(".bn-editor").innerText()).includes("/")) {
+      await page.keyboard.press("Control+z");
+    }
+    await page.waitForFunction(() => !(document.querySelector(".bn-editor")?.innerText || "").includes("/"));
+    await page.waitForTimeout(1000);
+    const response = await fetch(`${server.origin}/api/pages/${slashNote.id}/blocks`);
+    const dumped = await response.text();
+    if (!response.ok || dumped.includes('"text":"/"')) {
+      throw new Error(`slash character stayed on the slash page ${dumped.slice(0, 400)}`);
+    }
   }
 
   const editorContext = await browser.newContext({
@@ -389,11 +465,27 @@ try {
   await handle.click();
   await editorNarrowPage.getByText("上移", { exact: true }).waitFor();
   await editorNarrowPage.keyboard.press("Escape");
+  await editorNarrowPage.mouse.move(8, 8);
+  assertInside(await editorNarrowPage.locator(".bn-editor").boundingBox(), narrowViewport, "narrow editor");
+  const narrowText = await editorNarrowPage.locator(".bn-editor").innerText();
+  if (narrowText.includes("/")) {
+    throw new Error("narrow editor already contains a slash");
+  }
+  if (await editorNarrowPage.locator(".bn-suggestion-menu").count()) {
+    throw new Error("narrow editor screenshot still has the slash menu");
+  }
+  const narrowSide = await editorNarrowPage.locator(".side").evaluate((element) => getComputedStyle(element).visibility);
+  if (narrowSide !== "hidden") {
+    throw new Error(`sidebar visible in 560 editor shot: ${narrowSide}`);
+  }
+  await editorNarrowPage.screenshot({ path: path.join(outDir, "materials-editor-560.png") });
+  slashNote = await seedPage(server.origin, "斜杠", null);
+  await putBlocks(server.origin, slashNote.id, [formulaBlock("slashpara")]);
   const narrowMenu = await openSlash(editorNarrowPage);
   assertInside(await narrowMenu.boundingBox(), narrowViewport, "narrow slash menu");
-  assertInside(await editorNarrowPage.locator(".bn-editor").boundingBox(), narrowViewport, "narrow editor");
-  await bodyLine.hover();
-  await editorNarrowPage.screenshot({ path: path.join(outDir, "materials-editor-560.png") });
+  assertInside(await editorNarrowPage.locator(".bn-editor").boundingBox(), narrowViewport, "narrow editor with menu");
+  await editorNarrowPage.screenshot({ path: path.join(outDir, "materials-slash-560.png") });
+  await closeSlash(editorNarrowPage);
   await editorNarrow.close();
 
   const slashMenu = await openSlash(editorPage);
@@ -431,7 +523,25 @@ try {
     throw new Error(`slash text under 12px ${JSON.stringify(menuStyle.small)}`);
   }
   assertInside(await slashMenu.boundingBox(), { width: 1280, height: 800 }, "slash menu");
+  const slashRing = await editorPage.evaluate(() => {
+    const editor = document.querySelector(".bn-editor");
+    const offenders = [];
+    let node = editor;
+    while (node && node !== document.body) {
+      const style = getComputedStyle(node);
+      const width = Number.parseFloat(style.outlineWidth) || 0;
+      if (style.outlineStyle !== "none" && width >= 1) {
+        offenders.push({ className: String(node.className), width });
+      }
+      node = node.parentElement;
+    }
+    return offenders;
+  });
+  if (slashRing.length > 0) {
+    throw new Error(`slash editor focus ring ${JSON.stringify(slashRing)}`);
+  }
   await editorPage.screenshot({ path: path.join(outDir, "materials-slash-1280.png") });
+  await closeSlash(editorPage);
   await editorContext.close();
 
   const editorShot = await readFile(path.join(outDir, "materials-editor-1280.png"));

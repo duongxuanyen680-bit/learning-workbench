@@ -186,7 +186,11 @@
   min-height: 44px;
 }
 
-.bn-editor:focus-visible,
+.bn-editor:focus,
+.bn-editor:focus-visible {
+  outline: none;
+}
+
 .bn-ak-menu-item:focus-visible,
 .bn-ak-suggestion-menu-item:focus-visible,
 .bn-side-menu .bn-button:focus-visible,
