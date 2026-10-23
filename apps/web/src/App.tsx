@@ -75,7 +75,7 @@ function useHash(): string {
 }
 
 function useNarrow(): boolean {
-  const query = "(max-width: 559px)";
+  const query = "(max-width: 560px)";
   const [narrow, setNarrow] = useState(() => window.matchMedia(query).matches);
   useEffect(() => {
     const media = window.matchMedia(query);
@@ -450,24 +450,61 @@ export function App() {
     }
   }, [narrow]);
 
+  const closeSidebar = () => {
+    setOpen(false);
+    // pointerdown focus is lost when the press hits a non-control, so wait a frame
+    requestAnimationFrame(() => menuRef.current?.focus());
+  };
+
+  const openSidebar = () => {
+    setOpen(true);
+    requestAnimationFrame(() => navRef.current?.querySelector("a")?.focus());
+  };
+
   useEffect(() => {
     if (!open) {
       return;
     }
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
-        setOpen(false);
-        menuRef.current?.focus();
+        closeSidebar();
       }
     };
+    const onPointer = (event: PointerEvent) => {
+      const target = event.target;
+      if (!(target instanceof Node)) {
+        return;
+      }
+      if (navRef.current?.contains(target) || menuRef.current?.contains(target)) {
+        return;
+      }
+      closeSidebar();
+    };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    document.addEventListener("pointerdown", onPointer);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      document.removeEventListener("pointerdown", onPointer);
+    };
   }, [open]);
 
   useEffect(() => {
-    if (open && narrow) {
-      navRef.current?.querySelector("a")?.focus();
+    if (!open || !narrow) {
+      return;
     }
+    const nav = navRef.current;
+    if (!nav) {
+      return;
+    }
+    const onFocusOut = (event: FocusEvent) => {
+      const next = event.relatedTarget;
+      if (next instanceof Node && (nav.contains(next) || menuRef.current?.contains(next))) {
+        return;
+      }
+      setOpen(false);
+    };
+    nav.addEventListener("focusout", onFocusOut);
+    return () => nav.removeEventListener("focusout", onFocusOut);
   }, [open, narrow]);
 
   const settings = pages.find((item) => item.id === "settings");
@@ -493,21 +530,22 @@ export function App() {
             type="button"
             className="nav-toggle"
             hidden={!narrow}
-            aria-expanded={narrow ? open : undefined}
+            aria-expanded={open}
             aria-controls="nav"
-            onClick={() => setOpen((value) => !value)}
+            onClick={() => (open ? closeSidebar() : openSidebar())}
           >
-            菜单
+            {open ? "关闭侧栏" : "打开侧栏"}
           </button>
           <p className="brand">{APP_NAME}</p>
         </header>
         <div className="body">
           <nav
             id="nav"
-            className="side"
+            className={narrow && open ? "side is-open" : "side"}
             ref={navRef}
             aria-label="页面"
-            hidden={narrow && !open}
+            aria-hidden={narrow && !open ? true : undefined}
+            inert={narrow && !open ? true : undefined}
             onClick={(event) => {
               const target = event.target;
               if (!(target instanceof Element) || !target.closest("a, [data-nav]")) {

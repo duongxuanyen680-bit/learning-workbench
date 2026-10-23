@@ -126,7 +126,7 @@ components:
 
 ## Layout
 
-- 外壳：顶栏高 `bar 44px`，侧栏宽 `side 220px`（≤1000px 时 188，≤760px 时 152，<560px 时侧栏变为下拉覆盖层）。
+- 外壳：顶栏高 `bar 44px`，侧栏宽 `side 220px`（≤1000px 时 188，≤760px 时 152，≤560px 时侧栏变为下拉覆盖层）。
 - 正文 `main` 内边距 48/56/80，内容最大宽 `sheet 880px`（设置页 720px）。
 - 仪表盘：`grid-template-columns: repeat(auto-fill, minmax(240px, 1fr))`，间距 16px，宽屏下即三列 12px 圆角卡片。
 - 间距刻度：2 / 8 / 12 / 16 / 48 为主，不用随手写的奇数值。

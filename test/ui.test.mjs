@@ -240,7 +240,7 @@ test("减少动效时粒子不动画，允许动效时粒子会动", async () =>
   await background.close();
 });
 
-test("窄于 560 时侧栏收成按钮，断点会收窄侧栏", async () => {
+test("560 及更窄时侧栏收成按钮，断点会收窄侧栏", async () => {
   const page = await browser.newPage({ viewport: { width: 1100, height: 800 } });
   await page.goto(`${server.origin}/#/`);
   await until(() => page.getByRole("link", { name: "资料", exact: true }).isVisible(), "nav");
@@ -255,11 +255,12 @@ test("窄于 560 时侧栏收成按钮，断点会收窄侧栏", async () => {
   assert.ok(mid > compact + 8, `760 breakpoint ${mid} -> ${compact}`);
 
   await page.setViewportSize({ width: 560, height: 800 });
-  await until(() => page.getByRole("link", { name: "资料", exact: true }).isVisible(), "sidebar at 560");
-  assert.equal(await page.getByRole("button", { name: "菜单", exact: true }).isVisible(), false);
+  const toggleAt560 = page.getByRole("button", { name: "打开侧栏", exact: true });
+  await until(() => toggleAt560.isVisible(), "toggle at 560");
+  await until(async () => !(await page.getByRole("link", { name: "资料", exact: true }).isVisible()), "sidebar collapsed at 560");
 
   await page.setViewportSize({ width: 540, height: 800 });
-  const menu = page.getByRole("button", { name: "菜单", exact: true });
+  const menu = page.getByRole("button", { name: "打开侧栏", exact: true });
   await until(() => menu.isVisible(), "menu button");
   await until(async () => !(await page.getByRole("link", { name: "资料", exact: true }).isVisible()), "nav hidden");
   let reached = false;
@@ -275,6 +276,7 @@ test("窄于 560 时侧栏收成按钮，断点会收窄侧栏", async () => {
   await until(() => page.getByRole("link", { name: "资料", exact: true }).isVisible(), "menu opened");
   await page.keyboard.press("Escape");
   await until(async () => !(await page.getByRole("link", { name: "资料", exact: true }).isVisible()), "menu closed");
+  assert.equal(await menu.evaluate((element) => element === document.activeElement), true);
   await page.close();
 });
 

@@ -156,6 +156,7 @@ try {
   await libraryPage.locator("main").getByRole("link", { name: "第一章", exact: true }).waitFor();
   await libraryPage.mouse.move(0, 0);
   await libraryPage.screenshot({ path: path.join(outDir, "materials-list-1280.png") });
+  await libraryPage.screenshot({ path: path.join(outDir, "polish-1280.png") });
   await libraryPage.goto(`${server.origin}/#/library/${encodeURIComponent(chapter.id)}`, { waitUntil: "networkidle" });
   await libraryPage.getByText("正文编辑稍后上线", { exact: true }).waitFor();
   await libraryPage.screenshot({ path: path.join(outDir, "materials-page-1280.png") });
@@ -185,8 +186,12 @@ try {
   const narrowPage = await narrowContext.newPage();
   await narrowPage.goto(`${server.origin}/#/library`, { waitUntil: "networkidle" });
   await narrowPage.waitForFunction(() => document.querySelector("main [role=status]") === null);
-  await narrowPage.getByRole("treeitem", { name: "第一章", exact: true }).waitFor();
+  await narrowPage.locator("main").getByRole("link", { name: "课程安排", exact: true }).waitFor();
   await narrowPage.screenshot({ path: path.join(outDir, "materials-560.png") });
+  await narrowPage.screenshot({ path: path.join(outDir, "polish-560-collapsed.png") });
+  await narrowPage.getByRole("button", { name: "打开侧栏", exact: true }).click();
+  await narrowPage.getByRole("treeitem", { name: "第一章", exact: true }).waitFor();
+  await narrowPage.screenshot({ path: path.join(outDir, "polish-560-open.png") });
   await narrowContext.close();
 
   const listShot = await readFile(path.join(outDir, "materials-list-1280.png"));

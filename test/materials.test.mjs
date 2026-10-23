@@ -364,7 +364,7 @@ test("窄屏从菜单仍能打开页面树", async () => {
   await createPage("窄栏页");
   const page = await browser.newPage({ viewport: { width: 540, height: 800 } });
   await page.goto(`${server.origin}/#/library`);
-  const menu = page.getByRole("button", { name: "菜单", exact: true });
+  const menu = page.getByRole("button", { name: "打开侧栏", exact: true });
   await until(() => menu.isVisible(), "menu button");
   await menu.focus();
   await page.keyboard.press("Enter");

@@ -637,7 +637,7 @@ function TreeBranch(props: {
             className="tree-rename"
             aria-label="页面标题"
             defaultValue={page.title}
-            placeholder="无标题"
+            placeholder={pageLabel("")}
             onKeyDown={(event) => {
               if (event.key === "Enter") {
                 event.preventDefault();
@@ -961,7 +961,7 @@ function PageDetail({ id }: { id: string }) {
         className="title-input"
         aria-label="页面标题"
         value={draft}
-        placeholder="无标题"
+        placeholder={pageLabel("")}
         onChange={(event) => setDraft(event.currentTarget.value)}
         onBlur={() => {
           void commit(draft);
