@@ -5,10 +5,14 @@ import {
   ValidationError,
   ConflictError,
   asUserId,
+  extractBlockText,
+  indexText,
+  readBlockContent,
   sortKeyBetween,
   type CursorPage,
   type ListQuery,
   type LivePage,
+  type ObjectStore,
   type PageCreate,
   type PageMove,
   type PagePatch,
@@ -150,6 +154,92 @@ function parseFavoriteCursor(cursor: string): { sortKey: string; id: string } {
   return { sortKey, id };
 }
 
+type SearchKind = "page" | "block" | "file";
+
+export function searchUpsert(
+  db: D1Database,
+  userId: UserId,
+  kind: SearchKind,
+  docId: string,
+  pageId: string | null,
+  text: string,
+): D1PreparedStatement {
+  const indexed = indexText(text);
+  if (indexed === "") {
+    return db
+      .prepare("DELETE FROM search_docs WHERE user_id = ? AND kind = ? AND doc_id = ?")
+      .bind(userId, kind, docId);
+  }
+  return db
+    .prepare(
+      `INSERT INTO search_docs (user_id, kind, doc_id, page_id, text)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT (user_id, kind, doc_id) DO UPDATE SET page_id = excluded.page_id, text = excluded.text`,
+    )
+    .bind(userId, kind, docId, pageId, indexed);
+}
+
+function deleteSearchForPages(db: D1Database, userId: UserId, pageIds: readonly string[]): D1PreparedStatement | null {
+  if (pageIds.length === 0) {
+    return null;
+  }
+  const marks = pageIds.map(() => "?").join(", ");
+  return db
+    .prepare(`DELETE FROM search_docs WHERE user_id = ? AND page_id IN (${marks})`)
+    .bind(userId, ...pageIds);
+}
+
+async function rebuildSearch(db: D1Database, userId: UserId, pageIds: readonly string[]): Promise<void> {
+  if (pageIds.length === 0) {
+    return;
+  }
+  const marks = pageIds.map(() => "?").join(", ");
+  const pageRows = await db
+    .prepare(
+      `SELECT id, title FROM pages
+       WHERE user_id = ? AND deleted_at IS NULL AND id IN (${marks})`,
+    )
+    .bind(userId, ...pageIds)
+    .all<Row>();
+  const blockRows = await db
+    .prepare(
+      `SELECT id, page_id, content_json FROM blocks
+       WHERE user_id = ? AND page_id IN (${marks})`,
+    )
+    .bind(userId, ...pageIds)
+    .all<Row>();
+  const fileRows = await db
+    .prepare(
+      `SELECT id, page_id, name FROM files
+       WHERE user_id = ? AND status = 'ready' AND name IS NOT NULL AND page_id IN (${marks})`,
+    )
+    .bind(userId, ...pageIds)
+    .all<Row>();
+  const statements: D1PreparedStatement[] = [
+    db.prepare(`DELETE FROM search_docs WHERE user_id = ? AND page_id IN (${marks})`).bind(userId, ...pageIds),
+  ];
+  for (const page of pageRows.results) {
+    const title = asText(page.title);
+    if (title !== "") {
+      statements.push(searchUpsert(db, userId, "page", asText(page.id), asText(page.id), title));
+    }
+  }
+  for (const block of blockRows.results) {
+    const stored = readBlockContent(JSON.parse(asText(block.content_json)));
+    const text = extractBlockText(stored.content);
+    if (text !== "") {
+      statements.push(searchUpsert(db, userId, "block", asText(block.id), asText(block.page_id), text));
+    }
+  }
+  for (const file of fileRows.results) {
+    const name = asText(file.name);
+    if (name !== "") {
+      statements.push(searchUpsert(db, userId, "file", asText(file.id), asText(file.page_id), name));
+    }
+  }
+  await db.batch(statements);
+}
+
 function parseTrashCursor(cursor: string): { deletedAt: number; id: string } {
   const [deletedAt, id, extra] = cursor.split("\n");
   if (deletedAt === undefined || id === undefined || extra !== undefined) {
@@ -161,7 +251,7 @@ function parseTrashCursor(cursor: string): { deletedAt: number; id: string } {
   return { deletedAt: Number(deletedAt), id };
 }
 
-export function pageMethods(db: D1Database, userId: UserId, now: () => number) {
+export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore, now: () => number) {
   async function getPage(id: string): Promise<LivePage | null> {
     const row = await db
       .prepare(
@@ -192,6 +282,13 @@ export function pageMethods(db: D1Database, userId: UserId, now: () => number) {
 
   async function deleteWhere(predicate: string, binds: unknown[]): Promise<boolean> {
     const doomed = `SELECT id FROM pages WHERE user_id = ? AND ${predicate}`;
+    const keys = await db
+      .prepare(
+        `SELECT r2_key FROM files
+         WHERE user_id = ? AND page_id IN (${doomed})`,
+      )
+      .bind(userId, userId, ...binds)
+      .all<Row>();
     // Local D1 has no explicit BEGIN. batch is the transaction, so a crash cannot leave a block or file on a deleted page.
     const results = await db.batch([
       db.prepare(`UPDATE pages SET parent_id = NULL WHERE user_id = ? AND ${predicate}`).bind(userId, ...binds),
@@ -202,10 +299,16 @@ export function pageMethods(db: D1Database, userId: UserId, now: () => number) {
         )
         .bind(userId, userId, ...binds, userId, ...binds),
       db.prepare(`DELETE FROM blocks WHERE user_id = ? AND page_id IN (${doomed})`).bind(userId, userId, ...binds),
+      db
+        .prepare(`DELETE FROM search_docs WHERE user_id = ? AND page_id IN (${doomed})`)
+        .bind(userId, userId, ...binds),
       db.prepare(`DELETE FROM files WHERE user_id = ? AND page_id IN (${doomed})`).bind(userId, userId, ...binds),
       db.prepare(`DELETE FROM pages WHERE user_id = ? AND ${predicate}`).bind(userId, ...binds),
     ]);
     const deleted = results[results.length - 1];
+    for (const row of keys.results) {
+      await objects.delete(asText(row.r2_key));
+    }
     return (deleted?.meta?.changes ?? 0) > 0;
   }
 
@@ -350,7 +453,12 @@ export function pageMethods(db: D1Database, userId: UserId, now: () => number) {
         )
         .all<Row>();
       const row = inserted.results[0];
-      return row ? livePage(row) : null;
+      if (!row) {
+        return null;
+      }
+      const page = livePage(row);
+      await searchUpsert(db, userId, "page", page.id, page.id, page.title).run();
+      return page;
     },
 
     async updatePage(id: string, patch: PagePatch): Promise<LivePage | null> {
@@ -374,7 +482,12 @@ export function pageMethods(db: D1Database, userId: UserId, now: () => number) {
         )
         .all<Row>();
       const row = updated.results[0];
-      return row ? livePage(row) : null;
+      if (!row) {
+        return null;
+      }
+      const page = livePage(row);
+      await searchUpsert(db, userId, "page", page.id, page.id, page.title).run();
+      return page;
     },
 
     async movePage(id: string, move: PageMove): Promise<LivePage | null> {
@@ -534,7 +647,12 @@ export function pageMethods(db: D1Database, userId: UserId, now: () => number) {
         )
         .bind(userId, id, userId, timestamp, id, timestamp, userId)
         .all<Row>();
-      return trashed.results.length > 0;
+      const ids = trashed.results.map((row) => asText(row.id));
+      const drop = deleteSearchForPages(db, userId, ids);
+      if (drop) {
+        await drop.run();
+      }
+      return ids.length > 0;
     },
 
     async restorePage(id: string): Promise<LivePage | null> {
@@ -569,6 +687,8 @@ export function pageMethods(db: D1Database, userId: UserId, now: () => number) {
         )
         .bind(id, parentId, userId, parentId, now(), userId, id)
         .all<Row>();
+      const ids = restored.results.map((row) => asText(row.id));
+      await rebuildSearch(db, userId, ids);
       const row = restored.results.find((candidate) => candidate.id === id);
       return row ? livePage(row) : null;
     },
@@ -592,7 +712,7 @@ export function pageMethods(db: D1Database, userId: UserId, now: () => number) {
   };
 }
 
-export async function purgeExpiredPages(db: D1Database, nowMs: number): Promise<void> {
+export async function purgeExpiredPages(db: D1Database, objects: ObjectStore, nowMs: number): Promise<void> {
   const cutoff = nowMs - TRASH_RETENTION_MS;
   const result = await db
     .prepare(
@@ -603,6 +723,6 @@ export async function purgeExpiredPages(db: D1Database, nowMs: number): Promise<
     .bind(cutoff)
     .all<Row>();
   for (const row of result.results) {
-    await pageMethods(db, asUserId(asText(row.user_id)), () => nowMs).purgeExpired();
+    await pageMethods(db, asUserId(asText(row.user_id)), objects, () => nowMs).purgeExpired();
   }
 }

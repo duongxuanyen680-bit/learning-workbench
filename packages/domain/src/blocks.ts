@@ -1,3 +1,4 @@
+import { fileBlockProps, isFileBlockType } from "./files";
 import { ConflictError, MAX_RECORD_JSON_BYTES, ValidationError, parseRowId } from "./index";
 import { isSortKey } from "./sort-key";
 
@@ -14,6 +15,9 @@ export const BLOCK_TYPES = [
   "divider",
   "callout",
   "mathBlock",
+  "imageBlock",
+  "fileBlock",
+  "pdfBlock",
 ] as const;
 
 export type BlockType = (typeof BLOCK_TYPES)[number];
@@ -171,12 +175,19 @@ function parseUpsert(value: unknown): BlockUpsert {
   if (typeof body.type !== "string" || !BLOCK_TYPE_SET.has(body.type)) {
     throw new ValidationError("Invalid block type");
   }
-  const props = plainObject(body.props);
-  if (!("props" in body) || !props) {
+  const rawProps = plainObject(body.props);
+  if (!("props" in body) || !rawProps) {
     throw new ValidationError("Props must be an object");
   }
   if (!("content" in body)) {
     throw new ValidationError("Block content must be JSON");
+  }
+  let props = rawProps;
+  let content = body.content;
+  if (isFileBlockType(body.type)) {
+    const shaped = fileBlockProps(rawProps, body.content);
+    props = { fileId: shaped.fileId, name: shaped.name, contentType: shaped.contentType };
+    content = null;
   }
   if (!("baseVersion" in body)) {
     throw new ValidationError("Invalid baseVersion");
@@ -188,8 +199,8 @@ function parseUpsert(value: unknown): BlockUpsert {
     sortKey,
     type: body.type as BlockType,
     props,
-    content: body.content,
-    contentJson: storedBlockJson(props, body.content),
+    content,
+    contentJson: storedBlockJson(props, content),
     baseVersion,
   };
 }

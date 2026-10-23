@@ -1,4 +1,5 @@
 import type { BlockDiff, PageBlock } from "./blocks";
+import type { FileCreate, FileMeta, FileUploadSlot, ObjectStore, SearchHit, SearchQuery } from "./files";
 
 declare const userIdBrand: unique symbol;
 declare const moduleIdBrand: unique symbol;
@@ -26,6 +27,30 @@ export {
   planBlockDiff,
   readBlockContent,
 } from "./blocks";
+export {
+  MAX_FILE_BYTES,
+  MAX_FILE_NAME_LENGTH,
+  MAX_LIKE_CODE_POINTS,
+  MAX_SEARCH_QUERY,
+  MAX_SEARCH_RESULTS,
+  MAX_USER_FILE_BYTES,
+  PENDING_FILE_MS,
+  declaredFileType,
+  extractBlockText,
+  fileBlockProps,
+  fileDisposition,
+  fileObjectKey,
+  fileReferenceAllowed,
+  indexText,
+  isFileBlockType,
+  isTextFileType,
+  matchStoredType,
+  parseFileByteCount,
+  parseFileCreate,
+  parseFileName,
+  parseSearchQuery,
+  searchSnippet,
+} from "./files";
 export type {
   BlockDelete,
   BlockDiff,
@@ -36,6 +61,18 @@ export type {
   PlannedDelete,
   PlannedUpsert,
 } from "./blocks";
+export type {
+  FileCreate,
+  FileDisposition,
+  FileGroup,
+  FileMeta,
+  FileUploadSlot,
+  ObjectBody,
+  ObjectStore,
+  SearchHit,
+  SearchQuery,
+  StoredObject,
+} from "./files";
 
 export function asUserId(value: string): UserId {
   if (!USER_ID_PATTERN.test(value)) {
@@ -365,6 +402,30 @@ export type UserData = {
   applyBlockDiff(pageId: string, diff: BlockDiff): Promise<PageBlock[] | null>;
   listDatabases(query?: ListQuery): Promise<CursorPage<DatabaseRow>>;
   listDatabaseViews(databaseId: string, query?: ListQuery): Promise<CursorPage<DatabaseViewRow>>;
+  reserveFile(input: FileCreate): Promise<FileUploadSlot | null>;
+  fileSlot(id: string): Promise<FileSlot | null>;
+  markFileReady(id: string, contentType: string): Promise<FileMeta | null>;
+  getFile(id: string): Promise<FileMeta | null>;
+  listFiles(query?: ListQuery): Promise<CursorPage<FileMeta>>;
+  removeFile(id: string): Promise<boolean>;
+  expirePendingFile(id: string): Promise<boolean>;
+  search(query: SearchQuery): Promise<SearchHit[]>;
+  workspaceFiles(): Promise<WorkspaceFile[]>;
+};
+
+export type FileSlot = {
+  state: "ready" | "pending" | "expired";
+  byteCount: number;
+  contentType: string;
+  expiresAt: number | null;
+  file: FileMeta;
+};
+
+export type WorkspaceFile = {
+  id: string;
+  byteCount: number;
+  status: string;
+  objectPresent: boolean;
 };
 
 export type CardModel = {

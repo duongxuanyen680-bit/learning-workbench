@@ -2,11 +2,13 @@ import {
   ModuleDisabledError,
   ValidationError,
   parseAccent,
+  type ObjectStore,
   type UserData,
   type UserId,
 } from "@workbench/domain";
 import { manifestById, registry } from "@workbench/modules";
 import { routeBlocks } from "./blocks";
+import { routeFiles } from "./files";
 import { jsonError, mapError, pageSizeOf, parsePathId, readJson } from "./http";
 import { routePages } from "./pages";
 
@@ -16,8 +18,6 @@ const PLANNED = [
   /^\/api\/auth\/logout$/,
   /^\/api\/account\/export$/,
   /^\/api\/account\/delete$/,
-  /^\/api\/files$/,
-  /^\/api\/files\/[^/]+$/,
   /^\/api\/layout$/,
 ];
 
@@ -33,6 +33,7 @@ export async function handle(
   assets: Fetcher,
   userId: UserId,
   data: UserData,
+  objects: ObjectStore,
 ): Promise<Response> {
   const url = new URL(request.url);
   const path = url.pathname;
@@ -132,6 +133,10 @@ export async function handle(
       }
     }
 
+    const files = await routeFiles(request, url, userId, data, objects);
+    if (files) {
+      return files;
+    }
     const blocks = await routeBlocks(request, url, data);
     if (blocks) {
       return blocks;

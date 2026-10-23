@@ -275,7 +275,6 @@ describe("worker http", { concurrency: false }, () => {
       ["/api/auth/logout", "POST"],
       ["/api/account/export", "POST"],
       ["/api/account/delete", "POST"],
-      ["/api/files", "POST"],
       ["/api/files/file-1", "GET"],
       ["/api/layout", "GET"],
       ["/api/layout", "PUT"],

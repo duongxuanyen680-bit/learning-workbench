@@ -1,5 +1,6 @@
 import { forUser, purgeExpiredPages } from "@workbench/dal";
 import type { UserId } from "@workbench/domain";
+import { objectStore } from "./files";
 import { handle } from "./handler";
 import { mapError } from "./http";
 import { ensureTestUser, resolveTestIdentity, resolveTestNow } from "./test-identity";
@@ -7,7 +8,8 @@ import { ensureTestUser, resolveTestIdentity, resolveTestNow } from "./test-iden
 const TEST_WORKSPACE = "/api/x-workbench-test-workspace";
 
 async function workspace(env: Env, userId: UserId): Promise<Response> {
-  const data = forUser(env.DB, userId);
+  const objects = objectStore(env.FILES);
+  const data = forUser(env.DB, userId, objects);
   const pages = await data.listPages();
   const databases = await data.listDatabases();
   const blocks = [];
@@ -20,7 +22,8 @@ async function workspace(env: Env, userId: UserId): Promise<Response> {
     const listed = await data.listDatabaseViews(database.id);
     views.push(...listed.items);
   }
-  return Response.json({ pages, blocks, databases, views });
+  const files = await data.workspaceFiles();
+  return Response.json({ pages, blocks, databases, views, files });
 }
 
 // Test entry only. prod.ts does not import this file, so the production bundle cannot link it.
@@ -33,12 +36,13 @@ export default {
       if (new URL(request.url).pathname === TEST_WORKSPACE) {
         return workspace(env, userId);
       }
-      return handle(request, env.ASSETS, userId, forUser(env.DB, userId, () => now));
+      const objects = objectStore(env.FILES);
+      return handle(request, env.ASSETS, userId, forUser(env.DB, userId, objects, () => now), objects);
     } catch (error) {
       return mapError(error);
     }
   },
   async scheduled(controller: ScheduledController, env: Env): Promise<void> {
-    await purgeExpiredPages(env.DB, controller.scheduledTime);
+    await purgeExpiredPages(env.DB, objectStore(env.FILES), controller.scheduledTime);
   },
 } satisfies ExportedHandler<Env>;
