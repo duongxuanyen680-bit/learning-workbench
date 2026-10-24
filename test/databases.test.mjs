@@ -1,0 +1,952 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { after, before, describe, test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { unstable_dev } from "wrangler";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const workerDir = path.join(root, "worker");
+const wranglerBin = path.join(root, "node_modules", ".bin", "wrangler");
+const USER_A = "usr_test_a";
+const USER_B = "usr_test_b";
+const HEADER = "x-workbench-test-user";
+const CLOCK = "x-workbench-test-now";
+const DAY = 24 * 60 * 60 * 1000;
+const wranglerEnv = { ...process.env, CI: "1", WRANGLER_SEND_METRICS: "false" };
+
+let persistDir;
+let worker;
+let previousDir;
+
+function body(result) {
+  return JSON.parse(result.text);
+}
+
+function assertError(result, status, code, message) {
+  assert.equal(result.status, status, result.text);
+  const parsed = body(result);
+  assert.equal(parsed.error.code, code);
+  if (message === undefined) {
+    assert.equal(typeof parsed.error.message, "string");
+  } else {
+    assert.equal(parsed.error.message, message);
+  }
+  assert.deepEqual(Object.keys(parsed.error).sort(), ["code", "message"]);
+  assert.equal(Object.hasOwn(parsed, "stack"), false);
+  assert.equal(result.text.includes("D1_ERROR"), false);
+}
+
+function quote(id) {
+  if (!/^[A-Za-z0-9_-]+$/.test(id)) {
+    throw new Error(`unsafe id ${id}`);
+  }
+  return `'${id}'`;
+}
+
+async function startWorker() {
+  return unstable_dev("src/test-main.ts", {
+    config: "wrangler.jsonc",
+    local: true,
+    persistTo: persistDir,
+    ip: "127.0.0.1",
+    inspectorPort: 0,
+    logLevel: "error",
+    experimental: {
+      disableExperimentalWarning: true,
+      testMode: true,
+      disableDevRegistry: true,
+      testScheduled: true,
+    },
+  });
+}
+
+async function restart() {
+  await worker.stop();
+  worker = await startWorker();
+}
+
+function d1(sql) {
+  const stdout = execFileSync(
+    wranglerBin,
+    ["d1", "execute", "workbench", "--local", "--persist-to", persistDir, "--json", "--command", sql, "-c", "wrangler.jsonc"],
+    { cwd: workerDir, env: wranglerEnv, encoding: "utf8" },
+  );
+  const parsed = JSON.parse(stdout.slice(stdout.indexOf("[")));
+  return parsed[0].results;
+}
+
+async function readD1(sql) {
+  await worker.stop();
+  try {
+    return d1(sql);
+  } finally {
+    worker = await startWorker();
+  }
+}
+
+async function send(user, pathname, options = {}) {
+  const headers = new Headers(options.headers);
+  if (user) {
+    headers.set(HEADER, user);
+  }
+  const response = await worker.fetch(`http://127.0.0.1${pathname}`, {
+    method: options.method ?? "GET",
+    headers,
+    body: options.body,
+  });
+  return { status: response.status, text: await response.text() };
+}
+
+function clock(ms) {
+  return { [CLOCK]: String(ms) };
+}
+
+async function createPage(user, fields = {}, headers) {
+  const result = await send(user, "/api/pages", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ title: "页", ...fields }),
+  });
+  assert.equal(result.status, 201, result.text);
+  return body(result);
+}
+
+async function postDatabase(user, pageId, placement) {
+  return send(user, "/api/databases", {
+    method: "POST",
+    body: JSON.stringify({ pageId, placement }),
+  });
+}
+
+async function createDatabase(user, pageId, placement) {
+  const result = await postDatabase(user, pageId, placement);
+  assert.equal(result.status, 201, result.text);
+  return body(result);
+}
+
+async function addProperty(user, databaseId, fields) {
+  const result = await send(user, `/api/databases/${databaseId}/properties`, {
+    method: "POST",
+    body: JSON.stringify(fields),
+  });
+  assert.equal(result.status, 201, result.text);
+  return body(result);
+}
+
+async function addRow(user, databaseId, title, headers) {
+  const result = await send(user, `/api/databases/${databaseId}/rows`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ title }),
+  });
+  assert.equal(result.status, 201, result.text);
+  return body(result);
+}
+
+function putCell(user, databaseId, pageId, propertyId, value, headers) {
+  return send(user, `/api/databases/${databaseId}/rows/${pageId}/cells`, {
+    method: "PUT",
+    headers,
+    body: JSON.stringify({ propertyId, value }),
+  });
+}
+
+async function writeCell(user, databaseId, pageId, propertyId, value, headers) {
+  const result = await putCell(user, databaseId, pageId, propertyId, value, headers);
+  assert.equal(result.status, 200, result.text);
+  return body(result);
+}
+
+async function databaseOf(user, databaseId) {
+  const result = await send(user, `/api/databases/${databaseId}`);
+  assert.equal(result.status, 200, result.text);
+  return body(result);
+}
+
+async function rowsOf(user, databaseId, query = "") {
+  const result = await send(user, `/api/databases/${databaseId}/rows${query}`);
+  assert.equal(result.status, 200, result.text);
+  return body(result);
+}
+
+async function workspaceRows(user, databaseId, query = "") {
+  const suffix = query === "" ? "" : `&${query.replace(/^\?/, "")}`;
+  const result = await send(user, `/api/x-workbench-test-workspace?databaseId=${encodeURIComponent(databaseId)}${suffix}`);
+  assert.equal(result.status, 200, result.text);
+  return body(result);
+}
+
+function block(fields) {
+  return {
+    parentBlockId: null,
+    sortKey: "a0",
+    type: "paragraph",
+    props: {},
+    content: "",
+    baseVersion: null,
+    ...fields,
+  };
+}
+
+function putBlocks(user, pageId, upserts) {
+  return send(user, `/api/pages/${pageId}/blocks`, {
+    method: "PUT",
+    body: JSON.stringify({ upserts, deletes: [] }),
+  });
+}
+
+async function uploadReady(user, name) {
+  const bytes = new TextEncoder().encode("笔记");
+  const reserved = await send(user, "/api/files", {
+    method: "POST",
+    body: JSON.stringify({ name, contentType: "text/plain", byteCount: bytes.byteLength }),
+  });
+  assert.equal(reserved.status, 201, reserved.text);
+  const posted = body(reserved);
+  const put = await send(user, posted.uploadPath, { method: "PUT", body: bytes });
+  assert.equal(put.status, 200, put.text);
+  return posted.id;
+}
+
+function optionId(property, name) {
+  const option = property.options.find((item) => item.name === name);
+  assert.ok(option, name);
+  return option.id;
+}
+
+function rowByTitle(page, title) {
+  const row = page.rows.find((item) => item.title === title);
+  assert.ok(row, title);
+  return row;
+}
+
+describe("databases", { concurrency: false }, () => {
+  before(async () => {
+    previousDir = process.cwd();
+    process.chdir(workerDir);
+    persistDir = await mkdtemp(path.join(tmpdir(), "workbench-databases-"));
+    execFileSync(
+      wranglerBin,
+      ["d1", "migrations", "apply", "workbench", "--local", "--persist-to", persistDir, "-c", "wrangler.jsonc"],
+      { cwd: workerDir, env: wranglerEnv, stdio: "pipe" },
+    );
+    worker = await startWorker();
+  });
+
+  after(async () => {
+    if (worker) {
+      await worker.stop();
+    }
+    if (persistDir) {
+      await rm(persistDir, { recursive: true, force: true });
+    }
+    if (previousDir) {
+      process.chdir(previousDir);
+    }
+  });
+
+  test("整页库要求空页，内联库只要未删除的自己的页", async () => {
+    const empty = await createPage(USER_A, { title: "空页" });
+    const created = await postDatabase(USER_A, empty.id, "page");
+    assert.equal(created.status, 201, created.text);
+    const database = body(created);
+    assert.deepEqual(database, { id: database.id, pageId: empty.id, placement: "page" });
+    assertError(await postDatabase(USER_A, empty.id, "page"), 400, "VALIDATION_ERROR", "Page is not empty");
+
+    const busy = await createPage(USER_A, { title: "有块的页" });
+    const written = await putBlocks(USER_A, busy.id, [block({ id: "db-block-busy", content: "一段" })]);
+    assert.equal(written.status, 200, written.text);
+    assertError(await postDatabase(USER_A, busy.id, "page"), 400, "VALIDATION_ERROR", "Page is not empty");
+    const inline = await postDatabase(USER_A, busy.id, "inline");
+    assert.equal(inline.status, 201, inline.text);
+    assert.deepEqual(body(inline), { id: body(inline).id, pageId: busy.id, placement: "inline" });
+
+    const theirs = await createPage(USER_B, { title: "乙的宿主页" });
+    const foreignPage = await postDatabase(USER_A, theirs.id, "page");
+    assertError(foreignPage, 404, "NOT_FOUND");
+    assert.equal(foreignPage.text.includes("乙的宿主页"), false);
+    assertError(await postDatabase(USER_A, theirs.id, "inline"), 404, "NOT_FOUND");
+  });
+
+  test("十三种属性写入后重启仍读回", async () => {
+    const host = await createPage(USER_A, { title: "十三列" });
+    const database = await createDatabase(USER_A, host.id, "page");
+    const text = await addProperty(USER_A, database.id, { name: "文本", type: "text" });
+    const number = await addProperty(USER_A, database.id, { name: "数字", type: "number" });
+    const select = await addProperty(USER_A, database.id, {
+      name: "单选",
+      type: "select",
+      options: [{ name: "红" }, { name: "蓝" }],
+    });
+    const multi = await addProperty(USER_A, database.id, {
+      name: "多选",
+      type: "multi_select",
+      options: [{ name: "甲" }, { name: "乙" }],
+    });
+    const status = await addProperty(USER_A, database.id, {
+      name: "状态",
+      type: "status",
+      options: [
+        { name: "待办", group: "todo" },
+        { name: "进行", group: "doing" },
+        { name: "完成", group: "done" },
+      ],
+    });
+    const date = await addProperty(USER_A, database.id, { name: "日期", type: "date" });
+    const checkbox = await addProperty(USER_A, database.id, { name: "复选", type: "checkbox" });
+    const url = await addProperty(USER_A, database.id, { name: "链接", type: "url" });
+    const email = await addProperty(USER_A, database.id, { name: "邮箱", type: "email" });
+    const phone = await addProperty(USER_A, database.id, { name: "电话", type: "phone" });
+    const file = await addProperty(USER_A, database.id, { name: "文件", type: "file" });
+    const created = await addProperty(USER_A, database.id, { name: "创建", type: "created_time" });
+    const edited = await addProperty(USER_A, database.id, { name: "编辑", type: "edited_time" });
+    const fileId = await uploadReady(USER_A, "笔记.txt");
+    const origin = Date.UTC(2026, 9, 24, 1, 2, 3);
+    const later = origin + 60_000;
+    const row = await addRow(USER_A, database.id, "样本", clock(origin));
+    assert.equal(Object.hasOwn(row, "databaseId"), false);
+    assert.deepEqual(Object.keys(row).sort(), ["createdAt", "icon", "id", "isFavorite", "parentId", "title", "updatedAt", "version"]);
+    assert.equal(row.parentId, host.id);
+
+    await writeCell(USER_A, database.id, row.id, text.id, "你好", clock(later));
+    await writeCell(USER_A, database.id, row.id, number.id, 12.5, clock(later));
+    await writeCell(USER_A, database.id, row.id, select.id, optionId(select, "红"), clock(later));
+    await writeCell(USER_A, database.id, row.id, multi.id, [optionId(multi, "乙"), optionId(multi, "甲"), optionId(multi, "甲")], clock(later));
+    await writeCell(USER_A, database.id, row.id, status.id, optionId(status, "进行"), clock(later));
+    await writeCell(USER_A, database.id, row.id, date.id, "2026-10-24", clock(later));
+    await writeCell(USER_A, database.id, row.id, checkbox.id, true, clock(later));
+    await writeCell(USER_A, database.id, row.id, url.id, "https://example.com/a", clock(later));
+    await writeCell(USER_A, database.id, row.id, email.id, "a@example.com", clock(later));
+    await writeCell(USER_A, database.id, row.id, phone.id, "+86 10-1234", clock(later));
+    await writeCell(USER_A, database.id, row.id, file.id, fileId, clock(later));
+
+    const blank = await addRow(USER_A, database.id, "空多选", clock(origin));
+    const first = await rowsOf(USER_A, database.id);
+    const sample = rowByTitle(first, "样本");
+    const emptyMulti = rowByTitle(first, "空多选");
+    assert.equal(sample.createdAt, row.createdAt);
+    assert.notEqual(sample.updatedAt, row.createdAt);
+    assert.deepEqual(sample.cells, {
+      [text.id]: "你好",
+      [number.id]: 12.5,
+      [select.id]: optionId(select, "红"),
+      [multi.id]: [optionId(multi, "乙"), optionId(multi, "甲")],
+      [status.id]: optionId(status, "进行"),
+      [date.id]: "2026-10-24",
+      [checkbox.id]: true,
+      [url.id]: "https://example.com/a",
+      [email.id]: "a@example.com",
+      [phone.id]: "+86 10-1234",
+      [file.id]: { fileId, name: "笔记.txt" },
+      [created.id]: sample.createdAt,
+      [edited.id]: sample.updatedAt,
+    });
+    assert.deepEqual(emptyMulti.cells[multi.id], []);
+    assert.equal(status.options.find((item) => item.name === "进行").group, "doing");
+
+    await restart();
+    const again = await rowsOf(USER_A, database.id);
+    assert.deepEqual(again, first);
+    const detail = await databaseOf(USER_A, database.id);
+    assert.equal(detail.placement, "page");
+    assert.equal(detail.properties.find((item) => item.id === status.id).options.find((item) => item.name === "完成").group, "done");
+    assert.deepEqual(detail.filters, []);
+    assert.deepEqual(detail.sorts, []);
+  });
+
+  test("非法值被拒且旧值还在，创建时间不能写", async () => {
+    const host = await createPage(USER_A, { title: "校验页" });
+    const database = await createDatabase(USER_A, host.id, "page");
+    const text = await addProperty(USER_A, database.id, { name: "文本", type: "text" });
+    const number = await addProperty(USER_A, database.id, { name: "数字", type: "number" });
+    const select = await addProperty(USER_A, database.id, { name: "单选", type: "select", options: [{ name: "红" }] });
+    const date = await addProperty(USER_A, database.id, { name: "日期", type: "date" });
+    const checkbox = await addProperty(USER_A, database.id, { name: "复选", type: "checkbox" });
+    const url = await addProperty(USER_A, database.id, { name: "链接", type: "url" });
+    const email = await addProperty(USER_A, database.id, { name: "邮箱", type: "email" });
+    const phone = await addProperty(USER_A, database.id, { name: "电话", type: "phone" });
+    const file = await addProperty(USER_A, database.id, { name: "文件", type: "file" });
+    const created = await addProperty(USER_A, database.id, { name: "创建", type: "created_time" });
+    const edited = await addProperty(USER_A, database.id, { name: "编辑", type: "edited_time" });
+    const ownFile = await uploadReady(USER_A, "自己的.txt");
+    const theirFile = await uploadReady(USER_B, "别人的.txt");
+    const pending = await send(USER_A, "/api/files", {
+      method: "POST",
+      body: JSON.stringify({ name: "还没传.txt", contentType: "text/plain", byteCount: 1 }),
+    });
+    assert.equal(pending.status, 201, pending.text);
+    const origin = Date.UTC(2026, 9, 24, 2, 0, 0);
+    const later = origin + 5 * 60_000;
+    const row = await addRow(USER_A, database.id, "旧值", clock(origin));
+    await writeCell(USER_A, database.id, row.id, text.id, "保持", clock(origin));
+    await writeCell(USER_A, database.id, row.id, number.id, 12.5, clock(origin));
+    await writeCell(USER_A, database.id, row.id, select.id, optionId(select, "红"), clock(origin));
+    await writeCell(USER_A, database.id, row.id, date.id, "2026-10-24", clock(origin));
+    await writeCell(USER_A, database.id, row.id, checkbox.id, true, clock(origin));
+    await writeCell(USER_A, database.id, row.id, url.id, "https://example.com/kept", clock(origin));
+    await writeCell(USER_A, database.id, row.id, email.id, "a@example.com", clock(origin));
+    await writeCell(USER_A, database.id, row.id, phone.id, "+86 10-1234", clock(origin));
+    await writeCell(USER_A, database.id, row.id, file.id, ownFile, clock(origin));
+    const before = await rowsOf(USER_A, database.id);
+
+    const rejected = [
+      [number.id, "12"],
+      [number.id, 1e16],
+      [date.id, "2026-02-31"],
+      [date.id, "2026-13-01"],
+      [url.id, "javascript:alert(1)"],
+      [url.id, "data:text/plain,hi"],
+      [url.id, "https://user:pass@example.com/a"],
+      [email.id, "a @b.com"],
+      [email.id, "ab.com"],
+      [email.id, "a@b@c.com"],
+      [phone.id, "abc"],
+      [checkbox.id, "true"],
+      [select.id, "missing-option"],
+      [file.id, body(pending).id],
+      [file.id, theirFile],
+    ];
+    for (const [propertyId, value] of rejected) {
+      assertError(await putCell(USER_A, database.id, row.id, propertyId, value, clock(later)), 400, "VALIDATION_ERROR", "Invalid property value");
+    }
+    assertError(await putCell(USER_A, database.id, row.id, created.id, "2026-10-24", clock(later)), 400, "VALIDATION_ERROR", "Property is read-only");
+    assertError(await putCell(USER_A, database.id, row.id, created.id, null, clock(later)), 400, "VALIDATION_ERROR", "Property is read-only");
+    assertError(await putCell(USER_A, database.id, row.id, edited.id, null, clock(later)), 400, "VALIDATION_ERROR", "Property is read-only");
+    assert.deepEqual(await rowsOf(USER_A, database.id), before);
+
+    const stripped = await writeCell(USER_A, database.id, row.id, text.id, "a\u0007b", clock(later));
+    assert.equal(stripped.cells[text.id], "ab");
+    assert.equal(stripped.createdAt, row.createdAt);
+    assert.notEqual(stripped.updatedAt, row.updatedAt);
+    assert.equal(stripped.cells[created.id], stripped.createdAt);
+    assert.equal(stripped.cells[edited.id], stripped.updatedAt);
+    assert.equal(stripped.cells[number.id], 12.5);
+    assert.equal(stripped.cells[url.id], "https://example.com/kept");
+    const missingRow = await putCell(USER_A, database.id, "missing-row", number.id, 1);
+    assertError(missingRow, 404, "NOT_FOUND");
+    assert.equal(missingRow.text.includes("旧值"), false);
+  });
+
+  test("两个 AND 条件只留下同时满足的行", async () => {
+    const host = await createPage(USER_A, { title: "筛选页" });
+    const database = await createDatabase(USER_A, host.id, "page");
+    const text = await addProperty(USER_A, database.id, { name: "颜色", type: "text" });
+    const number = await addProperty(USER_A, database.id, { name: "数量", type: "number" });
+    const both = await addRow(USER_A, database.id, "同时");
+    const onlyText = await addRow(USER_A, database.id, "只红");
+    const onlyNumber = await addRow(USER_A, database.id, "只一");
+    const neither = await addRow(USER_A, database.id, "都不是");
+    const blank = await addRow(USER_A, database.id, "没写");
+    await writeCell(USER_A, database.id, both.id, text.id, "红");
+    await writeCell(USER_A, database.id, both.id, number.id, 1);
+    await writeCell(USER_A, database.id, onlyText.id, text.id, "红");
+    await writeCell(USER_A, database.id, onlyText.id, number.id, 2);
+    await writeCell(USER_A, database.id, onlyNumber.id, text.id, "蓝");
+    await writeCell(USER_A, database.id, onlyNumber.id, number.id, 1);
+    await writeCell(USER_A, database.id, neither.id, text.id, "蓝");
+    const saved = await send(USER_A, `/api/databases/${database.id}/view`, {
+      method: "PUT",
+      body: JSON.stringify({
+        filters: [
+          { propertyId: text.id, operator: "equals", value: "红" },
+          { propertyId: number.id, operator: "eq", value: 1 },
+        ],
+        sorts: [],
+      }),
+    });
+    assert.equal(saved.status, 200, saved.text);
+    const filtered = await rowsOf(USER_A, database.id);
+    assert.deepEqual(filtered.rows.map((row) => row.title), ["同时"]);
+    assert.equal(filtered.rows[0].cells[text.id], "红");
+    assert.equal(filtered.rows[0].cells[number.id], 1);
+
+    const emptyOnly = await send(USER_A, `/api/databases/${database.id}/view`, {
+      method: "PUT",
+      body: JSON.stringify({
+        filters: [{ propertyId: text.id, operator: "is_empty" }],
+        sorts: [],
+      }),
+    });
+    assert.equal(emptyOnly.status, 200, emptyOnly.text);
+    const emptied = await rowsOf(USER_A, database.id);
+    assert.deepEqual(emptied.rows.map((row) => row.title), [blank.title]);
+    const unknown = await send(USER_A, `/api/databases/${database.id}/view`, {
+      method: "PUT",
+      body: JSON.stringify({
+        filters: [{ propertyId: text.id, operator: "eq", value: "红" }],
+        sorts: [],
+      }),
+    });
+    assertError(unknown, 400, "VALIDATION_ERROR", "Invalid view");
+    assert.deepEqual((await databaseOf(USER_A, database.id)).filters, [{ propertyId: text.id, operator: "is_empty" }]);
+  });
+
+  test("两级排序在第一键相同时按第二键排，空值在最后，再以行 id 稳定", async () => {
+    const host = await createPage(USER_A, { title: "排序页" });
+    const database = await createDatabase(USER_A, host.id, "page");
+    const number = await addProperty(USER_A, database.id, { name: "数量", type: "number" });
+    const text = await addProperty(USER_A, database.id, { name: "备注", type: "text" });
+    const titled = [
+      ["低甲", 1, "m"],
+      ["低乙", 1, "m"],
+      ["低丙", 1, "z"],
+      ["高", 2, "a"],
+      ["空", null, "a"],
+    ];
+    for (const [title, amount, note] of titled) {
+      const row = await addRow(USER_A, database.id, title);
+      if (amount !== null) {
+        await writeCell(USER_A, database.id, row.id, number.id, amount);
+      }
+      await writeCell(USER_A, database.id, row.id, text.id, note);
+    }
+    const putSort = (direction) =>
+      send(USER_A, `/api/databases/${database.id}/view`, {
+        method: "PUT",
+        body: JSON.stringify({
+          filters: [],
+          sorts: [
+            { propertyId: number.id, direction },
+            { propertyId: text.id, direction: "asc" },
+          ],
+        }),
+      });
+    assert.equal((await putSort("asc")).status, 200);
+    const ascending = await rowsOf(USER_A, database.id);
+    const low = ascending.rows.filter((row) => row.cells[number.id] === 1 && row.cells[text.id] === "m");
+    assert.equal(low.length, 2);
+    assert.equal(low[0].id < low[1].id, true);
+    assert.deepEqual(
+      ascending.rows.map((row) => row.title),
+      [low[0].title, low[1].title, "低丙", "高", "空"],
+    );
+    assert.equal(ascending.rows.at(-1).cells[number.id], null);
+
+    assert.equal((await putSort("desc")).status, 200);
+    const descending = await rowsOf(USER_A, database.id);
+    const ties = descending.rows.filter((row) => row.cells[number.id] === 1 && row.cells[text.id] === "m");
+    assert.deepEqual(
+      descending.rows.map((row) => row.title),
+      ["高", ties[0].title, ties[1].title, "低丙", "空"],
+    );
+    assert.equal(ties[0].id < ties[1].id, true);
+    assert.equal(descending.rows.at(-1).title, "空");
+  });
+
+  test("视图保存后重启仍是那份筛选和排序，行序跟着变", async () => {
+    const host = await createPage(USER_A, { title: "视图页" });
+    const database = await createDatabase(USER_A, host.id, "page");
+    const number = await addProperty(USER_A, database.id, { name: "数量", type: "number" });
+    const first = await addRow(USER_A, database.id, "一");
+    const second = await addRow(USER_A, database.id, "二");
+    const third = await addRow(USER_A, database.id, "三");
+    const initial = (await rowsOf(USER_A, database.id)).rows.map((row) => row.id);
+    const byId = new Map([first, second, third].map((row) => [row.id, row]));
+    const amounts = [3, 2, 1];
+    initial.forEach((id, index) => {
+      amounts[index] = { id, amount: 3 - index };
+    });
+    for (const item of amounts) {
+      await writeCell(USER_A, database.id, item.id, number.id, item.amount);
+    }
+    const config = {
+      filters: [{ propertyId: number.id, operator: "gt", value: 0 }],
+      sorts: [{ propertyId: number.id, direction: "asc" }],
+    };
+    const saved = await send(USER_A, `/api/databases/${database.id}/view`, {
+      method: "PUT",
+      body: JSON.stringify(config),
+    });
+    assert.equal(saved.status, 200, saved.text);
+    assert.deepEqual(body(saved), config);
+    const ordered = (await rowsOf(USER_A, database.id)).rows.map((row) => row.id);
+    assert.deepEqual(ordered, [...initial].reverse());
+    assert.notDeepEqual(ordered, initial);
+    assert.equal(byId.has(ordered[0]), true);
+
+    await restart();
+    assert.deepEqual(await databaseOf(USER_A, database.id).then((detail) => ({ filters: detail.filters, sorts: detail.sorts })), config);
+    assert.deepEqual((await rowsOf(USER_A, database.id)).rows.map((row) => row.id), ordered);
+  });
+
+  test("驾驶舱读到的行和公开列表一致，并吃进同一个视图筛选", async () => {
+    const host = await createPage(USER_A, { title: "驾驶舱页" });
+    const database = await createDatabase(USER_A, host.id, "inline");
+    const text = await addProperty(USER_A, database.id, { name: "颜色", type: "text" });
+    const kept = await addRow(USER_A, database.id, "留下");
+    const dropped = await addRow(USER_A, database.id, "滤掉");
+    await writeCell(USER_A, database.id, kept.id, text.id, "红");
+    await writeCell(USER_A, database.id, dropped.id, text.id, "蓝");
+    const open = await rowsOf(USER_A, database.id);
+    const cockpit = await workspaceRows(USER_A, database.id);
+    assert.deepEqual(cockpit, open);
+    const saved = await send(USER_A, `/api/databases/${database.id}/view`, {
+      method: "PUT",
+      body: JSON.stringify({
+        filters: [{ propertyId: text.id, operator: "equals", value: "红" }],
+        sorts: [],
+      }),
+    });
+    assert.equal(saved.status, 200, saved.text);
+    const listed = await rowsOf(USER_A, database.id);
+    const filtered = await workspaceRows(USER_A, database.id);
+    assert.deepEqual(filtered, listed);
+    assert.deepEqual(listed.rows.map((row) => row.id), [kept.id]);
+    assert.equal(listed.rows[0].title, "留下");
+    assert.equal(listed.rows[0].cells[text.id], "红");
+    assert.equal(JSON.stringify(filtered).includes("滤掉"), false);
+  });
+
+  test("别人用这个库的 id 读取、建行、改格、改视图、删列都是 404", async () => {
+    const host = await createPage(USER_A, { title: "甲的库页" });
+    const database = await createDatabase(USER_A, host.id, "page");
+    const text = await addProperty(USER_A, database.id, { name: "文本", type: "text" });
+    const file = await addProperty(USER_A, database.id, { name: "文件", type: "file" });
+    const secret = await addRow(USER_A, database.id, "甲的机密行");
+    const ownFile = await uploadReady(USER_A, "甲的文件.txt");
+    await writeCell(USER_A, database.id, secret.id, text.id, "机密格子");
+    await writeCell(USER_A, database.id, secret.id, file.id, ownFile);
+    const attempts = [
+      send(USER_B, `/api/databases/${database.id}`),
+      send(USER_B, `/api/databases/${database.id}/rows`),
+      send(USER_B, `/api/databases/${database.id}/rows`, {
+        method: "POST",
+        body: JSON.stringify({ title: "乙想插入" }),
+      }),
+      putCell(USER_B, database.id, secret.id, text.id, "改掉"),
+      send(USER_B, `/api/databases/${database.id}/view`, {
+        method: "PUT",
+        body: JSON.stringify({ filters: [], sorts: [] }),
+      }),
+      send(USER_B, `/api/databases/${database.id}/properties/${text.id}`, { method: "DELETE" }),
+    ];
+    for (const attempt of await Promise.all(attempts)) {
+      assertError(attempt, 404, "NOT_FOUND");
+      assert.equal(attempt.text.includes("甲的机密行"), false);
+      assert.equal(attempt.text.includes("机密格子"), false);
+    }
+    const still = await rowsOf(USER_A, database.id);
+    assert.equal(rowByTitle(still, "甲的机密行").cells[text.id], "机密格子");
+
+    const otherHost = await createPage(USER_B, { title: "乙自己的页" });
+    const other = await createDatabase(USER_B, otherHost.id, "page");
+    const otherFile = await addProperty(USER_B, other.id, { name: "文件", type: "file" });
+    const otherRow = await addRow(USER_B, other.id, "乙的行");
+    const own = await uploadReady(USER_B, "乙的文件.txt");
+    await writeCell(USER_B, other.id, otherRow.id, otherFile.id, own);
+    assertError(
+      await putCell(USER_B, other.id, otherRow.id, otherFile.id, ownFile),
+      400,
+      "VALIDATION_ERROR",
+      "Invalid property value",
+    );
+    const kept = await rowsOf(USER_B, other.id);
+    assert.deepEqual(rowByTitle(kept, "乙的行").cells[otherFile.id], { fileId: own, name: "乙的文件.txt" });
+  });
+
+  test("建出的行不在页面列表里，直接打开仍是 200，也不能挪走", async () => {
+    const host = await createPage(USER_A, { title: "行的宿主" });
+    const other = await createPage(USER_A, { title: "别的页" });
+    const database = await createDatabase(USER_A, host.id, "page");
+    const rows = [
+      await addRow(USER_A, database.id, "行一"),
+      await addRow(USER_A, database.id, "行二"),
+      await addRow(USER_A, database.id, "行三"),
+    ];
+    const listed = await send(USER_A, "/api/pages");
+    assert.equal(listed.status, 200, listed.text);
+    for (const row of rows) {
+      assert.equal(listed.text.includes(row.id), false);
+      const opened = await send(USER_A, `/api/pages/${row.id}`);
+      assert.equal(opened.status, 200, opened.text);
+      const page = body(opened);
+      assert.equal(page.title, row.title);
+      assert.equal(page.parentId, host.id);
+      assert.equal(Object.hasOwn(page, "databaseId"), false);
+    }
+    const moved = await send(USER_A, `/api/pages/${rows[0].id}/move`, {
+      method: "POST",
+      body: JSON.stringify({ parentId: other.id, beforeId: null }),
+    });
+    assertError(moved, 400, "VALIDATION_ERROR", "Database row cannot be moved");
+    const stayed = await send(USER_A, `/api/pages/${rows[0].id}`);
+    assert.equal(body(stayed).parentId, host.id);
+    const nested = await send(USER_A, "/api/pages", {
+      method: "POST",
+      body: JSON.stringify({ title: "不该挂上", parentId: rows[1].id }),
+    });
+    assertError(nested, 404, "NOT_FOUND");
+    const afterMove = await send(USER_A, "/api/pages");
+    assert.equal(afterMove.text.includes(rows[1].id), false);
+  });
+
+  test("彻底删除宿主后数据库、属性和行都没了，别人的时钟清不掉", async () => {
+    const origin = Date.UTC(2026, 0, 1);
+    const host = await createPage(USER_A, { title: "将被清掉" }, clock(origin));
+    const database = await createDatabase(USER_A, host.id, "page");
+    const text = await addProperty(USER_A, database.id, { name: "文本", type: "text" });
+    const row = await addRow(USER_A, database.id, "库里的行", clock(origin));
+    await writeCell(USER_A, database.id, row.id, text.id, "还在", clock(origin));
+    const trashed = await send(USER_A, `/api/pages/${host.id}`, { method: "DELETE", headers: clock(origin) });
+    assert.equal(trashed.status, 200, trashed.text);
+    assertError(await send(USER_A, `/api/databases/${database.id}`), 404, "NOT_FOUND");
+
+    const otherClock = await send(USER_B, "/api/trash", { headers: clock(origin + 31 * DAY) });
+    assert.equal(otherClock.status, 200, otherClock.text);
+    const survived = await readD1(
+      `SELECT
+         (SELECT COUNT(*) FROM databases WHERE id = ${quote(database.id)}) AS databases,
+         (SELECT COUNT(*) FROM database_properties WHERE id = ${quote(text.id)}) AS properties,
+         (SELECT COUNT(*) FROM database_views WHERE database_id = ${quote(database.id)}) AS views,
+         (SELECT COUNT(*) FROM pages WHERE id = ${quote(row.id)}) AS rows,
+         (SELECT COUNT(*) FROM page_properties WHERE page_id = ${quote(row.id)}) AS cells`,
+    );
+    assert.deepEqual(survived, [{ databases: 1, properties: 1, views: 1, rows: 1, cells: 1 }]);
+
+    const purged = await send(USER_A, `/api/trash/${host.id}`, { method: "DELETE" });
+    assert.deepEqual(body(purged), { id: host.id, deleted: true });
+    const gone = await readD1(
+      `SELECT
+         (SELECT COUNT(*) FROM databases WHERE id = ${quote(database.id)}) AS databases,
+         (SELECT COUNT(*) FROM database_properties WHERE database_id = ${quote(database.id)}) AS properties,
+         (SELECT COUNT(*) FROM database_views WHERE database_id = ${quote(database.id)}) AS views,
+         (SELECT COUNT(*) FROM pages WHERE id IN (${quote(host.id)}, ${quote(row.id)})) AS pages,
+         (SELECT COUNT(*) FROM page_properties WHERE page_id = ${quote(row.id)}) AS cells`,
+    );
+    assert.deepEqual(gone, [{ databases: 0, properties: 0, views: 0, pages: 0, cells: 0 }]);
+    assertError(await send(USER_A, `/api/pages/${row.id}`), 404, "NOT_FOUND");
+  });
+
+  test("删掉还在用的选项会清单元格，删列会带走单元格和视图条件", async () => {
+    const host = await createPage(USER_A, { title: "列页" });
+    const database = await createDatabase(USER_A, host.id, "page");
+    const select = await addProperty(USER_A, database.id, {
+      name: "单选",
+      type: "select",
+      options: [{ name: "红" }, { name: "蓝" }],
+    });
+    const text = await addProperty(USER_A, database.id, { name: "文本", type: "text" });
+    const row = await addRow(USER_A, database.id, "有选项");
+    await writeCell(USER_A, database.id, row.id, select.id, optionId(select, "红"));
+    await writeCell(USER_A, database.id, row.id, text.id, "留下文字");
+    const blue = select.options.find((item) => item.name === "蓝");
+    const patched = await send(USER_A, `/api/databases/${database.id}/properties/${select.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ options: [{ id: blue.id, name: "蓝" }] }),
+    });
+    assert.equal(patched.status, 200, patched.text);
+    assert.deepEqual(body(patched).options, [{ id: blue.id, name: "蓝" }]);
+    const cleared = await rowsOf(USER_A, database.id);
+    assert.equal(rowByTitle(cleared, "有选项").cells[select.id], null);
+    assert.equal(rowByTitle(cleared, "有选项").cells[text.id], "留下文字");
+
+    const viewed = await send(USER_A, `/api/databases/${database.id}/view`, {
+      method: "PUT",
+      body: JSON.stringify({
+        filters: [{ propertyId: text.id, operator: "equals", value: "留下文字" }],
+        sorts: [{ propertyId: text.id, direction: "asc" }],
+      }),
+    });
+    assert.equal(viewed.status, 200, viewed.text);
+    const removed = await send(USER_A, `/api/databases/${database.id}/properties/${text.id}`, { method: "DELETE" });
+    assert.deepEqual(body(removed), { id: text.id, deleted: true });
+    const detail = await databaseOf(USER_A, database.id);
+    assert.equal(detail.properties.some((item) => item.id === text.id), false);
+    assert.deepEqual(detail.filters, []);
+    assert.deepEqual(detail.sorts, []);
+    const after = await rowsOf(USER_A, database.id);
+    assert.equal(Object.hasOwn(after.rows[0].cells, text.id), false);
+    assert.equal(after.rows[0].cells[select.id], null);
+  });
+
+  test("内联数据库块只能指向这一页上的内联库", async () => {
+    const host = await createPage(USER_A, { title: "块宿主" });
+    const other = await createPage(USER_A, { title: "另一页" });
+    const full = await createDatabase(USER_A, host.id, "page");
+    const inline = await createDatabase(USER_A, host.id, "inline");
+    const elsewhere = await createDatabase(USER_A, other.id, "inline");
+    const foreignHost = await createPage(USER_B, { title: "乙的内联页" });
+    const foreign = await createDatabase(USER_B, foreignHost.id, "inline");
+    const rejected = await putBlocks(USER_A, host.id, [
+      block({ id: "db-block-full", type: "databaseBlock", props: { databaseId: full.id }, content: null }),
+    ]);
+    assertError(rejected, 400, "VALIDATION_ERROR", "Database block is not allowed");
+    const placed = await putBlocks(USER_A, host.id, [
+      block({ id: "db-block-inline", type: "databaseBlock", props: { databaseId: inline.id }, content: null }),
+    ]);
+    assert.equal(placed.status, 200, placed.text);
+    assert.equal(body(placed).blocks[0].props.databaseId, inline.id);
+    const again = await putBlocks(USER_A, host.id, [
+      block({
+        id: "db-block-inline",
+        type: "databaseBlock",
+        props: { databaseId: inline.id },
+        content: null,
+        baseVersion: 1,
+      }),
+    ]);
+    assert.equal(again.status, 200, again.text);
+    assert.equal(body(again).blocks[0].version, 2);
+    const wrongPage = await putBlocks(USER_A, host.id, [
+      block({ id: "db-block-else", type: "databaseBlock", props: { databaseId: elsewhere.id }, content: null }),
+    ]);
+    assertError(wrongPage, 400, "VALIDATION_ERROR", "Database block is not allowed");
+    const stolen = await putBlocks(USER_A, host.id, [
+      block({ id: "db-block-stolen", type: "databaseBlock", props: { databaseId: foreign.id }, content: null }),
+    ]);
+    assertError(stolen, 400, "VALIDATION_ERROR", "Database block is not allowed");
+    assert.equal(stolen.text.includes("乙的内联页"), false);
+    const listed = await send(USER_A, `/api/pages/${host.id}/blocks`);
+    assert.equal(listed.status, 200, listed.text);
+    assert.equal(body(listed).blocks.some((item) => item.props.databaseId === inline.id), true);
+    assert.equal(listed.text.includes(elsewhere.id), false);
+  });
+
+  test("不认识的旧视图配置当成没有筛选和排序", async () => {
+    const host = await createPage(USER_A, { title: "旧配置页" });
+    const database = await createDatabase(USER_A, host.id, "page");
+    const row = await addRow(USER_A, database.id, "旧行还在");
+    await worker.stop();
+    d1(`UPDATE database_views SET config_json = '{"columns":["a"]}' WHERE user_id = 'usr_test_a' AND database_id = ${quote(database.id)}`);
+    d1("INSERT INTO databases (user_id, id) VALUES ('usr_test_a', 'legacy-db-columns')");
+    d1("INSERT INTO database_views (user_id, id, database_id, type, config_json) VALUES ('usr_test_a', 'legacy-view-columns', 'legacy-db-columns', 'table', '{\"columns\":[\"a\"]}')");
+    worker = await startWorker();
+
+    const listed = await rowsOf(USER_A, database.id);
+    assert.deepEqual(listed.rows.map((item) => item.id), [row.id]);
+    const detail = await databaseOf(USER_A, database.id);
+    assert.deepEqual(detail.filters, []);
+    assert.deepEqual(detail.sorts, []);
+    assertError(await send(USER_A, "/api/databases/legacy-db-columns"), 404, "NOT_FOUND");
+    assertError(await send(USER_A, "/api/databases/legacy-db-columns/rows"), 404, "NOT_FOUND");
+    const workspace = await send(USER_A, "/api/x-workbench-test-workspace");
+    assert.equal(workspace.status, 200, workspace.text);
+    assert.equal(body(workspace).databases.items.some((item) => item.id === "legacy-db-columns"), true);
+    assert.equal(body(workspace).databases.items.some((item) => item.id === database.id), true);
+  });
+
+  test("没写过的复选框读成 false，文件删了以后名称变空但格子还在", async () => {
+    const host = await createPage(USER_A, { title: "空格页" });
+    const database = await createDatabase(USER_A, host.id, "page");
+    const checkbox = await addProperty(USER_A, database.id, { name: "复选", type: "checkbox" });
+    const file = await addProperty(USER_A, database.id, { name: "文件", type: "file" });
+    const row = await addRow(USER_A, database.id, "缺省");
+    const fileId = await uploadReady(USER_A, "待删.txt");
+    const before = await rowsOf(USER_A, database.id);
+    assert.equal(rowByTitle(before, "缺省").cells[checkbox.id], false);
+    assert.equal(rowByTitle(before, "缺省").cells[file.id], null);
+    await writeCell(USER_A, database.id, row.id, checkbox.id, true);
+    await writeCell(USER_A, database.id, row.id, file.id, fileId);
+    const filled = await rowsOf(USER_A, database.id);
+    assert.equal(rowByTitle(filled, "缺省").cells[checkbox.id], true);
+    assert.deepEqual(rowByTitle(filled, "缺省").cells[file.id], { fileId, name: "待删.txt" });
+    const removed = await send(USER_A, `/api/files/${fileId}`, { method: "DELETE" });
+    assert.equal(removed.status, 200, removed.text);
+    const after = await rowsOf(USER_A, database.id);
+    assert.deepEqual(rowByTitle(after, "缺省").cells[file.id], { fileId, name: null });
+    assert.equal(rowByTitle(after, "缺省").cells[checkbox.id], true);
+  });
+
+  test("行列表的 pageSize 超过 50 被拒绝", async () => {
+    const host = await createPage(USER_A, { title: "分页页" });
+    const database = await createDatabase(USER_A, host.id, "inline");
+    assertError(await send(USER_A, `/api/databases/${database.id}/rows?pageSize=51`), 400, "VALIDATION_ERROR");
+    assertError(
+      await send(USER_A, `/api/x-workbench-test-workspace?databaseId=${database.id}&pageSize=51`),
+      400,
+      "VALIDATION_ERROR",
+    );
+    const page = await rowsOf(USER_A, database.id, "?pageSize=1");
+    assert.deepEqual(page.rows, []);
+    assert.equal(page.nextCursor, null);
+  });
+
+  test("删掉多选里的一项会留下其余选项，并改这一行的编辑时间", async () => {
+    const origin = Date.UTC(2026, 3, 2, 3, 4, 5);
+    const later = origin + 60_000;
+    const afterColumn = later + 60_000;
+    const host = await createPage(USER_A, { title: "多选页" }, clock(origin));
+    const database = await createDatabase(USER_A, host.id, "page");
+    const multi = await addProperty(USER_A, database.id, {
+      name: "多选",
+      type: "multi_select",
+      options: [{ name: "甲" }, { name: "乙" }, { name: "丙" }],
+    });
+    const edited = await addProperty(USER_A, database.id, { name: "编辑", type: "edited_time" });
+    const text = await addProperty(USER_A, database.id, { name: "文本", type: "text" });
+    const jia = optionId(multi, "甲");
+    const yi = optionId(multi, "乙");
+    const bing = optionId(multi, "丙");
+    const both = await addRow(USER_A, database.id, "两项", clock(origin));
+    const only = await addRow(USER_A, database.id, "只剩甲", clock(origin));
+    const kept = await addRow(USER_A, database.id, "只有乙", clock(origin));
+    await writeCell(USER_A, database.id, both.id, multi.id, [jia, yi], clock(origin));
+    await writeCell(USER_A, database.id, only.id, multi.id, [jia], clock(origin));
+    await writeCell(USER_A, database.id, kept.id, multi.id, [yi, bing], clock(origin));
+
+    const patched = await send(USER_A, `/api/databases/${database.id}/properties/${multi.id}`, {
+      method: "PATCH",
+      headers: clock(later),
+      body: JSON.stringify({
+        options: [
+          { id: yi, name: "乙" },
+          { id: bing, name: "丙" },
+        ],
+      }),
+    });
+    assert.equal(patched.status, 200, patched.text);
+    await restart();
+    const listed = await rowsOf(USER_A, database.id);
+    const bothRow = rowByTitle(listed, "两项");
+    const onlyRow = rowByTitle(listed, "只剩甲");
+    const keptRow = rowByTitle(listed, "只有乙");
+    assert.deepEqual(bothRow.cells[multi.id], [yi]);
+    assert.deepEqual(onlyRow.cells[multi.id], []);
+    assert.deepEqual(keptRow.cells[multi.id], [yi, bing]);
+    assert.equal(bothRow.createdAt, new Date(origin).toISOString());
+    assert.equal(bothRow.updatedAt, new Date(later).toISOString());
+    assert.equal(bothRow.cells[edited.id], bothRow.updatedAt);
+    assert.equal(onlyRow.createdAt, new Date(origin).toISOString());
+    assert.equal(onlyRow.updatedAt, new Date(later).toISOString());
+    assert.equal(keptRow.createdAt, new Date(origin).toISOString());
+    assert.equal(keptRow.updatedAt, new Date(origin).toISOString());
+    assert.equal(keptRow.cells[edited.id], keptRow.updatedAt);
+
+    const noted = await addRow(USER_A, database.id, "有文字", clock(origin));
+    const quiet = await addRow(USER_A, database.id, "没文字", clock(origin));
+    await writeCell(USER_A, database.id, noted.id, text.id, "留下", clock(origin));
+    await writeCell(USER_A, database.id, noted.id, multi.id, [yi], clock(origin));
+    const removed = await send(USER_A, `/api/databases/${database.id}/properties/${text.id}`, {
+      method: "DELETE",
+      headers: clock(afterColumn),
+    });
+    assert.deepEqual(body(removed), { id: text.id, deleted: true });
+    const after = await rowsOf(USER_A, database.id);
+    const notedRow = rowByTitle(after, "有文字");
+    const quietRow = rowByTitle(after, "没文字");
+    assert.equal(Object.hasOwn(notedRow.cells, text.id), false);
+    assert.deepEqual(notedRow.cells[multi.id], [yi]);
+    assert.equal(notedRow.createdAt, new Date(origin).toISOString());
+    assert.equal(notedRow.updatedAt, new Date(afterColumn).toISOString());
+    assert.equal(notedRow.cells[edited.id], notedRow.updatedAt);
+    assert.equal(quietRow.updatedAt, new Date(origin).toISOString());
+    assert.equal(quietRow.createdAt, new Date(origin).toISOString());
+    assert.equal(rowByTitle(after, "两项").updatedAt, new Date(later).toISOString());
+  });
+
+  test("数据库行不能再当宿主页", async () => {
+    const host = await createPage(USER_A, { title: "行的宿主" });
+    const database = await createDatabase(USER_A, host.id, "page");
+    const row = await addRow(USER_A, database.id, "不是页");
+    assertError(await postDatabase(USER_A, row.id, "page"), 404, "NOT_FOUND");
+    assertError(await postDatabase(USER_A, row.id, "inline"), 404, "NOT_FOUND");
+    const still = await databaseOf(USER_A, database.id);
+    assert.equal(still.id, database.id);
+    assert.equal(still.pageId, host.id);
+    const listed = await rowsOf(USER_A, database.id);
+    assert.deepEqual(listed.rows.map((item) => item.id), [row.id]);
+  });
+});

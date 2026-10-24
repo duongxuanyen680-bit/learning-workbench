@@ -40,7 +40,7 @@ import {
   type UserData,
   type UserId,
 } from "@workbench/domain";
-import { pageMethods, purgeExpiredPages, searchUpsert } from "./pages";
+import { databaseMethods, pageMethods, purgeExpiredPages, searchUpsert } from "./pages";
 
 export { purgeExpiredPages };
 
@@ -635,6 +635,7 @@ export function forUser(db: D1Database, userId: UserId, objects: ObjectStore, no
         return null;
       }
       await assertFileReferences(db, userId, id, plan.upserts);
+      await assertDatabaseBlocks(db, userId, id, plan.upserts);
       const timestamp = now();
       // A 0-row write still counts as batch success. This statement throws so D1 rolls the batch back.
       const rollback = () =>
@@ -755,6 +756,7 @@ export function forUser(db: D1Database, userId: UserId, objects: ObjectStore, no
     },
 
     ...pageMethods(db, userId, objects, now),
+    ...databaseMethods(db, userId, objects, now),
 
     reserveFile(input: FileCreate): Promise<FileUploadSlot | null> {
       return reserveFile(db, userId, objects, now, input);
@@ -839,6 +841,47 @@ async function assertFileReferences(
     }
     if (!file || file.status !== "ready" || claimed !== asText(file.content_type) || !fileReferenceAllowed(item.type, asText(file.content_type))) {
       throw new ValidationError("File reference is not allowed");
+    }
+  }
+}
+
+async function assertDatabaseBlocks(
+  db: D1Database,
+  userId: UserId,
+  pageId: string,
+  upserts: readonly PlannedUpsert[],
+): Promise<void> {
+  const linked = upserts.filter((item) => item.type === "databaseBlock");
+  if (linked.length === 0) {
+    return;
+  }
+  const marks = linked.map(() => "?").join(", ");
+  const existing = await db
+    .prepare(
+      `SELECT id, content_json
+       FROM blocks
+       WHERE user_id = ? AND page_id = ? AND id IN (${marks})`,
+    )
+    .bind(userId, pageId, ...linked.map((item) => item.id))
+    .all<Row>();
+  const previous = new Map<string, string>();
+  for (const row of existing.results) {
+    const stored = readBlockContent(JSON.parse(asText(row.content_json)));
+    if (typeof stored.props.databaseId === "string") {
+      previous.set(asText(row.id), stored.props.databaseId);
+    }
+  }
+  for (const item of linked) {
+    const databaseId = typeof item.props.databaseId === "string" ? item.props.databaseId : "";
+    if (previous.get(item.id) === databaseId) {
+      continue;
+    }
+    const database = await db
+      .prepare("SELECT placement, page_id FROM databases WHERE user_id = ? AND id = ?")
+      .bind(userId, databaseId)
+      .first<Row>();
+    if (!database || database.placement !== "inline" || database.page_id !== pageId) {
+      throw validation("Database block is not allowed");
     }
   }
 }

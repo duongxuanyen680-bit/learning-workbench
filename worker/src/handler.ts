@@ -8,6 +8,7 @@ import {
 } from "@workbench/domain";
 import { manifestById, registry } from "@workbench/modules";
 import { routeBlocks } from "./blocks";
+import { routeDatabases } from "./databases";
 import { routeFiles } from "./files";
 import { jsonError, mapError, pageSizeOf, parsePathId, readJson } from "./http";
 import { routePages } from "./pages";
@@ -133,6 +134,10 @@ export async function handle(
       }
     }
 
+    const databases = await routeDatabases(request, url, data);
+    if (databases) {
+      return databases;
+    }
     const files = await routeFiles(request, url, userId, data, objects);
     if (files) {
       return files;

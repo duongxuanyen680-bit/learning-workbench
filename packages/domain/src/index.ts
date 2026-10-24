@@ -1,4 +1,15 @@
 import type { BlockDiff, PageBlock } from "./blocks";
+import type {
+  CellRequest,
+  DatabaseCreate,
+  DatabaseCreated,
+  DatabaseDetail,
+  DatabaseProperty,
+  DatabaseQueryRow,
+  PropertyCreate,
+  PropertyPatch,
+  ViewConfig,
+} from "./databases";
 import type { FileCreate, FileMeta, FileUploadSlot, ObjectStore, SearchHit, SearchQuery } from "./files";
 
 declare const userIdBrand: unique symbol;
@@ -27,6 +38,24 @@ export {
   planBlockDiff,
   readBlockContent,
 } from "./blocks";
+export {
+  MAX_OPTIONS,
+  MAX_PROPERTIES,
+  cellFromJson,
+  configJson,
+  encodeCell,
+  orderRows,
+  parseCellRequest,
+  parseDatabaseCreate,
+  parsePropertyCreate,
+  parsePropertyPatch,
+  parseRowTitle,
+  parseViewConfig,
+  readPropertyOptions,
+  readViewConfig,
+  toPublicRow,
+  viewJson,
+} from "./databases";
 export {
   MAX_FILE_BYTES,
   MAX_FILE_NAME_LENGTH,
@@ -61,6 +90,26 @@ export type {
   PlannedDelete,
   PlannedUpsert,
 } from "./blocks";
+export type {
+  CellRequest,
+  DatabaseCreate,
+  DatabaseCreated,
+  DatabaseDetail,
+  DatabaseProperty,
+  DatabaseQueryRow,
+  EncodedCell,
+  LoadedRow,
+  OptionDraft,
+  Placement,
+  PropertyCreate,
+  PropertyPatch,
+  PropertyType,
+  PublicCell,
+  PublicOption,
+  ViewConfig,
+  ViewFilter,
+  ViewSort,
+} from "./databases";
 export type {
   FileCreate,
   FileDisposition,
@@ -402,6 +451,16 @@ export type UserData = {
   applyBlockDiff(pageId: string, diff: BlockDiff): Promise<PageBlock[] | null>;
   listDatabases(query?: ListQuery): Promise<CursorPage<DatabaseRow>>;
   listDatabaseViews(databaseId: string, query?: ListQuery): Promise<CursorPage<DatabaseViewRow>>;
+  createDatabase(input: DatabaseCreate): Promise<DatabaseCreated | null>;
+  getDatabase(id: string): Promise<DatabaseDetail | null>;
+  replaceDatabaseView(id: string, body: unknown): Promise<ViewConfig | null>;
+  createDatabaseProperty(databaseId: string, input: PropertyCreate): Promise<DatabaseProperty | null>;
+  updateDatabaseProperty(databaseId: string, propertyId: string, patch: PropertyPatch): Promise<DatabaseProperty | null>;
+  deleteDatabaseProperty(databaseId: string, propertyId: string): Promise<boolean>;
+  createDatabaseRow(databaseId: string, title: string): Promise<LivePage | null>;
+  trashDatabaseRow(databaseId: string, pageId: string): Promise<boolean>;
+  setDatabaseCell(databaseId: string, pageId: string, input: CellRequest): Promise<DatabaseQueryRow | null>;
+  queryDatabase(databaseId: string, query?: ListQuery): Promise<CursorPage<DatabaseQueryRow> | null>;
   reserveFile(input: FileCreate): Promise<FileUploadSlot | null>;
   fileSlot(id: string): Promise<FileSlot | null>;
   markFileReady(id: string, contentType: string): Promise<FileMeta | null>;

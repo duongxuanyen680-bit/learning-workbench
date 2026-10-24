@@ -1,23 +1,45 @@
 import {
   MAX_PAGE_SIZE,
+  MAX_PROPERTIES,
   ROW_ID_PATTERN,
   TRASH_RETENTION_MS,
   ValidationError,
   ConflictError,
   asUserId,
+  cellFromJson,
+  configJson,
+  encodeCell,
   extractBlockText,
   indexText,
+  orderRows,
   readBlockContent,
+  parseViewConfig,
+  readPropertyOptions,
+  readViewConfig,
   sortKeyBetween,
+  toPublicRow,
+  viewJson,
+  type CellRequest,
   type CursorPage,
+  type DatabaseCreate,
+  type DatabaseCreated,
+  type DatabaseDetail,
+  type DatabaseProperty,
+  type DatabaseQueryRow,
   type ListQuery,
   type LivePage,
+  type LoadedRow,
   type ObjectStore,
+  type OptionDraft,
   type PageCreate,
   type PageMove,
   type PagePatch,
+  type PropertyCreate,
+  type PropertyPatch,
+  type PublicOption,
   type TrashPage,
   type UserId,
+  type ViewConfig,
 } from "@workbench/domain";
 
 type Row = Record<string, unknown>;
@@ -281,31 +303,89 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
   }
 
   async function deleteWhere(predicate: string, binds: unknown[]): Promise<boolean> {
-    const doomed = `SELECT id FROM pages WHERE user_id = ? AND ${predicate}`;
+    const cte = `
+      WITH RECURSIVE seed(id) AS (
+        SELECT id FROM pages WHERE user_id = ? AND ${predicate}
+      ),
+      doomed(id) AS (
+        SELECT id FROM seed
+        UNION
+        SELECT child.id
+        FROM pages AS child
+        JOIN doomed ON child.user_id = ? AND child.parent_id = doomed.id AND child.database_id IS NOT NULL
+      )`;
+    const seed = [userId, ...binds, userId];
+    const token = crypto.randomUUID();
     const keys = await db
       .prepare(
-        `SELECT r2_key FROM files
-         WHERE user_id = ? AND page_id IN (${doomed})`,
+        `${cte}
+         SELECT r2_key FROM files
+         WHERE user_id = ? AND page_id IN (SELECT id FROM doomed)`,
       )
-      .bind(userId, userId, ...binds)
+      .bind(...seed, userId)
       .all<Row>();
     // Local D1 has no explicit BEGIN. batch is the transaction, so a crash cannot leave a block or file on a deleted page.
+    // D1 rejects TEMP. purge_pages keeps descendant row ids after parent links are cleared for the pages foreign key.
+    const doomedIds = `(SELECT id FROM purge_pages WHERE token = ?)`;
     const results = await db.batch([
-      db.prepare(`UPDATE pages SET parent_id = NULL WHERE user_id = ? AND ${predicate}`).bind(userId, ...binds),
-      db
-        .prepare(
-          `UPDATE pages SET parent_id = NULL
-           WHERE user_id = ? AND id NOT IN (${doomed}) AND parent_id IN (${doomed})`,
-        )
-        .bind(userId, userId, ...binds, userId, ...binds),
-      db.prepare(`DELETE FROM blocks WHERE user_id = ? AND page_id IN (${doomed})`).bind(userId, userId, ...binds),
-      db
-        .prepare(`DELETE FROM search_docs WHERE user_id = ? AND page_id IN (${doomed})`)
-        .bind(userId, userId, ...binds),
-      db.prepare(`DELETE FROM files WHERE user_id = ? AND page_id IN (${doomed})`).bind(userId, userId, ...binds),
-      db.prepare(`DELETE FROM pages WHERE user_id = ? AND ${predicate}`).bind(userId, ...binds),
+      db.prepare(`${cte} INSERT INTO purge_pages (token, id) SELECT ?, id FROM doomed`).bind(...seed, token),
+      db.prepare(
+        `DELETE FROM page_properties
+         WHERE user_id = ? AND page_id IN ${doomedIds}`,
+      ).bind(userId, token),
+      db.prepare(
+        `DELETE FROM page_properties
+         WHERE user_id = ? AND property_id IN (
+           SELECT prop.id FROM database_properties AS prop
+           JOIN databases AS owned ON owned.user_id = prop.user_id AND owned.id = prop.database_id
+           WHERE owned.user_id = ? AND owned.page_id IN ${doomedIds}
+         )`,
+      ).bind(userId, userId, token),
+      db.prepare(
+        `DELETE FROM database_views
+         WHERE user_id = ? AND database_id IN (
+           SELECT id FROM databases WHERE user_id = ? AND page_id IN ${doomedIds}
+         )`,
+      ).bind(userId, userId, token),
+      db.prepare(
+        `DELETE FROM database_properties
+         WHERE user_id = ? AND database_id IN (
+           SELECT id FROM databases WHERE user_id = ? AND page_id IN ${doomedIds}
+         )`,
+      ).bind(userId, userId, token),
+      db.prepare(
+        `DELETE FROM databases
+         WHERE user_id = ? AND page_id IN ${doomedIds}`,
+      ).bind(userId, token),
+      db.prepare(
+        `DELETE FROM blocks
+         WHERE user_id = ? AND page_id IN ${doomedIds}`,
+      ).bind(userId, token),
+      db.prepare(
+        `DELETE FROM search_docs
+         WHERE user_id = ? AND page_id IN ${doomedIds}`,
+      ).bind(userId, token),
+      db.prepare(
+        `DELETE FROM files
+         WHERE user_id = ? AND page_id IN ${doomedIds}`,
+      ).bind(userId, token),
+      db.prepare(
+        `UPDATE pages SET parent_id = NULL
+         WHERE user_id = ? AND id IN ${doomedIds}`,
+      ).bind(userId, token),
+      db.prepare(
+        `UPDATE pages SET parent_id = NULL
+         WHERE user_id = ? AND database_id IS NULL
+           AND id NOT IN (SELECT id FROM pages WHERE user_id = ? AND ${predicate})
+           AND parent_id IN (SELECT id FROM pages WHERE user_id = ? AND ${predicate})`,
+      ).bind(userId, userId, ...binds, userId, ...binds),
+      db.prepare(
+        `DELETE FROM pages
+         WHERE user_id = ? AND id IN ${doomedIds}`,
+      ).bind(userId, token),
+      db.prepare("DELETE FROM purge_pages WHERE token = ?").bind(token),
     ]);
-    const deleted = results[results.length - 1];
+    const deleted = results[results.length - 2];
     for (const row of keys.results) {
       await objects.delete(asText(row.r2_key));
     }
@@ -339,7 +419,7 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
         .prepare(
           `SELECT ${LIVE_COLUMNS}, sort_key
            FROM pages
-           WHERE user_id = ? AND deleted_at IS NULL
+           WHERE user_id = ? AND deleted_at IS NULL AND database_id IS NULL
              AND (
                COALESCE(parent_id, '') > ?
                OR (COALESCE(parent_id, '') = ? AND (sort_key > ? OR (sort_key = ? AND id > ?)))
@@ -434,7 +514,7 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
            )
            SELECT ?, ?, ?, 0, ?, ?, 0, ?, ?, ?, 1
            WHERE ? IS NULL OR EXISTS (
-             SELECT 1 FROM pages WHERE user_id = ? AND id = ? AND deleted_at IS NULL
+             SELECT 1 FROM pages WHERE user_id = ? AND id = ? AND deleted_at IS NULL AND database_id IS NULL
            )
            RETURNING ${LIVE_COLUMNS}`,
         )
@@ -495,8 +575,32 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
       if (!current) {
         return null;
       }
-      if (move.parentId !== null && !(await getPage(move.parentId))) {
+      const rowMark = await db
+        .prepare(
+          `SELECT database_id
+           FROM pages
+           WHERE user_id = ? AND id = ? AND deleted_at IS NULL`,
+        )
+        .bind(userId, id)
+        .first<Row>();
+      if (!rowMark) {
         return null;
+      }
+      if (rowMark.database_id !== null && rowMark.database_id !== undefined) {
+        throw validation("Database row cannot be moved");
+      }
+      if (move.parentId !== null) {
+        const parent = await db
+          .prepare(
+            `SELECT database_id
+             FROM pages
+             WHERE user_id = ? AND id = ? AND deleted_at IS NULL`,
+          )
+          .bind(userId, move.parentId)
+          .first<Row>();
+        if (!parent || (parent.database_id !== null && parent.database_id !== undefined)) {
+          return null;
+        }
       }
       let upper: string | null = null;
       if (move.beforeId !== null) {
@@ -709,6 +813,702 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
     },
 
     purgeExpired,
+  };
+}
+
+function rollbackGuard(db: D1Database) {
+  return db.prepare(
+    `INSERT INTO databases (user_id, id)
+     SELECT NULL, NULL
+     WHERE changes() = 0`,
+  );
+}
+
+function publicOptions(drafts: readonly OptionDraft[], existing: ReadonlySet<string> | null): PublicOption[] {
+  const seen = new Set<string>();
+  return drafts.map((draft) => {
+    if (draft.id !== null && existing && !existing.has(draft.id)) {
+      throw new ValidationError("Invalid property options");
+    }
+    const id = draft.id ?? crypto.randomUUID();
+    if (seen.has(id)) {
+      throw new ValidationError("Invalid property options");
+    }
+    seen.add(id);
+    if (draft.group === null) {
+      return { id, name: draft.name };
+    }
+    return { id, name: draft.name, group: draft.group };
+  });
+}
+
+export function databaseMethods(db: D1Database, userId: UserId, objects: ObjectStore, now: () => number) {
+  async function visibleDatabase(id: string): Promise<{ id: string; pageId: string; placement: "page" | "inline" } | null> {
+    const row = await db
+      .prepare(
+        `SELECT databases.id, databases.page_id, databases.placement
+         FROM databases
+         JOIN pages AS host
+           ON host.user_id = databases.user_id
+          AND host.id = databases.page_id
+          AND host.deleted_at IS NULL
+         WHERE databases.user_id = ? AND databases.id = ? AND databases.placement IN ('page', 'inline')`,
+      )
+      .bind(userId, id)
+      .first<Row>();
+    if (!row) {
+      return null;
+    }
+    const placement = asText(row.placement);
+    if (placement !== "page" && placement !== "inline") {
+      return null;
+    }
+    return { id: asText(row.id), pageId: asText(row.page_id), placement };
+  }
+
+  async function propertyRows(databaseId: string): Promise<DatabaseProperty[]> {
+    const result = await db
+      .prepare(
+        `SELECT id, type, name, config_json
+         FROM database_properties
+         WHERE user_id = ? AND database_id = ?
+         ORDER BY sort_key, id`,
+      )
+      .bind(userId, databaseId)
+      .all<Row>();
+    const properties: DatabaseProperty[] = [];
+    for (const row of result.results) {
+      const type = asText(row.type);
+      if (
+        type !== "text" &&
+        type !== "number" &&
+        type !== "select" &&
+        type !== "multi_select" &&
+        type !== "status" &&
+        type !== "date" &&
+        type !== "checkbox" &&
+        type !== "url" &&
+        type !== "email" &&
+        type !== "phone" &&
+        type !== "file" &&
+        type !== "created_time" &&
+        type !== "edited_time"
+      ) {
+        continue;
+      }
+      let stored: unknown = null;
+      try {
+        stored = JSON.parse(asText(row.config_json));
+      } catch {
+        stored = null;
+      }
+      properties.push({
+        id: asText(row.id),
+        name: asText(row.name),
+        type,
+        options: readPropertyOptions(type, stored),
+      });
+    }
+    return properties;
+  }
+
+  async function viewConfig(databaseId: string, properties: readonly DatabaseProperty[]): Promise<ViewConfig> {
+    const row = await db
+      .prepare(
+        `SELECT config_json
+         FROM database_views
+         WHERE user_id = ? AND database_id = ?
+         ORDER BY id
+         LIMIT 1`,
+      )
+      .bind(userId, databaseId)
+      .first<Row>();
+    if (!row) {
+      return { filters: [], sorts: [] };
+    }
+    let stored: unknown = null;
+    try {
+      stored = JSON.parse(asText(row.config_json));
+    } catch {
+      stored = null;
+    }
+    return readViewConfig(stored, properties);
+  }
+
+  async function loadRows(databaseId: string, properties: readonly DatabaseProperty[]): Promise<LoadedRow[]> {
+    const pagesResult = await db
+      .prepare(
+        `SELECT id, title, created_at, updated_at
+         FROM pages
+         WHERE user_id = ? AND database_id = ? AND deleted_at IS NULL`,
+      )
+      .bind(userId, databaseId)
+      .all<Row>();
+    const cellResult = await db
+      .prepare(
+        `SELECT page_id, property_id, value_json
+         FROM page_properties
+         WHERE user_id = ? AND page_id IN (
+           SELECT id FROM pages
+           WHERE user_id = ? AND database_id = ? AND deleted_at IS NULL
+         )`,
+      )
+      .bind(userId, userId, databaseId)
+      .all<Row>();
+    const names = new Map<string, string | null>();
+    const fileResult = await db
+      .prepare(
+        `SELECT id, name
+         FROM files
+         WHERE user_id = ? AND status = 'ready' AND id IN (
+           SELECT json_extract(value_json, '$.fileId')
+           FROM page_properties
+           WHERE user_id = ? AND property_id IN (
+             SELECT id FROM database_properties
+             WHERE user_id = ? AND database_id = ? AND type = 'file'
+           )
+         )`,
+      )
+      .bind(userId, userId, userId, databaseId)
+      .all<Row>();
+    for (const row of fileResult.results) {
+      names.set(asText(row.id), row.name === null || row.name === undefined ? null : asText(row.name));
+    }
+    const byType = new Map(properties.map((property) => [property.id, property]));
+    const cellsByPage = new Map<string, Map<string, NonNullable<ReturnType<typeof cellFromJson>>>>();
+    for (const row of cellResult.results) {
+      const property = byType.get(asText(row.property_id));
+      if (!property) {
+        continue;
+      }
+      const cell = cellFromJson(property.type, asText(row.value_json));
+      if (!cell) {
+        continue;
+      }
+      if (cell.kind === "file") {
+        cell.name = names.get(cell.fileId) ?? null;
+      }
+      const pageId = asText(row.page_id);
+      const bucket = cellsByPage.get(pageId) ?? new Map();
+      bucket.set(property.id, cell);
+      cellsByPage.set(pageId, bucket);
+    }
+    return pagesResult.results.map((row) => {
+      const createdAtMs = asInt(row.created_at);
+      const updatedAtMs = asInt(row.updated_at);
+      return {
+        id: asText(row.id),
+        title: asText(row.title),
+        createdAt: new Date(createdAtMs).toISOString(),
+        updatedAt: new Date(updatedAtMs).toISOString(),
+        createdAtMs,
+        updatedAtMs,
+        cells: cellsByPage.get(asText(row.id)) ?? new Map(),
+      };
+    });
+  }
+
+  async function detail(id: string): Promise<DatabaseDetail | null> {
+    const database = await visibleDatabase(id);
+    if (!database) {
+      return null;
+    }
+    const properties = await propertyRows(id);
+    const view = await viewConfig(id, properties);
+    return { ...database, properties, filters: view.filters, sorts: view.sorts };
+  }
+
+  async function oneRow(databaseId: string, pageId: string, properties: readonly DatabaseProperty[]): Promise<DatabaseQueryRow | null> {
+    const loaded = await loadRows(databaseId, properties);
+    const row = loaded.find((item) => item.id === pageId);
+    return row ? toPublicRow(row, properties) : null;
+  }
+
+  function hostPage(pageId: string) {
+    return db
+      .prepare(
+        `SELECT
+           EXISTS(
+             SELECT 1 FROM blocks
+             WHERE blocks.user_id = pages.user_id AND blocks.page_id = pages.id
+           ) AS has_blocks,
+           EXISTS(
+             SELECT 1 FROM databases
+             WHERE databases.user_id = pages.user_id AND databases.page_id = pages.id
+           ) AS has_database
+         FROM pages
+         WHERE user_id = ? AND id = ? AND deleted_at IS NULL AND database_id IS NULL`,
+      )
+      .bind(userId, pageId);
+  }
+
+  function pageHostBlocked(host: Row, placement: DatabaseCreate["placement"]): boolean {
+    return placement === "page" && (asInt(host.has_blocks) === 1 || asInt(host.has_database) === 1);
+  }
+
+  return {
+    async createDatabase(input: DatabaseCreate): Promise<DatabaseCreated | null> {
+      const host = await hostPage(input.pageId).first<Row>();
+      if (!host) {
+        return null;
+      }
+      if (pageHostBlocked(host, input.placement)) {
+        throw new ValidationError("Page is not empty");
+      }
+      const id = crypto.randomUUID();
+      const viewId = crypto.randomUUID();
+      try {
+        // INSERT...SELECT repeats the host check. The page-placement unique index closes the race.
+        await db.batch([
+          db
+            .prepare(
+              `INSERT INTO databases (user_id, id, page_id, placement)
+               SELECT ?, ?, ?, ?
+               WHERE EXISTS (
+                 SELECT 1 FROM pages
+                 WHERE user_id = ? AND id = ? AND deleted_at IS NULL AND database_id IS NULL
+               )
+               AND (
+                 ? = 'inline'
+                 OR (
+                   NOT EXISTS (SELECT 1 FROM blocks WHERE user_id = ? AND page_id = ?)
+                   AND NOT EXISTS (SELECT 1 FROM databases WHERE user_id = ? AND page_id = ?)
+                 )
+               )`,
+            )
+            .bind(
+              userId,
+              id,
+              input.pageId,
+              input.placement,
+              userId,
+              input.pageId,
+              input.placement,
+              userId,
+              input.pageId,
+              userId,
+              input.pageId,
+            ),
+          rollbackGuard(db),
+          db
+            .prepare(
+              `INSERT INTO database_views (user_id, id, database_id, type, config_json)
+               VALUES (?, ?, ?, 'table', ?)`,
+            )
+            .bind(userId, viewId, id, viewJson({ filters: [], sorts: [] })),
+          rollbackGuard(db),
+        ]);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "";
+        if (!/constraint failed/i.test(message)) {
+          throw error;
+        }
+        const again = await hostPage(input.pageId).first<Row>();
+        if (!again) {
+          return null;
+        }
+        if (pageHostBlocked(again, input.placement)) {
+          throw new ValidationError("Page is not empty");
+        }
+        throw error;
+      }
+      return { id, pageId: input.pageId, placement: input.placement };
+    },
+
+    getDatabase: detail,
+
+    async replaceDatabaseView(id: string, body: unknown): Promise<ViewConfig | null> {
+      if (!(await visibleDatabase(id))) {
+        return null;
+      }
+      const config = parseViewConfig(body, await propertyRows(id));
+      const updated = await db
+        .prepare(
+          `UPDATE database_views
+           SET config_json = ?
+           WHERE user_id = ? AND database_id = ?`,
+        )
+        .bind(viewJson(config), userId, id)
+        .run();
+      if ((updated.meta?.changes ?? 0) === 0) {
+        return null;
+      }
+      return config;
+    },
+
+    async createDatabaseProperty(databaseId: string, input: PropertyCreate): Promise<DatabaseProperty | null> {
+      if (!(await visibleDatabase(databaseId))) {
+        return null;
+      }
+      const count = await db
+        .prepare(
+          `SELECT COUNT(*) AS n
+           FROM database_properties
+           WHERE user_id = ? AND database_id = ?`,
+        )
+        .bind(userId, databaseId)
+        .first<Row>();
+      if (asInt(count?.n) >= MAX_PROPERTIES) {
+        throw new ValidationError("Property limit reached");
+      }
+      const tail = await db
+        .prepare(
+          `SELECT sort_key
+           FROM database_properties
+           WHERE user_id = ? AND database_id = ?
+           ORDER BY sort_key DESC
+           LIMIT 1`,
+        )
+        .bind(userId, databaseId)
+        .first<Row>();
+      const options = publicOptions(input.options, null);
+      const id = crypto.randomUUID();
+      const inserted = await db
+        .prepare(
+          `INSERT INTO database_properties (user_id, id, database_id, type, name, config_json, sort_key)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(
+          userId,
+          id,
+          databaseId,
+          input.type,
+          input.name,
+          configJson(options),
+          sortKeyBetween(tail ? asText(tail.sort_key) : null, null),
+        )
+        .run();
+      if ((inserted.meta?.changes ?? 0) === 0) {
+        return null;
+      }
+      return { id, name: input.name, type: input.type, options };
+    },
+
+    async updateDatabaseProperty(
+      databaseId: string,
+      propertyId: string,
+      patch: PropertyPatch,
+    ): Promise<DatabaseProperty | null> {
+      if (!(await visibleDatabase(databaseId))) {
+        return null;
+      }
+      const properties = await propertyRows(databaseId);
+      const current = properties.find((property) => property.id === propertyId);
+      if (!current) {
+        return null;
+      }
+      const name = patch.name ?? current.name;
+      let options = current.options;
+      const removed: string[] = [];
+      if (patch.options) {
+        const existing = new Set(current.options.map((option) => option.id));
+        options = publicOptions(patch.options, existing);
+        const kept = new Set(options.map((option) => option.id));
+        for (const option of current.options) {
+          if (!kept.has(option.id)) {
+            removed.push(option.id);
+          }
+        }
+      }
+      const timestamp = now();
+      const statements = removed.map((optionId) =>
+        db
+          .prepare(
+            `UPDATE pages
+             SET updated_at = ?, version = version + 1
+             WHERE user_id = ?
+               AND id IN (
+                 SELECT page_id FROM page_properties
+                 WHERE user_id = ? AND property_id = ?
+                   AND (
+                     value_json = ?
+                     OR (
+                       json_valid(value_json)
+                       AND json_type(value_json) = 'array'
+                       AND EXISTS (SELECT 1 FROM json_each(value_json) WHERE json_each.value = ?)
+                     )
+                   )
+               )`,
+          )
+          .bind(timestamp, userId, userId, propertyId, JSON.stringify(optionId), optionId),
+      );
+      if (removed.length > 0) {
+        const stored = await db
+          .prepare(
+            `SELECT page_id, value_json
+             FROM page_properties
+             WHERE user_id = ? AND property_id = ?`,
+          )
+          .bind(userId, propertyId)
+          .all<Row>();
+        const removedSet = new Set(removed);
+        for (const cell of stored.results) {
+          let parsed: unknown;
+          try {
+            parsed = JSON.parse(asText(cell.value_json));
+          } catch {
+            continue;
+          }
+          const pageId = asText(cell.page_id);
+          const clear = db
+            .prepare(
+              `DELETE FROM page_properties
+               WHERE user_id = ? AND property_id = ? AND page_id = ?`,
+            )
+            .bind(userId, propertyId, pageId);
+          if (typeof parsed === "string") {
+            if (removedSet.has(parsed)) {
+              statements.push(clear);
+            }
+            continue;
+          }
+          if (!Array.isArray(parsed)) {
+            continue;
+          }
+          const next = parsed.filter((item) => typeof item !== "string" || !removedSet.has(item));
+          if (next.length === parsed.length) {
+            continue;
+          }
+          if (next.length === 0) {
+            statements.push(clear);
+            continue;
+          }
+          statements.push(
+            db
+              .prepare(
+                `UPDATE page_properties
+                 SET value_json = ?
+                 WHERE user_id = ? AND property_id = ? AND page_id = ?`,
+              )
+              .bind(JSON.stringify(next), userId, propertyId, pageId),
+          );
+        }
+      }
+      statements.push(
+        db
+          .prepare(
+            `UPDATE database_properties
+             SET name = ?, config_json = ?
+             WHERE user_id = ? AND id = ? AND database_id = ?`,
+          )
+          .bind(name, configJson(options), userId, propertyId, databaseId),
+        rollbackGuard(db),
+      );
+      await db.batch(statements);
+      return { id: propertyId, name, type: current.type, options };
+    },
+
+    async deleteDatabaseProperty(databaseId: string, propertyId: string): Promise<boolean> {
+      const database = await visibleDatabase(databaseId);
+      if (!database) {
+        return false;
+      }
+      const properties = await propertyRows(databaseId);
+      if (!properties.some((property) => property.id === propertyId)) {
+        return false;
+      }
+      const view = await viewConfig(databaseId, properties);
+      const nextView: ViewConfig = {
+        filters: view.filters.filter((filter) => filter.propertyId !== propertyId),
+        sorts: view.sorts.filter((sort) => sort.propertyId !== propertyId),
+      };
+      const timestamp = now();
+      await db.batch([
+        db
+          .prepare(
+            `UPDATE pages
+             SET updated_at = ?, version = version + 1
+             WHERE user_id = ?
+               AND id IN (
+                 SELECT page_id FROM page_properties
+                 WHERE user_id = ? AND property_id = ?
+               )`,
+          )
+          .bind(timestamp, userId, userId, propertyId),
+        db.prepare("DELETE FROM page_properties WHERE user_id = ? AND property_id = ?").bind(userId, propertyId),
+        db
+          .prepare(
+            `DELETE FROM database_properties
+             WHERE user_id = ? AND id = ? AND database_id = ?`,
+          )
+          .bind(userId, propertyId, databaseId),
+        rollbackGuard(db),
+        db
+          .prepare(
+            `UPDATE database_views
+             SET config_json = ?
+             WHERE user_id = ? AND database_id = ?`,
+          )
+          .bind(viewJson(nextView), userId, databaseId),
+      ]);
+      return true;
+    },
+
+    async createDatabaseRow(databaseId: string, title: string): Promise<LivePage | null> {
+      const database = await visibleDatabase(databaseId);
+      if (!database) {
+        return null;
+      }
+      const id = crypto.randomUUID();
+      const upper = await db
+        .prepare(
+          `SELECT sort_key AS key
+           FROM pages
+           WHERE user_id = ? AND deleted_at IS NULL AND id != ?
+             AND parent_id = ?
+           ORDER BY sort_key DESC
+           LIMIT 1`,
+        )
+        .bind(userId, id, database.pageId)
+        .first<Row>();
+      const timestamp = now();
+      const inserted = await db
+        .prepare(
+          `INSERT INTO pages (
+             user_id, id, parent_id, position, title, icon, is_favorite, sort_key,
+             created_at, updated_at, version, database_id
+           )
+           SELECT ?, ?, ?, 0, ?, NULL, 0, ?, ?, ?, 1, ?
+           WHERE EXISTS (
+             SELECT 1 FROM databases AS owned
+             JOIN pages AS host
+               ON host.user_id = owned.user_id
+              AND host.id = owned.page_id
+              AND host.deleted_at IS NULL
+             WHERE owned.user_id = ? AND owned.id = ? AND owned.placement IN ('page', 'inline')
+           )
+           RETURNING ${LIVE_COLUMNS}`,
+        )
+        .bind(
+          userId,
+          id,
+          database.pageId,
+          title,
+          sortKeyBetween(upper ? asText(upper.key) : null, null),
+          timestamp,
+          timestamp,
+          databaseId,
+          userId,
+          databaseId,
+        )
+        .all<Row>();
+      const row = inserted.results[0];
+      return row ? livePage(row) : null;
+    },
+
+    async trashDatabaseRow(databaseId: string, pageId: string): Promise<boolean> {
+      const row = await db
+        .prepare(
+          `SELECT id
+           FROM pages
+           WHERE user_id = ? AND id = ? AND database_id = ? AND deleted_at IS NULL`,
+        )
+        .bind(userId, pageId, databaseId)
+        .first<Row>();
+      if (!row || !(await visibleDatabase(databaseId))) {
+        return false;
+      }
+      return pageMethods(db, userId, objects, now).trashPage(pageId);
+    },
+
+    async setDatabaseCell(databaseId: string, pageId: string, input: CellRequest): Promise<DatabaseQueryRow | null> {
+      if (!(await visibleDatabase(databaseId))) {
+        return null;
+      }
+      const properties = await propertyRows(databaseId);
+      const property = properties.find((item) => item.id === input.propertyId);
+      if (!property) {
+        return null;
+      }
+      const page = await db
+        .prepare(
+          `SELECT id
+           FROM pages
+           WHERE user_id = ? AND id = ? AND database_id = ? AND deleted_at IS NULL`,
+        )
+        .bind(userId, pageId, databaseId)
+        .first<Row>();
+      if (!page) {
+        return null;
+      }
+      const encoded = encodeCell(property, input.value);
+      if (encoded.fileId !== null) {
+        const file = await db
+          .prepare("SELECT id FROM files WHERE user_id = ? AND id = ? AND status = 'ready'")
+          .bind(userId, encoded.fileId)
+          .first<Row>();
+        if (!file) {
+          throw new ValidationError("Invalid property value");
+        }
+      }
+      const timestamp = now();
+      // D1 rejects a data-modifying CTE (WITH ... UPDATE). batch is the local transaction.
+      // The guard aborts the batch when the page update matches nothing, so the cell write cannot commit alone.
+      const touch = db
+        .prepare(
+          `UPDATE pages
+           SET updated_at = ?, version = version + 1
+           WHERE user_id = ? AND id = ? AND database_id = ? AND deleted_at IS NULL
+           RETURNING id`,
+        )
+        .bind(timestamp, userId, pageId, databaseId);
+      const write = encoded.clear
+        ? db
+            .prepare(
+              `DELETE FROM page_properties
+               WHERE user_id = ? AND property_id = ? AND page_id = ?`,
+            )
+            .bind(userId, property.id, pageId)
+        : db
+            .prepare(
+              `INSERT INTO page_properties (user_id, page_id, property_id, value_json)
+               VALUES (?, ?, ?, ?)
+               ON CONFLICT (user_id, page_id, property_id) DO UPDATE SET value_json = excluded.value_json`,
+            )
+            .bind(userId, pageId, property.id, encoded.json);
+      let touched: D1Result<Row>[];
+      try {
+        touched = await db.batch([touch, rollbackGuard(db), write]);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "";
+        if (/constraint failed/i.test(message)) {
+          return null;
+        }
+        throw error;
+      }
+      if (!touched[0]?.results[0]) {
+        return null;
+      }
+      return oneRow(databaseId, pageId, properties);
+    },
+
+    async queryDatabase(databaseId: string, query?: ListQuery): Promise<CursorPage<DatabaseQueryRow> | null> {
+      const id = asId(databaseId);
+      if (!(await visibleDatabase(id))) {
+        return null;
+      }
+      const page = resolvePage(query);
+      if (page.cursor !== null && !ROW_ID_PATTERN.test(page.cursor)) {
+        throw validation("Invalid cursor");
+      }
+      const properties = await propertyRows(id);
+      const view = await viewConfig(id, properties);
+      const ordered = orderRows(await loadRows(id, properties), properties, view);
+      let start = 0;
+      if (page.cursor !== null) {
+        const index = ordered.findIndex((row) => row.id === page.cursor);
+        if (index < 0) {
+          throw validation("Invalid cursor");
+        }
+        start = index + 1;
+      }
+      const slice = ordered.slice(start, start + page.pageSize);
+      const last = slice[slice.length - 1];
+      return {
+        items: slice.map((row) => toPublicRow(row, properties)),
+        nextCursor: start + page.pageSize < ordered.length && last ? encodeCursor(last.id) : null,
+      };
+    },
   };
 }
 

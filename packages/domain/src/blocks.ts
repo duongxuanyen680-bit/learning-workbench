@@ -18,6 +18,7 @@ export const BLOCK_TYPES = [
   "imageBlock",
   "fileBlock",
   "pdfBlock",
+  "databaseBlock",
 ] as const;
 
 export type BlockType = (typeof BLOCK_TYPES)[number];
@@ -187,6 +188,17 @@ function parseUpsert(value: unknown): BlockUpsert {
   if (isFileBlockType(body.type)) {
     const shaped = fileBlockProps(rawProps, body.content);
     props = { fileId: shaped.fileId, name: shaped.name, contentType: shaped.contentType };
+    content = null;
+  }
+  if (body.type === "databaseBlock") {
+    if (body.content !== null) {
+      throw new ValidationError("Database block is not allowed");
+    }
+    const keys = Object.keys(rawProps);
+    if (keys.length !== 1 || typeof rawProps.databaseId !== "string") {
+      throw new ValidationError("Database block is not allowed");
+    }
+    props = { databaseId: parseRowId(rawProps.databaseId) };
     content = null;
   }
   if (!("baseVersion" in body)) {

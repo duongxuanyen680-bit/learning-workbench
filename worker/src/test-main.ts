@@ -2,14 +2,26 @@ import { forUser, purgeExpiredPages } from "@workbench/dal";
 import type { UserId } from "@workbench/domain";
 import { objectStore } from "./files";
 import { handle } from "./handler";
-import { mapError } from "./http";
+import { jsonError, mapError, pageSizeOf } from "./http";
 import { ensureTestUser, resolveTestIdentity, resolveTestNow } from "./test-identity";
 
 const TEST_WORKSPACE = "/api/x-workbench-test-workspace";
 
-async function workspace(env: Env, userId: UserId): Promise<Response> {
+async function workspace(request: Request, env: Env, userId: UserId): Promise<Response> {
+  const url = new URL(request.url);
   const objects = objectStore(env.FILES);
   const data = forUser(env.DB, userId, objects);
+  const databaseId = url.searchParams.get("databaseId");
+  if (databaseId !== null) {
+    const page = await data.queryDatabase(databaseId, {
+      cursor: url.searchParams.get("cursor"),
+      pageSize: pageSizeOf(url),
+    });
+    if (!page) {
+      return jsonError(404, "NOT_FOUND", "Not found");
+    }
+    return Response.json({ rows: page.items, nextCursor: page.nextCursor });
+  }
   const pages = await data.listPages();
   const databases = await data.listDatabases();
   const blocks = [];
@@ -34,10 +46,10 @@ export default {
       const now = resolveTestNow(request);
       await ensureTestUser(env.DB, userId);
       if (new URL(request.url).pathname === TEST_WORKSPACE) {
-        return workspace(env, userId);
+        return await workspace(request, env, userId);
       }
       const objects = objectStore(env.FILES);
-      return handle(request, env.ASSETS, userId, forUser(env.DB, userId, objects, () => now), objects);
+      return await handle(request, env.ASSETS, userId, forUser(env.DB, userId, objects, () => now), objects);
     } catch (error) {
       return mapError(error);
     }
