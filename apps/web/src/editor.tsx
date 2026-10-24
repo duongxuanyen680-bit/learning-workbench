@@ -356,7 +356,12 @@ const databaseBlockSpec = createReactBlockSpec(
           contentEditable={false}
           onPointerDown={(event) => event.stopPropagation()}
           onMouseDown={(event) => event.stopPropagation()}
-          onKeyDown={(event) => event.stopPropagation()}
+          onKeyDown={(event) => {
+            if (event.target instanceof Element && event.target.closest("[data-db-drag]")) {
+              return;
+            }
+            event.stopPropagation();
+          }}
         >
           <DatabaseTable databaseId={databaseId} variant="inline" />
         </div>

@@ -852,7 +852,26 @@ export async function saveDatabaseView(id: string, config: ViewConfig): Promise<
   if (!Array.isArray(body.filters) || !Array.isArray(body.sorts)) {
     throw new Error("view");
   }
-  return { filters: body.filters.map(parseFilter), sorts: body.sorts.map(parseSort) };
+  const saved: ViewConfig = {
+    filters: body.filters.map(parseFilter),
+    sorts: body.sorts.map(parseSort),
+  };
+  if ("type" in body) {
+    saved.type = readViewType(body.type);
+  }
+  if ("groupPropertyId" in body) {
+    saved.groupPropertyId = readNullableId(body.groupPropertyId);
+  }
+  if ("coverPropertyId" in body) {
+    saved.coverPropertyId = readNullableId(body.coverPropertyId);
+  }
+  if ("datePropertyId" in body) {
+    saved.datePropertyId = readNullableId(body.datePropertyId);
+  }
+  if ("filter" in body) {
+    saved.filter = body.filter === null ? null : readStoredGroup(body.filter);
+  }
+  return saved;
 }
 
 export async function createDatabaseProperty(id: string, input: { name: string; type: PropertyType; options?: { name: string; group?: "todo" | "doing" | "done" }[] }): Promise<DatabaseProperty> {
