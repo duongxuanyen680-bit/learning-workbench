@@ -1,9 +1,10 @@
 import type { BlockNoteEditor } from "@blocknote/core";
 import { SideMenuExtension } from "@blocknote/core/extensions";
-import { useBlockNoteEditor, useComponentsContext, useExtensionState } from "@blocknote/react";
+import { useBlockNoteEditor, useExtension, useExtensionState } from "@blocknote/react";
 import { sortKeyBetween, type LivePage } from "@workbench/domain";
 import { closeHistory, undoDepth } from "prosemirror-history";
-import { createContext, useContext, useEffect, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { createPortal } from "react-dom";
 import { loadPageBlocks, putBlockDiff } from "./api";
 import { deletedClock, pageLabel } from "./page-tree";
 
@@ -199,6 +200,7 @@ const GLYPH: Record<string, string> = {
   copy: "M8 8h10v12H8V8Z M6 16H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1",
   move: "M5 12h14M13 6l6 6-6 6",
   trash: "M5 7h14M9 7V5h6v2M8 7l1 13h6l1-13",
+  check: "M5 12.5 9.2 17 19 7",
   bookmark: "M7 4h10a1 1 0 0 1 1 1v15l-6-3-6 3V5a1 1 0 0 1 1-1Z",
   note: "M7 3.5h7l5 5V20a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1Z M14 3.5V9h5",
 };
@@ -227,7 +229,14 @@ function Grip() {
   );
 }
 
-type ChildItem = { id: string; label: string; run: () => void };
+type ChildItem = {
+  id: string;
+  label: string;
+  run: () => void;
+  group?: string;
+  swatch?: { tone: "text" | "background"; color: string };
+  checked?: boolean;
+};
 
 type Item = {
   id: string;
@@ -427,33 +436,158 @@ function useMenuKeys(onEscape: () => void, closeOnEscape: boolean) {
   }, [closeOnEscape]);
 }
 
+const VIEW_MARGIN = 8;
+const VIEW_GAP = 4;
+
+type AnchorBox = { top: number; left: number; bottom: number; right: number; width: number; height: number };
+
+function placeInViewport(
+  anchor: AnchorBox,
+  size: { width: number; height: number },
+  viewport: { width: number; height: number },
+  prefer: "below" | "start",
+): { top: number; left: number; maxHeight: number } {
+  const width = Math.min(size.width, Math.max(0, viewport.width - VIEW_MARGIN * 2));
+  let left = prefer === "below" ? anchor.left : anchor.right + VIEW_GAP;
+  if (prefer === "start") {
+    const spaceRight = viewport.width - VIEW_MARGIN - (anchor.right + VIEW_GAP);
+    const spaceLeft = anchor.left - VIEW_GAP - VIEW_MARGIN;
+    if (spaceRight < width && spaceLeft > spaceRight) {
+      left = anchor.left - VIEW_GAP - width;
+    }
+  }
+  left = Math.max(VIEW_MARGIN, Math.min(left, viewport.width - VIEW_MARGIN - width));
+  const belowTop = prefer === "below" ? anchor.bottom + VIEW_GAP : anchor.top;
+  const aboveBottom = prefer === "below" ? anchor.top - VIEW_GAP : anchor.bottom - VIEW_GAP;
+  const spaceBelow = viewport.height - VIEW_MARGIN - belowTop;
+  const spaceAbove = aboveBottom - VIEW_MARGIN;
+  let top = belowTop;
+  let maxHeight = spaceBelow;
+  if (size.height > spaceBelow && spaceAbove > spaceBelow) {
+    maxHeight = spaceAbove;
+    top = aboveBottom - Math.min(size.height, maxHeight);
+  }
+  top = Math.max(VIEW_MARGIN, top);
+  maxHeight = Math.min(maxHeight, viewport.height - VIEW_MARGIN - top);
+  if (size.height > maxHeight && maxHeight < 120) {
+    top = VIEW_MARGIN;
+    maxHeight = viewport.height - VIEW_MARGIN * 2;
+  }
+  return { top, left, maxHeight };
+}
+
+function colorNow(block: LooseBlock, key: "textColor" | "backgroundColor"): string {
+  const value = block.props[key];
+  return typeof value === "string" && value !== "" ? value : "default";
+}
+
+function Swatch({ tone, color }: { tone: "text" | "background"; color: string }) {
+  return (
+    <span className={`tone-swatch tone-${tone} tone-${color}`} aria-hidden="true">
+      {tone === "text" ? "A" : null}
+    </span>
+  );
+}
+
+function ChildRow({ child, onRun }: { child: ChildItem; onRun: () => void }) {
+  return (
+    <button type="button" role="menuitem" className="block-menu-item" aria-current={child.checked ? "true" : undefined} onClick={onRun}>
+      {child.swatch ? <Swatch tone={child.swatch.tone} color={child.swatch.color} /> : null}
+      <span className="block-menu-label">{child.label}</span>
+      {child.checked ? <Icon d={GLYPH.check!} /> : null}
+    </button>
+  );
+}
+
 function BlockMenuPanel({
   items,
   foot,
+  anchorRef,
+  prefer,
   onClose,
   onEscape,
   closeOnEscape,
+  trapTab,
 }: {
   items: Item[];
   foot: string;
+  anchorRef: RefObject<HTMLElement | null>;
+  prefer: "below" | "start";
   onClose: () => void;
   onEscape?: () => void;
   closeOnEscape: boolean;
+  trapTab?: boolean;
 }) {
+  const panelRef = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState("");
   const [sub, setSub] = useState<string | null>(null);
+  const [spot, setSpot] = useState({ top: VIEW_MARGIN, left: VIEW_MARGIN, maxHeight: 320, ready: false });
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
   useMenuKeys(onEscape ?? onClose, closeOnEscape);
   useEffect(() => {
-    const input = document.querySelector<HTMLElement>(".block-ops input");
-    input?.focus();
+    panelRef.current?.querySelector<HTMLElement>("input")?.focus();
   }, []);
   useEffect(() => {
     if (!sub) {
       return;
     }
-    const item = document.querySelector<HTMLElement>(".block-ops [role=menu] [role=menuitem]");
-    item?.focus();
+    panelRef.current?.querySelector<HTMLElement>("[role=menu] [role=menuitem]")?.focus();
   }, [sub]);
+  useEffect(() => {
+    function onPointer(event: PointerEvent) {
+      const target = event.target;
+      if (!(target instanceof Node)) {
+        return;
+      }
+      if (panelRef.current?.contains(target) || anchorRef.current?.contains(target)) {
+        return;
+      }
+      closeRef.current();
+    }
+    window.addEventListener("pointerdown", onPointer, true);
+    return () => window.removeEventListener("pointerdown", onPointer, true);
+  }, [anchorRef]);
+  useLayoutEffect(() => {
+    const node = panelRef.current;
+    const anchor = anchorRef.current;
+    if (!node || !anchor) {
+      return;
+    }
+    function place(event?: Event) {
+      const current = panelRef.current;
+      if (event?.target instanceof Node && current?.contains(event.target)) {
+        return;
+      }
+      const box = anchorRef.current?.getBoundingClientRect();
+      if (!current || !box) {
+        return;
+      }
+      const scroller = current.querySelector(".block-ops-body");
+      const saved = scroller instanceof HTMLElement ? scroller.scrollTop : 0;
+      const previousMax = current.style.maxHeight;
+      current.style.maxHeight = "none";
+      const height = current.scrollHeight;
+      current.style.maxHeight = previousMax;
+      if (scroller instanceof HTMLElement) {
+        scroller.scrollTop = saved;
+      }
+      const next = placeInViewport(box, { width: current.offsetWidth, height }, { width: window.innerWidth, height: window.innerHeight }, prefer);
+      setSpot((prev) => {
+        if (prev.ready && Math.abs(prev.top - next.top) < 0.5 && Math.abs(prev.left - next.left) < 0.5 && Math.abs(prev.maxHeight - next.maxHeight) < 0.5) {
+          return prev;
+        }
+        return { ...next, ready: true };
+      });
+    }
+    place();
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    return () => {
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
+    };
+  }, [anchorRef, prefer, sub, query, foot]);
   const needle = query.trim().toLowerCase();
   const shown: Item[] = [];
   for (const item of items) {
@@ -466,11 +600,38 @@ function BlockMenuPanel({
   }
   const parent = items.find((item) => item.id === sub);
   const subItems = parent?.children?.filter((child) => needle === "" || child.label.toLowerCase().includes(needle) || parent.label.toLowerCase().includes(needle)) ?? [];
+  const scheme = document.querySelector(".bn-root")?.getAttribute("data-color-scheme") ?? undefined;
+  let lastGroup = "";
 
-  return (
-    <div className="block-ops" role="menu" aria-label="块操作">
-      <label className="db-field">
-        搜索操作
+  return createPortal(
+    <div
+      ref={panelRef}
+      className="block-ops bn-root"
+      role="menu"
+      aria-label="块操作"
+      data-color-scheme={scheme}
+      style={{ top: spot.top, left: spot.left, maxHeight: spot.maxHeight, visibility: spot.ready ? "visible" : "hidden" }}
+      onPointerDown={(event) => event.stopPropagation()}
+      onKeyDown={(event) => {
+        if (!trapTab || event.key !== "Tab") {
+          return;
+        }
+        const nodes = Array.from(event.currentTarget.querySelectorAll<HTMLElement>("input, button")).filter((item) => !item.hasAttribute("disabled"));
+        const first = nodes[0];
+        const last = nodes[nodes.length - 1];
+        if (!first || !last) {
+          return;
+        }
+        if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault();
+          first.focus();
+        }
+      }}
+    >
+      <div className="block-ops-search">
         <input
           aria-label="搜索操作"
           placeholder="搜索操作…"
@@ -486,58 +647,74 @@ function BlockMenuPanel({
             event.stopPropagation();
           }}
         />
-      </label>
-      {shown.length === 0 ? <p className="note">没有匹配的操作</p> : null}
-      {sub && parent ? (
-        <div role="menu" aria-label={parent.label}>
-          <button type="button" className="block-menu-item" onClick={() => setSub(null)}>
-            返回
-          </button>
-          {subItems.map((child) => (
-            <button
-              key={child.id}
-              type="button"
-              role="menuitem"
-              className="block-menu-item"
-              onClick={() => {
-                child.run();
-                onClose();
-              }}
-            >
-              <span className="block-menu-label">{child.label}</span>
+      </div>
+      <div className="block-ops-body" role={sub && parent ? "menu" : undefined} aria-label={sub && parent ? parent.label : undefined}>
+        {shown.length === 0 ? <p className="note">没有匹配的操作</p> : null}
+        {sub && parent ? (
+          <>
+            <button type="button" className="block-menu-item" onClick={() => setSub(null)}>
+              返回
             </button>
-          ))}
-        </div>
-      ) : (
-        shown.map((item, index) => (
-          <span key={item.id}>
-            {index > 0 && item.id === "link" ? <span className="block-menu-rule" role="separator" /> : null}
-            <MenuRow
-              item={item}
-              onOpen={() => setSub(item.id)}
-              onRun={() => {
-                item.run?.();
-                if (!item.children) {
-                  onClose();
-                }
-              }}
-            />
-          </span>
-        ))
-      )}
+            {subItems.map((child) => {
+              const header = child.group && child.group !== lastGroup ? child.group : null;
+              if (child.group) {
+                lastGroup = child.group;
+              }
+              return (
+                <span key={child.id}>
+                  {header ? <p className="block-menu-group">{header}</p> : null}
+                  <ChildRow
+                    child={child}
+                    onRun={() => {
+                      child.run();
+                      onClose();
+                    }}
+                  />
+                </span>
+              );
+            })}
+          </>
+        ) : (
+          shown.map((item, index) => (
+            <span key={item.id}>
+              {index > 0 && item.id === "link" ? <span className="block-menu-rule" role="separator" /> : null}
+              <MenuRow
+                item={item}
+                onOpen={() => setSub(item.id)}
+                onRun={() => {
+                  item.run?.();
+                  if (!item.children) {
+                    onClose();
+                  }
+                }}
+              />
+            </span>
+          ))
+        )}
+      </div>
       <p className="block-menu-foot">{foot}</p>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
-export function BlockDragMenu() {
-  const Components = useComponentsContext();
+export function BlockDragHandle() {
   const editor = useBlockNoteEditor();
+  const sideMenu = useExtension(SideMenuExtension);
   const block = useExtensionState(SideMenuExtension, {
     selector: (state) => state?.block,
   }) as LooseBlock | undefined;
   const meta = useContext(EditorPageContext);
-  if (!Components || !block) {
+  const [open, setOpen] = useState(false);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    sideMenu.freezeMenu();
+    return () => sideMenu.unfreezeMenu();
+  }, [open, sideMenu]);
+  if (!block) {
     return null;
   }
   const canColor = !NO_COLOR.has(block.type) && block.type !== "databaseBlock" && !block.type.endsWith("Block");
@@ -546,10 +723,7 @@ export function BlockDragMenu() {
   const counted = measureText(plain);
   const when = meta.times.get(block.id);
   const foot = `${when ? deletedClock(when) : "还没有编辑记录"}，${counted.words} 个字，${counted.chars} 个字符`;
-  const close = () => {
-    const trigger = document.querySelector<HTMLElement>(".bn-side-menu button[aria-expanded='true']");
-    trigger?.click();
-  };
+  const close = () => setOpen(false);
   const escapeMenu = () => {
     close();
     const blockId = block.id;
@@ -593,12 +767,28 @@ export function BlockDragMenu() {
     });
   }
   if (canColor) {
-    const colors: { id: string; label: string; run: () => void }[] = [];
+    const textCurrent = colorNow(block, "textColor");
+    const backgroundCurrent = colorNow(block, "backgroundColor");
+    const colors: ChildItem[] = [];
     for (const [value, label] of COLORS) {
-      colors.push({ id: `text-${value}`, label: `文字 ${label}`, run: () => paintBlock(editor, block, "textColor", value) });
+      colors.push({
+        id: `text-${value}`,
+        label: `文字 ${label}`,
+        group: "文字颜色",
+        swatch: { tone: "text", color: value },
+        checked: value === textCurrent,
+        run: () => paintBlock(editor, block, "textColor", value),
+      });
     }
     for (const [value, label] of COLORS) {
-      colors.push({ id: `bg-${value}`, label: `背景 ${label}`, run: () => paintBlock(editor, block, "backgroundColor", value) });
+      colors.push({
+        id: `bg-${value}`,
+        label: `背景 ${label}`,
+        group: "背景颜色",
+        swatch: { tone: "background", color: value },
+        checked: value === backgroundCurrent,
+        run: () => paintBlock(editor, block, "backgroundColor", value),
+      });
     }
     items.push({ id: "color", label: "颜色", icon: "color", children: colors });
   }
@@ -633,9 +823,30 @@ export function BlockDragMenu() {
     },
   );
   return (
-    <Components.Generic.Menu.Dropdown className="bn-menu-dropdown">
-      <BlockMenuPanel items={items} foot={foot} onClose={close} onEscape={escapeMenu} closeOnEscape />
-    </Components.Generic.Menu.Dropdown>
+    <>
+      <button
+        ref={buttonRef}
+        type="button"
+        className="bn-button"
+        aria-label="打开菜单"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        draggable
+        onDragStart={(event) => sideMenu.blockDragStart(event, block as never)}
+        onDragEnd={() => sideMenu.blockDragEnd()}
+        onClick={() => {
+          setOpen((value) => {
+            if (!value) {
+              sideMenu.freezeMenu();
+            }
+            return !value;
+          });
+        }}
+      >
+        <Grip />
+      </button>
+      {open ? <BlockMenuPanel items={items} foot={foot} anchorRef={buttonRef} prefer="start" onClose={close} onEscape={escapeMenu} closeOnEscape /> : null}
+    </>
   );
 }
 
@@ -724,6 +935,13 @@ export function PageBlockMenu({
   const buttonRef = useRef<HTMLButtonElement>(null);
   const [status, setStatus] = useState<string | null>(null);
   const foot = usePageFoot(page, open);
+  useEffect(() => {
+    if (!status) {
+      return;
+    }
+    const timer = window.setTimeout(() => setStatus(null), 2500);
+    return () => window.clearTimeout(timer);
+  }, [status]);
   const items: Item[] = [
     {
       id: "icon",
@@ -751,6 +969,7 @@ export function PageBlockMenu({
     { id: "trash", label: "移至垃圾箱", icon: "trash", run: onTrash },
   ];
   return (
+    <>
     <div className="page-handle-wrap">
       <button
         ref={buttonRef}
@@ -763,45 +982,27 @@ export function PageBlockMenu({
       >
         <Grip />
       </button>
-      {status ? <p role="status">{status}</p> : null}
       {open ? (
-        <div
-          className="page-menu"
-          onKeyDown={(event) => {
-            if (event.key !== "Tab") {
+        <BlockMenuPanel
+          items={items}
+          foot={foot}
+          anchorRef={buttonRef}
+          prefer="below"
+          closeOnEscape
+          trapTab
+          onClose={() => {
+            setOpen(false);
+            const active = document.activeElement;
+            if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) {
               return;
             }
-            const items = Array.from(event.currentTarget.querySelectorAll<HTMLElement>("input, button")).filter((item) => !item.hasAttribute("disabled"));
-            const first = items[0];
-            const last = items[items.length - 1];
-            if (!first || !last) {
-              return;
-            }
-            if (event.shiftKey && document.activeElement === first) {
-              event.preventDefault();
-              last.focus();
-            } else if (!event.shiftKey && document.activeElement === last) {
-              event.preventDefault();
-              first.focus();
-            }
+            buttonRef.current?.focus();
           }}
-        >
-          <BlockMenuPanel
-            items={items}
-            foot={foot}
-            closeOnEscape
-            onClose={() => {
-              setOpen(false);
-              const active = document.activeElement;
-              if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) {
-                return;
-              }
-              buttonRef.current?.focus();
-            }}
-          />
-        </div>
+        />
       ) : null}
     </div>
+    {status ? <p className="page-menu-status" role="status">{status}</p> : null}
+    </>
   );
 }
 

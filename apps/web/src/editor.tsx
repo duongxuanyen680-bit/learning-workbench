@@ -23,7 +23,6 @@ import {
   BasicTextStyleButton,
   BlockTypeSelect,
   CreateLinkButton,
-  DragHandleButton,
   FormattingToolbar,
   FormattingToolbarController,
   SideMenu,
@@ -42,7 +41,7 @@ import { redoDepth, undoDepth } from "prosemirror-history";
 import { Plugin, PluginKey, TextSelection } from "prosemirror-state";
 import { Component, createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type ReactNode } from "react";
 import { BlockSaveError, createDatabase, loadPageBlocks, putBlockDiff, trashAllDatabaseRows, type ServerBlock } from "./api";
-import { bindEditorSession, BlockDragMenu, duplicateBlock, EditorPageContext, moveBlockTo, PagePicker, sessionOf } from "./block-menu";
+import { bindEditorSession, BlockDragHandle, duplicateBlock, EditorPageContext, moveBlockTo, PagePicker, sessionOf } from "./block-menu";
 import { DatabaseTable } from "./database-table";
 import { StoredFileBlock } from "./file-block";
 import { pageLabel } from "./page-tree";
@@ -1064,7 +1063,7 @@ function mentionItems(editor: BlockNoteEditor<any, any, any>, pages: readonly Li
 function EditorSideMenu(props: SideMenuProps) {
   return (
     <SideMenu {...props}>
-      <DragHandleButton {...props} dragHandleMenu={BlockDragMenu} />
+      <BlockDragHandle />
     </SideMenu>
   );
 }

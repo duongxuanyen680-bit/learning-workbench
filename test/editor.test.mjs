@@ -989,7 +989,11 @@ test("页面块可以改图标、收藏、重命名、预览、新选项卡、�
   try {
     await openPage(page, parent.id);
     const handle = page.getByRole("button", { name: "页面菜单的块菜单" });
-    await handle.click();
+    async function openTitleMenu() {
+      await page.getByLabel("页面标题").hover();
+      await handle.click();
+    }
+    await openTitleMenu();
     await page.getByRole("menuitem", { name: "编辑图标" }).click();
     await page.getByRole("menuitem", { name: "星标", exact: true }).click();
     await page.locator("[data-icon='star']").waitFor();
@@ -1001,11 +1005,11 @@ test("页面块可以改图标、收藏、重命名、预览、新选项卡、�
     await page.keyboard.press("Control+y");
     await page.locator("[data-icon='star']").waitFor();
 
-    await handle.click();
+    await openTitleMenu();
     await page.getByRole("menuitem", { name: "添加到最爱", exact: true }).click();
     await page.getByRole("region", { name: "收藏" }).getByRole("link", { name: "页面菜单", exact: true }).waitFor();
 
-    await handle.click();
+    await openTitleMenu();
     await page.getByRole("menuitem", { name: "重命名", exact: true }).click();
     const title = page.getByLabel("页面标题");
     await until(async () => title.evaluate((node) => node === document.activeElement), "标题拿到焦点");
@@ -1020,6 +1024,7 @@ test("页面块可以改图标、收藏、重命名、预览、新选项卡、�
     await page.getByLabel("页面标题").waitFor();
     await until(async () => (await page.getByLabel("页面标题").inputValue()) === "页面菜单", "撤销重命名");
 
+    await page.locator(".page-child").filter({ hasText: "子页面" }).hover();
     await page.getByRole("button", { name: "子页面的块菜单" }).click();
     const popupPromise = page.waitForEvent("popup");
     await page.getByRole("menuitem", { name: "在新选项卡中打开", exact: true }).click();
@@ -1029,19 +1034,20 @@ test("页面块可以改图标、收藏、重命名、预览、新选项卡、�
     await popup.close();
     assert.equal(new URL(page.url()).hash, `#/library/${parent.id}`);
 
+    await page.locator(".page-child").filter({ hasText: "子页面" }).hover();
     await page.getByRole("button", { name: "子页面的块菜单" }).click();
     await page.getByRole("menuitem", { name: "在侧边预览中打开", exact: true }).click();
     await page.getByRole("complementary", { name: "侧边预览" }).waitFor();
     assert.equal(new URL(page.url()).hash, `#/library/${parent.id}`);
     await page.getByRole("button", { name: "关闭预览", exact: true }).click();
 
-    await handle.click();
+    await openTitleMenu();
     await page.getByRole("menuitem", { name: "拷贝链接", exact: true }).click();
     await page.getByText("已拷贝链接", { exact: true }).waitFor();
     const copied = await page.evaluate(() => navigator.clipboard.readText());
     assert.equal(copied.includes(parent.id), true);
 
-    await handle.click();
+    await openTitleMenu();
     await page.getByRole("menuitem", { name: "创建副本" }).click();
     await until(async () => (await page.getByRole("treeitem", { name: "页面菜单", exact: true }).count()) === 2, "出现页面副本");
     await page.evaluate(() => {
@@ -1050,7 +1056,7 @@ test("页面块可以改图标、收藏、重命名、预览、新选项卡、�
     await page.keyboard.press("Control+z");
     await until(async () => (await page.getByRole("treeitem", { name: "页面菜单", exact: true }).count()) === 1, "撤销页面副本");
 
-    await handle.click();
+    await openTitleMenu();
     await page.getByRole("menuitem", { name: "移动到" }).click();
     await page.getByRole("dialog", { name: "移动到" }).getByRole("button", { name: "另一页", exact: true }).click();
     await until(async () => {
@@ -1068,7 +1074,7 @@ test("页面块可以改图标、收藏、重命名、预览、新选项卡、�
       return body.parentId === null;
     }, "撤销移动");
 
-    await handle.click();
+    await openTitleMenu();
     await page.getByRole("menuitem", { name: "移至垃圾箱", exact: true }).click();
     await page.getByRole("heading", { name: "没有这一页" }).waitFor();
     const trashed = await fetch(`${server.origin}/api/trash?pageSize=50`);
@@ -1086,5 +1092,152 @@ test("页面块可以改图标、收藏、重命名、预览、新选项卡、�
   } finally {
     await page.close();
     await context.close();
+  }
+});
+
+async function assertMenuInside(page, name) {
+  const menu = page.getByRole("menu", { name });
+  await menu.waitFor();
+  const box = await menu.evaluate((element) => {
+    const rect = element.getBoundingClientRect();
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    const hit = document.elementFromPoint(cx, cy);
+    const style = getComputedStyle(element);
+    return {
+      top: rect.top,
+      left: rect.left,
+      right: rect.right,
+      bottom: rect.bottom,
+      width: window.innerWidth,
+      height: window.innerHeight,
+      contains: Boolean(hit && element.contains(hit)),
+      hit: hit ? `${hit.tagName}.${String(hit.className)}` : "",
+    };
+  });
+  assert.ok(box.top >= -0.5 && box.left >= -0.5 && box.right <= box.width + 0.5 && box.bottom <= box.height + 0.5, JSON.stringify(box));
+  assert.equal(box.contains, true, JSON.stringify(box));
+}
+
+test("块菜单和颜色子菜单在矮视口和窄视口里都盖住正文", async () => {
+  const created = await createPage("视口菜单");
+  await putBlocks(created.id, [paragraph("view1", "a0", "视口这句")]);
+  for (const viewport of [
+    { width: 1280, height: 640 },
+    { width: 540, height: 800 },
+  ]) {
+    const page = await browser.newPage({ viewport });
+    try {
+      await openPage(page, created.id);
+      await openHandle(page, "视口这句");
+      const menuText = await page.getByRole("menu", { name: "块操作" }).innerText();
+      assert.equal(menuText.includes("搜索操作"), false);
+      assert.equal(await page.getByLabel("搜索操作").getAttribute("placeholder"), "搜索操作…");
+      await assertMenuInside(page, "块操作");
+      const card = await page.locator(".block-ops").evaluate((element) => getComputedStyle(element).backgroundColor);
+      assert.equal(card, "rgb(255, 255, 255)");
+      await page.getByRole("menuitem", { name: "颜色", exact: true }).click();
+      await page.getByText("文字颜色", { exact: true }).waitFor();
+      await page.getByText("背景颜色", { exact: true }).waitFor();
+      assert.equal(await page.getByRole("menuitem", { name: "文字 默认", exact: true }).getAttribute("aria-current"), "true");
+      await assertMenuInside(page, "块操作");
+      await assertMenuInside(page, "颜色");
+    } finally {
+      await page.close();
+    }
+  }
+});
+
+test("页面标题的菜单把手平时不占位，悬停才出现", async () => {
+  const created = await createPage("把手页");
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  try {
+    await openPage(page, created.id);
+    const title = page.getByLabel("页面标题");
+    await title.waitFor();
+    const before = await title.boundingBox();
+    const handle = page.getByRole("button", { name: "把手页的块菜单" });
+    assert.equal(await handle.evaluate((element) => getComputedStyle(element).opacity), "0");
+    assert.equal(await page.locator("[data-icon]").count(), 0);
+    await title.hover();
+    assert.equal(await handle.evaluate((element) => getComputedStyle(element).opacity), "1");
+    const after = await title.boundingBox();
+    assert.equal(Math.round(before.x), Math.round(after.x));
+    await title.focus();
+    await page.keyboard.press("Shift+Tab");
+    await until(async () => handle.evaluate((element) => document.activeElement === element), "把手可以键盘聚焦");
+    assert.equal(await handle.evaluate((element) => getComputedStyle(element).opacity), "1");
+    await handle.click();
+    await page.getByRole("menuitem", { name: "拷贝链接", exact: true }).waitFor();
+  } finally {
+    await page.close();
+  }
+});
+
+test("Ctrl+Shift+P 打开移动到，并把当前块移到另一页", async () => {
+  const source = await createPage("快捷移动页");
+  const target = await createPage("快捷移动目标");
+  await putBlocks(source.id, [paragraph("hot1", "a0", "快捷搬走")]);
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  try {
+    await openPage(page, source.id);
+    await page.getByText("快捷搬走", { exact: true }).click();
+    await page.keyboard.press("Control+Shift+P");
+    const picker = page.getByRole("dialog", { name: "移动到" });
+    await picker.waitFor();
+    await picker.getByRole("button", { name: "快捷移动目标", exact: true }).click();
+    await until(async () => {
+      const there = await getBlocks(target.id);
+      return there.some((block) => JSON.stringify(block.content).includes("快捷搬走"));
+    }, "快捷键把句子移走");
+    await until(async () => (await page.getByText("快捷搬走", { exact: true }).count()) === 0, "原页不再显示快捷搬走");
+  } finally {
+    await page.close();
+  }
+});
+
+test("颜色子菜单滚到背景蓝色后停住", async () => {
+  const created = await createPage("滚动颜色");
+  await putBlocks(created.id, [paragraph("scroll1", "a0", "滚这句")]);
+  const page = await browser.newPage({ viewport: { width: 1280, height: 640 } });
+  try {
+    await openPage(page, created.id);
+    await openHandle(page, "滚这句");
+    await page.getByRole("menuitem", { name: "颜色", exact: true }).click();
+    await page.getByText("背景颜色", { exact: true }).waitFor();
+    const stayed = await page.evaluate(async () => {
+      const body = document.querySelector(".block-ops-body");
+      if (!(body instanceof HTMLElement)) {
+        return { ok: false, reason: "no-body" };
+      }
+      const panel = body.parentElement;
+      body.scrollTop = body.scrollHeight;
+      const top = body.scrollTop;
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const blue = [...body.querySelectorAll("[role=menuitem]")].find((el) => (el.textContent ?? "").includes("背景 蓝色"));
+      const rect = blue instanceof HTMLElement ? blue.getBoundingClientRect() : null;
+      const box = body.getBoundingClientRect();
+      const ok = blue instanceof HTMLElement
+        && top > 0
+        && body.scrollTop >= top - 1
+        && rect !== null
+        && rect.top >= box.top - 1
+        && rect.bottom <= box.bottom + 1;
+      return {
+        ok,
+        top,
+        scrollTop: body.scrollTop,
+        scrollHeight: body.scrollHeight,
+        clientHeight: body.clientHeight,
+        panelMax: panel instanceof HTMLElement ? panel.style.maxHeight : "",
+        blueTop: rect?.top ?? null,
+        blueBottom: rect?.bottom ?? null,
+        boxTop: box.top,
+        boxBottom: box.bottom,
+      };
+    });
+    assert.equal(stayed.ok, true, JSON.stringify(stayed));
+  } finally {
+    await page.close();
   }
 });

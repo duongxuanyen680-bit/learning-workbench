@@ -198,8 +198,7 @@
 .bn-code-block-source-popup-ok-button:focus-visible,
 .math-inline-source:focus-visible,
 .math-inline-preview:focus-visible,
-.block-ops [role="menuitem"]:focus-visible,
-.page-menu [role="menuitem"]:focus-visible {
+.block-ops [role="menuitem"]:focus-visible {
   /* Ariakit sets outline: none !important on menu items. */
   outline: 2px solid var(--accent-ink) !important;
   outline-offset: 3px;

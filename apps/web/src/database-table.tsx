@@ -999,24 +999,28 @@ export function DatabaseTable({ databaseId, variant }: { databaseId: string; var
     >
       {notice ? <p role="alert">{notice}</p> : null}
       {capped ? <p role="status">还有更多，这里先显示 2000 行</p> : null}
-      <div className="db-toolbar">
-        {rows.length > 0 ? createButton : null}
-        <button type="button" className="ghost" onClick={() => setDialog({ kind: "column" })}>
-          新列
-        </button>
-        <FilterControls
-          detail={detail}
-          onSave={async (patch) => {
-            await persistView(patch);
-          }}
-        />
-        <ViewBar
-          detail={detail}
-          onPatch={(patch) => {
-            void persistView(patch);
-          }}
-        />
-      </div>
+      <FilterControls
+        detail={detail}
+        onSave={async (patch) => {
+          await persistView(patch);
+        }}
+        leading={
+          <ViewBar
+            detail={detail}
+            onPatch={(patch) => {
+              void persistView(patch);
+            }}
+          />
+        }
+        trailing={
+          <>
+            <button type="button" className="ghost" onClick={() => setDialog({ kind: "column" })}>
+              新列
+            </button>
+            {rows.length > 0 ? createButton : null}
+          </>
+        }
+      />
       {rows.length === 0 ? (
         <p className="note">
           还没有行

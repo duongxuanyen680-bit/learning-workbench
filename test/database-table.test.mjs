@@ -634,3 +634,82 @@ test("状态徽标不撑高行，过长表头停在本列里", async () => {
     await page.close();
   }
 });
+
+test("排序标签上移下移后，当前和刷新后的行顺序都变", async () => {
+  const created = await createPage("排序把手");
+  const database = await createDatabase(created.id, "page");
+  const number = await addProperty(database.id, { name: "数字", type: "number" });
+  const date = await addProperty(database.id, { name: "日期", type: "date" });
+  const jia = await addRow(database.id, "甲");
+  const yi = await addRow(database.id, "乙");
+  await writeCell(database.id, jia.id, number.id, 10);
+  await writeCell(database.id, jia.id, date.id, "2026-01-01");
+  await writeCell(database.id, yi.id, number.id, 3);
+  await writeCell(database.id, yi.id, date.id, "2026-06-01");
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  try {
+    await openLibrary(page, created.id);
+    await page.getByRole("link", { name: "甲", exact: true }).waitFor();
+    async function names() {
+      return (await page.locator(".db-name").allTextContents()).map((item) => item.trim()).slice(0, 2);
+    }
+    async function addSort(property) {
+      await page.getByRole("button", { name: "排序", exact: true }).click();
+      await page.getByRole("menuitem", { name: property, exact: true }).click();
+      await page.getByRole("button", { name: "添加", exact: true }).click();
+    }
+    await addSort("数字");
+    await addSort("日期");
+    await until(async () => {
+      const rows = await names();
+      return rows[0] === "乙" && rows[1] === "甲";
+    }, "数字在前时乙排在甲前");
+    await page.getByRole("button", { name: "日期 升序", exact: true }).click();
+    await page.getByRole("button", { name: "排序 2 上移" }).click();
+    await until(async () => {
+      const rows = await names();
+      return rows[0] === "甲" && rows[1] === "乙";
+    }, "日期上移后甲排在乙前");
+    await page.reload();
+    await page.getByRole("link", { name: "甲", exact: true }).waitFor();
+    assert.deepEqual(await names(), ["甲", "乙"]);
+    await page.getByRole("button", { name: "日期 升序", exact: true }).click();
+    await page.getByRole("button", { name: "排序 1 下移" }).click();
+    await until(async () => {
+      const rows = await names();
+      return rows[0] === "乙" && rows[1] === "甲";
+    }, "日期下移后乙回到甲前");
+    await page.reload();
+    await page.getByRole("link", { name: "乙", exact: true }).waitFor();
+    assert.deepEqual(await names(), ["乙", "甲"]);
+  } finally {
+    await page.close();
+  }
+});
+
+test("筛选值弹层按回车也会添加条件", async () => {
+  const created = await createPage("回车筛选");
+  const database = await createDatabase(created.id, "page");
+  await addProperty(database.id, { name: "数字", type: "number" });
+  await addRow(database.id, "甲");
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  try {
+    await openLibrary(page, created.id);
+    await page.getByRole("link", { name: "甲", exact: true }).waitFor();
+    await page.getByRole("button", { name: "筛选", exact: true }).click();
+    await page.getByRole("menuitem", { name: "数字", exact: true }).click();
+    const value = page.getByLabel("条件 1 值");
+    await value.fill("0");
+    await page.getByLabel("条件 1 操作").selectOption({ label: "大于" });
+    await value.press("Enter");
+    await page.getByRole("button", { name: "数字 大于 0", exact: true }).waitFor();
+    const views = await page.getByRole("button", { name: "表格", exact: true }).boundingBox();
+    const filter = await page.getByRole("button", { name: "筛选", exact: true }).boundingBox();
+    const chip = await page.getByRole("button", { name: "数字 大于 0", exact: true }).boundingBox();
+    assert.ok(views && filter && chip);
+    assert.ok(Math.abs(views.y - filter.y) < 8, `views ${views.y} filter ${filter.y}`);
+    assert.ok(chip.y > views.y + views.height - 4, `chip ${chip.y} views ${views.y}`);
+  } finally {
+    await page.close();
+  }
+});

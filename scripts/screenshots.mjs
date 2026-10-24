@@ -217,16 +217,14 @@ async function shootTables() {
     await widePage.keyboard.press("Escape");
 
     await widePage.getByRole("button", { name: "筛选", exact: true }).click();
-    const filter = widePage.getByRole("dialog", { name: "筛选和排序" });
-    await filter.getByRole("button", { name: "添加条件", exact: true }).click();
-    await filter.getByRole("button", { name: "添加条件", exact: true }).click();
-    await filter.getByRole("button", { name: "添加排序", exact: true }).click();
-    await filter.getByRole("button", { name: "添加排序", exact: true }).click();
-    await filter.getByLabel("条件 2 属性").waitFor();
-    await filter.getByLabel("排序 2 属性").waitFor();
+    await widePage.getByRole("menuitem", { name: "科目", exact: true }).click();
+    const filter = widePage.getByRole("dialog", { name: "添加筛选条件" });
+    await filter.getByRole("button", { name: "添加", exact: true }).waitFor();
+    await filter.getByRole("button", { name: "返回", exact: true }).waitFor();
     await widePage.screenshot({ path: path.join(qaDir, "table-filter-1280.png") });
-    await filter.getByRole("button", { name: "取消", exact: true }).click();
-    await filter.waitFor({ state: "detached" });
+    await filter.getByRole("button", { name: "返回", exact: true }).click();
+    await widePage.keyboard.press("Escape");
+    await widePage.getByRole("menu", { name: "筛选" }).waitFor({ state: "detached" });
     await wide.close();
 
     const dark = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: "dark", reducedMotion: "reduce" });
@@ -773,7 +771,7 @@ try {
     throw new Error(`handle box ${JSON.stringify(handleBox)}`);
   }
   await handle.click();
-  await editorNarrowPage.getByText("上移", { exact: true }).waitFor();
+  await editorNarrowPage.getByRole("menuitem", { name: "拷贝链接", exact: true }).waitFor();
   await editorNarrowPage.keyboard.press("Escape");
   await editorNarrowPage.mouse.move(8, 8);
   assertInside(await editorNarrowPage.locator(".bn-editor").boundingBox(), narrowViewport, "narrow editor");

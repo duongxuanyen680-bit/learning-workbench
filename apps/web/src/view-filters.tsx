@@ -412,12 +412,14 @@ function Popover({
   label,
   role,
   onClose,
+  onSubmit,
   children,
 }: {
   anchor: HTMLElement | null;
   label: string;
   role: "menu" | "dialog";
   onClose: () => void;
+  onSubmit?: () => void;
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -465,6 +467,16 @@ function Popover({
           event.preventDefault();
           event.stopPropagation();
           closeRef.current();
+          return;
+        }
+        if (event.key === "Enter" && onSubmit) {
+          const target = event.target;
+          if (target instanceof HTMLButtonElement || target instanceof HTMLTextAreaElement) {
+            return;
+          }
+          event.preventDefault();
+          event.stopPropagation();
+          onSubmit();
           return;
         }
         if (event.key !== "Tab") {
@@ -558,7 +570,17 @@ function ValueFields({
   );
 }
 
-export function FilterControls({ detail, onSave }: { detail: DatabaseDetail; onSave: (patch: Partial<ViewConfig>) => Promise<void> }) {
+export function FilterControls({
+  detail,
+  onSave,
+  leading,
+  trailing,
+}: {
+  detail: DatabaseDetail;
+  onSave: (patch: Partial<ViewConfig>) => Promise<void>;
+  leading?: ReactNode;
+  trailing?: ReactNode;
+}) {
   const [pop, setPop] = useState<Pop | null>(null);
   const [query, setQuery] = useState("");
   const [picked, setPicked] = useState<DraftFilter | null>(null);
@@ -668,28 +690,34 @@ export function FilterControls({ detail, onSave }: { detail: DatabaseDetail; onS
 
   return (
     <>
-      <button
-        ref={filterAnchor}
-        type="button"
-        className="ghost db-hit"
-        data-filter-anchor=""
-        aria-expanded={pop?.kind === "add-filter"}
-        aria-haspopup="menu"
-        onClick={() => (pop?.kind === "add-filter" ? closePop() : openPop({ kind: "add-filter" }, filterAnchor.current))}
-      >
-        筛选
-      </button>
-      <button
-        ref={sortAnchor}
-        type="button"
-        className="ghost db-hit"
-        data-filter-anchor=""
-        aria-expanded={pop?.kind === "add-sort"}
-        aria-haspopup="menu"
-        onClick={() => (pop?.kind === "add-sort" ? closePop() : openPop({ kind: "add-sort" }, sortAnchor.current))}
-      >
-        排序
-      </button>
+      <div className="db-toolbar">
+        <div className="db-views-slot">{leading}</div>
+        <div className="db-actions">
+          <button
+            ref={filterAnchor}
+            type="button"
+            className="ghost db-hit"
+            data-filter-anchor=""
+            aria-expanded={pop?.kind === "add-filter"}
+            aria-haspopup="menu"
+            onClick={() => (pop?.kind === "add-filter" ? closePop() : openPop({ kind: "add-filter" }, filterAnchor.current))}
+          >
+            筛选
+          </button>
+          <button
+            ref={sortAnchor}
+            type="button"
+            className="ghost db-hit"
+            data-filter-anchor=""
+            aria-expanded={pop?.kind === "add-sort"}
+            aria-haspopup="menu"
+            onClick={() => (pop?.kind === "add-sort" ? closePop() : openPop({ kind: "add-sort" }, sortAnchor.current))}
+          >
+            排序
+          </button>
+          {trailing}
+        </div>
+      </div>
       {showChips ? (
         <div className="db-chips">
           {detail.filters.map((filter, index) => (
@@ -760,7 +788,7 @@ export function FilterControls({ detail, onSave }: { detail: DatabaseDetail; onS
         </Popover>
       ) : null}
       {pop?.kind === "add-filter" && picked ? (
-        <Popover anchor={anchor} label="添加筛选条件" role="dialog" onClose={closePop}>
+        <Popover anchor={anchor} label="添加筛选条件" role="dialog" onClose={closePop} onSubmit={() => void addFilter()}>
           <p className="db-label">{detail.properties.find((item) => item.id === picked.propertyId)?.name}</p>
           {failed ? <p role="alert">{failed}</p> : null}
           <ValueFields detail={detail} draft={picked} prefix={`条件 ${detail.filters.length + 1}`} onChange={setPicked} />
@@ -768,7 +796,7 @@ export function FilterControls({ detail, onSave }: { detail: DatabaseDetail; onS
             <button type="button" className="ghost db-hit" onClick={() => setPicked(null)}>
               返回
             </button>
-            <button type="button" className="ghost db-hit" onClick={() => void addFilter()}>
+            <button type="button" className="primary db-hit" onClick={() => void addFilter()}>
               添加
             </button>
           </div>
@@ -789,7 +817,7 @@ export function FilterControls({ detail, onSave }: { detail: DatabaseDetail; onS
         </Popover>
       ) : null}
       {pop?.kind === "add-sort" && sortDraft?.propertyId ? (
-        <Popover anchor={anchor} label="添加排序" role="dialog" onClose={closePop}>
+        <Popover anchor={anchor} label="添加排序" role="dialog" onClose={closePop} onSubmit={() => void addSort()}>
           <p className="db-label">{detail.properties.find((item) => item.id === sortDraft.propertyId)?.name}</p>
           {failed ? <p role="alert">{failed}</p> : null}
           <label className="db-field">
@@ -807,7 +835,7 @@ export function FilterControls({ detail, onSave }: { detail: DatabaseDetail; onS
             <button type="button" className="ghost db-hit" onClick={() => setSortDraft({ propertyId: "", direction: sortDraft.direction })}>
               返回
             </button>
-            <button type="button" className="ghost db-hit" onClick={() => void addSort()}>
+            <button type="button" className="primary db-hit" onClick={() => void addSort()}>
               添加
             </button>
           </div>
