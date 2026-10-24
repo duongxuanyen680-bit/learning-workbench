@@ -1009,3 +1009,232 @@ dialog h2 {
     min-height: 44px;
   }
 }
+
+.db-block,
+.db-embed {
+  max-width: 100%;
+  min-width: 0;
+}
+
+.db-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin: 0 0 12px;
+}
+
+.db-scroll {
+  max-width: 100%;
+  min-width: 0;
+  max-height: min(70vh, 640px);
+  overflow: auto;
+  border-top: 1px solid var(--line);
+}
+
+.db-table {
+  border-collapse: separate;
+  border-spacing: 0;
+  width: max-content;
+  min-width: 100%;
+  font-size: 14px;
+}
+
+.db-table th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--page);
+  color: var(--muted);
+  font: 400 12px/1.4 var(--sans);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.db-table td {
+  padding: 0;
+  border-bottom: 1px solid var(--line);
+  background: var(--page);
+  vertical-align: middle;
+  height: 40px;
+}
+
+.db-table .num,
+.db-table th.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.db-sticky {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: var(--page);
+}
+
+.db-table th.db-sticky {
+  z-index: 3;
+}
+
+.db-table tbody tr:hover td {
+  background: var(--hover);
+}
+
+.db-name-row {
+  display: flex;
+  align-items: center;
+  min-height: 40px;
+}
+
+.db-name-row .db-name {
+  width: auto;
+  flex: 0 1 auto;
+}
+
+.db-name-row .ghost {
+  flex: none;
+  white-space: nowrap;
+}
+
+.db-cell,
+.db-name,
+.db-read {
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  min-height: 40px;
+  width: 100%;
+  padding: 0 10px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: inherit;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.db-read {
+  cursor: default;
+}
+
+.db-name {
+  min-width: 160px;
+}
+
+.db-cell {
+  min-width: 120px;
+}
+
+.db-table input[type="text"],
+.db-table input[type="date"] {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 40px;
+  padding: 0 10px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+}
+
+.db-check {
+  width: 18px;
+  height: 18px;
+  margin: 0 10px;
+  accent-color: var(--accent);
+}
+
+.db-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--hover);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.db-dialog {
+  width: min(520px, calc(100vw - 32px));
+  box-shadow: 0 18px 40px rgba(31, 31, 31, 0.05);
+}
+
+.db-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0 0 12px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.db-field input,
+.db-field select,
+.db-rule select,
+.db-rule input {
+  box-sizing: border-box;
+  min-height: 40px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--page);
+  color: var(--text);
+  font: 15px/1.4 var(--sans);
+}
+
+.db-rules {
+  margin: 0 0 12px;
+}
+
+.db-rule {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin: 0 0 8px;
+}
+
+.db-label {
+  display: block;
+  margin: 0 0 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.db-choices {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.db-choice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+}
+
+@media (max-width: 560px) {
+  .db-table td,
+  .db-cell,
+  .db-name,
+  .db-read,
+  .db-name-row,
+  .db-table input[type="text"],
+  .db-table input[type="date"],
+  .db-choice {
+    min-height: 44px;
+    height: 44px;
+  }
+}
+
+@media (prefers-color-scheme: dark) {
+  .db-dialog {
+    box-shadow: 0 18px 40px rgba(0, 0, 0, 0.18);
+  }
+}

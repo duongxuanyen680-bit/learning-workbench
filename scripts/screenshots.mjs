@@ -131,6 +131,77 @@ async function waitForText(check, message) {
   throw new Error(last ? `${message}: ${last}` : message);
 }
 
+async function shootTables() {
+  execFileSync("npm", ["run", "build", "-w", "@workbench/web"], {
+    cwd: root,
+    stdio: "inherit",
+    env: { ...process.env, CI: "1" },
+  });
+  const server = await startLocalWorker();
+  const browser = await launchBrowser();
+  const qaDir = path.join(root, "qa");
+  await mkdir(qaDir, { recursive: true });
+  try {
+    const created = await seedPage(server.origin, "整页表格", null);
+    const databaseResponse = await fetch(`${server.origin}/api/databases`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ pageId: created.id, placement: "page" }),
+    });
+    if (!databaseResponse.ok) {
+      throw new Error(await databaseResponse.text());
+    }
+    const database = await databaseResponse.json();
+    const propertyResponse = await fetch(`${server.origin}/api/databases/${database.id}/properties`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "备注", type: "text" }),
+    });
+    if (!propertyResponse.ok) {
+      throw new Error(await propertyResponse.text());
+    }
+    const property = await propertyResponse.json();
+    const rowResponse = await fetch(`${server.origin}/api/databases/${database.id}/rows`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ title: "示例" }),
+    });
+    if (!rowResponse.ok) {
+      throw new Error(await rowResponse.text());
+    }
+    const row = await rowResponse.json();
+    const cellResponse = await fetch(`${server.origin}/api/databases/${database.id}/rows/${row.id}/cells`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ propertyId: property.id, value: "看得见" }),
+    });
+    if (!cellResponse.ok) {
+      throw new Error(await cellResponse.text());
+    }
+    for (const width of [1280, 560]) {
+      const context = await browser.newContext({
+        viewport: { width, height: 800 },
+        colorScheme: "light",
+        reducedMotion: "reduce",
+      });
+      const page = await context.newPage();
+      await page.goto(`${server.origin}/#/library/${encodeURIComponent(created.id)}`, { waitUntil: "networkidle" });
+      await page.locator(".db-scroll").waitFor();
+      await page.getByRole("link", { name: "示例", exact: true }).waitFor();
+      await page.screenshot({ path: path.join(qaDir, `table-${width}.png`), fullPage: true });
+      await context.close();
+    }
+  } finally {
+    await browser.close();
+    await server.stop();
+  }
+}
+
+if (process.argv.includes("--tables")) {
+  await shootTables();
+  process.exit(0);
+}
+
 const shots = [
   { name: "desktop", width: 1280, height: 800, colorScheme: "light", reducedMotion: "no-preference" },
   { name: "w560", width: 560, height: 800, colorScheme: "light", reducedMotion: "no-preference" },

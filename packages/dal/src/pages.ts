@@ -32,6 +32,7 @@ import {
   type ObjectStore,
   type OptionDraft,
   type PageCreate,
+  type PageDatabaseLink,
   type PageMove,
   type PagePatch,
   type PropertyCreate,
@@ -1117,6 +1118,63 @@ export function databaseMethods(db: D1Database, userId: UserId, objects: ObjectS
 
     getDatabase: detail,
 
+    async pageDatabaseLink(pageId: string): Promise<PageDatabaseLink | null> {
+      const id = asId(pageId);
+      const row = await db
+        .prepare(
+          `SELECT pages.database_id AS row_database_id,
+                  pages.parent_id AS host_page_id,
+                  host_db.id AS page_database_id,
+                  inline_db.id AS inline_database_id
+           FROM pages
+           LEFT JOIN databases AS host_db
+             ON host_db.user_id = pages.user_id
+            AND host_db.page_id = pages.id
+            AND host_db.placement = 'page'
+           LEFT JOIN databases AS inline_db
+             ON inline_db.user_id = pages.user_id
+            AND inline_db.page_id = pages.id
+            AND inline_db.placement = 'inline'
+           WHERE pages.user_id = ? AND pages.id = ? AND pages.deleted_at IS NULL`,
+        )
+        .bind(userId, id)
+        .first<Row>();
+      if (!row) {
+        return null;
+      }
+      if (row.page_database_id !== null && row.page_database_id !== undefined) {
+        return { role: "host", id: asText(row.page_database_id), pageId: id, placement: "page" };
+      }
+      if (row.row_database_id === null || row.row_database_id === undefined) {
+        if (row.inline_database_id !== null && row.inline_database_id !== undefined) {
+          return { role: "inline", id: asText(row.inline_database_id), pageId: id, placement: "inline" };
+        }
+        return null;
+      }
+      const databaseId = asText(row.row_database_id);
+      if (row.host_page_id === null || row.host_page_id === undefined) {
+        return null;
+      }
+      const hostPageId = asText(row.host_page_id);
+      const owned = await db
+        .prepare(
+          `SELECT databases.id
+           FROM databases
+           JOIN pages AS host
+             ON host.user_id = databases.user_id
+            AND host.id = databases.page_id
+            AND host.deleted_at IS NULL
+           WHERE databases.user_id = ? AND databases.id = ? AND databases.page_id = ?
+             AND databases.placement IN ('page', 'inline')`,
+        )
+        .bind(userId, databaseId, hostPageId)
+        .first<Row>();
+      if (!owned) {
+        return null;
+      }
+      return { role: "row", databaseId, hostPageId };
+    },
+
     async replaceDatabaseView(id: string, body: unknown): Promise<ViewConfig | null> {
       if (!(await visibleDatabase(id))) {
         return null;
@@ -1493,7 +1551,7 @@ export function databaseMethods(db: D1Database, userId: UserId, objects: ObjectS
       }
       const properties = await propertyRows(id);
       const view = await viewConfig(id, properties);
-      const ordered = orderRows(await loadRows(id, properties), properties, view);
+      const ordered = orderRows(await loadRows(id, properties), properties, query?.unfiltered ? { filters: [], sorts: [] } : view);
       let start = 0;
       if (page.cursor !== null) {
         const index = ordered.findIndex((row) => row.id === page.cursor);

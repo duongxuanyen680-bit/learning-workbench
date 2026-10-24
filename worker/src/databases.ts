@@ -16,6 +16,7 @@ function listQuery(url: URL) {
   return {
     cursor: url.searchParams.get("cursor"),
     pageSize: pageSizeOf(url),
+    unfiltered: url.searchParams.get("unfiltered") === "1",
   };
 }
 

@@ -6,6 +6,7 @@ import type {
   DatabaseDetail,
   DatabaseProperty,
   DatabaseQueryRow,
+  PageDatabaseLink,
   PropertyCreate,
   PropertyPatch,
   ViewConfig,
@@ -50,7 +51,10 @@ export {
   parsePropertyCreate,
   parsePropertyPatch,
   parseRowTitle,
+  filterOperators,
+  isPropertyType,
   parseViewConfig,
+  propertyWritable,
   readPropertyOptions,
   readViewConfig,
   toPublicRow,
@@ -104,6 +108,7 @@ export type {
   PropertyCreate,
   PropertyPatch,
   PropertyType,
+  PageDatabaseLink,
   PublicCell,
   PublicOption,
   ViewConfig,
@@ -361,6 +366,7 @@ export function enableWritesInstalledFirst(status: ModuleStatus): boolean {
 export type ListQuery = {
   cursor?: string | null;
   pageSize?: number;
+  unfiltered?: boolean;
 };
 
 export type CursorPage<T> = {
@@ -453,6 +459,7 @@ export type UserData = {
   listDatabaseViews(databaseId: string, query?: ListQuery): Promise<CursorPage<DatabaseViewRow>>;
   createDatabase(input: DatabaseCreate): Promise<DatabaseCreated | null>;
   getDatabase(id: string): Promise<DatabaseDetail | null>;
+  pageDatabaseLink(pageId: string): Promise<PageDatabaseLink | null>;
   replaceDatabaseView(id: string, body: unknown): Promise<ViewConfig | null>;
   createDatabaseProperty(databaseId: string, input: PropertyCreate): Promise<DatabaseProperty | null>;
   updateDatabaseProperty(databaseId: string, propertyId: string, patch: PropertyPatch): Promise<DatabaseProperty | null>;

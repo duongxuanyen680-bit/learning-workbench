@@ -15,7 +15,7 @@ import {
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { TRASH_RETENTION_MS, type LivePage, type TrashPage } from "@workbench/domain";
+import { TRASH_RETENTION_MS, type LivePage, type PageDatabaseLink, type TrashPage } from "@workbench/domain";
 import {
   createContext,
   useContext,
@@ -28,17 +28,22 @@ import {
   type RefObject,
 } from "react";
 import {
+  createDatabase,
   createPage,
   favoritePage,
   loadAllFavorites,
   loadAllPages,
   loadAllTrash,
+  loadPage,
+  loadPageBlocks,
+  loadPageDatabaseLink,
   movePage,
   purgePage,
   renamePage,
   restorePage,
   trashPage,
 } from "./api";
+import { DatabaseTable } from "./database-table";
 import { PageEditor } from "./editor";
 import { libraryPageId } from "./nav";
 import {
@@ -894,14 +899,132 @@ function tableVisible(index: PageIndex, folded: ReadonlySet<string>): { page: Li
   return rows;
 }
 
+function PageSurface({ page, pages }: { page: LivePage; pages: LivePage[] }) {
+  const [link, setLink] = useState<PageDatabaseLink | null | undefined>(undefined);
+  const [blockCount, setBlockCount] = useState<number | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    let alive = true;
+    setLink(undefined);
+    setBlockCount(null);
+    setFailed(false);
+    setProblem(null);
+    Promise.all([loadPageDatabaseLink(page.id), loadPageBlocks(page.id)]).then(
+      ([nextLink, blocks]) => {
+        if (!alive) {
+          return;
+        }
+        setLink(nextLink);
+        setBlockCount(blocks.length);
+      },
+      () => {
+        if (alive) {
+          setFailed(true);
+        }
+      },
+    );
+    return () => {
+      alive = false;
+    };
+  }, [page.id, attempt]);
+
+  async function convert() {
+    if (busy) {
+      return;
+    }
+    setBusy(true);
+    setProblem(null);
+    try {
+      const created = await createDatabase(page.id, "page");
+      setLink({ role: "host", id: created.id, pageId: created.pageId, placement: "page" });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "";
+      setProblem(message === "Page is not empty" ? "这一页已经有内容，不能变成数据库" : "没能变成数据库");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (failed) {
+    return (
+      <p role="alert">
+        没能读取这一页。
+        <button type="button" className="ghost" onClick={() => setAttempt((value) => value + 1)}>
+          重试
+        </button>
+      </p>
+    );
+  }
+  if (link === undefined || blockCount === null) {
+    return <p role="status">正在读取</p>;
+  }
+  if (link?.role === "host") {
+    return <DatabaseTable databaseId={link.id} variant="page" />;
+  }
+  if (link?.role === "row") {
+    return (
+      <>
+        <p className="note">
+          <a href={pageHref(link.hostPageId)}>返回表格</a>
+        </p>
+        <PageEditor pageId={page.id} pages={pages} />
+      </>
+    );
+  }
+  if (link?.role === "inline") {
+    return <PageEditor pageId={page.id} pages={pages} />;
+  }
+  return (
+    <>
+      {problem ? <p role="alert">{problem}</p> : null}
+      {blockCount === 0 ? (
+        <p className="note">
+          <button type="button" className="ghost" disabled={busy} onClick={() => void convert()}>
+            变成数据库
+          </button>
+        </p>
+      ) : null}
+      <PageEditor pageId={page.id} pages={pages} />
+    </>
+  );
+}
+
 function PageDetail({ id }: { id: string }) {
   const store = usePages();
-  const page = store.index.byId.get(id);
+  const listed = store.index.byId.get(id);
+  const [lookup, setLookup] = useState<{ id: string; page: LivePage | null } | null>(null);
+  const page = listed ?? (lookup?.id === id ? lookup.page : null);
   const [draft, setDraft] = useState(page?.title ?? "");
   const [failed, setFailed] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const ancestors = page ? ancestorPages(store.index, page.id) : [];
   const pages = useMemo(() => [...store.index.byId.values()], [store.index]);
+
+  useEffect(() => {
+    if (store.status !== "ready" || store.index.byId.has(id)) {
+      return;
+    }
+    let alive = true;
+    loadPage(id).then(
+      (next) => {
+        if (alive) {
+          setLookup({ id, page: next });
+        }
+      },
+      () => {
+        if (alive) {
+          setLookup({ id, page: null });
+        }
+      },
+    );
+    return () => {
+      alive = false;
+    };
+  }, [id, store.status, store.index]);
 
   useEffect(() => {
     setDraft(page?.title ?? "");
@@ -922,13 +1045,16 @@ function PageDetail({ id }: { id: string }) {
     setFailed(false);
     try {
       await store.rename(page.id, next);
+      if (!listed) {
+        setLookup({ id: page.id, page: { ...page, title: next } });
+      }
     } catch {
       setFailed(true);
       setDraft(page.title);
     }
   }
 
-  if (store.status === "loading") {
+  if (store.status === "loading" || (store.status === "ready" && !listed && lookup?.id !== id)) {
     return <p role="status">正在读取</p>;
   }
   if (!page) {
@@ -975,7 +1101,7 @@ function PageDetail({ id }: { id: string }) {
           }
         }}
       />
-      <PageEditor pageId={page.id} pages={pages} />
+      <PageSurface key={page.id} page={page} pages={pages} />
     </div>
   );
 }

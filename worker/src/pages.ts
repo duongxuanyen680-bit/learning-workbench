@@ -40,6 +40,12 @@ export async function routePages(request: Request, url: URL, data: UserData): Pr
     return Response.json({ pages: page.items, nextCursor: page.nextCursor });
   }
 
+  const pageDatabase = path.match(/^\/api\/pages\/([^/]+)\/database$/);
+  if (pageDatabase && request.method === "GET") {
+    const link = await data.pageDatabaseLink(parsePathId(pageDatabase[1] ?? ""));
+    return link ? Response.json(link) : missing();
+  }
+
   const move = path.match(/^\/api\/pages\/([^/]+)\/move$/);
   if (move && request.method === "POST") {
     const page = await data.movePage(parsePathId(move[1] ?? ""), parsePageMove(await readJson(request)));

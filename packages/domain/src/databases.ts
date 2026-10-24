@@ -253,6 +253,23 @@ function propertyRule(type: PropertyType): PropertyRule {
   return PROPERTY_RULES[type];
 }
 
+export function filterOperators(type: PropertyType): { operator: string; value: ValueKind }[] {
+  const operators = propertyRule(type).operators;
+  return Object.keys(operators).map((operator) => ({
+    operator,
+    value: operators[operator] ?? "none",
+  }));
+}
+
+export function propertyWritable(type: PropertyType): boolean {
+  return propertyRule(type).writable;
+}
+
+export type PageDatabaseLink =
+  | { role: "host"; id: string; pageId: string; placement: "page" }
+  | { role: "inline"; id: string; pageId: string; placement: "inline" }
+  | { role: "row"; databaseId: string; hostPageId: string };
+
 export function isPropertyType(value: string): value is PropertyType {
   return PROPERTY_TYPE_SET.has(value);
 }

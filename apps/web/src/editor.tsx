@@ -43,7 +43,8 @@ import { BlockNoteView } from "@blocknote/ariakit";
 import katex from "katex";
 import { Plugin, PluginKey, TextSelection } from "prosemirror-state";
 import { Component, createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type ReactNode } from "react";
-import { BlockSaveError, loadPageBlocks, putBlockDiff, type ServerBlock } from "./api";
+import { BlockSaveError, createDatabase, loadPageBlocks, putBlockDiff, trashAllDatabaseRows, type ServerBlock } from "./api";
+import { DatabaseTable } from "./database-table";
 import { StoredFileBlock } from "./file-block";
 import { pageLabel } from "./page-tree";
 import { filesFromTransfer, UploadJobList, useUploadQueue, type FileBlockType, type ReadyUpload } from "./uploads";
@@ -66,7 +67,7 @@ const INLINE_TYPES = new Set([
   "callout",
 ]);
 const PLAIN_TYPES = new Set(["codeBlock", "mathBlock"]);
-const NONE_TYPES = new Set(["divider"]);
+const NONE_TYPES = new Set(["divider", "databaseBlock"]);
 const FILE_TYPES = new Set(["imageBlock", "fileBlock", "pdfBlock"]);
 const FILE_ACCEPT: Record<FileBlockType, string> = {
   imageBlock: ".png,.jpg,.jpeg,.gif,.webp,image/png,image/jpeg,image/gif,image/webp",
@@ -335,6 +336,35 @@ const imageBlockSpec = storedFileSpec("imageBlock");
 const pdfBlockSpec = storedFileSpec("pdfBlock");
 const fileBlockSpec = storedFileSpec("fileBlock");
 
+const databaseBlockSpec = createReactBlockSpec(
+  {
+    type: "databaseBlock",
+    content: "none",
+    propSchema: {
+      databaseId: { default: "" },
+    },
+  },
+  {
+    render: (props) => {
+      const databaseId = props.block.props.databaseId;
+      if (!databaseId) {
+        return <div className="db-embed" contentEditable={false} />;
+      }
+      return (
+        <div
+          className="db-embed"
+          contentEditable={false}
+          onPointerDown={(event) => event.stopPropagation()}
+          onMouseDown={(event) => event.stopPropagation()}
+          onKeyDown={(event) => event.stopPropagation()}
+        >
+          <DatabaseTable databaseId={databaseId} variant="inline" />
+        </div>
+      );
+    },
+  },
+)();
+
 const { audio: _audio, file: _file, image: _image, video: _video, heading: _heading, ...builtinBlocks } = defaultBlockSpecs;
 const { textColor: _textColor, backgroundColor: _backgroundColor, ...styleSpecs } = defaultStyleSpecs;
 
@@ -347,6 +377,7 @@ const schema = BlockNoteSchema.create({
     imageBlock: imageBlockSpec,
     pdfBlock: pdfBlockSpec,
     fileBlock: fileBlockSpec,
+    databaseBlock: databaseBlockSpec,
   },
   inlineContentSpecs: {
     ...defaultInlineContentSpecs,
@@ -514,6 +545,9 @@ function canonicalInline(content: unknown): unknown {
 }
 
 function storedProps(type: string, props: Record<string, unknown>): Record<string, unknown> {
+  if (type === "databaseBlock") {
+    return { databaseId: typeof props.databaseId === "string" ? props.databaseId : "" };
+  }
   if (!FILE_TYPES.has(type)) {
     return props;
   }
@@ -597,6 +631,9 @@ function contentShapeOk(block: ServerBlock): boolean {
   }
   if (PLAIN_TYPES.has(block.type)) {
     return block.content == null || typeof block.content === "string" || Array.isArray(block.content);
+  }
+  if (block.type === "databaseBlock") {
+    return block.content == null && Object.keys(block.props).length === 1 && typeof block.props.databaseId === "string" && block.props.databaseId.length > 0;
   }
   if (NONE_TYPES.has(block.type)) {
     return block.content == null;
@@ -824,6 +861,24 @@ function diffRows(current: readonly Snap[], previous: ReadonlyMap<string, Snap>)
   return { upserts, deletes };
 }
 
+function droppedDatabaseIds(sent: readonly Snap[], previous: ReadonlyMap<string, Snap>): string[] {
+  const ids: string[] = [];
+  for (const [id, prev] of previous) {
+    if (!prev.loaded || prev.type !== "databaseBlock") {
+      continue;
+    }
+    const databaseId = prev.props.databaseId;
+    if (typeof databaseId !== "string" || databaseId.length === 0) {
+      continue;
+    }
+    const next = sent.find((row) => row.id === id);
+    if (!next || next.type !== "databaseBlock" || next.props.databaseId !== databaseId) {
+      ids.push(databaseId);
+    }
+  }
+  return ids;
+}
+
 function recordBytes(props: unknown, content: unknown): number {
   return new TextEncoder().encode(JSON.stringify({ props, content })).length;
 }
@@ -868,7 +923,31 @@ function toInitial(blocks: readonly ServerBlock[]): EditorNode[] {
   return walk(null);
 }
 
-function slashItems(editor: BlockNoteEditor<any, any, any>, query: string, onAttach: (blockType: FileBlockType) => void) {
+function blockTreeHasDatabase(value: unknown, databaseId: string): boolean {
+  if (!Array.isArray(value)) {
+    return false;
+  }
+  for (const item of value) {
+    if (!item || typeof item !== "object") {
+      continue;
+    }
+    const block = item as { type?: string; props?: { databaseId?: unknown }; children?: unknown };
+    if (block.type === "databaseBlock" && block.props?.databaseId === databaseId) {
+      return true;
+    }
+    if (blockTreeHasDatabase(block.children, databaseId)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function slashItems(
+  editor: BlockNoteEditor<any, any, any>,
+  query: string,
+  onAttach: (blockType: FileBlockType) => void,
+  onDatabase: () => void,
+) {
   const defaults = getDefaultSlashMenuItems(editor).filter((item) => SLASH_KEYS.has(String(item.key)));
   const extras = [
     {
@@ -912,6 +991,12 @@ function slashItems(editor: BlockNoteEditor<any, any, any>, query: string, onAtt
       aliases: ["pdf", "PDF"],
       subtext: "上传 PDF",
       onItemClick: () => onAttach("pdfBlock"),
+    },
+    {
+      title: "数据库",
+      aliases: ["database", "数据库"],
+      subtext: "内联数据库",
+      onItemClick: () => onDatabase(),
     },
   ];
   return filterSuggestionItems([...defaults, ...extras], query);
@@ -966,7 +1051,15 @@ function EditorSideMenu(props: SideMenuProps) {
   );
 }
 
-function EditorMenus({ editor, onAttach }: { editor: BlockNoteEditor<any, any, any>; onAttach: (blockType: FileBlockType) => void }) {
+function EditorMenus({
+  editor,
+  onAttach,
+  onDatabase,
+}: {
+  editor: BlockNoteEditor<any, any, any>;
+  onAttach: (blockType: FileBlockType) => void;
+  onDatabase: () => void;
+}) {
   const pages = useContext(PageListContext);
   return (
     <>
@@ -983,7 +1076,7 @@ function EditorMenus({ editor, onAttach }: { editor: BlockNoteEditor<any, any, a
           </FormattingToolbar>
         )}
       />
-      <SuggestionMenuController triggerCharacter="/" getItems={async (query) => slashItems(editor, query, onAttach)} />
+      <SuggestionMenuController triggerCharacter="/" getItems={async (query) => slashItems(editor, query, onAttach, onDatabase)} />
       <SuggestionMenuController triggerCharacter="@" getItems={async (query) => mentionItems(editor, pages, query)} />
       <SideMenuController sideMenu={EditorSideMenu} />
     </>
@@ -1039,6 +1132,7 @@ function EditorSession({ pageId, blocks }: { pageId: string; blocks: ServerBlock
   );
   const scheme = usePrefersColorScheme();
   const [alert, setAlert] = useState<string | null>(null);
+  const [attach, setAttach] = useState<{ databaseId: string } | null>(null);
   const [saved, setSaved] = useState(false);
   const acknowledged = useRef<Map<string, Snap>>(new Map());
   const ready = useRef(false);
@@ -1050,6 +1144,7 @@ function EditorSession({ pageId, blocks }: { pageId: string; blocks: ServerBlock
   const pickRef = useRef<HTMLInputElement>(null);
   const replaceRef = useRef<string | undefined>(undefined);
   const pickKind = useRef<FileBlockType>("fileBlock");
+  const pendingTrash = useRef<string[]>([]);
 
   function placeFile(saved: ReadyUpload, replaceId?: string) {
     userChanged.current = true;
@@ -1118,6 +1213,56 @@ function EditorSession({ pageId, blocks }: { pageId: string; blocks: ServerBlock
       root.removeEventListener("paste", take, true);
     };
   }, []);
+
+  async function addInlineDatabase() {
+    const replaceId = editor.getTextCursorPosition().block.id;
+    setAlert(null);
+    let databaseId = "";
+    try {
+      const created = await createDatabase(pageId, "inline");
+      databaseId = created.id;
+      userChanged.current = true;
+      const target = editor.getBlock(replaceId);
+      if (target && paragraphIsSlashSlot(target)) {
+        editor.updateBlock(replaceId, { type: "databaseBlock", props: { databaseId } } as never);
+      } else {
+        insertOrUpdateBlockForSlashMenu(editor, { type: "databaseBlock", props: { databaseId } } as never);
+      }
+      setAttach(null);
+      enqueue();
+    } catch {
+      if (databaseId) {
+        setAttach({ databaseId });
+        setAlert("数据库已建，页面没保存");
+        return;
+      }
+      setAlert("没能新建数据库");
+    }
+  }
+
+  function retryDatabase() {
+    if (!attach) {
+      return;
+    }
+    userChanged.current = true;
+    if (!blockTreeHasDatabase(editor.document, attach.databaseId)) {
+      const doc = editor.document;
+      const last = doc[doc.length - 1];
+      if (!last) {
+        setAlert("数据库已建，页面没保存");
+        return;
+      }
+      try {
+        editor.insertBlocks([{ type: "databaseBlock", props: { databaseId: attach.databaseId } } as never], last, "after");
+      } catch {
+        setAlert("数据库已建，页面没保存");
+        return;
+      }
+    }
+    setAttach(null);
+    setAlert(null);
+    enqueue();
+  }
 
   function onAttach(blockType: FileBlockType) {
     const input = pickRef.current;
@@ -1212,6 +1357,7 @@ function EditorSession({ pageId, blocks }: { pageId: string; blocks: ServerBlock
     const sent = rowsFromDocument(asBlocks(editor.document), acknowledged.current);
     const change = diffRows(sent, acknowledged.current);
     const count = change.upserts.length + change.deletes.length;
+    const removedDatabases = droppedDatabaseIds(sent, acknowledged.current);
     if (count === 0) {
       return;
     }
@@ -1226,9 +1372,6 @@ function EditorSession({ pageId, blocks }: { pageId: string; blocks: ServerBlock
     }
     try {
       const written = await putBlockDiff(pageId, change);
-      if (!alive.current) {
-        return;
-      }
       const versions = new Map(written.map((block) => [block.id, block.version]));
       acknowledged.current = new Map(
         sent.map((row) => {
@@ -1236,9 +1379,32 @@ function EditorSession({ pageId, blocks }: { pageId: string; blocks: ServerBlock
           return [row.id, version === undefined ? row : { ...row, version, loaded: true }];
         }),
       );
-      const latest = rowsFromDocument(asBlocks(editor.document), acknowledged.current);
-      if (depth < 4 && signature(latest) !== signature(sent)) {
-        await persist(depth + 1);
+      pendingTrash.current.push(...removedDatabases);
+      if (alive.current) {
+        const latest = rowsFromDocument(asBlocks(editor.document), acknowledged.current);
+        if (depth < 4 && signature(latest) !== signature(sent)) {
+          await persist(depth + 1);
+        }
+      }
+      if (depth !== 0) {
+        return;
+      }
+      const trashIds = [...new Set(pendingTrash.current)].filter((databaseId) => !alive.current || !blockTreeHasDatabase(editor.document, databaseId));
+      const failed: string[] = [];
+      for (const databaseId of trashIds) {
+        try {
+          await trashAllDatabaseRows(databaseId);
+        } catch {
+          failed.push(databaseId);
+        }
+      }
+      pendingTrash.current = failed;
+      if (!alive.current) {
+        return;
+      }
+      setAttach(null);
+      if (failed.length > 0) {
+        setAlert("没能把行放进垃圾箱");
         return;
       }
       setAlert(null);
@@ -1253,6 +1419,12 @@ function EditorSession({ pageId, blocks }: { pageId: string; blocks: ServerBlock
       }
       if (error instanceof BlockSaveError && error.message === "Block is larger than 32KB") {
         setAlert(TOO_BIG);
+        return;
+      }
+      const pending = change.upserts.find((item) => item.type === "databaseBlock" && item.baseVersion === null && typeof item.props.databaseId === "string" && item.props.databaseId);
+      if (pending && typeof pending.props.databaseId === "string") {
+        setAttach({ databaseId: pending.props.databaseId });
+        setAlert("数据库已建，页面没保存");
         return;
       }
       setAlert(OFFLINE);
@@ -1279,7 +1451,16 @@ function EditorSession({ pageId, blocks }: { pageId: string; blocks: ServerBlock
 
   return (
     <div className="page-editor" ref={rootRef}>
-      {alert ? <p role="alert">{alert}</p> : null}
+      {alert ? (
+        <p role="alert">
+          {alert}
+          {attach ? (
+            <button type="button" className="ghost" onClick={() => retryDatabase()}>
+              再试一次
+            </button>
+          ) : null}
+        </p>
+      ) : null}
       {saved && !alert ? (
         <p role="status" className="note">
           已保存
@@ -1299,7 +1480,7 @@ function EditorSession({ pageId, blocks }: { pageId: string; blocks: ServerBlock
         attributionTooltip={false}
         onChange={poke}
       >
-        <EditorMenus editor={editor} onAttach={onAttach} />
+        <EditorMenus editor={editor} onAttach={onAttach} onDatabase={() => void addInlineDatabase()} />
       </BlockNoteView>
     </div>
   );

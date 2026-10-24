@@ -1,4 +1,22 @@
-import { ValidationError, parseAccent, type LivePage, type TrashPage } from "@workbench/domain";
+import {
+  ValidationError,
+  isPropertyType,
+  parseAccent,
+  type DatabaseCreated,
+  type DatabaseDetail,
+  type DatabaseProperty,
+  type DatabaseQueryRow,
+  type LivePage,
+  type PageDatabaseLink,
+  type Placement,
+  type PropertyType,
+  type PublicCell,
+  type PublicOption,
+  type TrashPage,
+  type ViewConfig,
+  type ViewFilter,
+  type ViewSort,
+} from "@workbench/domain";
 
 export type ModuleView = {
   id: string;
@@ -248,6 +266,17 @@ async function sendPage(path: string, method: string, body?: unknown): Promise<R
     headers: body === undefined ? undefined : { "content-type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
+}
+
+export async function loadPage(id: string): Promise<LivePage | null> {
+  const response = await fetch(`/api/pages/${encodeURIComponent(id)}`);
+  if (response.status === 404) {
+    return null;
+  }
+  if (!response.ok) {
+    throw new Error((await readErrorMessage(response)) || "page");
+  }
+  return readLivePage(await response.json());
 }
 
 export async function createPage(parentId: string | null): Promise<LivePage> {
@@ -613,4 +642,257 @@ export async function putBlockDiff(
     throw new Error("blocks");
   }
   return body.blocks.map(readServerBlock);
+}
+
+function plainRecord(value: unknown): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new Error("record");
+  }
+  return value as Record<string, unknown>;
+}
+
+function parseOption(value: unknown): PublicOption {
+  const record = plainRecord(value);
+  if (typeof record.id !== "string" || typeof record.name !== "string") {
+    throw new Error("option");
+  }
+  if (record.group === undefined) {
+    return { id: record.id, name: record.name };
+  }
+  if (record.group !== "todo" && record.group !== "doing" && record.group !== "done") {
+    throw new Error("option");
+  }
+  return { id: record.id, name: record.name, group: record.group };
+}
+
+function parseProperty(value: unknown): DatabaseProperty {
+  const record = plainRecord(value);
+  if (typeof record.id !== "string" || typeof record.name !== "string" || typeof record.type !== "string" || !isPropertyType(record.type)) {
+    throw new Error("property");
+  }
+  if (!Array.isArray(record.options)) {
+    throw new Error("property");
+  }
+  return { id: record.id, name: record.name, type: record.type, options: record.options.map(parseOption) };
+}
+
+function parseCellValue(value: unknown): PublicCell | null {
+  if (value === null) {
+    return null;
+  }
+  if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    if (value.some((item) => typeof item !== "string")) {
+      throw new Error("cell");
+    }
+    return value as string[];
+  }
+  const record = plainRecord(value);
+  if (typeof record.fileId !== "string" || (record.name !== null && typeof record.name !== "string")) {
+    throw new Error("cell");
+  }
+  return { fileId: record.fileId, name: record.name };
+}
+
+function parseFilter(value: unknown): ViewFilter {
+  const record = plainRecord(value);
+  if (typeof record.propertyId !== "string" || typeof record.operator !== "string") {
+    throw new Error("filter");
+  }
+  if (!("value" in record)) {
+    return { propertyId: record.propertyId, operator: record.operator };
+  }
+  const filterValue = record.value;
+  if (typeof filterValue !== "string" && typeof filterValue !== "number" && typeof filterValue !== "boolean") {
+    throw new Error("filter");
+  }
+  return { propertyId: record.propertyId, operator: record.operator, value: filterValue };
+}
+
+function parseSort(value: unknown): ViewSort {
+  const record = plainRecord(value);
+  if (typeof record.propertyId !== "string" || (record.direction !== "asc" && record.direction !== "desc")) {
+    throw new Error("sort");
+  }
+  return { propertyId: record.propertyId, direction: record.direction };
+}
+
+function parseDetail(value: unknown): DatabaseDetail {
+  const record = plainRecord(value);
+  if (typeof record.id !== "string" || typeof record.pageId !== "string" || (record.placement !== "page" && record.placement !== "inline")) {
+    throw new Error("database");
+  }
+  if (!Array.isArray(record.properties) || !Array.isArray(record.filters) || !Array.isArray(record.sorts)) {
+    throw new Error("database");
+  }
+  return {
+    id: record.id,
+    pageId: record.pageId,
+    placement: record.placement,
+    properties: record.properties.map(parseProperty),
+    filters: record.filters.map(parseFilter),
+    sorts: record.sorts.map(parseSort),
+  };
+}
+
+function parseQueryRow(value: unknown): DatabaseQueryRow {
+  const record = plainRecord(value);
+  if (typeof record.id !== "string" || typeof record.title !== "string" || typeof record.createdAt !== "string" || typeof record.updatedAt !== "string") {
+    throw new Error("row");
+  }
+  const cells = plainRecord(record.cells);
+  const parsed: Record<string, PublicCell | null> = {};
+  for (const key of Object.keys(cells)) {
+    parsed[key] = parseCellValue(cells[key]);
+  }
+  return { id: record.id, title: record.title, createdAt: record.createdAt, updatedAt: record.updatedAt, cells: parsed };
+}
+
+function parseLink(value: unknown): PageDatabaseLink {
+  const record = plainRecord(value);
+  if (record.role === "host" && typeof record.id === "string" && typeof record.pageId === "string" && record.placement === "page") {
+    return { role: "host", id: record.id, pageId: record.pageId, placement: "page" };
+  }
+  if (record.role === "inline" && typeof record.id === "string" && typeof record.pageId === "string" && record.placement === "inline") {
+    return { role: "inline", id: record.id, pageId: record.pageId, placement: "inline" };
+  }
+  if (record.role === "row" && typeof record.databaseId === "string" && typeof record.hostPageId === "string") {
+    return { role: "row", databaseId: record.databaseId, hostPageId: record.hostPageId };
+  }
+  throw new Error("database link");
+}
+
+async function databaseJson(response: Response): Promise<unknown> {
+  if (!response.ok) {
+    throw new Error((await readErrorMessage(response)) || "database");
+  }
+  return response.json();
+}
+
+export async function loadPageDatabaseLink(pageId: string): Promise<PageDatabaseLink | null> {
+  const response = await fetch(`/api/pages/${encodeURIComponent(pageId)}/database`);
+  if (response.status === 404) {
+    return null;
+  }
+  return parseLink(await databaseJson(response));
+}
+
+export async function createDatabase(pageId: string, placement: Placement): Promise<DatabaseCreated> {
+  const response = await fetch("/api/databases", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ pageId, placement }),
+  });
+  const body = plainRecord(await databaseJson(response));
+  if (response.status !== 201 || typeof body.id !== "string" || typeof body.pageId !== "string" || (body.placement !== "page" && body.placement !== "inline")) {
+    throw new Error("database");
+  }
+  return { id: body.id, pageId: body.pageId, placement: body.placement };
+}
+
+export async function loadDatabase(id: string): Promise<DatabaseDetail> {
+  const response = await fetch(`/api/databases/${encodeURIComponent(id)}`);
+  return parseDetail(await databaseJson(response));
+}
+
+export async function saveDatabaseView(id: string, config: ViewConfig): Promise<ViewConfig> {
+  const response = await fetch(`/api/databases/${encodeURIComponent(id)}/view`, {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(config),
+  });
+  const body = plainRecord(await databaseJson(response));
+  if (!Array.isArray(body.filters) || !Array.isArray(body.sorts)) {
+    throw new Error("view");
+  }
+  return { filters: body.filters.map(parseFilter), sorts: body.sorts.map(parseSort) };
+}
+
+export async function createDatabaseProperty(id: string, input: { name: string; type: PropertyType; options?: { name: string; group?: "todo" | "doing" | "done" }[] }): Promise<DatabaseProperty> {
+  const response = await fetch(`/api/databases/${encodeURIComponent(id)}/properties`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(input.options ? input : { name: input.name, type: input.type }),
+  });
+  if (response.status !== 201) {
+    throw new Error((await readErrorMessage(response)) || "property");
+  }
+  return parseProperty(await response.json());
+}
+
+export async function deleteDatabaseProperty(id: string, propertyId: string): Promise<void> {
+  const response = await fetch(`/api/databases/${encodeURIComponent(id)}/properties/${encodeURIComponent(propertyId)}`, { method: "DELETE" });
+  if (!response.ok) {
+    throw new Error((await readErrorMessage(response)) || "property");
+  }
+}
+
+export async function createDatabaseRow(id: string, title: string): Promise<LivePage> {
+  const response = await fetch(`/api/databases/${encodeURIComponent(id)}/rows`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ title }),
+  });
+  if (response.status !== 201) {
+    throw new Error((await readErrorMessage(response)) || "row");
+  }
+  return readLivePage(await response.json());
+}
+
+export async function deleteDatabaseRow(id: string, pageId: string): Promise<void> {
+  const response = await fetch(`/api/databases/${encodeURIComponent(id)}/rows/${encodeURIComponent(pageId)}`, { method: "DELETE" });
+  if (!response.ok) {
+    throw new Error((await readErrorMessage(response)) || "row");
+  }
+}
+
+export async function saveDatabaseCell(id: string, pageId: string, propertyId: string, value: unknown): Promise<DatabaseQueryRow> {
+  const response = await fetch(`/api/databases/${encodeURIComponent(id)}/rows/${encodeURIComponent(pageId)}/cells`, {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ propertyId, value }),
+  });
+  return parseQueryRow(await databaseJson(response));
+}
+
+export async function loadDatabaseRows(id: string, cursor: string | null, unfiltered = false): Promise<{ rows: DatabaseQueryRow[]; nextCursor: string | null }> {
+  const url = new URL(`/api/databases/${encodeURIComponent(id)}/rows`, window.location.origin);
+  url.searchParams.set("pageSize", "50");
+  if (cursor) {
+    url.searchParams.set("cursor", cursor);
+  }
+  if (unfiltered) {
+    url.searchParams.set("unfiltered", "1");
+  }
+  const response = await fetch(`${url.pathname}${url.search}`);
+  const body = plainRecord(await databaseJson(response));
+  if (!Array.isArray(body.rows)) {
+    throw new Error("rows");
+  }
+  return { rows: body.rows.map(parseQueryRow), nextCursor: readCursor(body.nextCursor) };
+}
+
+export async function trashAllDatabaseRows(id: string): Promise<void> {
+  let cursor: string | null = null;
+  const ids: string[] = [];
+  for (let hop = 0; hop < 80; hop += 1) {
+    const page = await loadDatabaseRows(id, cursor, true);
+    ids.push(...page.rows.map((row) => row.id));
+    if (page.nextCursor === null) {
+      cursor = null;
+      break;
+    }
+    cursor = page.nextCursor;
+  }
+  if (cursor !== null) {
+    throw new Error("trash row");
+  }
+  for (const pageId of ids) {
+    const response = await fetch(`/api/databases/${encodeURIComponent(id)}/rows/${encodeURIComponent(pageId)}`, { method: "DELETE" });
+    if (!response.ok && response.status !== 404) {
+      throw new Error("trash row");
+    }
+  }
 }
