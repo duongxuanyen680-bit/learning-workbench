@@ -1226,6 +1226,9 @@ export function DatabaseTable({ databaseId, variant }: { databaseId: string; var
           rows={rows}
           onCommit={commitValue}
           onEditGroup={(row, property) => setDialog({ kind: "choice", row, property })}
+          onPatch={(patch) => {
+            void persistView(patch);
+          }}
         />
       )}
       {dialog?.kind === "column" ? (

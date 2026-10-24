@@ -1174,6 +1174,34 @@ test("页面标题的菜单把手平时不占位，悬停才出现", async () =>
   }
 });
 
+test("标题悬停把手和段落把手一样能看见", async () => {
+  const created = await createPage("标题把手");
+  await putBlocks(created.id, [paragraph("grip1", "a0", "这句用来对照把手")]);
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  try {
+    await openPage(page, created.id);
+    await page.getByText("这句用来对照把手", { exact: true }).waitFor();
+    await page.mouse.move(8, 8);
+    await page.evaluate(() => {
+      if (document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
+    });
+    assert.equal(await page.locator(".title-row .page-handle").evaluate((element) => getComputedStyle(element).opacity), "0");
+    await page.getByLabel("页面标题").hover();
+    const titleGrip = await page.locator(".title-row .page-handle .grip").boundingBox();
+    const titleColor = await page.locator(".title-row .page-handle").evaluate((element) => getComputedStyle(element).color);
+    assert.ok(titleGrip && titleGrip.width >= 20 && titleGrip.height >= 20, JSON.stringify(titleGrip));
+    assert.equal(titleColor, "rgb(31, 31, 31)");
+    await page.getByText("这句用来对照把手", { exact: true }).hover();
+    const blockGrip = await page.locator(".bn-side-menu .grip").boundingBox();
+    assert.ok(titleGrip && blockGrip, JSON.stringify({ titleGrip, blockGrip }));
+    assert.ok(titleGrip.width + 0.5 >= blockGrip.width, JSON.stringify({ titleGrip, blockGrip }));
+  } finally {
+    await page.close();
+  }
+});
+
 test("Ctrl+Shift+P 打开移动到，并把当前块移到另一页", async () => {
   const source = await createPage("快捷移动页");
   const target = await createPage("快捷移动目标");

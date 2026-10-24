@@ -154,26 +154,39 @@ function storesTree(group: DraftGroup): boolean {
   return group.items.some((item) => item.kind === "group");
 }
 
-function advancedPatch(detail: DatabaseDetail, tree: DraftGroup | null): Partial<ViewConfig> | null {
-  const patch: Partial<ViewConfig> = {};
-  if (tree) {
-    const packedTree = packGroup(detail, tree);
-    if (!packedTree) {
-      return null;
-    }
-    if (storesTree(tree)) {
-      patch.filter = packedTree;
-    } else {
-      const leaves = packedTree.items.filter((item): item is ViewFilter => !("items" in item));
-      patch.filters = [...detail.filters, ...leaves];
-      if (detail.filter) {
-        patch.filter = null;
-      }
-    }
-  } else if (detail.filter) {
-    patch.filter = null;
+function draftFromDetail(detail: DatabaseDetail): DraftGroup | null {
+  if (detail.filter) {
+    return draftGroup(detail.filter);
   }
-  return patch;
+  if (detail.filters.length === 0) {
+    return null;
+  }
+  return { op: "and", items: detail.filters.map((filter) => draftNode(filter)) };
+}
+
+function advancedPatch(detail: DatabaseDetail, tree: DraftGroup | null): Partial<ViewConfig> | null {
+  if (!tree) {
+    const patch: Partial<ViewConfig> = {};
+    if (detail.filter) {
+      patch.filter = null;
+    } else if (detail.filters.length > 0) {
+      patch.filters = [];
+    }
+    return patch;
+  }
+  const packedTree = packGroup(detail, tree);
+  if (!packedTree) {
+    return null;
+  }
+  if (storesTree(tree)) {
+    const patch: Partial<ViewConfig> = { filter: packedTree };
+    if (!detail.filter) {
+      patch.filters = [];
+    }
+    return patch;
+  }
+  const leaves = packedTree.items.filter((item): item is ViewFilter => !("items" in item));
+  return { filters: leaves, filter: null };
 }
 
 function valueLabel(property: DatabaseProperty | undefined, value: ViewFilter["value"]): string {
@@ -337,7 +350,7 @@ function GroupEditor({
         </button>
         <button
           type="button"
-          className="ghost db-hit"
+          className="ghost db-hit db-secondary"
           disabled={!first}
           onClick={() => {
             const filter = blankDraft(detail);
@@ -351,7 +364,7 @@ function GroupEditor({
         </button>
         <button
           type="button"
-          className="ghost db-hit"
+          className="ghost db-hit db-secondary"
           disabled={depth >= 3 || !first}
           onClick={() => {
             const filter = blankDraft(detail);
@@ -969,7 +982,7 @@ function SortChipEditor({
 }
 
 function AdvancedDialog({ detail, onClose, onSave }: { detail: DatabaseDetail; onClose: () => void; onSave: (patch: Partial<ViewConfig>) => Promise<void> }) {
-  const [tree, setTree] = useState<DraftGroup | null>(() => (detail.filter ? draftGroup(detail.filter) : null));
+  const [tree, setTree] = useState<DraftGroup | null>(() => draftFromDetail(detail));
   const [failed, setFailed] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const first = detail.properties[0];
@@ -994,12 +1007,13 @@ function AdvancedDialog({ detail, onClose, onSave }: { detail: DatabaseDetail; o
   return (
     <Modal title="高级筛选" onClose={onClose}>
       {failed ? <p role="alert">{failed}</p> : null}
+      <p className="note">可以把条件分组。组与组之间选满足全部，或满足任一。</p>
       {tree ? (
         <GroupEditor detail={detail} depth={1} group={tree} onChange={setTree} onRemove={() => setTree(null)} />
       ) : (
         <button
           type="button"
-          className="ghost db-hit"
+          className="ghost db-hit db-secondary"
           disabled={!first}
           onClick={() => {
             const filter = blankDraft(detail);
@@ -1016,7 +1030,7 @@ function AdvancedDialog({ detail, onClose, onSave }: { detail: DatabaseDetail; o
         <button type="button" className="ghost db-hit" onClick={onClose}>
           取消
         </button>
-        <button type="button" className="ghost db-hit" disabled={busy} onClick={() => void save()}>
+        <button type="button" className="primary db-hit" disabled={busy} onClick={() => void save()}>
           保存
         </button>
       </div>

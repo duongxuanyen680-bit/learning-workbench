@@ -347,8 +347,431 @@ async function shootTables() {
   }
 }
 
+function localDay() {
+  const now = new Date();
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  const day = String(now.getDate()).padStart(2, "0");
+  return {
+    key: `${now.getFullYear()}-${month}-${day}`,
+    heading: `${now.getFullYear()}年${now.getMonth() + 1}月`,
+  };
+}
+
+function viewBody(extra) {
+  return {
+    filters: [],
+    sorts: [],
+    type: "table",
+    groupPropertyId: null,
+    coverPropertyId: null,
+    datePropertyId: null,
+    filter: null,
+    ...extra,
+  };
+}
+
+async function uploadId(origin, name, type, bytes) {
+  const reserved = await postJson(origin, "/api/files", { name, contentType: type, byteCount: bytes.length }, 201);
+  const put = await fetch(`${origin}${reserved.uploadPath}`, { method: "PUT", body: bytes });
+  if (!put.ok) {
+    throw new Error(await put.text());
+  }
+  return reserved.id;
+}
+
+async function openLibrary(page, origin, pageId) {
+  await page.goto(`${origin}/#/library/${encodeURIComponent(pageId)}`, { waitUntil: "networkidle" });
+}
+
+async function showView(page, label, ready) {
+  await page.getByRole("button", { name: label, exact: true }).click();
+  await page.getByRole("button", { name: label, pressed: true }).waitFor();
+  await ready();
+}
+
+async function assertOneCreate(page) {
+  const buttons = page.locator("main .primary");
+  const count = await buttons.count();
+  if (count !== 1) {
+    throw new Error(`primary count ${count}`);
+  }
+  const text = (await buttons.first().innerText()).trim();
+  if (text !== "新建") {
+    throw new Error(`primary text ${text}`);
+  }
+}
+
+async function assertNarrow(page) {
+  const side = await page.locator(".side").evaluate((element) => {
+    const style = getComputedStyle(element);
+    return { position: style.position, visibility: style.visibility };
+  });
+  if (side.position !== "fixed" || side.visibility !== "hidden") {
+    throw new Error(`sidebar ${JSON.stringify(side)}`);
+  }
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  if (overflow > 1) {
+    throw new Error(`page overflows by ${overflow}`);
+  }
+  const viewport = { width: 560, height: 800 };
+  assertInside(await page.getByRole("button", { name: "新建", exact: true }).boundingBox(), viewport, "新建");
+  assertInside(await page.getByRole("button", { name: "筛选", exact: true }).boundingBox(), viewport, "筛选");
+}
+
+async function paintOf(page) {
+  return page.evaluate(() => {
+    const body = getComputedStyle(document.body);
+    const side = document.querySelector(".side");
+    const sideStyle = side ? getComputedStyle(side) : null;
+    return {
+      bg: body.backgroundColor,
+      color: body.color,
+      side: sideStyle ? sideStyle.backgroundColor : "",
+    };
+  });
+}
+
+async function compareShot(browser, qaDir, name) {
+  const ref = await readFile("/workspace/workbench-plan/ref/notion-ref.png");
+  const shot = await readFile(path.join(qaDir, `${name}-1280.png`));
+  const compare = await browser.newContext({ viewport: { width: 2400, height: 900 }, colorScheme: "light" });
+  const comparePage = await compare.newPage();
+  await comparePage.setContent(`<!doctype html>
+    <meta charset="utf-8">
+    <style>
+      html, body { margin: 0; background: #fff; }
+      .row { display: flex; align-items: flex-start; gap: 12px; width: max-content; background: #fff; }
+      img { height: 800px; width: auto; display: block; }
+    </style>
+    <div class="row">
+      <img alt="" src="data:image/png;base64,${ref.toString("base64")}">
+      <img alt="" src="data:image/png;base64,${shot.toString("base64")}">
+    </div>`);
+  await comparePage.locator(".row").screenshot({ path: path.join(qaDir, `compare-${name}.png`) });
+  await compare.close();
+}
+
+async function openAdvanced(page) {
+  await page.getByRole("button", { name: "筛选", exact: true }).click();
+  await page.getByRole("menuitem", { name: "高级筛选", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "高级筛选" });
+  await dialog.waitFor();
+  return dialog;
+}
+
+async function shootViews() {
+  execFileSync("npm", ["run", "build", "-w", "@workbench/web"], {
+    cwd: root,
+    stdio: "inherit",
+    env: { ...process.env, CI: "1" },
+  });
+  const server = await startLocalWorker();
+  const browser = await launchBrowser();
+  const qaDir = path.join(root, "qa");
+  const shotsDir = "/workspace/workbench-plan/step6-shots";
+  await mkdir(qaDir, { recursive: true });
+  await mkdir(shotsDir, { recursive: true });
+  const day = localDay();
+  const views = [
+    ["board", "看板"],
+    ["list", "列表"],
+    ["gallery", "画廊"],
+    ["calendar", "日历"],
+  ];
+  try {
+    const created = await seedPage(server.origin, "视图验收", null);
+    const database = await postJson(server.origin, "/api/databases", { pageId: created.id, placement: "page" }, 201);
+    const subject = await postJson(
+      server.origin,
+      `/api/databases/${database.id}/properties`,
+      { name: "科目", type: "select", options: [{ name: "数学" }, { name: "英语" }, { name: "物理" }] },
+      201,
+    );
+    const cover = await postJson(server.origin, `/api/databases/${database.id}/properties`, { name: "封面", type: "file" }, 201);
+    const date = await postJson(server.origin, `/api/databases/${database.id}/properties`, { name: "日期", type: "date" }, 201);
+    const math = subject.options.find((option) => option.name === "数学");
+    const english = subject.options.find((option) => option.name === "英语");
+    if (!math || !english) {
+      throw new Error("missing subject option");
+    }
+    const fileId = await uploadId(server.origin, "封面.png", "image/png", TINY_PNG);
+    const first = await postJson(server.origin, `/api/databases/${database.id}/rows`, { title: "函数" }, 201);
+    const second = await postJson(server.origin, `/api/databases/${database.id}/rows`, { title: "阅读" }, 201);
+    await putJson(server.origin, `/api/databases/${database.id}/rows/${first.id}/cells`, { propertyId: subject.id, value: math.id });
+    await putJson(server.origin, `/api/databases/${database.id}/rows/${second.id}/cells`, { propertyId: subject.id, value: english.id });
+    await putJson(server.origin, `/api/databases/${database.id}/rows/${first.id}/cells`, { propertyId: cover.id, value: fileId });
+    await putJson(server.origin, `/api/databases/${database.id}/rows/${first.id}/cells`, { propertyId: date.id, value: day.key });
+    await putJson(
+      server.origin,
+      `/api/databases/${database.id}/view`,
+      viewBody({
+        type: "board",
+        groupPropertyId: subject.id,
+        coverPropertyId: cover.id,
+        datePropertyId: date.id,
+      }),
+    );
+
+    async function ready(page, label) {
+      if (label === "日历") {
+        await page.getByText(day.heading, { exact: true }).waitFor();
+        const card = page.getByRole("region", { name: day.key }).getByRole("link", { name: "函数", exact: true });
+        await card.waitFor();
+        await card.scrollIntoViewIfNeeded();
+        return;
+      }
+      if (label === "画廊") {
+        await page.locator("img.db-cover").first().waitFor();
+      }
+      await page.getByRole("region", { name: "数学" }).getByRole("link", { name: "函数", exact: true }).waitFor();
+      await page.getByRole("region", { name: "英语" }).waitFor();
+    }
+
+    async function capture(context, suffix, narrow) {
+      const page = await context.newPage();
+      await openLibrary(page, server.origin, created.id);
+      await page.getByRole("button", { name: "看板", exact: true }).waitFor();
+      for (const [name, label] of views) {
+        await showView(page, label, () => ready(page, label));
+        await assertOneCreate(page);
+        if (narrow) {
+          await assertNarrow(page);
+          if (label === "看板") {
+            const metrics = await page.locator(".db-board").evaluate((element) => ({
+              scroll: element.scrollWidth,
+              client: element.clientWidth,
+            }));
+            if (metrics.scroll <= metrics.client) {
+              throw new Error(`board does not scroll ${JSON.stringify(metrics)}`);
+            }
+          }
+        }
+        if (suffix === "dark") {
+          const paint = await paintOf(page);
+          if (paint.bg !== "rgb(14, 19, 26)" || paint.color !== "rgb(255, 255, 255)" || paint.side !== "rgb(23, 28, 36)") {
+            throw new Error(`dark paint ${JSON.stringify(paint)}`);
+          }
+          if (label === "画廊" && (await page.locator("img.db-cover").count()) < 1) {
+            throw new Error("gallery dark lost the cover");
+          }
+        }
+        await page.screenshot({ path: path.join(qaDir, `${name}-${suffix}.png`) });
+      }
+      await context.close();
+    }
+
+    const wide = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: "light", reducedMotion: "reduce" });
+    await capture(wide, "1280", false);
+    const dark = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: "dark", reducedMotion: "reduce" });
+    await capture(dark, "dark", false);
+    const narrow = await browser.newContext({ viewport: { width: 560, height: 800 }, colorScheme: "light", reducedMotion: "reduce" });
+    await capture(narrow, "560", true);
+    for (const [name] of views) {
+      await compareShot(browser, qaDir, name);
+    }
+
+    const filterHost = await seedPage(server.origin, "筛选验收", null);
+    const filterDb = await postJson(server.origin, "/api/databases", { pageId: filterHost.id, placement: "page" }, 201);
+    const amount = await postJson(server.origin, `/api/databases/${filterDb.id}/properties`, { name: "数量", type: "number" }, 201);
+    const sample = await postJson(server.origin, `/api/databases/${filterDb.id}/rows`, { title: "甲" }, 201);
+    await putJson(server.origin, `/api/databases/${filterDb.id}/rows/${sample.id}/cells`, { propertyId: amount.id, value: 9 });
+    const filterPage = await (await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: "light", reducedMotion: "reduce" })).newPage();
+    await openLibrary(filterPage, server.origin, filterHost.id);
+    await filterPage.getByRole("link", { name: "甲", exact: true }).waitFor();
+    const emptyDialog = await openAdvanced(filterPage);
+    await emptyDialog.getByText("可以把条件分组。组与组之间选满足全部，或满足任一。").waitFor();
+    if ((await emptyDialog.locator(".db-group").count()) !== 0) {
+      throw new Error("empty advanced dialog already has a group");
+    }
+    await emptyDialog.getByRole("button", { name: "添加一组", exact: true }).waitFor();
+    await emptyDialog.getByRole("button", { name: "取消", exact: true }).waitFor();
+    await emptyDialog.getByRole("button", { name: "保存", exact: true }).waitFor();
+    await filterPage.screenshot({ path: path.join(qaDir, "6d-advanced-empty-1280.png") });
+    await emptyDialog.getByRole("button", { name: "取消", exact: true }).click();
+    await emptyDialog.waitFor({ state: "detached" });
+    await filterPage.getByRole("button", { name: "筛选", exact: true }).click();
+    await filterPage.getByRole("menuitem", { name: "数量", exact: true }).click();
+    await filterPage.getByLabel("条件 1 操作", { exact: true }).selectOption("gt");
+    await filterPage.getByLabel("条件 1 值", { exact: true }).fill("0");
+    await filterPage.getByRole("button", { name: "添加", exact: true }).click();
+    await filterPage.getByRole("button", { name: "数量 大于 0", exact: true }).waitFor();
+    const filledDialog = await openAdvanced(filterPage);
+    await filledDialog.getByText("可以把条件分组。组与组之间选满足全部，或满足任一。").waitFor();
+    if ((await filledDialog.getByLabel("第1层 条件 1 值").inputValue()) !== "0") {
+      throw new Error("advanced dialog dropped the toolbar filter");
+    }
+    await filterPage.screenshot({ path: path.join(qaDir, "6d-advanced-filled-1280.png") });
+    await filledDialog.getByRole("button", { name: "取消", exact: true }).click();
+    await putJson(
+      server.origin,
+      `/api/databases/${filterDb.id}/view`,
+      viewBody({
+        filter: {
+          op: "or",
+          items: [
+            { propertyId: amount.id, operator: "gt", value: 8 },
+            {
+              op: "and",
+              items: [
+                { propertyId: amount.id, operator: "gt", value: 2 },
+                { op: "and", items: [{ propertyId: amount.id, operator: "lt", value: 6 }] },
+              ],
+            },
+          ],
+        },
+      }),
+    );
+    await filterPage.reload({ waitUntil: "networkidle" });
+    const nested = await openAdvanced(filterPage);
+    if ((await nested.locator(".db-group").count()) !== 3) {
+      throw new Error(`filter layers ${await nested.locator(".db-group").count()}`);
+    }
+    await nested.getByRole("button", { name: "满足全部", exact: true }).first().waitFor();
+    await nested.getByRole("button", { name: "满足任一", exact: true }).first().waitFor();
+    const layerBoxes = await nested.locator(".db-group").evaluateAll((nodes) =>
+      nodes.map((node) => {
+        const box = node.getBoundingClientRect();
+        return { top: box.top, bottom: box.bottom };
+      }),
+    );
+    const viewportHeight = 800;
+    if (layerBoxes.some((box) => box.top < 0 || box.bottom > viewportHeight)) {
+      throw new Error(`filter layers outside viewport ${JSON.stringify(layerBoxes)}`);
+    }
+    const dialogPaint = await nested.evaluate((element) => {
+      const style = getComputedStyle(element);
+      return { bg: style.backgroundColor, shadow: style.boxShadow, radius: style.borderRadius };
+    });
+    if (dialogPaint.bg !== "rgb(255, 255, 255)" || !dialogPaint.shadow.includes("rgba(31, 31, 31, 0.05)") || dialogPaint.radius !== "12px") {
+      throw new Error(`filter dialog paint ${JSON.stringify(dialogPaint)}`);
+    }
+    await filterPage.screenshot({ path: path.join(qaDir, "filter-1280.png") });
+    await filterPage.context().close();
+
+    const alignHost = await seedPage(server.origin, "列对齐", null);
+    const alignDb = await postJson(server.origin, "/api/databases", { pageId: alignHost.id, placement: "page" }, 201);
+    const countProp = await postJson(server.origin, `/api/databases/${alignDb.id}/properties`, { name: "题量", type: "number" }, 201);
+    const alignDate = await postJson(server.origin, `/api/databases/${alignDb.id}/properties`, { name: "日期", type: "date" }, 201);
+    const alignRow = await postJson(server.origin, `/api/databases/${alignDb.id}/rows`, { title: "甲" }, 201);
+    await putJson(server.origin, `/api/databases/${alignDb.id}/rows/${alignRow.id}/cells`, { propertyId: countProp.id, value: 12 });
+    await putJson(server.origin, `/api/databases/${alignDb.id}/rows/${alignRow.id}/cells`, { propertyId: alignDate.id, value: "2026-10-24" });
+    const alignContext = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: "light", reducedMotion: "reduce" });
+    const alignPage = await alignContext.newPage();
+    await openLibrary(alignPage, server.origin, alignHost.id);
+    await alignPage.getByRole("button", { name: "题量 甲", exact: true }).waitFor();
+    async function edge(locator) {
+      return locator.evaluate((element) => {
+        const range = document.createRange();
+        range.selectNodeContents(element);
+        const text = range.getBoundingClientRect();
+        const host = element.getBoundingClientRect();
+        return { rightGap: host.right - text.right, align: getComputedStyle(element).textAlign };
+      });
+    }
+    const numberHead = await edge(alignPage.getByRole("columnheader", { name: "题量", exact: true }).locator("button"));
+    const numberCell = await edge(alignPage.getByRole("button", { name: "题量 甲", exact: true }));
+    const dateHead = await edge(alignPage.getByRole("columnheader", { name: "日期", exact: true }).locator("button"));
+    const dateCell = await edge(alignPage.getByRole("button", { name: "日期 甲", exact: true }));
+    for (const [name, head, cell] of [
+      ["题量", numberHead, numberCell],
+      ["日期", dateHead, dateCell],
+    ]) {
+      if (head.align !== "right" || cell.align !== "right" || Math.abs(head.rightGap - cell.rightGap) > 2) {
+        throw new Error(`${name} align ${JSON.stringify({ head, cell })}`);
+      }
+    }
+    await alignPage.screenshot({ path: path.join(qaDir, "6d-table-align-1280.png") });
+    await alignContext.close();
+
+    const boardHost = await seedPage(server.origin, "看板空态", null);
+    const boardDb = await postJson(server.origin, "/api/databases", { pageId: boardHost.id, placement: "page" }, 201);
+    const status = await postJson(
+      server.origin,
+      `/api/databases/${boardDb.id}/properties`,
+      {
+        name: "状态",
+        type: "status",
+        options: [
+          { name: "待办", group: "todo" },
+          { name: "完成", group: "done" },
+        ],
+      },
+      201,
+    );
+    const boardRow = await postJson(server.origin, `/api/databases/${boardDb.id}/rows`, { title: "甲" }, 201);
+    await putJson(server.origin, `/api/databases/${boardDb.id}/rows/${boardRow.id}/cells`, {
+      propertyId: status.id,
+      value: status.options[0].id,
+    });
+    await putJson(server.origin, `/api/databases/${boardDb.id}/view`, viewBody({ type: "board" }));
+    const boardContext = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: "light", reducedMotion: "reduce" });
+    const boardPage = await boardContext.newPage();
+    await openLibrary(boardPage, server.origin, boardHost.id);
+    await boardPage.getByRole("button", { name: "看板", pressed: true }).waitFor();
+    await boardPage.getByText("看板按一个单选或状态属性分成几列。", { exact: true }).waitFor();
+    await boardPage.getByLabel("看板分组属性").waitFor();
+    if ((await boardPage.locator(".db-bcard").count()) !== 0 || (await boardPage.getByRole("link", { name: "甲", exact: true }).count()) !== 0) {
+      throw new Error("ungrouped board still shows a card");
+    }
+    await boardPage.screenshot({ path: path.join(qaDir, "6d-board-nogroup-1280.png") });
+    await boardContext.close();
+
+    const titleHost = await seedPage(server.origin, "标题把手", null);
+    await putBlocks(server.origin, titleHost.id, [
+      {
+        id: "shot-grip",
+        parentBlockId: null,
+        sortKey: "a0",
+        type: "paragraph",
+        props: {},
+        content: [{ type: "text", text: "这句用来对照把手", styles: {} }],
+        baseVersion: null,
+      },
+    ]);
+    const titleContext = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: "light", reducedMotion: "reduce" });
+    const titlePage = await titleContext.newPage();
+    await openLibrary(titlePage, server.origin, titleHost.id);
+    await titlePage.getByText("这句用来对照把手", { exact: true }).waitFor();
+    await titlePage.mouse.move(8, 8);
+    await titlePage.evaluate(() => {
+      if (document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
+    });
+    await titlePage.getByLabel("页面标题").hover();
+    const grip = await titlePage.locator(".title-row .page-handle .grip").boundingBox();
+    const gripOpacity = await titlePage.locator(".title-row .page-handle").evaluate((element) => getComputedStyle(element).opacity);
+    if (gripOpacity !== "1" || !grip || grip.width < 20 || grip.height < 20) {
+      throw new Error(`title grip ${gripOpacity} ${JSON.stringify(grip)}`);
+    }
+    await titlePage.screenshot({ path: path.join(qaDir, "6d-title-hover-1280.png") });
+    await titleContext.close();
+
+    const names = [
+      ...views.flatMap(([name]) => [`${name}-1280.png`, `${name}-dark.png`, `${name}-560.png`, `compare-${name}.png`]),
+      "filter-1280.png",
+      "6d-advanced-empty-1280.png",
+      "6d-advanced-filled-1280.png",
+      "6d-table-align-1280.png",
+      "6d-board-nogroup-1280.png",
+      "6d-title-hover-1280.png",
+    ];
+    for (const name of names) {
+      await copyFile(path.join(qaDir, name), path.join(shotsDir, name));
+    }
+  } finally {
+    await browser.close();
+    await server.stop();
+  }
+}
+
 if (process.argv.includes("--tables")) {
   await shootTables();
+  process.exit(0);
+}
+
+if (process.argv.includes("--views")) {
+  await shootViews();
   process.exit(0);
 }
 

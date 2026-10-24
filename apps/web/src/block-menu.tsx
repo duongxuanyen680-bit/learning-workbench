@@ -229,6 +229,19 @@ function Grip() {
   );
 }
 
+function PageGrip() {
+  return (
+    <svg className="grip" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true">
+      <circle cx="8.5" cy="6.5" r="1.8" />
+      <circle cx="15.5" cy="6.5" r="1.8" />
+      <circle cx="8.5" cy="12" r="1.8" />
+      <circle cx="15.5" cy="12" r="1.8" />
+      <circle cx="8.5" cy="17.5" r="1.8" />
+      <circle cx="15.5" cy="17.5" r="1.8" />
+    </svg>
+  );
+}
+
 type ChildItem = {
   id: string;
   label: string;
@@ -980,7 +993,7 @@ export function PageBlockMenu({
         aria-expanded={open}
         onClick={() => setOpen((value) => !value)}
       >
-        <Grip />
+        <PageGrip />
       </button>
       {open ? (
         <BlockMenuPanel

@@ -713,3 +713,45 @@ test("筛选值弹层按回车也会添加条件", async () => {
     await page.close();
   }
 });
+
+test("数字和日期的表头与首格靠同一侧", async () => {
+  const created = await createPage("列对齐");
+  const database = await createDatabase(created.id, "page");
+  const number = await addProperty(database.id, { name: "题量", type: "number" });
+  const date = await addProperty(database.id, { name: "日期", type: "date" });
+  const row = await addRow(database.id, "甲");
+  await writeCell(database.id, row.id, number.id, 12);
+  await writeCell(database.id, row.id, date.id, "2026-10-24");
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  try {
+    await openLibrary(page, created.id);
+    await page.getByRole("button", { name: "题量 甲" }).waitFor();
+    async function side(locator) {
+      return locator.evaluate((element) => {
+        const range = document.createRange();
+        range.selectNodeContents(element);
+        const text = range.getBoundingClientRect();
+        const host = element.getBoundingClientRect();
+        return {
+          rightGap: host.right - text.right,
+          align: getComputedStyle(element).textAlign,
+        };
+      });
+    }
+    const numberHead = await side(page.getByRole("columnheader", { name: "题量", exact: true }).locator("button"));
+    const numberCell = await side(page.getByRole("button", { name: "题量 甲", exact: true }));
+    const dateHead = await side(page.getByRole("columnheader", { name: "日期", exact: true }).locator("button"));
+    const dateCell = await side(page.getByRole("button", { name: "日期 甲", exact: true }));
+    for (const pair of [
+      ["题量", numberHead, numberCell],
+      ["日期", dateHead, dateCell],
+    ]) {
+      const [name, head, cell] = pair;
+      assert.equal(head.align, "right", name);
+      assert.equal(cell.align, "right", name);
+      assert.ok(Math.abs(head.rightGap - cell.rightGap) <= 2, `${name} ${JSON.stringify({ head, cell })}`);
+    }
+  } finally {
+    await page.close();
+  }
+});

@@ -630,16 +630,43 @@ function CalendarView({
   );
 }
 
+function BoardEmpty({ detail, onPatch }: { detail: DatabaseDetail; onPatch: (patch: Partial<ViewConfig>) => void }) {
+  const choices = detail.properties.filter((property) => property.type === "select" || property.type === "status");
+  return (
+    <div className="db-board-empty">
+      <p className="note">看板按一个单选或状态属性分成几列。</p>
+      <label className="db-inline-field">
+        分组属性
+        <select
+          aria-label="看板分组属性"
+          value={detail.groupPropertyId ?? ""}
+          disabled={choices.length === 0}
+          onChange={(event) => onPatch({ groupPropertyId: event.currentTarget.value === "" ? null : event.currentTarget.value })}
+        >
+          <option value="">{choices.length === 0 ? "还没有单选或状态" : "选择属性"}</option>
+          {choices.map((property) => (
+            <option key={property.id} value={property.id}>
+              {property.name}
+            </option>
+          ))}
+        </select>
+      </label>
+    </div>
+  );
+}
+
 export function RecordViews({
   detail,
   rows,
   onCommit,
   onEditGroup,
+  onPatch,
 }: {
   detail: DatabaseDetail;
   rows: readonly DatabaseQueryRow[];
   onCommit: (row: DatabaseQueryRow, property: DatabaseProperty, value: unknown) => Promise<void>;
   onEditGroup: (row: DatabaseQueryRow, property: DatabaseProperty) => void;
+  onPatch: (patch: Partial<ViewConfig>) => void;
 }) {
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
@@ -686,12 +713,11 @@ export function RecordViews({
     ) : (
       <p className="note">先选一个日期属性</p>
     );
+  } else if (detail.type === "board" && !grouped) {
+    body = <BoardEmpty detail={detail} onPatch={onPatch} />;
   } else if (!grouped) {
     body = (
-      <>
-        {detail.type === "board" ? <p className="note">先选一个单选或状态</p> : null}
-        <PlainCards rows={rows} className={detail.type === "gallery" ? "db-gallery" : "db-list"} cardClass={detail.type === "gallery" ? "db-gcard" : "db-list-row"} cover={cover} />
-      </>
+      <PlainCards rows={rows} className={detail.type === "gallery" ? "db-gallery" : "db-list"} cardClass={detail.type === "gallery" ? "db-gcard" : "db-list-row"} cover={cover} />
     );
   } else if (detail.type === "board") {
     body = (

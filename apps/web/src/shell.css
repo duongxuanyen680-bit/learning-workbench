@@ -1131,6 +1131,14 @@ dialog h2 {
   font-variant-numeric: tabular-nums;
 }
 
+.db-table tr[data-db-row] td.num .db-cell,
+.db-table tr[data-db-row] td.num .db-read,
+.db-table tr[data-db-row] td.num input[type="text"],
+.db-table tr[data-db-row] td.num input[type="date"] {
+  justify-content: flex-end;
+  text-align: right;
+}
+
 .db-sticky {
   position: sticky;
   left: 0;
@@ -1263,6 +1271,10 @@ dialog h2 {
   max-height: calc(100vh - 48px);
   overflow: auto;
   box-shadow: 0 18px 40px rgba(31, 31, 31, 0.05);
+}
+
+.db-dialog > .note {
+  margin: 0 0 12px;
 }
 
 .db-field {
@@ -1489,7 +1501,10 @@ dialog h2 {
 .db-pop [role="menuitem"]:focus-visible { background: var(--hover); }
 
 .db-pop .dialog-actions .ghost,
-.db-pop .dialog-actions .primary {
+.db-pop .dialog-actions .primary,
+.db-dialog .dialog-actions .ghost,
+.db-dialog .dialog-actions .primary,
+.db-secondary {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1498,13 +1513,16 @@ dialog h2 {
   text-align: center;
 }
 
-.db-pop .dialog-actions .ghost {
+.db-pop .dialog-actions .ghost,
+.db-dialog .dialog-actions .ghost,
+.db-secondary {
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--hover);
 }
 
-.db-pop .dialog-actions .primary {
+.db-pop .dialog-actions .primary,
+.db-dialog .dialog-actions .primary {
   border: 0;
   border-radius: 999px;
   background: var(--accent);
@@ -1513,7 +1531,11 @@ dialog h2 {
 }
 
 .db-pop .dialog-actions .ghost:hover,
-.db-pop .dialog-actions .ghost:focus-visible { background: var(--line); }
+.db-pop .dialog-actions .ghost:focus-visible,
+.db-dialog .dialog-actions .ghost:hover,
+.db-dialog .dialog-actions .ghost:focus-visible,
+.db-secondary:hover,
+.db-secondary:focus-visible { background: var(--line); }
 
 .title-row,
 .page-child {
@@ -1564,6 +1586,7 @@ dialog h2 {
 .page-handle[aria-expanded="true"] {
   opacity: 1;
   pointer-events: auto;
+  color: var(--text);
 }
 
 .page-handle:hover { background: var(--hover); color: var(--text); }
@@ -1799,6 +1822,14 @@ dialog h2 {
   min-width: 0;
   overflow-x: auto;
   padding-bottom: 8px;
+}
+
+.db-board-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+  margin-top: 16px;
 }
 
 .db-column {

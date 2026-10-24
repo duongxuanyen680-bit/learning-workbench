@@ -409,7 +409,19 @@ test("三层筛选保存后，刷新对话框和行都还在", async () => {
     await page.getByRole("button", { name: "筛选", exact: true }).click();
     await page.getByRole("menuitem", { name: "高级筛选", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "高级筛选" });
-    await dialog.getByRole("button", { name: "添加一组", exact: true }).click();
+    await dialog.getByText("可以把条件分组。组与组之间选满足全部，或满足任一。").waitFor();
+    const saveButton = dialog.getByRole("button", { name: "保存", exact: true });
+    const cancelButton = dialog.getByRole("button", { name: "取消", exact: true });
+    const addGroup = dialog.getByRole("button", { name: "添加一组", exact: true });
+    const paints = await Promise.all([saveButton, cancelButton, addGroup].map((button) => button.evaluate((element) => {
+      const style = getComputedStyle(element);
+      return { bg: style.backgroundColor, radius: style.borderRadius };
+    })));
+    assert.equal(paints[0].radius, "999px");
+    assert.notEqual(paints[0].bg, paints[1].bg);
+    assert.equal(paints[1].bg, paints[2].bg);
+    assert.notEqual(paints[2].bg, "rgba(0, 0, 0, 0)");
+    await addGroup.click();
     await dialog.getByLabel("第1层 条件 1 操作").selectOption("gt");
     await dialog.getByLabel("第1层 条件 1 值").fill("8");
     await dialog.getByRole("button", { name: "满足任一", exact: true }).first().click();
@@ -536,9 +548,12 @@ test("平铺条件和一层全满足一起保存，刷新后两行条件都还�
     await page.getByRole("button", { name: "筛选", exact: true }).click();
     await page.getByRole("menuitem", { name: "高级筛选", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "高级筛选" });
-    await dialog.getByRole("button", { name: "添加一组", exact: true }).click();
-    await dialog.getByLabel("第1层 条件 1 操作").selectOption("gt");
-    await dialog.getByLabel("第1层 条件 1 值").fill("8");
+    await dialog.getByText("可以把条件分组。组与组之间选满足全部，或满足任一。").waitFor();
+    assert.equal(await dialog.getByLabel("第1层 条件 1 操作").inputValue(), "gt");
+    assert.equal(await dialog.getByLabel("第1层 条件 1 值").inputValue(), "0");
+    await dialog.getByRole("button", { name: "添加条件", exact: true }).click();
+    await dialog.getByLabel("第1层 条件 2 操作").selectOption("gt");
+    await dialog.getByLabel("第1层 条件 2 值").fill("8");
     await dialog.getByRole("button", { name: "保存", exact: true }).click();
     await dialog.waitFor({ state: "detached" });
     await until(async () => {
@@ -561,7 +576,8 @@ test("平铺条件和一层全满足一起保存，刷新后两行条件都还�
     await page.getByRole("button", { name: "筛选", exact: true }).click();
     await page.getByRole("menuitem", { name: "高级筛选", exact: true }).click();
     const again = page.getByRole("dialog", { name: "高级筛选" });
-    assert.equal(await again.getByLabel("第1层 条件 1 操作").count(), 0);
+    assert.equal(await again.getByLabel("第1层 条件 1 值").inputValue(), "0");
+    assert.equal(await again.getByLabel("第1层 条件 2 值").inputValue(), "8");
     const stored = await databaseOf(database.id);
     assert.equal(stored.filter, null);
     assert.equal(stored.filters.length, 2);
@@ -702,7 +718,7 @@ test("整页数据库只有新建是主按钮，内联数据库切到看板也�
     assert.equal((await page.locator("main .primary").innerText()).trim(), "新建");
     await page.getByRole("button", { name: "看板", exact: true }).click();
     await page.getByRole("button", { name: "看板", pressed: true }).waitFor();
-    await page.getByText("先选一个单选或状态", { exact: true }).waitFor();
+    await page.getByText("看板按一个单选或状态属性分成几列。", { exact: true }).waitFor();
     assert.equal(await page.locator("main .primary").count(), 1);
     assert.equal(await page.locator(".db-block .primary").count(), 1);
     await openLibrary(page, inlineHost.id);
@@ -896,6 +912,43 @@ test("画廊封面只用文件地址，文字和已删除的文件都不成图�
     const missingCard = page.locator(".db-gcard", { has: page.getByRole("link", { name: "缺图", exact: true }) });
     await missingCard.getByText("文件已删除", { exact: true }).waitFor();
     assert.equal(await missingCard.locator("img").count(), 0);
+  } finally {
+    await page.close();
+  }
+});
+
+test("看板没选分组时说明怎么分列，选中状态后才出现列", async () => {
+  const created = await createPage("看板空态");
+  const database = await createDatabase(created.id, "page");
+  const status = await addProperty(database.id, {
+    name: "状态",
+    type: "status",
+    options: [
+      { name: "待办", group: "todo" },
+      { name: "完成", group: "done" },
+    ],
+  });
+  const row = await addRow(database.id, "甲");
+  await writeCell(database.id, row.id, status.id, status.options[0].id);
+  await putView(database.id, {
+    filters: [],
+    sorts: [],
+    type: "board",
+    groupPropertyId: null,
+    coverPropertyId: null,
+    datePropertyId: null,
+    filter: null,
+  });
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  try {
+    await openLibrary(page, created.id);
+    await page.getByRole("button", { name: "看板", pressed: true }).waitFor();
+    await page.getByText("看板按一个单选或状态属性分成几列。", { exact: true }).waitFor();
+    assert.equal(await page.locator(".db-bcard").count(), 0);
+    assert.equal(await page.getByRole("link", { name: "甲", exact: true }).count(), 0);
+    await page.getByLabel("看板分组属性").selectOption({ label: "状态" });
+    await page.getByRole("region", { name: "待办" }).getByRole("link", { name: "甲", exact: true }).waitFor();
+    await page.getByRole("region", { name: "完成" }).waitFor();
   } finally {
     await page.close();
   }
