@@ -1035,8 +1035,8 @@ dialog h2 {
 .db-table {
   border-collapse: separate;
   border-spacing: 0;
-  width: max-content;
-  min-width: 100%;
+  width: 100%;
+  table-layout: fixed;
   font-size: 14px;
 }
 
@@ -1044,7 +1044,7 @@ dialog h2 {
   position: sticky;
   top: 0;
   z-index: 2;
-  padding: 8px 10px;
+  padding: 0;
   border-bottom: 1px solid var(--line);
   background: var(--page);
   color: var(--muted);
@@ -1052,6 +1052,33 @@ dialog h2 {
   text-align: left;
   white-space: nowrap;
 }
+
+.db-head-label,
+.db-col-btn {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 40px;
+  padding: 0 10px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: 40px;
+  text-align: inherit;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.db-col-btn {
+  cursor: pointer;
+}
+
+.db-col-btn:hover { background: var(--hover); }
+
+
 
 .db-table td {
   padding: 0;
@@ -1083,37 +1110,59 @@ dialog h2 {
 }
 
 .db-name-row {
+  position: relative;
   display: flex;
   align-items: center;
   min-height: 40px;
 }
 
-.db-name-row .db-name {
-  width: auto;
-  flex: 0 1 auto;
+.db-row-handle {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 100%;
+  min-height: 40px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  opacity: 0;
 }
 
-.db-name-row .ghost {
-  flex: none;
-  white-space: nowrap;
+.db-table tbody tr:hover .db-row-handle,
+.db-table tbody tr:focus-within .db-row-handle,
+.db-row-handle[aria-expanded="true"] {
+  opacity: 1;
 }
+
+.db-row-handle:hover { color: var(--text); }
 
 .db-cell,
 .db-name,
 .db-read {
-  display: flex;
-  align-items: center;
+  display: block;
   box-sizing: border-box;
   min-height: 40px;
   width: 100%;
+  min-width: 0;
   padding: 0 10px;
   border: 0;
   background: transparent;
   color: var(--text);
   font: inherit;
+  line-height: 40px;
   text-align: inherit;
   text-decoration: none;
   cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .db-read {
@@ -1121,11 +1170,7 @@ dialog h2 {
 }
 
 .db-name {
-  min-width: 160px;
-}
-
-.db-cell {
-  min-width: 120px;
+  padding-left: 36px;
 }
 
 .db-table input[type="text"],
@@ -1140,10 +1185,25 @@ dialog h2 {
   font: inherit;
 }
 
+.db-table input[type="text"]:focus-visible,
+.db-table input[type="date"]:focus-visible {
+  outline-offset: -5px;
+  background: var(--page);
+}
+
+.db-check-hit {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 40px;
+  cursor: pointer;
+}
+
 .db-check {
   width: 18px;
   height: 18px;
-  margin: 0 10px;
+  margin: 0;
   accent-color: var(--accent);
 }
 
@@ -1151,12 +1211,14 @@ dialog h2 {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  min-height: 22px;
+  height: 22px;
   padding: 0 8px;
   border-radius: 999px;
   background: var(--hover);
   color: var(--muted);
   font-size: 12px;
+  line-height: 22px;
+  vertical-align: middle;
 }
 
 .db-dialog {
@@ -1219,7 +1281,55 @@ dialog h2 {
   min-height: 40px;
 }
 
+.db-menu {
+  position: fixed;
+  z-index: 6;
+  min-width: 148px;
+  margin: 0;
+  padding: 4px;
+  border-radius: 12px;
+  background: var(--page);
+  box-shadow: 0 18px 40px rgba(31, 31, 31, 0.05);
+}
+
+.db-menu button {
+  display: block;
+  width: 100%;
+  min-height: 40px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font: 15px/1.4 var(--sans);
+  text-align: left;
+  cursor: pointer;
+}
+
+.db-menu button:hover,
+.db-menu button:focus-visible { background: var(--hover); }
+
 @media (max-width: 560px) {
+  .db-table td,
+  .db-cell,
+  .db-name,
+  .db-read,
+  .db-name-row,
+  .db-head-label,
+  .db-col-btn,
+  .db-check-hit,
+  .db-table input[type="text"],
+  .db-table input[type="date"],
+  .db-choice,
+  .db-menu button {
+    min-height: 44px;
+  }
+
+  .db-head-label,
+  .db-col-btn {
+    line-height: 44px;
+  }
+
   .db-table td,
   .db-cell,
   .db-name,
@@ -1228,13 +1338,21 @@ dialog h2 {
   .db-table input[type="text"],
   .db-table input[type="date"],
   .db-choice {
-    min-height: 44px;
     height: 44px;
+    line-height: 44px;
+  }
+
+  .db-name { padding-left: 40px; }
+
+  .db-row-handle {
+    width: 44px;
+    min-height: 44px;
   }
 }
 
 @media (prefers-color-scheme: dark) {
-  .db-dialog {
+  .db-dialog,
+  .db-menu {
     box-shadow: 0 18px 40px rgba(0, 0, 0, 0.18);
   }
 }

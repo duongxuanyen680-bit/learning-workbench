@@ -499,3 +499,137 @@ test("一千行滚动时页面上的行不超过 40，单帧间隔不超过 100 
     await page.close();
   }
 });
+
+test("行删除能用键盘和鼠标完成，表头不显示删除", async () => {
+  const created = await createPage("行菜单");
+  const database = await createDatabase(created.id, "page");
+  const note = await addProperty(database.id, { name: "备注", type: "text" });
+  const first = await addRow(database.id, "甲");
+  const second = await addRow(database.id, "乙");
+  await writeCell(database.id, first.id, note.id, "左边");
+  await writeCell(database.id, second.id, note.id, "右边");
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  try {
+    await openLibrary(page, created.id);
+    await page.getByRole("link", { name: "甲", exact: true }).waitFor();
+    await page.getByRole("link", { name: "乙", exact: true }).waitFor();
+    const headers = (await page.getByRole("columnheader").allInnerTexts()).map((text) => text.replace(/\s+/g, " ").trim());
+    assert.deepEqual(headers, ["名称", "备注"]);
+    assert.equal(headers.some((text) => text.includes("删除")), false);
+    assert.equal(await page.locator(".db-table thead th").count(), await page.locator("[data-db-row]").first().locator("td").count());
+
+    const nameHead = await page.getByRole("columnheader", { name: "名称", exact: true }).boundingBox();
+    const noteHead = await page.getByRole("columnheader", { name: "备注", exact: true }).boundingBox();
+    const tableBox = await page.locator(".db-table").boundingBox();
+    const scrollBox = await page.locator(".db-scroll").boundingBox();
+    const labels = (await page.locator(".db-name").allInnerTexts()).map((text) => text.trim());
+    const keyboardLabel = labels[0];
+    const mouseLabel = labels[1];
+    const nameLink = await page.getByRole("link", { name: keyboardLabel, exact: true }).boundingBox();
+    const noteCell = await page.getByRole("button", { name: `备注 ${keyboardLabel}` }).boundingBox();
+    const handle = await page.getByRole("button", { name: `${keyboardLabel}的行菜单` }).boundingBox();
+    assert.ok(nameHead && noteHead && tableBox && scrollBox && nameLink && noteCell && handle && keyboardLabel && mouseLabel);
+    assert.ok(nameHead.width >= 200, `name width ${nameHead.width}`);
+    assert.ok(nameHead.width > noteHead.width, `name ${nameHead.width} note ${noteHead.width}`);
+    assert.ok(tableBox.width + 1 >= scrollBox.width, `table ${tableBox.width} scroll ${scrollBox.width}`);
+    assert.ok(Math.abs(noteHead.x + noteHead.width - (tableBox.x + tableBox.width)) < 3, "last column ends the table");
+    assert.ok(Math.abs(nameLink.x - nameHead.x) < 4, "name link lines up with its header");
+    assert.ok(Math.abs(noteCell.x - noteHead.x) < 4, "note cell lines up with its header");
+    assert.ok(handle.x >= nameHead.x - 1 && handle.x + handle.width <= nameHead.x + nameHead.width + 1, "row menu stays inside the name column");
+    assert.ok(handle.x + handle.width <= noteHead.x + 1, "row menu does not sit in the next column");
+
+    await page.getByRole("button", { name: "备注", exact: true }).click();
+    const columnMenu = page.getByRole("menu", { name: "备注的列菜单" });
+    await columnMenu.waitFor();
+    await page.getByRole("button", { name: "备注", exact: true }).click();
+    await columnMenu.waitFor({ state: "detached" });
+    await page.getByRole("button", { name: "备注", exact: true }).click();
+    await columnMenu.waitFor();
+    const during = (await page.getByRole("columnheader").allInnerTexts()).map((text) => text.replace(/\s+/g, " ").trim());
+    assert.equal(during.some((text) => text.includes("删除")), false);
+    await page.keyboard.press("Escape");
+    await columnMenu.waitFor({ state: "detached" });
+    await until(async () => (await page.evaluate(() => document.activeElement?.textContent?.trim())) === "备注", "column focus");
+
+    await page.getByRole("button", { name: "备注", exact: true }).focus();
+    await page.keyboard.press("Tab");
+    await until(
+      async () => (await page.evaluate(() => document.activeElement?.getAttribute("aria-label"))) === `${keyboardLabel}的行菜单`,
+      "row menu tab",
+    );
+    await page.keyboard.press("Enter");
+    await page.getByRole("menuitem", { name: "删除", exact: true }).waitFor();
+    await page.keyboard.press("Enter");
+    const rowDialog = page.getByRole("dialog", { name: "删除行" });
+    await rowDialog.waitFor();
+    await rowDialog.getByRole("button", { name: "删除", exact: true }).focus();
+    await page.keyboard.press("Enter");
+    await page.getByRole("link", { name: keyboardLabel, exact: true }).waitFor({ state: "detached" });
+    assert.equal(await page.getByRole("link", { name: mouseLabel, exact: true }).count(), 1);
+
+    const mouseRow = page.locator("[data-db-row]").filter({ hasText: mouseLabel });
+    await mouseRow.hover();
+    await mouseRow.getByRole("button", { name: `${mouseLabel}的行菜单` }).click();
+    await page.getByRole("menuitem", { name: "删除", exact: true }).click();
+    await page.getByRole("dialog", { name: "删除行" }).getByRole("button", { name: "删除", exact: true }).click();
+    await page.getByRole("link", { name: mouseLabel, exact: true }).waitFor({ state: "detached" });
+
+    await page.getByRole("button", { name: "备注", exact: true }).click();
+    await page.getByRole("menuitem", { name: "删除", exact: true }).click();
+    await page.getByRole("dialog", { name: "删除列" }).getByRole("button", { name: "删除", exact: true }).click();
+    await page.getByRole("columnheader", { name: "备注", exact: true }).waitFor({ state: "detached" });
+    const left = (await page.getByRole("columnheader").allInnerTexts()).map((text) => text.replace(/\s+/g, " ").trim());
+    assert.deepEqual(left, ["名称"]);
+  } finally {
+    await page.close();
+  }
+});
+
+test("状态徽标不撑高行，过长表头停在本列里", async () => {
+  const created = await createPage("状态列");
+  const database = await createDatabase(created.id, "page");
+  const status = await addProperty(database.id, {
+    name: "很长的状态列名用来检查表头不会画进旁边",
+    type: "status",
+    options: [{ name: "待办", group: "todo" }],
+  });
+  const note = await addProperty(database.id, { name: "备注", type: "text" });
+  const filled = await addRow(database.id, "甲");
+  const plain = await addRow(database.id, "乙");
+  await writeCell(database.id, filled.id, status.id, status.options[0].id);
+  await writeCell(database.id, plain.id, note.id, "普通");
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  try {
+    await openLibrary(page, created.id);
+    await page.getByRole("link", { name: "甲", exact: true }).waitFor();
+    await page.locator(".db-badge", { hasText: "待办" }).waitFor();
+    const metrics = await page.evaluate(() => {
+      const rows = Array.from(document.querySelectorAll("[data-db-row]")).map((row) => row.getBoundingClientRect().height);
+      const badge = document.querySelector(".db-badge")?.getBoundingClientRect().height ?? 0;
+      const button = document.querySelector(".db-col-btn");
+      const host = button?.closest("th")?.getBoundingClientRect();
+      const box = button?.getBoundingClientRect();
+      const range = document.createRange();
+      if (button) {
+        range.selectNodeContents(button);
+      }
+      const text = button ? range.getBoundingClientRect() : null;
+      const style = button ? getComputedStyle(button) : null;
+      return {
+        rows,
+        badge,
+        buttonPast: box && host ? box.right - host.right : 999,
+        textWider: text && box ? text.width > box.width + 8 : false,
+        clips: style?.overflowX === "hidden" && style.textOverflow === "ellipsis",
+      };
+    });
+    assert.equal(metrics.rows.length, 2, JSON.stringify(metrics));
+    assert.ok(metrics.badge > 0 && metrics.badge <= 24, JSON.stringify(metrics));
+    assert.ok(Math.abs(metrics.rows[0] - metrics.rows[1]) <= 1, JSON.stringify(metrics));
+    assert.ok(metrics.buttonPast <= 1, JSON.stringify(metrics));
+    assert.equal(metrics.textWider, true, JSON.stringify(metrics));
+    assert.equal(metrics.clips, true, JSON.stringify(metrics));
+  } finally {
+    await page.close();
+  }
+});

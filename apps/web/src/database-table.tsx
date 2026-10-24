@@ -651,6 +651,107 @@ function FileDialog({ onClose, onSave }: { onClose: () => void; onSave: (fileId:
   );
 }
 
+function RowGrip() {
+  return (
+    <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+      <circle cx="9" cy="7" r="0.9" fill="none" stroke="currentColor" strokeWidth="1.6" />
+      <circle cx="15" cy="7" r="0.9" fill="none" stroke="currentColor" strokeWidth="1.6" />
+      <circle cx="9" cy="12" r="0.9" fill="none" stroke="currentColor" strokeWidth="1.6" />
+      <circle cx="15" cy="12" r="0.9" fill="none" stroke="currentColor" strokeWidth="1.6" />
+      <circle cx="9" cy="17" r="0.9" fill="none" stroke="currentColor" strokeWidth="1.6" />
+      <circle cx="15" cy="17" r="0.9" fill="none" stroke="currentColor" strokeWidth="1.6" />
+    </svg>
+  );
+}
+
+function AnchorMenu({
+  label,
+  top,
+  left,
+  onDismiss,
+  onEscape,
+  onDelete,
+}: {
+  label: string;
+  top: number;
+  left: number;
+  onDismiss: () => void;
+  onEscape: () => void;
+  onDelete: () => void;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    ref.current?.querySelector<HTMLElement>("[role=menuitem]")?.focus();
+  }, []);
+  useEffect(() => {
+    function onPointer(event: PointerEvent) {
+      const target = event.target;
+      if (target instanceof Node && ref.current?.contains(target)) {
+        return;
+      }
+      const element = target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
+      if (element?.closest(".db-row-handle, .db-col-btn")) {
+        return;
+      }
+      onDismiss();
+    }
+    document.addEventListener("pointerdown", onPointer, true);
+    return () => document.removeEventListener("pointerdown", onPointer, true);
+  }, [onDismiss]);
+  return (
+    <div
+      ref={ref}
+      id="db-menu"
+      role="menu"
+      aria-label={label}
+      className="db-menu"
+      style={{ top, left }}
+      onKeyDown={(event) => {
+        const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("[role=menuitem]"));
+        const at = items.indexOf(document.activeElement as HTMLButtonElement);
+        if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+          event.preventDefault();
+          const next = event.key === "ArrowDown" ? (at + 1) % items.length : (at - 1 + items.length) % items.length;
+          items[next]?.focus();
+        } else if (event.key === "Escape") {
+          event.preventDefault();
+          onEscape();
+        }
+      }}
+      onBlur={(event) => {
+        const next = event.relatedTarget;
+        if (next instanceof Node && event.currentTarget.contains(next)) {
+          return;
+        }
+        if (next instanceof Element && next.closest(".db-row-handle, .db-col-btn")) {
+          return;
+        }
+        if (next === null) {
+          return;
+        }
+        onDismiss();
+      }}
+    >
+      <button type="button" role="menuitem" onClick={onDelete}>
+        删除
+      </button>
+    </div>
+  );
+}
+
+function columnWidth(type: PropertyType): number {
+  if (type === "checkbox") {
+    return 88;
+  }
+  if (type === "number") {
+    return 120;
+  }
+  if (type === "date" || type === "created_time" || type === "edited_time") {
+    return 140;
+  }
+  return 160;
+}
+
 function CellEditor({
   label,
   property,
@@ -719,6 +820,8 @@ export function DatabaseTable({ databaseId, variant }: { databaseId: string; var
     | { kind: "file"; row: DatabaseQueryRow; property: DatabaseProperty }
   >(null);
   const [edit, setEdit] = useState<{ rowId: string; propertyId: string } | null>(null);
+  const [menu, setMenu] = useState<{ kind: "row" | "column"; id: string; label: string; top: number; left: number } | null>(null);
+  const returnFocusRef = useRef<string | null>(null);
   const moreRef = useRef<string | null>(null);
   const booted = useRef(false);
   const flight = useRef(false);
@@ -827,9 +930,65 @@ export function DatabaseTable({ databaseId, variant }: { databaseId: string; var
     const el = event.currentTarget;
     const index = Math.floor(el.scrollTop / rowPxNow());
     setScrollIndex((prev) => (prev === index ? prev : index));
+    setMenu((current) => (current ? null : current));
     if (el.scrollTop + el.clientHeight >= el.scrollHeight - rowPxNow() * 12) {
       void loadMore();
     }
+  }
+
+  function focusBack() {
+    const id = returnFocusRef.current;
+    returnFocusRef.current = null;
+    window.setTimeout(() => {
+      const node = id ? document.getElementById(id) : null;
+      if (node instanceof HTMLElement) {
+        node.focus();
+        return;
+      }
+      scroller.current?.focus();
+    }, 0);
+  }
+
+  function placeMenu(kind: "row" | "column", id: string, label: string, anchor: HTMLElement) {
+    const rect = anchor.getBoundingClientRect();
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - 168));
+    const top = Math.min(rect.bottom + 4, window.innerHeight - 56);
+    setMenu((current) => (current?.kind === kind && current.id === id ? null : { kind, id, label, top, left }));
+  }
+
+  function closeMenu(restore: boolean) {
+    const current = menu;
+    setMenu(null);
+    if (!restore || !current) {
+      return;
+    }
+    const id = current.kind === "row" ? `db-row-menu-${current.id}` : `db-col-menu-${current.id}`;
+    window.setTimeout(() => document.getElementById(id)?.focus(), 0);
+  }
+
+  function deleteFromMenu() {
+    if (!menu || !detail) {
+      return;
+    }
+    if (menu.kind === "row") {
+      const row = rowsRef.current.find((item) => item.id === menu.id);
+      if (!row) {
+        setMenu(null);
+        return;
+      }
+      returnFocusRef.current = `db-row-menu-${row.id}`;
+      setMenu(null);
+      setDialog({ kind: "delete-row", row });
+      return;
+    }
+    const property = detail.properties.find((item) => item.id === menu.id);
+    if (!property) {
+      setMenu(null);
+      return;
+    }
+    returnFocusRef.current = `db-col-menu-${property.id}`;
+    setMenu(null);
+    setDialog({ kind: "delete-column", property });
   }
 
   async function addRow() {
@@ -913,6 +1072,8 @@ export function DatabaseTable({ databaseId, variant }: { databaseId: string; var
   const visible = rows.slice(start, end);
   const top = start * rowPx;
   const bottom = Math.max(0, rows.length - end) * rowPx;
+  const columnWidths = detail.properties.map((property) => columnWidth(property.type));
+  const tableMin = 220 + columnWidths.reduce((sum, width) => sum + width, 0);
   const createClass = variant === "page" ? "primary" : "ghost";
   const createButton = (
     <button type="button" className={createClass} disabled={rowBusy} onClick={() => void addRow()}>
@@ -967,20 +1128,36 @@ export function DatabaseTable({ databaseId, variant }: { databaseId: string; var
           }
         }}
       >
-          <table className="db-table">
+          <table className="db-table" style={{ minWidth: tableMin }}>
+            <colgroup>
+              <col />
+              {detail.properties.map((property, index) => (
+                <col key={property.id} style={{ width: columnWidths[index] }} />
+              ))}
+            </colgroup>
             <thead>
               <tr>
                 <th scope="col" className="db-sticky">
-                  名称
+                  <span className="db-head-label">名称</span>
                 </th>
-                {detail.properties.map((property) => (
-                  <th key={property.id} scope="col" className={isNumeric(property.type) ? "num" : undefined}>
-                    <span>{property.name}</span>
-                    <button type="button" className="ghost" aria-label={`删除列 ${property.name}`} onClick={() => setDialog({ kind: "delete-column", property })}>
-                      删除
-                    </button>
-                  </th>
-                ))}
+                {detail.properties.map((property) => {
+                  const open = menu?.kind === "column" && menu.id === property.id;
+                  return (
+                    <th key={property.id} scope="col" className={isNumeric(property.type) ? "num" : undefined}>
+                      <button
+                        type="button"
+                        id={`db-col-menu-${property.id}`}
+                        className="db-col-btn"
+                        aria-haspopup="menu"
+                        aria-expanded={open}
+                        aria-controls={open ? "db-menu" : undefined}
+                        onClick={(event) => placeMenu("column", property.id, `${property.name}的列菜单`, event.currentTarget)}
+                      >
+                        {property.name}
+                      </button>
+                    </th>
+                  );
+                })}
               </tr>
             </thead>
             <tbody>
@@ -995,12 +1172,21 @@ export function DatabaseTable({ databaseId, variant }: { databaseId: string; var
                   <tr key={row.id} data-db-row="" style={{ height: rowPx }}>
                     <td className="db-sticky">
                       <div className="db-name-row">
+                        <button
+                          type="button"
+                          id={`db-row-menu-${row.id}`}
+                          className="db-row-handle"
+                          aria-label={`${label}的行菜单`}
+                          aria-haspopup="menu"
+                          aria-expanded={menu?.kind === "row" && menu.id === row.id}
+                          aria-controls={menu?.kind === "row" && menu.id === row.id ? "db-menu" : undefined}
+                          onClick={(event) => placeMenu("row", row.id, `${label}的行菜单`, event.currentTarget)}
+                        >
+                          <RowGrip />
+                        </button>
                         <a className="db-name" href={pageHref(row.id)}>
                           {label}
                         </a>
-                        <button type="button" className="ghost hit" aria-label={`删除行 ${label}`} onClick={() => setDialog({ kind: "delete-row", row })}>
-                          删除
-                        </button>
                       </div>
                     </td>
                     {detail.properties.map((property) => {
@@ -1017,6 +1203,7 @@ export function DatabaseTable({ databaseId, variant }: { databaseId: string; var
                       if (property.type === "checkbox") {
                         return (
                           <td key={property.id}>
+                            <label className="db-check-hit">
                             <input
                               className="db-check"
                               type="checkbox"
@@ -1043,6 +1230,7 @@ export function DatabaseTable({ databaseId, variant }: { databaseId: string; var
                                 });
                               }}
                             />
+                            </label>
                           </td>
                         );
                       }
@@ -1142,11 +1330,21 @@ export function DatabaseTable({ databaseId, variant }: { databaseId: string; var
           }}
         />
       ) : null}
+      {menu ? (
+        <AnchorMenu
+          label={menu.label}
+          top={menu.top}
+          left={menu.left}
+          onDismiss={() => closeMenu(false)}
+          onEscape={() => closeMenu(true)}
+          onDelete={deleteFromMenu}
+        />
+      ) : null}
       {dialog?.kind === "delete-row" ? (
-        <Modal title="删除行" onClose={() => setDialog(null)}>
+        <Modal title="删除行" onClose={() => { setDialog(null); focusBack(); }}>
           <p>把「{pageLabel(dialog.row.title)}」放进垃圾箱。</p>
           <div className="dialog-actions">
-            <button type="button" className="ghost" onClick={() => setDialog(null)}>
+            <button type="button" className="ghost" onClick={() => { setDialog(null); focusBack(); }}>
               取消
             </button>
             <button
@@ -1155,6 +1353,8 @@ export function DatabaseTable({ databaseId, variant }: { databaseId: string; var
               onClick={() => {
                 const row = dialog.row;
                 setDialog(null);
+                returnFocusRef.current = null;
+                window.setTimeout(() => scroller.current?.focus(), 0);
                 void deleteDatabaseRow(databaseId, row.id)
                   .then(() =>
                     setRows((current) => {
@@ -1172,10 +1372,10 @@ export function DatabaseTable({ databaseId, variant }: { databaseId: string; var
         </Modal>
       ) : null}
       {dialog?.kind === "delete-column" ? (
-        <Modal title="删除列" onClose={() => setDialog(null)}>
+        <Modal title="删除列" onClose={() => { setDialog(null); focusBack(); }}>
           <p>删除列「{dialog.property.name}」。这一列的格子会一起去掉。</p>
           <div className="dialog-actions">
-            <button type="button" className="ghost" onClick={() => setDialog(null)}>
+            <button type="button" className="ghost" onClick={() => { setDialog(null); focusBack(); }}>
               取消
             </button>
             <button
@@ -1184,6 +1384,8 @@ export function DatabaseTable({ databaseId, variant }: { databaseId: string; var
               onClick={() => {
                 const property = dialog.property;
                 setDialog(null);
+                returnFocusRef.current = null;
+                window.setTimeout(() => scroller.current?.focus(), 0);
                 void deleteDatabaseProperty(databaseId, property.id)
                   .then(async () => {
                     const next = await loadDatabase(databaseId);

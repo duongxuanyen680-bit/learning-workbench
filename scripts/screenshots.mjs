@@ -131,6 +131,30 @@ async function waitForText(check, message) {
   throw new Error(last ? `${message}: ${last}` : message);
 }
 
+async function postJson(origin, path, body, status = 200) {
+  const response = await fetch(`${origin}${path}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (response.status !== status) {
+    throw new Error(await response.text());
+  }
+  return response.json();
+}
+
+async function putJson(origin, path, body) {
+  const response = await fetch(`${origin}${path}`, {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) {
+    throw new Error(await response.text());
+  }
+  return response.json();
+}
+
 async function shootTables() {
   execFileSync("npm", ["run", "build", "-w", "@workbench/web"], {
     cwd: root,
@@ -143,54 +167,182 @@ async function shootTables() {
   await mkdir(qaDir, { recursive: true });
   try {
     const created = await seedPage(server.origin, "整页表格", null);
-    const databaseResponse = await fetch(`${server.origin}/api/databases`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ pageId: created.id, placement: "page" }),
-    });
-    if (!databaseResponse.ok) {
-      throw new Error(await databaseResponse.text());
+    const database = await postJson(server.origin, "/api/databases", { pageId: created.id, placement: "page" }, 201);
+    const text = await postJson(server.origin, `/api/databases/${database.id}/properties`, { name: "要点", type: "text" }, 201);
+    const number = await postJson(server.origin, `/api/databases/${database.id}/properties`, { name: "题量", type: "number" }, 201);
+    const select = await postJson(
+      server.origin,
+      `/api/databases/${database.id}/properties`,
+      { name: "科目", type: "select", options: [{ name: "数学" }, { name: "英语" }] },
+      201,
+    );
+    const date = await postJson(server.origin, `/api/databases/${database.id}/properties`, { name: "日期", type: "date" }, 201);
+    const check = await postJson(server.origin, `/api/databases/${database.id}/properties`, { name: "完成", type: "checkbox" }, 201);
+    const mathOption = select.options.find((option) => option.name === "数学");
+    const englishOption = select.options.find((option) => option.name === "英语");
+    if (!mathOption || !englishOption) {
+      throw new Error("missing select option");
     }
-    const database = await databaseResponse.json();
-    const propertyResponse = await fetch(`${server.origin}/api/databases/${database.id}/properties`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ name: "备注", type: "text" }),
-    });
-    if (!propertyResponse.ok) {
-      throw new Error(await propertyResponse.text());
+    const samples = [
+      ["每日复习计划", "先看错题", 12, mathOption.id, "2026-10-24", true],
+      ["政治资料", "提纲两页", 8, englishOption.id, "2026-10-22", false],
+      ["英语阅读", "一篇精读", 5, englishOption.id, "2026-10-20", false],
+    ];
+    for (const [title, note, count, optionId, when, done] of samples) {
+      const row = await postJson(server.origin, `/api/databases/${database.id}/rows`, { title }, 201);
+      await putJson(server.origin, `/api/databases/${database.id}/rows/${row.id}/cells`, { propertyId: text.id, value: note });
+      await putJson(server.origin, `/api/databases/${database.id}/rows/${row.id}/cells`, { propertyId: number.id, value: count });
+      await putJson(server.origin, `/api/databases/${database.id}/rows/${row.id}/cells`, { propertyId: select.id, value: optionId });
+      await putJson(server.origin, `/api/databases/${database.id}/rows/${row.id}/cells`, { propertyId: date.id, value: when });
+      await putJson(server.origin, `/api/databases/${database.id}/rows/${row.id}/cells`, { propertyId: check.id, value: done });
     }
-    const property = await propertyResponse.json();
-    const rowResponse = await fetch(`${server.origin}/api/databases/${database.id}/rows`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ title: "示例" }),
+
+    const wide = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: "light", reducedMotion: "reduce" });
+    const widePage = await wide.newPage();
+    await widePage.goto(`${server.origin}/#/library/${encodeURIComponent(created.id)}`, { waitUntil: "networkidle" });
+    await widePage.locator(".db-scroll").waitFor();
+    await widePage.getByRole("link", { name: "每日复习计划", exact: true }).waitFor();
+    await widePage.screenshot({ path: path.join(qaDir, "table-1280.png") });
+
+    await widePage.getByRole("button", { name: "要点 每日复习计划" }).click();
+    const editor = widePage.getByLabel("要点 每日复习计划");
+    await editor.waitFor();
+    await editor.evaluate((element) => {
+      if (element instanceof HTMLElement) {
+        element.focus({ focusVisible: true });
+      }
     });
-    if (!rowResponse.ok) {
-      throw new Error(await rowResponse.text());
+    await widePage.mouse.move(24, 24);
+    await widePage.screenshot({ path: path.join(qaDir, "table-edit-1280.png") });
+    await widePage.keyboard.press("Escape");
+
+    await widePage.getByRole("button", { name: "筛选", exact: true }).click();
+    const filter = widePage.getByRole("dialog", { name: "筛选和排序" });
+    await filter.getByRole("button", { name: "添加条件", exact: true }).click();
+    await filter.getByRole("button", { name: "添加条件", exact: true }).click();
+    await filter.getByRole("button", { name: "添加排序", exact: true }).click();
+    await filter.getByRole("button", { name: "添加排序", exact: true }).click();
+    await filter.getByLabel("条件 2 属性").waitFor();
+    await filter.getByLabel("排序 2 属性").waitFor();
+    await widePage.screenshot({ path: path.join(qaDir, "table-filter-1280.png") });
+    await filter.getByRole("button", { name: "取消", exact: true }).click();
+    await filter.waitFor({ state: "detached" });
+    await wide.close();
+
+    const dark = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: "dark", reducedMotion: "reduce" });
+    const darkPage = await dark.newPage();
+    await darkPage.goto(`${server.origin}/#/library/${encodeURIComponent(created.id)}`, { waitUntil: "networkidle" });
+    await darkPage.getByRole("link", { name: "每日复习计划", exact: true }).waitFor();
+    await darkPage.screenshot({ path: path.join(qaDir, "table-dark.png") });
+    await dark.close();
+
+    const narrow = await browser.newContext({ viewport: { width: 560, height: 800 }, colorScheme: "light", reducedMotion: "reduce" });
+    const narrowPage = await narrow.newPage();
+    await narrowPage.goto(`${server.origin}/#/library/${encodeURIComponent(created.id)}`, { waitUntil: "networkidle" });
+    await narrowPage.getByRole("button", { name: "打开侧栏", exact: true }).waitFor();
+    await narrowPage.getByRole("link", { name: "每日复习计划", exact: true }).waitFor();
+    const viewport = { width: 560, height: 800 };
+    assertInside(await narrowPage.locator(".db-scroll").boundingBox(), viewport, "table");
+    assertInside(await narrowPage.getByRole("button", { name: "新建", exact: true }).boundingBox(), viewport, "create");
+    assertInside(await narrowPage.getByRole("columnheader", { name: "名称", exact: true }).boundingBox(), viewport, "name");
+    const pageOverflow = await narrowPage.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    if (pageOverflow > 1) {
+      throw new Error(`page overflows by ${pageOverflow}`);
     }
-    const row = await rowResponse.json();
-    const cellResponse = await fetch(`${server.origin}/api/databases/${database.id}/rows/${row.id}/cells`, {
-      method: "PUT",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ propertyId: property.id, value: "看得见" }),
+    await narrowPage.screenshot({ path: path.join(qaDir, "table-560.png") });
+    await narrow.close();
+
+    const inlineHost = await seedPage(server.origin, "极限笔记", null);
+    const inlineDb = await postJson(server.origin, "/api/databases", { pageId: inlineHost.id, placement: "inline" }, 201);
+    const inlineRow = await postJson(server.origin, `/api/databases/${inlineDb.id}/rows`, { title: "正弦极限" }, 201);
+    await putJson(server.origin, `/api/databases/${inlineDb.id}/rows/${inlineRow.id}/cells`, {
+      propertyId: (await postJson(server.origin, `/api/databases/${inlineDb.id}/properties`, { name: "要点", type: "text" }, 201)).id,
+      value: "x 趋近于 0",
     });
-    if (!cellResponse.ok) {
-      throw new Error(await cellResponse.text());
+    await putJson(server.origin, `/api/pages/${inlineHost.id}/blocks`, {
+      upserts: [
+        {
+          id: "shot-intro",
+          parentBlockId: null,
+          sortKey: "a0",
+          type: "paragraph",
+          props: {},
+          content: [{ type: "text", text: "今天先看极限，再做五道题。", styles: {} }],
+          baseVersion: null,
+        },
+        {
+          id: "shot-db",
+          parentBlockId: null,
+          sortKey: "a1",
+          type: "databaseBlock",
+          props: { databaseId: inlineDb.id },
+          content: null,
+          baseVersion: null,
+        },
+      ],
+      deletes: [],
+    });
+    const inline = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: "light", reducedMotion: "reduce" });
+    const inlinePage = await inline.newPage();
+    await inlinePage.goto(`${server.origin}/#/library/${encodeURIComponent(inlineHost.id)}`, { waitUntil: "networkidle" });
+    await inlinePage.getByText("今天先看极限，再做五道题。", { exact: true }).waitFor();
+    await inlinePage.getByRole("link", { name: "正弦极限", exact: true }).waitFor();
+    await inlinePage.screenshot({ path: path.join(qaDir, "table-inline-1280.png") });
+    await inline.close();
+
+    const bulkHost = await seedPage(server.origin, "千行表", null);
+    const bulk = await postJson(server.origin, "/api/databases", { pageId: bulkHost.id, placement: "page" }, 201);
+    const order = await postJson(server.origin, `/api/databases/${bulk.id}/properties`, { name: "序号", type: "number" }, 201);
+    for (let index = 1; index <= 1000; index += 1) {
+      const row = await postJson(server.origin, `/api/databases/${bulk.id}/rows`, { title: `行 ${String(index).padStart(4, "0")}` }, 201);
+      await putJson(server.origin, `/api/databases/${bulk.id}/rows/${row.id}/cells`, { propertyId: order.id, value: index });
     }
-    for (const width of [1280, 560]) {
-      const context = await browser.newContext({
-        viewport: { width, height: 800 },
-        colorScheme: "light",
-        reducedMotion: "reduce",
+    await putJson(server.origin, `/api/databases/${bulk.id}/view`, {
+      filters: [],
+      sorts: [{ propertyId: order.id, direction: "asc" }],
+    });
+    const bulkContext = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: "light", reducedMotion: "reduce" });
+    const bulkPage = await bulkContext.newPage();
+    await bulkPage.goto(`${server.origin}/#/library/${encodeURIComponent(bulkHost.id)}`, { waitUntil: "networkidle" });
+    await bulkPage.locator(".db-scroll").getByRole("link", { name: /^行 \d{4}$/ }).first().waitFor();
+    const loaded = await bulkPage.locator(".db-scroll").evaluate(async (element) => {
+      const deadline = performance.now() + 30000;
+      while (element.dataset.rowCount !== "1000" && performance.now() < deadline) {
+        element.scrollTop = element.scrollHeight;
+        await new Promise((resolve) => {
+          requestAnimationFrame(() => resolve());
+        });
+      }
+      element.scrollTop = element.scrollHeight;
+      await new Promise((resolve) => {
+        requestAnimationFrame(() => resolve());
       });
-      const page = await context.newPage();
-      await page.goto(`${server.origin}/#/library/${encodeURIComponent(created.id)}`, { waitUntil: "networkidle" });
-      await page.locator(".db-scroll").waitFor();
-      await page.getByRole("link", { name: "示例", exact: true }).waitFor();
-      await page.screenshot({ path: path.join(qaDir, `table-${width}.png`), fullPage: true });
-      await context.close();
+      return element.dataset.rowCount ?? "";
+    });
+    if (loaded !== "1000") {
+      throw new Error(`row count ${loaded}`);
     }
+    await bulkPage.locator(".db-scroll").getByRole("link", { name: "行 1000", exact: true }).waitFor();
+    await bulkPage.screenshot({ path: path.join(qaDir, "table-1000-1280.png") });
+    await bulkContext.close();
+
+    const ref = await readFile("/workspace/workbench-plan/ref/notion-ref.png");
+    const tableShot = await readFile(path.join(qaDir, "table-1280.png"));
+    const compare = await browser.newContext({ viewport: { width: 2400, height: 900 }, colorScheme: "light" });
+    const comparePage = await compare.newPage();
+    await comparePage.setContent(`<!doctype html>
+      <meta charset="utf-8">
+      <style>
+        html, body { margin: 0; background: #fff; }
+        .row { display: flex; align-items: flex-start; gap: 12px; width: max-content; background: #fff; }
+        img { height: 800px; width: auto; display: block; }
+      </style>
+      <div class="row">
+        <img alt="" src="data:image/png;base64,${ref.toString("base64")}">
+        <img alt="" src="data:image/png;base64,${tableShot.toString("base64")}">
+      </div>`);
+    await comparePage.locator(".row").screenshot({ path: path.join(qaDir, "compare-table.png") });
+    await compare.close();
   } finally {
     await browser.close();
     await server.stop();
