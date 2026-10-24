@@ -53,12 +53,15 @@ export {
   parseRowTitle,
   filterOperators,
   isPropertyType,
+  isViewType,
+  parseIdempotencyKey,
   parseViewConfig,
   propertyWritable,
   readPropertyOptions,
   readViewConfig,
   toPublicRow,
   viewJson,
+  viewWithoutProperty,
 } from "./databases";
 export {
   MAX_FILE_BYTES,
@@ -102,6 +105,8 @@ export type {
   DatabaseProperty,
   DatabaseQueryRow,
   EncodedCell,
+  FilterGroup,
+  FilterNode,
   LoadedRow,
   OptionDraft,
   Placement,
@@ -114,6 +119,7 @@ export type {
   ViewConfig,
   ViewFilter,
   ViewSort,
+  ViewType,
 } from "./databases";
 export type {
   FileCreate,
@@ -464,7 +470,7 @@ export type UserData = {
   createDatabaseProperty(databaseId: string, input: PropertyCreate): Promise<DatabaseProperty | null>;
   updateDatabaseProperty(databaseId: string, propertyId: string, patch: PropertyPatch): Promise<DatabaseProperty | null>;
   deleteDatabaseProperty(databaseId: string, propertyId: string): Promise<boolean>;
-  createDatabaseRow(databaseId: string, title: string): Promise<LivePage | null>;
+  createDatabaseRow(databaseId: string, title: string, createKey: string | null): Promise<LivePage | null>;
   trashDatabaseRow(databaseId: string, pageId: string): Promise<boolean>;
   setDatabaseCell(databaseId: string, pageId: string, input: CellRequest): Promise<DatabaseQueryRow | null>;
   queryDatabase(databaseId: string, query?: ListQuery): Promise<CursorPage<DatabaseQueryRow> | null>;

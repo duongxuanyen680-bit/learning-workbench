@@ -12,10 +12,12 @@ import {
   type PropertyType,
   type PublicCell,
   type PublicOption,
+  type FilterGroup,
   type TrashPage,
   type ViewConfig,
   type ViewFilter,
   type ViewSort,
+  type ViewType,
 } from "@workbench/domain";
 
 export type ModuleView = {
@@ -719,6 +721,44 @@ function parseSort(value: unknown): ViewSort {
   return { propertyId: record.propertyId, direction: record.direction };
 }
 
+function readViewType(value: unknown): ViewType {
+  if (value === "table" || value === "board" || value === "list" || value === "gallery" || value === "calendar") {
+    return value;
+  }
+  return "table";
+}
+
+function readNullableId(value: unknown): string | null {
+  return typeof value === "string" ? value : null;
+}
+
+function readStoredGroup(value: unknown): FilterGroup | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return null;
+  }
+  const record = value as Record<string, unknown>;
+  if ((record.op !== "and" && record.op !== "or") || !Array.isArray(record.items) || record.items.length === 0) {
+    return null;
+  }
+  const items: FilterGroup["items"] = [];
+  for (const item of record.items) {
+    if (typeof item === "object" && item !== null && ("op" in item || "items" in item)) {
+      const child = readStoredGroup(item);
+      if (!child) {
+        return null;
+      }
+      items.push(child);
+      continue;
+    }
+    try {
+      items.push(parseFilter(item));
+    } catch {
+      return null;
+    }
+  }
+  return { op: record.op, items };
+}
+
 function parseDetail(value: unknown): DatabaseDetail {
   const record = plainRecord(value);
   if (typeof record.id !== "string" || typeof record.pageId !== "string" || (record.placement !== "page" && record.placement !== "inline")) {
@@ -734,6 +774,11 @@ function parseDetail(value: unknown): DatabaseDetail {
     properties: record.properties.map(parseProperty),
     filters: record.filters.map(parseFilter),
     sorts: record.sorts.map(parseSort),
+    type: readViewType(record.type),
+    groupPropertyId: readNullableId(record.groupPropertyId),
+    coverPropertyId: readNullableId(record.coverPropertyId),
+    datePropertyId: readNullableId(record.datePropertyId),
+    filter: readStoredGroup(record.filter),
   };
 }
 
@@ -829,10 +874,14 @@ export async function deleteDatabaseProperty(id: string, propertyId: string): Pr
   }
 }
 
-export async function createDatabaseRow(id: string, title: string): Promise<LivePage> {
+export async function createDatabaseRow(id: string, title: string, idempotencyKey?: string): Promise<LivePage> {
+  const headers = new Headers({ "content-type": "application/json" });
+  if (idempotencyKey !== undefined) {
+    headers.set("Idempotency-Key", idempotencyKey);
+  }
   const response = await fetch(`/api/databases/${encodeURIComponent(id)}/rows`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers,
     body: JSON.stringify({ title }),
   });
   if (response.status !== 201) {

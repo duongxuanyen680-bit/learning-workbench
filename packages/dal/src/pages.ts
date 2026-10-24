@@ -15,10 +15,12 @@ import {
   readBlockContent,
   parseViewConfig,
   readPropertyOptions,
+  isViewType,
   readViewConfig,
   sortKeyBetween,
   toPublicRow,
   viewJson,
+  viewWithoutProperty,
   type CellRequest,
   type CursorPage,
   type DatabaseCreate,
@@ -132,6 +134,33 @@ function livePage(row: Row): LivePage {
     updatedAt: new Date(asInt(row.updated_at)).toISOString(),
     version: asInt(row.version),
   };
+}
+
+function isCreateKeyConflict(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : "";
+  return /create_key|pages_row_create_key/i.test(message);
+}
+
+function liveCreateKeyRow(db: D1Database, userId: UserId, databaseId: string, createKey: string) {
+  return db
+    .prepare(
+      `SELECT ${LIVE_COLUMNS}
+       FROM pages
+       WHERE user_id = ? AND database_id = ? AND create_key = ? AND deleted_at IS NULL`,
+    )
+    .bind(userId, databaseId, createKey)
+    .first<Row>();
+}
+
+function pageForCreateKey(row: Row | null, title: string): LivePage {
+  if (!row) {
+    // The unique index fired, but the live row is gone. Do not insert a second copy.
+    throw new ConflictError("Create key is in progress");
+  }
+  if (asText(row.title) !== title) {
+    throw new ValidationError("Idempotency key was reused with a different title");
+  }
+  return livePage(row);
 }
 
 function trashPage(row: Row): TrashPage {
@@ -746,7 +775,7 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
              JOIN subtree ON child.user_id = ? AND child.parent_id = subtree.id AND child.deleted_at IS NULL
            )
            UPDATE pages
-           SET deleted_at = ?, trashed_root = ?, updated_at = ?, version = version + 1
+           SET deleted_at = ?, trashed_root = ?, create_key = NULL, updated_at = ?, version = version + 1
            WHERE user_id = ? AND id IN (SELECT id FROM subtree)
            RETURNING id`,
         )
@@ -913,10 +942,13 @@ export function databaseMethods(db: D1Database, userId: UserId, objects: ObjectS
     return properties;
   }
 
-  async function viewConfig(databaseId: string, properties: readonly DatabaseProperty[]): Promise<ViewConfig> {
+  async function viewConfig(
+    databaseId: string,
+    properties: readonly DatabaseProperty[],
+  ): Promise<{ config: ViewConfig; type: ViewConfig["type"] }> {
     const row = await db
       .prepare(
-        `SELECT config_json
+        `SELECT config_json, type
          FROM database_views
          WHERE user_id = ? AND database_id = ?
          ORDER BY id
@@ -925,7 +957,7 @@ export function databaseMethods(db: D1Database, userId: UserId, objects: ObjectS
       .bind(userId, databaseId)
       .first<Row>();
     if (!row) {
-      return { filters: [], sorts: [] };
+      return { config: { filters: [], sorts: [] }, type: "table" };
     }
     let stored: unknown = null;
     try {
@@ -933,13 +965,17 @@ export function databaseMethods(db: D1Database, userId: UserId, objects: ObjectS
     } catch {
       stored = null;
     }
-    return readViewConfig(stored, properties);
+    const column = asText(row.type);
+    return {
+      config: readViewConfig(stored, properties),
+      type: isViewType(column) ? column : "table",
+    };
   }
 
   async function loadRows(databaseId: string, properties: readonly DatabaseProperty[]): Promise<LoadedRow[]> {
     const pagesResult = await db
       .prepare(
-        `SELECT id, title, created_at, updated_at
+        `SELECT id, title, sort_key, created_at, updated_at
          FROM pages
          WHERE user_id = ? AND database_id = ? AND deleted_at IS NULL`,
       )
@@ -1000,6 +1036,7 @@ export function databaseMethods(db: D1Database, userId: UserId, objects: ObjectS
       return {
         id: asText(row.id),
         title: asText(row.title),
+        sortKey: asText(row.sort_key),
         createdAt: new Date(createdAtMs).toISOString(),
         updatedAt: new Date(updatedAtMs).toISOString(),
         createdAtMs,
@@ -1016,7 +1053,17 @@ export function databaseMethods(db: D1Database, userId: UserId, objects: ObjectS
     }
     const properties = await propertyRows(id);
     const view = await viewConfig(id, properties);
-    return { ...database, properties, filters: view.filters, sorts: view.sorts };
+    return {
+      ...database,
+      properties,
+      filters: view.config.filters,
+      sorts: view.config.sorts,
+      type: view.type ?? "table",
+      groupPropertyId: view.config.groupPropertyId ?? null,
+      coverPropertyId: view.config.coverPropertyId ?? null,
+      datePropertyId: view.config.datePropertyId ?? null,
+      filter: view.config.filter ?? null,
+    };
   }
 
   async function oneRow(databaseId: string, pageId: string, properties: readonly DatabaseProperty[]): Promise<DatabaseQueryRow | null> {
@@ -1183,10 +1230,10 @@ export function databaseMethods(db: D1Database, userId: UserId, objects: ObjectS
       const updated = await db
         .prepare(
           `UPDATE database_views
-           SET config_json = ?
+           SET config_json = ?, type = ?
            WHERE user_id = ? AND database_id = ?`,
         )
-        .bind(viewJson(config), userId, id)
+        .bind(viewJson(config), config.type ?? "table", userId, id)
         .run();
       if ((updated.meta?.changes ?? 0) === 0) {
         return null;
@@ -1366,10 +1413,7 @@ export function databaseMethods(db: D1Database, userId: UserId, objects: ObjectS
         return false;
       }
       const view = await viewConfig(databaseId, properties);
-      const nextView: ViewConfig = {
-        filters: view.filters.filter((filter) => filter.propertyId !== propertyId),
-        sorts: view.sorts.filter((sort) => sort.propertyId !== propertyId),
-      };
+      const nextView = viewWithoutProperty(view.config, propertyId);
       const timestamp = now();
       await db.batch([
         db
@@ -1402,56 +1446,86 @@ export function databaseMethods(db: D1Database, userId: UserId, objects: ObjectS
       return true;
     },
 
-    async createDatabaseRow(databaseId: string, title: string): Promise<LivePage | null> {
+    async createDatabaseRow(databaseId: string, title: string, createKey: string | null): Promise<LivePage | null> {
       const database = await visibleDatabase(databaseId);
       if (!database) {
         return null;
       }
-      const id = crypto.randomUUID();
-      const upper = await db
-        .prepare(
-          `SELECT sort_key AS key
-           FROM pages
-           WHERE user_id = ? AND deleted_at IS NULL AND id != ?
-             AND parent_id = ?
-           ORDER BY sort_key DESC
-           LIMIT 1`,
-        )
-        .bind(userId, id, database.pageId)
-        .first<Row>();
-      const timestamp = now();
-      const inserted = await db
-        .prepare(
-          `INSERT INTO pages (
-             user_id, id, parent_id, position, title, icon, is_favorite, sort_key,
-             created_at, updated_at, version, database_id
-           )
-           SELECT ?, ?, ?, 0, ?, NULL, 0, ?, ?, ?, 1, ?
-           WHERE EXISTS (
-             SELECT 1 FROM databases AS owned
-             JOIN pages AS host
-               ON host.user_id = owned.user_id
-              AND host.id = owned.page_id
-              AND host.deleted_at IS NULL
-             WHERE owned.user_id = ? AND owned.id = ? AND owned.placement IN ('page', 'inline')
-           )
-           RETURNING ${LIVE_COLUMNS}`,
-        )
-        .bind(
-          userId,
-          id,
-          database.pageId,
-          title,
-          sortKeyBetween(upper ? asText(upper.key) : null, null),
-          timestamp,
-          timestamp,
-          databaseId,
-          userId,
-          databaseId,
-        )
-        .all<Row>();
-      const row = inserted.results[0];
-      return row ? livePage(row) : null;
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        const id = crypto.randomUUID();
+        const upper = await db
+          .prepare(
+            `SELECT sort_key AS key
+             FROM pages
+             WHERE user_id = ? AND deleted_at IS NULL AND id != ?
+               AND parent_id = ?
+             ORDER BY sort_key DESC
+             LIMIT 1`,
+          )
+          .bind(userId, id, database.pageId)
+          .first<Row>();
+        const sortKey = sortKeyBetween(upper ? asText(upper.key) : null, null);
+        const timestamp = now();
+        try {
+          const inserted = await db
+            .prepare(
+              `INSERT INTO pages (
+                 user_id, id, parent_id, position, title, icon, is_favorite, sort_key,
+                 created_at, updated_at, version, database_id, create_key
+               )
+               SELECT ?, ?, ?, 0, ?, NULL, 0, ?, ?, ?, 1, ?, ?
+               WHERE EXISTS (
+                 SELECT 1 FROM databases AS owned
+                 JOIN pages AS host
+                   ON host.user_id = owned.user_id
+                  AND host.id = owned.page_id
+                  AND host.deleted_at IS NULL
+                 WHERE owned.user_id = ? AND owned.id = ? AND owned.placement IN ('page', 'inline')
+               )
+               AND NOT EXISTS (
+                 SELECT 1 FROM pages
+                 WHERE user_id = ? AND deleted_at IS NULL AND parent_id = ? AND sort_key = ?
+               )
+               RETURNING ${LIVE_COLUMNS}`,
+            )
+            .bind(
+              userId,
+              id,
+              database.pageId,
+              title,
+              sortKey,
+              timestamp,
+              timestamp,
+              databaseId,
+              createKey,
+              userId,
+              databaseId,
+              userId,
+              database.pageId,
+              sortKey,
+            )
+            .all<Row>();
+          const row = inserted.results[0];
+          if (row) {
+            return livePage(row);
+          }
+        } catch (error) {
+          if (createKey !== null && isCreateKeyConflict(error)) {
+            return pageForCreateKey(await liveCreateKeyRow(db, userId, databaseId, createKey), title);
+          }
+          throw error;
+        }
+        if (!(await visibleDatabase(databaseId))) {
+          return null;
+        }
+        if (createKey !== null) {
+          const claimed = await liveCreateKeyRow(db, userId, databaseId, createKey);
+          if (claimed) {
+            return pageForCreateKey(claimed, title);
+          }
+        }
+      }
+      throw new ConflictError("Row was not created");
     },
 
     async trashDatabaseRow(databaseId: string, pageId: string): Promise<boolean> {
@@ -1551,7 +1625,11 @@ export function databaseMethods(db: D1Database, userId: UserId, objects: ObjectS
       }
       const properties = await propertyRows(id);
       const view = await viewConfig(id, properties);
-      const ordered = orderRows(await loadRows(id, properties), properties, query?.unfiltered ? { filters: [], sorts: [] } : view);
+      const ordered = orderRows(
+        await loadRows(id, properties),
+        properties,
+        query?.unfiltered ? { filters: [], sorts: [] } : view.config,
+      );
       let start = 0;
       if (page.cursor !== null) {
         const index = ordered.findIndex((row) => row.id === page.cursor);

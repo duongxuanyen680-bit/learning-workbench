@@ -1,4 +1,4 @@
-import { ValidationError, parsePageTitle, parseRowId } from "./index";
+import { ROW_ID_PATTERN, ValidationError, parsePageTitle, parseRowId } from "./index";
 
 declare const TextEncoder: {
   new (): { encode(input?: string): Uint8Array };
@@ -41,6 +41,9 @@ export const MAX_EMAIL_LENGTH = 200;
 export const MAX_PHONE_LENGTH = 40;
 export const MAX_NUMBER = 1e15;
 export const MAX_VALUE_JSON_BYTES = 8192;
+const MAX_FILTER_DEPTH = 3;
+const MAX_FILTER_NODES = 30;
+const MAX_VIEW_JSON_BYTES = 8192;
 
 const CONTROL = /[\u0000-\u001F\u007F-\u009F]/;
 const DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -149,9 +152,30 @@ export type ViewSort = {
   direction: "asc" | "desc";
 };
 
+export const VIEW_TYPES = ["table", "board", "list", "gallery", "calendar"] as const;
+export type ViewType = (typeof VIEW_TYPES)[number];
+
+const VIEW_TYPE_SET = new Set<string>(VIEW_TYPES);
+
+export function isViewType(value: string): value is ViewType {
+  return VIEW_TYPE_SET.has(value);
+}
+
+export type FilterGroup = {
+  op: "and" | "or";
+  items: FilterNode[];
+};
+
+export type FilterNode = ViewFilter | FilterGroup;
+
 export type ViewConfig = {
   filters: ViewFilter[];
   sorts: ViewSort[];
+  type?: ViewType;
+  groupPropertyId?: string | null;
+  coverPropertyId?: string | null;
+  datePropertyId?: string | null;
+  filter?: FilterGroup | null;
 };
 
 export type DatabaseCreate = {
@@ -169,6 +193,11 @@ export type DatabaseDetail = DatabaseCreated & {
   properties: DatabaseProperty[];
   filters: ViewFilter[];
   sorts: ViewSort[];
+  type: ViewType;
+  groupPropertyId: string | null;
+  coverPropertyId: string | null;
+  datePropertyId: string | null;
+  filter: FilterGroup | null;
 };
 
 export type OptionDraft = {
@@ -221,6 +250,7 @@ type CellValue =
 export type LoadedRow = {
   id: string;
   title: string;
+  sortKey: string;
   createdAt: string;
   updatedAt: string;
   createdAtMs: number;
@@ -571,16 +601,123 @@ function parseSort(value: unknown, byId: ReadonlyMap<string, DatabaseProperty>):
   return { propertyId, direction: body.direction };
 }
 
+function owns(body: Record<string, unknown>, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(body, key);
+}
+
+function isFilterGroup(node: FilterNode): node is FilterGroup {
+  return "items" in node;
+}
+
+function parseFilterGroup(
+  value: unknown,
+  byId: ReadonlyMap<string, DatabaseProperty>,
+  depth: number,
+  counter: { n: number },
+): FilterGroup {
+  if (depth > MAX_FILTER_DEPTH) {
+    invalid("Invalid view");
+  }
+  const body = plain(value);
+  if (!body || (body.op !== "and" && body.op !== "or") || !Array.isArray(body.items) || body.items.length === 0) {
+    invalid("Invalid view");
+  }
+  counter.n += 1;
+  if (counter.n > MAX_FILTER_NODES) {
+    invalid("Invalid view");
+  }
+  const items: FilterNode[] = [];
+  for (const item of body.items) {
+    const record = plain(item);
+    if (!record) {
+      invalid("Invalid view");
+    }
+    if ("op" in record || "items" in record) {
+      if (depth === MAX_FILTER_DEPTH) {
+        invalid("Invalid view");
+      }
+      items.push(parseFilterGroup(item, byId, depth + 1, counter));
+      continue;
+    }
+    counter.n += 1;
+    if (counter.n > MAX_FILTER_NODES) {
+      invalid("Invalid view");
+    }
+    items.push(parseFilter(item, byId));
+  }
+  return { op: body.op, items };
+}
+
+function parseOptionalProperty(
+  body: Record<string, unknown>,
+  key: string,
+  byId: ReadonlyMap<string, DatabaseProperty>,
+  allow: (property: DatabaseProperty) => boolean,
+): string | null | undefined {
+  if (!owns(body, key)) {
+    return undefined;
+  }
+  if (body[key] === null) {
+    return null;
+  }
+  const id = parseRowId(body[key]);
+  const property = byId.get(id);
+  if (!property || !allow(property)) {
+    invalid("Invalid view");
+  }
+  return id;
+}
+
+export function parseIdempotencyKey(value: string | null): string | null {
+  if (value === null) {
+    return null;
+  }
+  if (!ROW_ID_PATTERN.test(value)) {
+    invalid("Invalid idempotency key");
+  }
+  return value;
+}
+
 export function parseViewConfig(value: unknown, properties: readonly DatabaseProperty[]): ViewConfig {
   const body = plain(value);
   if (!body || !Array.isArray(body.filters) || !Array.isArray(body.sorts)) {
     invalid("Invalid view");
   }
   const byId = new Map(properties.map((property) => [property.id, property]));
-  return {
+  const config: ViewConfig = {
     filters: body.filters.map((item) => parseFilter(item, byId)),
     sorts: body.sorts.map((item) => parseSort(item, byId)),
   };
+  if (owns(body, "type")) {
+    if (typeof body.type !== "string" || !isViewType(body.type)) {
+      invalid("Invalid view");
+    }
+    config.type = body.type;
+  }
+  const groupPropertyId = parseOptionalProperty(
+    body,
+    "groupPropertyId",
+    byId,
+    (property) => property.type === "select" || property.type === "status",
+  );
+  if (groupPropertyId !== undefined) {
+    config.groupPropertyId = groupPropertyId;
+  }
+  const coverPropertyId = parseOptionalProperty(body, "coverPropertyId", byId, (property) => property.type === "file");
+  if (coverPropertyId !== undefined) {
+    config.coverPropertyId = coverPropertyId;
+  }
+  const datePropertyId = parseOptionalProperty(body, "datePropertyId", byId, (property) => property.type === "date");
+  if (datePropertyId !== undefined) {
+    config.datePropertyId = datePropertyId;
+  }
+  if (owns(body, "filter")) {
+    config.filter = body.filter === null ? null : parseFilterGroup(body.filter, byId, 1, { n: 0 });
+  }
+  if (new TextEncoder().encode(viewJson(config)).length > MAX_VIEW_JSON_BYTES) {
+    invalid("Invalid view");
+  }
+  return config;
 }
 
 export function readViewConfig(stored: unknown, properties: readonly DatabaseProperty[]): ViewConfig {
@@ -644,15 +781,93 @@ export function configJson(options: readonly PublicOption[]): string {
   });
 }
 
+function filterJson(filter: ViewFilter): ViewFilter {
+  return filter.value === undefined
+    ? { propertyId: filter.propertyId, operator: filter.operator }
+    : { propertyId: filter.propertyId, operator: filter.operator, value: filter.value };
+}
+
+function groupJson(group: FilterGroup): FilterGroup {
+  return {
+    op: group.op,
+    items: group.items.map((item) => (isFilterGroup(item) ? groupJson(item) : filterJson(item))),
+  };
+}
+
 export function viewJson(config: ViewConfig): string {
-  return JSON.stringify({
-    filters: config.filters.map((filter) =>
-      filter.value === undefined
-        ? { propertyId: filter.propertyId, operator: filter.operator }
-        : { propertyId: filter.propertyId, operator: filter.operator, value: filter.value },
-    ),
+  const payload: ViewConfig = {
+    filters: config.filters.map((filter) => filterJson(filter)),
     sorts: config.sorts,
-  });
+  };
+  if (config.type !== undefined) {
+    payload.type = config.type;
+  }
+  if (config.groupPropertyId !== undefined) {
+    payload.groupPropertyId = config.groupPropertyId;
+  }
+  if (config.coverPropertyId !== undefined) {
+    payload.coverPropertyId = config.coverPropertyId;
+  }
+  if (config.datePropertyId !== undefined) {
+    payload.datePropertyId = config.datePropertyId;
+  }
+  if (config.filter !== undefined) {
+    payload.filter = config.filter === null ? null : groupJson(config.filter);
+  }
+  return JSON.stringify(payload);
+}
+
+function stripGroup(group: FilterGroup, propertyId: string): FilterGroup | null {
+  const items: FilterNode[] = [];
+  for (const item of group.items) {
+    if (isFilterGroup(item)) {
+      const child = stripGroup(item, propertyId);
+      if (child) {
+        items.push(child);
+      }
+      continue;
+    }
+    if (item.propertyId !== propertyId) {
+      items.push(item);
+    }
+  }
+  if (items.length === 0) {
+    return null;
+  }
+  return { op: group.op, items };
+}
+
+function keptId(current: string | null | undefined, propertyId: string): string | null | undefined {
+  if (current === undefined) {
+    return undefined;
+  }
+  return current === propertyId ? null : current;
+}
+
+export function viewWithoutProperty(config: ViewConfig, propertyId: string): ViewConfig {
+  const next: ViewConfig = {
+    filters: config.filters.filter((filter) => filter.propertyId !== propertyId),
+    sorts: config.sorts.filter((sort) => sort.propertyId !== propertyId),
+  };
+  if (config.type !== undefined) {
+    next.type = config.type;
+  }
+  const groupPropertyId = keptId(config.groupPropertyId, propertyId);
+  if (groupPropertyId !== undefined) {
+    next.groupPropertyId = groupPropertyId;
+  }
+  const coverPropertyId = keptId(config.coverPropertyId, propertyId);
+  if (coverPropertyId !== undefined) {
+    next.coverPropertyId = coverPropertyId;
+  }
+  const datePropertyId = keptId(config.datePropertyId, propertyId);
+  if (datePropertyId !== undefined) {
+    next.datePropertyId = datePropertyId;
+  }
+  if (config.filter !== undefined) {
+    next.filter = config.filter === null ? null : stripGroup(config.filter, propertyId);
+  }
+  return next;
 }
 
 function readStoredCell(type: PropertyType, parsed: unknown): CellValue | null {
@@ -849,18 +1064,32 @@ function compareTokens(left: SortToken, right: SortToken, direction: "asc" | "de
   return direction === "desc" ? -compared : compared;
 }
 
+function matchNode(row: LoadedRow, byId: ReadonlyMap<string, DatabaseProperty>, node: FilterNode): boolean {
+  if (isFilterGroup(node)) {
+    const checks = node.items.map((item) => matchNode(row, byId, item));
+    return node.op === "or" ? checks.some(Boolean) : checks.every(Boolean);
+  }
+  const property = byId.get(node.propertyId);
+  return property ? matches(row, property, node) : false;
+}
+
+function rowMatches(row: LoadedRow, byId: ReadonlyMap<string, DatabaseProperty>, config: ViewConfig): boolean {
+  if (config.filter) {
+    return matchNode(row, byId, config.filter);
+  }
+  return config.filters.every((filter) => {
+    const property = byId.get(filter.propertyId);
+    return property ? matches(row, property, filter) : false;
+  });
+}
+
 export function orderRows(
   rows: readonly LoadedRow[],
   properties: readonly DatabaseProperty[],
   config: ViewConfig,
 ): LoadedRow[] {
   const byId = new Map(properties.map((property) => [property.id, property]));
-  const filtered = rows.filter((row) =>
-    config.filters.every((filter) => {
-      const property = byId.get(filter.propertyId);
-      return property ? matches(row, property, filter) : false;
-    }),
-  );
+  const filtered = rows.filter((row) => rowMatches(row, byId, config));
   const ordered = filtered.slice();
   ordered.sort((left, right) => {
     for (const sort of config.sorts) {
@@ -872,6 +1101,9 @@ export function orderRows(
       if (compared !== 0) {
         return compared;
       }
+    }
+    if (config.sorts.length === 0 && left.sortKey !== right.sortKey) {
+      return left.sortKey < right.sortKey ? -1 : 1;
     }
     if (left.id < right.id) {
       return -1;

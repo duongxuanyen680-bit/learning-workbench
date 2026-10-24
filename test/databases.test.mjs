@@ -949,4 +949,327 @@ describe("databases", { concurrency: false }, () => {
     const listed = await rowsOf(USER_A, database.id);
     assert.deepEqual(listed.rows.map((item) => item.id), [row.id]);
   });
+
+  test("三层 OR 和 AND 只留下该留的行，第 4 层、空组和过大的配置是 400 且上一份还在", async () => {
+    const host = await createPage(USER_A, { title: "嵌套筛选页" });
+    const database = await createDatabase(USER_A, host.id, "page");
+    const text = await addProperty(USER_A, database.id, { name: "颜色", type: "text" });
+    const number = await addProperty(USER_A, database.id, { name: "数量", type: "number" });
+    const status = await addProperty(USER_A, database.id, {
+      name: "状态",
+      type: "status",
+      options: [
+        { name: "未开始", group: "todo" },
+        { name: "完成", group: "done" },
+      ],
+    });
+    const multi = await addProperty(USER_A, database.id, {
+      name: "多选",
+      type: "multi_select",
+      options: [{ name: "甲" }],
+    });
+    const created = await addProperty(USER_A, database.id, { name: "创建", type: "created_time" });
+    const file = await addProperty(USER_A, database.id, { name: "文件", type: "file" });
+    const date = await addProperty(USER_A, database.id, { name: "日期", type: "date" });
+    const titles = [
+      ["绿", 1],
+      ["红", 10],
+      ["红", 1],
+      ["蓝", 10],
+      ["红", -1],
+    ];
+    for (const [title, amount] of titles) {
+      const row = await addRow(USER_A, database.id, title);
+      await writeCell(USER_A, database.id, row.id, text.id, title);
+      await writeCell(USER_A, database.id, row.id, number.id, amount);
+    }
+    const previous = {
+      filters: [{ propertyId: text.id, operator: "equals", value: "蓝" }],
+      sorts: [],
+    };
+    const savedPrevious = await send(USER_A, `/api/databases/${database.id}/view`, {
+      method: "PUT",
+      body: JSON.stringify(previous),
+    });
+    assert.equal(savedPrevious.status, 200, savedPrevious.text);
+    assert.deepEqual(body(savedPrevious), previous);
+
+    const condition = { propertyId: text.id, operator: "equals", value: "绿" };
+    const rejected = [
+      {
+        filters: [],
+        sorts: [],
+        filter: { op: "and", items: [{ op: "or", items: [{ op: "and", items: [{ op: "or", items: [condition] }] }] }] },
+      },
+      { filters: [], sorts: [], filter: { op: "and", items: [] } },
+      { filters: [], sorts: [], filter: { op: "or", items: Array.from({ length: 30 }, () => condition) } },
+      {
+        filters: Array.from({ length: 6 }, () => ({ propertyId: text.id, operator: "equals", value: "大".repeat(2000) })),
+        sorts: [],
+      },
+      { filters: [], sorts: [], type: "timeline" },
+      { filters: [], sorts: [], groupPropertyId: text.id },
+      { filters: [], sorts: [], groupPropertyId: multi.id },
+      { filters: [], sorts: [], datePropertyId: created.id },
+      { filters: [], sorts: [], coverPropertyId: text.id },
+      { filters: [], sorts: [], groupPropertyId: "not-in-this-database" },
+    ];
+    for (const config of rejected) {
+      const failed = await send(USER_A, `/api/databases/${database.id}/view`, {
+        method: "PUT",
+        body: JSON.stringify(config),
+      });
+      assertError(failed, 400, "VALIDATION_ERROR");
+      const detail = await databaseOf(USER_A, database.id);
+      assert.deepEqual(detail.filters, previous.filters);
+      assert.deepEqual(detail.sorts, previous.sorts);
+      assert.equal(detail.type, "table");
+      assert.equal(detail.filter, null);
+      const listed = await rowsOf(USER_A, database.id);
+      assert.deepEqual(listed.rows.map((row) => row.title), ["蓝"]);
+    }
+
+    const filter = {
+      op: "or",
+      items: [
+        condition,
+        {
+          op: "and",
+          items: [
+            { propertyId: text.id, operator: "equals", value: "红" },
+            {
+              op: "or",
+              items: [
+                { propertyId: number.id, operator: "gt", value: 5 },
+                { propertyId: number.id, operator: "lt", value: 0 },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    const next = {
+      filters: previous.filters,
+      sorts: [{ propertyId: number.id, direction: "asc" }],
+      type: "board",
+      groupPropertyId: status.id,
+      coverPropertyId: file.id,
+      datePropertyId: date.id,
+      filter,
+    };
+    const saved = await send(USER_A, `/api/databases/${database.id}/view`, {
+      method: "PUT",
+      body: JSON.stringify(next),
+    });
+    assert.equal(saved.status, 200, saved.text);
+    assert.deepEqual(body(saved), next);
+    const open = await rowsOf(USER_A, database.id);
+    assert.deepEqual(open.rows.map((row) => row.title), ["红", "绿", "红"]);
+    assert.deepEqual(open.rows.map((row) => row.cells[number.id]), [-1, 1, 10]);
+    const cockpit = await workspaceRows(USER_A, database.id);
+    assert.deepEqual(cockpit, open);
+    assert.equal(JSON.stringify(cockpit).includes("蓝"), false);
+
+    await restart();
+    const detail = await databaseOf(USER_A, database.id);
+    assert.equal(detail.type, "board");
+    assert.equal(detail.groupPropertyId, status.id);
+    assert.equal(detail.coverPropertyId, file.id);
+    assert.equal(detail.datePropertyId, date.id);
+    assert.deepEqual(detail.filter, filter);
+    assert.deepEqual(detail.filters, previous.filters);
+    assert.deepEqual((await rowsOf(USER_A, database.id)).rows.map((row) => row.title), ["红", "绿", "红"]);
+
+    const removed = await send(USER_A, `/api/databases/${database.id}/properties/${text.id}`, { method: "DELETE" });
+    assert.deepEqual(body(removed), { id: text.id, deleted: true });
+    const cleared = await databaseOf(USER_A, database.id);
+    assert.equal(cleared.type, "board");
+    assert.equal(cleared.groupPropertyId, status.id);
+    assert.deepEqual(cleared.filters, []);
+    assert.deepEqual(cleared.sorts, next.sorts);
+    assert.deepEqual(cleared.filter, {
+      op: "or",
+      items: [
+        {
+          op: "and",
+          items: [
+            {
+              op: "or",
+              items: [
+                { propertyId: number.id, operator: "gt", value: 5 },
+                { propertyId: number.id, operator: "lt", value: 0 },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    const withoutGroup = await send(USER_A, `/api/databases/${database.id}/properties/${status.id}`, { method: "DELETE" });
+    assert.deepEqual(body(withoutGroup), { id: status.id, deleted: true });
+    const afterGroup = await databaseOf(USER_A, database.id);
+    assert.equal(afterGroup.type, "board");
+    assert.equal(afterGroup.groupPropertyId, null);
+    assert.equal(afterGroup.coverPropertyId, file.id);
+    assert.equal(afterGroup.datePropertyId, date.id);
+  });
+
+  test("没有排序时按创建先后返回 8 行，有排序时平局仍是较小的行 id 在前", async () => {
+    let database;
+    let number;
+    let created = [];
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const host = await createPage(USER_A, { title: `默认顺序页${attempt}` });
+      database = await createDatabase(USER_A, host.id, "page");
+      number = await addProperty(USER_A, database.id, { name: "数量", type: "number" });
+      created = [];
+      for (let index = 0; index < 8; index += 1) {
+        created.push(await addRow(USER_A, database.id, `行${index}`));
+      }
+      const ids = created.map((row) => row.id);
+      const lex = [...ids].sort();
+      if (ids.some((id, index) => id !== lex[index])) {
+        break;
+      }
+    }
+    for (const row of created) {
+      await writeCell(USER_A, database.id, row.id, number.id, 1);
+    }
+    const listed = await rowsOf(USER_A, database.id);
+    const ids = created.map((row) => row.id);
+    assert.deepEqual(listed.rows.map((row) => row.id), ids);
+    assert.deepEqual(listed.rows.map((row) => row.title), ids.map((_, index) => `行${index}`));
+    assert.equal(ids.some((id, index) => id !== [...ids].sort()[index]), true);
+    const unfiltered = await rowsOf(USER_A, database.id, "?unfiltered=1");
+    assert.deepEqual(unfiltered.rows.map((row) => row.id), ids);
+
+    const sorted = await send(USER_A, `/api/databases/${database.id}/view`, {
+      method: "PUT",
+      body: JSON.stringify({ filters: [], sorts: [{ propertyId: number.id, direction: "asc" }] }),
+    });
+    assert.equal(sorted.status, 200, sorted.text);
+    const tied = await rowsOf(USER_A, database.id);
+    const expected = [...created].sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
+    assert.deepEqual(tied.rows.map((row) => row.id), expected.map((row) => row.id));
+  });
+
+  test("别人读写带类型和嵌套筛选的视图是 404，甲的配置和行标题还在", async () => {
+    const host = await createPage(USER_A, { title: "视图隔离页" });
+    const database = await createDatabase(USER_A, host.id, "page");
+    const text = await addProperty(USER_A, database.id, { name: "颜色", type: "text" });
+    const status = await addProperty(USER_A, database.id, {
+      name: "状态",
+      type: "status",
+      options: [{ name: "未开始", group: "todo" }],
+    });
+    const secret = await addRow(USER_A, database.id, "甲的视图标题");
+    await writeCell(USER_A, database.id, secret.id, text.id, "甲的视图标题");
+    const filter = { op: "and", items: [{ propertyId: text.id, operator: "equals", value: "甲的视图标题" }] };
+    const config = { filters: [], sorts: [], type: "board", groupPropertyId: status.id, filter };
+    const saved = await send(USER_A, `/api/databases/${database.id}/view`, {
+      method: "PUT",
+      body: JSON.stringify(config),
+    });
+    assert.equal(saved.status, 200, saved.text);
+    const read = await send(USER_B, `/api/databases/${database.id}`);
+    assertError(read, 404, "NOT_FOUND");
+    assert.equal(read.text.includes("甲的视图标题"), false);
+    const write = await send(USER_B, `/api/databases/${database.id}/view`, {
+      method: "PUT",
+      body: JSON.stringify({ filters: [], sorts: [], type: "calendar", filter }),
+    });
+    assertError(write, 404, "NOT_FOUND");
+    assert.equal(write.text.includes("甲的视图标题"), false);
+    const detail = await databaseOf(USER_A, database.id);
+    assert.equal(detail.type, "board");
+    assert.deepEqual(detail.filter, filter);
+    assert.equal(detail.groupPropertyId, status.id);
+    const listed = await rowsOf(USER_A, database.id);
+    assert.equal(listed.rows[0].title, "甲的视图标题");
+  });
+
+  test("同一个幂等键并发两次只有一行，换标题是 400，不带头仍是两行，删掉后同一个键是新行", async () => {
+    const host = await createPage(USER_A, { title: "幂等页" });
+    const database = await createDatabase(USER_A, host.id, "page");
+    const headers = { "Idempotency-Key": "same-row-key" };
+    const [first, second] = await Promise.all([
+      send(USER_A, `/api/databases/${database.id}/rows`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ title: "同一行" }),
+      }),
+      send(USER_A, `/api/databases/${database.id}/rows`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ title: "同一行" }),
+      }),
+    ]);
+    assert.equal(first.status, 201, first.text);
+    assert.equal(second.status, 201, second.text);
+    assert.equal(body(first).id, body(second).id);
+    const once = await rowsOf(USER_A, database.id);
+    assert.deepEqual(once.rows.map((row) => row.id), [body(first).id]);
+    assert.equal(once.rows[0].title, "同一行");
+
+    const changed = await send(USER_A, `/api/databases/${database.id}/rows`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ title: "另一个标题" }),
+    });
+    assertError(changed, 400, "VALIDATION_ERROR");
+    assert.equal(changed.text.includes("另一个标题"), false);
+    const kept = await rowsOf(USER_A, database.id);
+    assert.equal(kept.rows.length, 1);
+    assert.equal(kept.rows[0].id, body(first).id);
+    assert.equal(kept.rows[0].title, "同一行");
+
+    const badKey = await send(USER_A, `/api/databases/${database.id}/rows`, {
+      method: "POST",
+      headers: { "Idempotency-Key": "bad key" },
+      body: JSON.stringify({ title: "不该出现" }),
+    });
+    assertError(badKey, 400, "VALIDATION_ERROR");
+    assert.equal((await rowsOf(USER_A, database.id)).rows.length, 1);
+
+    const secondRow = await addRow(USER_A, database.id, "第二行");
+    const thirdRow = await addRow(USER_A, database.id, "第三行");
+    const many = await rowsOf(USER_A, database.id);
+    assert.deepEqual(many.rows.map((row) => row.title), ["同一行", "第二行", "第三行"]);
+    assert.notEqual(secondRow.id, thirdRow.id);
+    const [parallelA, parallelB] = await Promise.all([
+      send(USER_A, `/api/databases/${database.id}/rows`, {
+        method: "POST",
+        body: JSON.stringify({ title: "并行甲" }),
+      }),
+      send(USER_A, `/api/databases/${database.id}/rows`, {
+        method: "POST",
+        body: JSON.stringify({ title: "并行乙" }),
+      }),
+    ]);
+    assert.equal(parallelA.status, 201, parallelA.text);
+    assert.equal(parallelB.status, 201, parallelB.text);
+    assert.notEqual(body(parallelA).id, body(parallelB).id);
+    const paralleled = await rowsOf(USER_A, database.id);
+    assert.equal(paralleled.rows.some((row) => row.id === body(parallelA).id && row.title === "并行甲"), true);
+    assert.equal(paralleled.rows.some((row) => row.id === body(parallelB).id && row.title === "并行乙"), true);
+
+    const removed = await send(USER_A, `/api/databases/${database.id}/rows/${body(first).id}`, { method: "DELETE" });
+    assert.equal(removed.status, 200, removed.text);
+    const reborn = await send(USER_A, `/api/databases/${database.id}/rows`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ title: "同一行" }),
+    });
+    assert.equal(reborn.status, 201, reborn.text);
+    assert.notEqual(body(reborn).id, body(first).id);
+    const afterTrash = await rowsOf(USER_A, database.id);
+    assert.equal(afterTrash.rows.some((row) => row.id === body(first).id), false);
+    assert.equal(afterTrash.rows.some((row) => row.id === body(reborn).id), true);
+    assert.equal(afterTrash.rows.find((row) => row.id === body(reborn).id).title, "同一行");
+
+    const restored = await send(USER_A, `/api/trash/${body(first).id}/restore`, { method: "POST" });
+    assert.equal(restored.status, 200, restored.text);
+    const both = await rowsOf(USER_A, database.id);
+    assert.equal(both.rows.some((row) => row.id === body(first).id && row.title === "同一行"), true);
+    assert.equal(both.rows.some((row) => row.id === body(reborn).id && row.title === "同一行"), true);
+  });
 });

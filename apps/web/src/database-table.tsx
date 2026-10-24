@@ -27,6 +27,48 @@ import { deletedClock, pageLabel } from "./page-tree";
 
 // shortcut: 客户端最多累积 2000 行，再多就要改成只保留窗口附近的游标页。
 const CLIENT_ROW_CAP = 2000;
+
+function rowCreateStorageKey(databaseId: string): string {
+  return `wb:row-create:${databaseId}`;
+}
+
+async function withRowCreateLock<T>(databaseId: string, run: () => T): Promise<T> {
+  const name = rowCreateStorageKey(databaseId);
+  if (navigator.locks) {
+    return navigator.locks.request(name, run);
+  }
+  return run();
+}
+
+async function claimRowCreateKey(databaseId: string): Promise<string> {
+  return withRowCreateLock(databaseId, () => {
+    const storageKey = rowCreateStorageKey(databaseId);
+    try {
+      const existing = localStorage.getItem(storageKey);
+      if (existing) {
+        return existing;
+      }
+      const created = crypto.randomUUID();
+      localStorage.setItem(storageKey, created);
+      return created;
+    } catch {
+      // shortcut: localStorage 不可用时这次点击用一次性键，两个窗口不再共用，存储恢复后改回读写同一个键。
+      return crypto.randomUUID();
+    }
+  });
+}
+
+async function releaseRowCreateKey(databaseId: string, key: string): Promise<void> {
+  await withRowCreateLock(databaseId, () => {
+    try {
+      if (localStorage.getItem(rowCreateStorageKey(databaseId)) === key) {
+        localStorage.removeItem(rowCreateStorageKey(databaseId));
+      }
+    } catch {
+      // 删不掉就留着这个键。下一次点击会重放已写上的行。
+    }
+  });
+}
 const WINDOW_ROWS = 30;
 const OVERSCAN = 4;
 
@@ -810,6 +852,7 @@ export function DatabaseTable({ databaseId, variant }: { databaseId: string; var
   const [rowPx, setRowPx] = useState(40);
   const [notice, setNotice] = useState<string | null>(null);
   const [rowBusy, setRowBusy] = useState(false);
+  const rowGate = useRef(false);
   const [dialog, setDialog] = useState<
     | null
     | { kind: "filter" }
@@ -992,17 +1035,26 @@ export function DatabaseTable({ databaseId, variant }: { databaseId: string; var
   }
 
   async function addRow() {
-    if (rowBusy) {
+    if (rowGate.current) {
       return;
     }
+    rowGate.current = true;
     setRowBusy(true);
     setNotice(null);
     try {
-      await createDatabaseRow(databaseId, "");
+      const key = await claimRowCreateKey(databaseId);
+      await createDatabaseRow(databaseId, "", key);
+      try {
+        await releaseRowCreateKey(databaseId, key);
+      } catch {
+        // 行已经写上。锁释放失败时键还在，下一次点击重放这一行。
+      }
       await reload();
     } catch {
       setNotice("没能新建行");
       setRowBusy(false);
+    } finally {
+      rowGate.current = false;
     }
   }
 

@@ -1,6 +1,7 @@
 import {
   parseCellRequest,
   parseDatabaseCreate,
+  parseIdempotencyKey,
   parsePropertyCreate,
   parsePropertyPatch,
   parseRowTitle,
@@ -87,7 +88,11 @@ export async function routeDatabases(request: Request, url: URL, data: UserData)
       return page ? Response.json({ rows: page.items, nextCursor: page.nextCursor }) : missing();
     }
     if (request.method === "POST") {
-      const created = await data.createDatabaseRow(databaseId, parseRowTitle(await readJson(request)));
+      const created = await data.createDatabaseRow(
+        databaseId,
+        parseRowTitle(await readJson(request)),
+        parseIdempotencyKey(request.headers.get("Idempotency-Key")),
+      );
       return created ? Response.json(created, { status: 201 }) : missing();
     }
   }
