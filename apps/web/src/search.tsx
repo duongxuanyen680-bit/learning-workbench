@@ -19,6 +19,22 @@ function resultLabel(hit: SearchHitView): string {
   return "无标题";
 }
 
+function foldPageHits(hits: readonly SearchHitView[]): SearchHitView[] {
+  const pagesWithBody = new Set<string>();
+  for (const hit of hits) {
+    if (hit.kind === "block" && hit.pageId) {
+      pagesWithBody.add(hit.pageId);
+    }
+  }
+  return hits.filter((hit) => {
+    if (hit.kind !== "page") {
+      return true;
+    }
+    const pageId = hit.pageId ?? hit.id;
+    return pageId === "" || !pagesWithBody.has(pageId);
+  });
+}
+
 export function SearchHost() {
   const [open, setOpen] = useState(false);
   const back = useRef<HTMLElement | null>(null);
@@ -70,6 +86,7 @@ function SearchDialog({ back, onClose }: { back: HTMLElement | null; onClose: ()
   const [hits, setHits] = useState<SearchHitView[]>([]);
   const [phase, setPhase] = useState<"idle" | "loading" | "ready" | "empty" | "error">("idle");
   const [active, setActive] = useState(0);
+  const shown = foldPageHits(hits);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -123,7 +140,7 @@ function SearchDialog({ back, onClose }: { back: HTMLElement | null; onClose: ()
   }, [query]);
 
   function openHit(index: number) {
-    const hit = hits[index];
+    const hit = shown[index];
     if (!hit) {
       return;
     }
@@ -153,7 +170,7 @@ function SearchDialog({ back, onClose }: { back: HTMLElement | null; onClose: ()
         aria-autocomplete="list"
         aria-expanded={phase === "ready"}
         aria-controls="search-hits"
-        aria-activedescendant={phase === "ready" && hits[active] ? `search-hit-${active}` : undefined}
+        aria-activedescendant={phase === "ready" && shown[active] ? `search-hit-${active}` : undefined}
         value={query}
         onChange={(event) => {
           const next = event.target.value;
@@ -171,10 +188,10 @@ function SearchDialog({ back, onClose }: { back: HTMLElement | null; onClose: ()
           }
           if (event.key === "ArrowDown") {
             event.preventDefault();
-            setActive((index) => (hits.length === 0 ? 0 : (index + 1) % hits.length));
+            setActive((index) => (shown.length === 0 ? 0 : (index + 1) % shown.length));
           } else if (event.key === "ArrowUp") {
             event.preventDefault();
-            setActive((index) => (hits.length === 0 ? 0 : (index - 1 + hits.length) % hits.length));
+            setActive((index) => (shown.length === 0 ? 0 : (index - 1 + shown.length) % shown.length));
           } else if (event.key === "Enter") {
             event.preventDefault();
             openHit(active);
@@ -187,7 +204,7 @@ function SearchDialog({ back, onClose }: { back: HTMLElement | null; onClose: ()
       {phase === "error" ? <p role="alert">没能搜索。再试一次。</p> : null}
       {phase === "ready" ? (
         <ul id="search-hits" role="listbox" className="search-hits">
-          {hits.map((hit, index) => (
+          {shown.map((hit, index) => (
             <li key={`${hit.kind}-${hit.id}`}>
               <a
                 id={`search-hit-${index}`}

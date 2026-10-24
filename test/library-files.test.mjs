@@ -342,6 +342,28 @@ test("Ctrl+K 能搜到正文和文件名，Esc 之后键盘还能打字", async 
   }
 });
 
+test("标题和正文都命中的同一页只显示一条，并带上正文摘要", async () => {
+  const created = await createPage("特征值笔记");
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  try {
+    await openEditor(page, created.id);
+    await page.locator(".bn-editor").click();
+    await page.keyboard.type("正文里的特征值");
+    await waitSaved(page, created.id, ["正文里的特征值"]);
+    await page.keyboard.press("Control+k");
+    const dialog = page.getByRole("dialog", { name: "搜索" });
+    await dialog.waitFor();
+    await dialog.getByLabel("搜索").fill("特征值");
+    const hits = dialog.getByRole("option", { name: /特征值笔记/ });
+    await dialog.getByRole("option", { name: /正文里的特征值/ }).waitFor();
+    assert.equal(await hits.count(), 1);
+    assert.equal((await hits.innerText()).includes("正文里的特征值"), true);
+    assert.equal(await hits.getAttribute("href"), `#/library/${encodeURIComponent(created.id)}`);
+  } finally {
+    await page.close();
+  }
+});
+
 test("搜索换了关键字后，回车不会打开上一批结果", async () => {
   const created = await createPage("搜索页乙");
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });

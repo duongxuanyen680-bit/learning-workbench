@@ -935,6 +935,12 @@ dialog h2 {
   margin: 0;
 }
 
+.file-block p a.hit {
+  display: inline-flex;
+  align-items: center;
+  text-underline-offset: 2px;
+}
+
 .pdf-pager {
   display: flex;
   align-items: center;
