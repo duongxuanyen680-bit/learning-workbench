@@ -26,24 +26,23 @@ import {
   DragHandleButton,
   FormattingToolbar,
   FormattingToolbarController,
-  RemoveBlockItem,
   SideMenu,
   SideMenuController,
   SuggestionMenuController,
   createReactBlockSpec,
   createReactInlineContentSpec,
   SourceBlockWithPreview,
-  useBlockNoteEditor,
-  useComponentsContext,
   useCreateBlockNote,
   usePrefersColorScheme,
   type SideMenuProps,
 } from "@blocknote/react";
 import { BlockNoteView } from "@blocknote/ariakit";
 import katex from "katex";
+import { redoDepth, undoDepth } from "prosemirror-history";
 import { Plugin, PluginKey, TextSelection } from "prosemirror-state";
 import { Component, createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type ReactNode } from "react";
 import { BlockSaveError, createDatabase, loadPageBlocks, putBlockDiff, trashAllDatabaseRows, type ServerBlock } from "./api";
+import { bindEditorSession, BlockDragMenu, duplicateBlock, EditorPageContext, moveBlockTo, PagePicker, sessionOf } from "./block-menu";
 import { DatabaseTable } from "./database-table";
 import { StoredFileBlock } from "./file-block";
 import { pageLabel } from "./page-tree";
@@ -55,6 +54,12 @@ const TOO_BIG = "这一块超过 32KB，没有写入。内容还在编辑器里�
 const TOO_MANY = "一次改动超过 50 块，没有写入。内容还在编辑器里。";
 const CONFLICT = "没能保存。这一页在别处被改过。你输入的还在。";
 const FORMULA_CAP = 4000;
+
+type ExtraEntry = {
+  undo: () => Promise<void>;
+  redo: () => Promise<void>;
+  at?: number;
+};
 const BLOCK_TYPES_SET = new Set<string>(BLOCK_TYPES);
 const INLINE_TYPES = new Set([
   "paragraph",
@@ -403,6 +408,44 @@ const workbenchExtension = createExtension({
     },
     "Alt-ArrowDown": ({ editor }) => {
       editor.moveBlocksDown();
+      return true;
+    },
+    "Mod-z": ({ editor }) => {
+      const api = sessionOf(editor);
+      if (api?.undo()) {
+        return true;
+      }
+      return editor.undo();
+    },
+    "Mod-Shift-z": ({ editor }) => {
+      const api = sessionOf(editor);
+      if (api?.redo()) {
+        return true;
+      }
+      return editor.redo();
+    },
+    "Mod-y": ({ editor }) => {
+      const api = sessionOf(editor);
+      if (api?.redo()) {
+        return true;
+      }
+      return editor.redo();
+    },
+    "Mod-d": ({ editor }) => {
+      const block = editor.getTextCursorPosition().block;
+      if (!block) {
+        return false;
+      }
+      duplicateBlock(editor, block.id);
+      return true;
+    },
+    "Mod-Shift-p": ({ editor }) => {
+      const api = sessionOf(editor);
+      const block = editor.getTextCursorPosition().block;
+      if (!api || !block) {
+        return false;
+      }
+      api.move(block.id);
       return true;
     },
     ArrowDown: ({ editor }) => {
@@ -1018,40 +1061,10 @@ function mentionItems(editor: BlockNoteEditor<any, any, any>, pages: readonly Li
   return filterSuggestionItems(items, query);
 }
 
-function MoveItems() {
-  const editor = useBlockNoteEditor();
-  const components = useComponentsContext();
-  const Item = components?.Generic.Menu.Item;
-  if (!Item) {
-    return null;
-  }
-  return (
-    <>
-      <Item
-        onClick={() => {
-          editor.moveBlocksUp();
-        }}
-      >
-        上移
-      </Item>
-      <Item
-        onClick={() => {
-          editor.moveBlocksDown();
-        }}
-      >
-        下移
-      </Item>
-    </>
-  );
-}
-
 function EditorSideMenu(props: SideMenuProps) {
   return (
     <SideMenu {...props}>
-      <DragHandleButton {...props}>
-        <MoveItems />
-        <RemoveBlockItem>删除</RemoveBlockItem>
-      </DragHandleButton>
+      <DragHandleButton {...props} dragHandleMenu={BlockDragMenu} />
     </SideMenu>
   );
 }
@@ -1139,6 +1152,11 @@ function EditorSession({ pageId, blocks }: { pageId: string; blocks: ServerBlock
   const [alert, setAlert] = useState<string | null>(null);
   const [attach, setAttach] = useState<{ databaseId: string } | null>(null);
   const [saved, setSaved] = useState(false);
+  const [moveId, setMoveId] = useState<string | null>(null);
+  const [menuNote, setMenuNote] = useState<string | null>(null);
+  const [times, setTimes] = useState<ReadonlyMap<string, string>>(() => new Map(blocks.map((block) => [block.id, block.updatedAt])));
+  const extraUndo = useRef<ExtraEntry[]>([]);
+  const extraRedo = useRef<ExtraEntry[]>([]);
   const acknowledged = useRef<Map<string, Snap>>(new Map());
   const ready = useRef(false);
   const userChanged = useRef(false);
@@ -1150,6 +1168,63 @@ function EditorSession({ pageId, blocks }: { pageId: string; blocks: ServerBlock
   const replaceRef = useRef<string | undefined>(undefined);
   const pickKind = useRef<FileBlockType>("fileBlock");
   const pendingTrash = useRef<string[]>([]);
+  const pages = useContext(PageListContext);
+
+  useEffect(() => {
+    return bindEditorSession(editor, {
+      undo() {
+        const entry = extraUndo.current[extraUndo.current.length - 1];
+        if (!entry) {
+          return false;
+        }
+        if (entry.at !== undefined && undoDepth(editor.prosemirrorState) !== entry.at) {
+          return false;
+        }
+        extraUndo.current.pop();
+        void entry.undo().then(
+          () => {
+            extraRedo.current.push(entry);
+          },
+          () => {
+            extraUndo.current.push(entry);
+          },
+        );
+        return true;
+      },
+      redo() {
+        const entry = extraRedo.current[extraRedo.current.length - 1];
+        if (!entry) {
+          return false;
+        }
+        if (entry.at !== undefined && redoDepth(editor.prosemirrorState) === 0) {
+          return false;
+        }
+        extraRedo.current.pop();
+        void entry.redo().then(
+          () => {
+            extraUndo.current.push(entry);
+          },
+          () => {
+            extraRedo.current.push(entry);
+          },
+        );
+        return true;
+      },
+      push(entry) {
+        extraUndo.current.push(entry);
+        extraRedo.current = [];
+      },
+      duplicate(blockId) {
+        duplicateBlock(editor, blockId);
+      },
+      move(blockId) {
+        setMoveId(blockId);
+      },
+      copied(message) {
+        setMenuNote(message);
+      },
+    });
+  }, [editor]);
 
   function placeFile(saved: ReadyUpload, replaceId?: string) {
     userChanged.current = true;
@@ -1378,6 +1453,15 @@ function EditorSession({ pageId, blocks }: { pageId: string; blocks: ServerBlock
     try {
       const written = await putBlockDiff(pageId, change);
       const versions = new Map(written.map((block) => [block.id, block.version]));
+      setTimes((current) => {
+        const next = new Map(current);
+        for (const block of written) {
+          if (block.updatedAt) {
+            next.set(block.id, block.updatedAt);
+          }
+        }
+        return next;
+      });
       acknowledged.current = new Map(
         sent.map((row) => {
           const version = versions.get(row.id);
@@ -1454,8 +1538,14 @@ function EditorSession({ pageId, blocks }: { pageId: string; blocks: ServerBlock
     }, 800);
   }
 
+  const moveTargets = pages
+    .filter((page) => page.id !== pageId)
+    .map((page) => ({ id: page.id, label: pageLabel(page.title) }));
+
   return (
+    <EditorPageContext.Provider value={{ pageId, times }}>
     <div className="page-editor" ref={rootRef}>
+      {menuNote ? <p role="status">{menuNote}</p> : null}
       {alert ? (
         <p role="alert">
           {alert}
@@ -1487,7 +1577,20 @@ function EditorSession({ pageId, blocks }: { pageId: string; blocks: ServerBlock
       >
         <EditorMenus editor={editor} onAttach={onAttach} onDatabase={() => void addInlineDatabase()} />
       </BlockNoteView>
+      {moveId ? (
+        <PagePicker
+          title="移动到"
+          pages={moveTargets}
+          onClose={() => setMoveId(null)}
+          onPick={(targetId) => {
+            const blockId = moveId;
+            setMoveId(null);
+            void moveBlockTo(editor, blockId, targetId).catch(() => setAlert("没能移动这块"));
+          }}
+        />
+      ) : null}
     </div>
+    </EditorPageContext.Provider>
   );
 }
 

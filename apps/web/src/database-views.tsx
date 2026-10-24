@@ -65,6 +65,18 @@ export function viewPayload(detail: DatabaseDetail, patch: Partial<ViewConfig> =
   };
 }
 
+export function mergeConfig(base: ViewConfig, patch: Partial<ViewConfig>): ViewConfig {
+  return {
+    filters: patch.filters ?? base.filters,
+    sorts: patch.sorts ?? base.sorts,
+    type: patch.type ?? base.type,
+    groupPropertyId: patch.groupPropertyId !== undefined ? patch.groupPropertyId : base.groupPropertyId,
+    coverPropertyId: patch.coverPropertyId !== undefined ? patch.coverPropertyId : base.coverPropertyId,
+    datePropertyId: patch.datePropertyId !== undefined ? patch.datePropertyId : base.datePropertyId,
+    filter: patch.filter !== undefined ? patch.filter : base.filter,
+  };
+}
+
 export function applyView(detail: DatabaseDetail, saved: ViewConfig): DatabaseDetail {
   return {
     ...detail,

@@ -407,7 +407,8 @@ test("三层筛选保存后，刷新对话框和行都还在", async () => {
     await openLibrary(page, created.id);
     await page.locator(".db-block").getByRole("link", { name: "小", exact: true }).waitFor();
     await page.getByRole("button", { name: "筛选", exact: true }).click();
-    const dialog = page.getByRole("dialog", { name: "筛选和排序" });
+    await page.getByRole("menuitem", { name: "高级筛选", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "高级筛选" });
     await dialog.getByRole("button", { name: "添加一组", exact: true }).click();
     await dialog.getByLabel("第1层 条件 1 操作").selectOption("gt");
     await dialog.getByLabel("第1层 条件 1 值").fill("8");
@@ -433,7 +434,8 @@ test("三层筛选保存后，刷新对话框和行都还在", async () => {
     assert.equal(await page.locator(".db-block").getByRole("link", { name: "小", exact: true }).count(), 0);
     assert.equal(await page.locator(".db-block").getByRole("link", { name: "大", exact: true }).count(), 1);
     await page.getByRole("button", { name: "筛选", exact: true }).click();
-    const again = page.getByRole("dialog", { name: "筛选和排序" });
+    await page.getByRole("menuitem", { name: "高级筛选", exact: true }).click();
+    const again = page.getByRole("dialog", { name: "高级筛选" });
     assert.equal(await again.getByRole("button", { name: "满足任一", exact: true }).first().getAttribute("aria-pressed"), "true");
     assert.equal(await again.getByLabel("第1层 条件 1 操作").inputValue(), "gt");
     assert.equal(await again.getByLabel("第1层 条件 1 值").inputValue(), "8");
@@ -486,21 +488,22 @@ test("看板里改平铺筛选后，刷新仍是看板且嵌套筛选还在", as
     await openLibrary(page, created.id);
     await page.getByRole("button", { name: "看板", pressed: true }).waitFor();
     await page.getByRole("button", { name: "筛选", exact: true }).click();
-    const dialog = page.getByRole("dialog", { name: "筛选和排序" });
-    await dialog.getByRole("button", { name: "添加条件", exact: true }).first().click();
-    await dialog.getByLabel("条件 1 操作", { exact: true }).selectOption("is_empty");
-    await dialog.getByRole("button", { name: "保存", exact: true }).click();
-    await dialog.waitFor({ state: "detached" });
+    await page.getByRole("menuitem", { name: "数量", exact: true }).click();
+    await page.getByLabel("条件 1 操作", { exact: true }).selectOption("is_empty");
+    await page.getByRole("button", { name: "添加", exact: true }).click();
     await page.reload();
     await page.getByRole("button", { name: "看板", pressed: true }).waitFor();
     await page.getByRole("region", { name: "待办" }).getByRole("link", { name: "甲", exact: true }).waitFor();
     await page.getByRole("button", { name: "筛选", exact: true }).click();
-    const again = page.getByRole("dialog", { name: "筛选和排序" });
+    await page.getByRole("menuitem", { name: "高级筛选", exact: true }).click();
+    const again = page.getByRole("dialog", { name: "高级筛选" });
     await again.getByRole("button", { name: "满足任一", exact: true }).first().waitFor();
     assert.equal(await again.getByRole("button", { name: "满足任一", exact: true }).first().getAttribute("aria-pressed"), "true");
     await again.getByLabel("第1层 条件 1 操作").waitFor();
     await again.getByLabel("第2层 条件 1 操作").waitFor();
-    assert.equal(await again.getByLabel("条件 1 操作", { exact: true }).inputValue(), "is_empty");
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "数量 为空", exact: true }).click();
+    assert.equal(await page.getByLabel("条件 1 操作", { exact: true }).inputValue(), "is_empty");
     const stored = await databaseOf(database.id);
     assert.equal(stored.type, "board");
     assert.equal(stored.groupPropertyId, status.id);
@@ -526,10 +529,13 @@ test("平铺条件和一层全满足一起保存，刷新后两行条件都还�
     await openLibrary(page, created.id);
     await page.locator(".db-block").getByRole("link", { name: "小", exact: true }).waitFor();
     await page.getByRole("button", { name: "筛选", exact: true }).click();
-    const dialog = page.getByRole("dialog", { name: "筛选和排序" });
-    await dialog.getByRole("button", { name: "添加条件", exact: true }).click();
-    await dialog.getByLabel("条件 1 操作", { exact: true }).selectOption("gt");
-    await dialog.getByLabel("条件 1 值", { exact: true }).fill("0");
+    await page.getByRole("menuitem", { name: "数量", exact: true }).click();
+    await page.getByLabel("条件 1 操作", { exact: true }).selectOption("gt");
+    await page.getByLabel("条件 1 值", { exact: true }).fill("0");
+    await page.getByRole("button", { name: "添加", exact: true }).click();
+    await page.getByRole("button", { name: "筛选", exact: true }).click();
+    await page.getByRole("menuitem", { name: "高级筛选", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "高级筛选" });
     await dialog.getByRole("button", { name: "添加一组", exact: true }).click();
     await dialog.getByLabel("第1层 条件 1 操作").selectOption("gt");
     await dialog.getByLabel("第1层 条件 1 值").fill("8");
@@ -544,12 +550,17 @@ test("平铺条件和一层全满足一起保存，刷新后两行条件都还�
     await page.reload();
     await page.locator(".db-block").getByRole("link", { name: "大", exact: true }).waitFor();
     assert.equal(await page.locator(".db-block").getByRole("link", { name: "小", exact: true }).count(), 0);
+    await page.getByRole("button", { name: "数量 大于 0", exact: true }).click();
+    assert.equal(await page.getByLabel("条件 1 操作", { exact: true }).inputValue(), "gt");
+    assert.equal(await page.getByLabel("条件 1 值", { exact: true }).inputValue(), "0");
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "数量 大于 8", exact: true }).click();
+    assert.equal(await page.getByLabel("条件 2 操作", { exact: true }).inputValue(), "gt");
+    assert.equal(await page.getByLabel("条件 2 值", { exact: true }).inputValue(), "8");
+    await page.keyboard.press("Escape");
     await page.getByRole("button", { name: "筛选", exact: true }).click();
-    const again = page.getByRole("dialog", { name: "筛选和排序" });
-    assert.equal(await again.getByLabel("条件 1 操作", { exact: true }).inputValue(), "gt");
-    assert.equal(await again.getByLabel("条件 1 值", { exact: true }).inputValue(), "0");
-    assert.equal(await again.getByLabel("条件 2 操作", { exact: true }).inputValue(), "gt");
-    assert.equal(await again.getByLabel("条件 2 值", { exact: true }).inputValue(), "8");
+    await page.getByRole("menuitem", { name: "高级筛选", exact: true }).click();
+    const again = page.getByRole("dialog", { name: "高级筛选" });
     assert.equal(await again.getByLabel("第1层 条件 1 操作").count(), 0);
     const stored = await databaseOf(database.id);
     assert.equal(stored.filter, null);
@@ -701,6 +712,144 @@ test("整页数据库只有新建是主按钮，内联数据库切到看板也�
     await page.getByRole("button", { name: "看板", pressed: true }).waitFor();
     assert.equal(await page.locator("main .primary").count(), 0);
     assert.equal(await page.locator(".db-block .primary").count(), 0);
+  } finally {
+    await page.close();
+  }
+});
+
+test("连续切换视图时，后发出的请求才是最终结果", async () => {
+  const created = await createPage("竞态视图");
+  const database = await createDatabase(created.id, "page");
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  const bodies = [];
+  let releaseFirst = () => {};
+  let sawFirst = false;
+  try {
+    await page.route(`**/api/databases/${database.id}/view`, async (route) => {
+      const request = route.request();
+      if (request.method() !== "PUT") {
+        await route.continue();
+        return;
+      }
+      const body = request.postDataJSON();
+      bodies.push(body);
+      if (!sawFirst) {
+        sawFirst = true;
+        await new Promise((resolve) => {
+          releaseFirst = resolve;
+        });
+      }
+      await route.continue();
+    });
+    await openLibrary(page, created.id);
+    await page.getByRole("button", { name: "表格", pressed: true }).waitFor();
+    await page.getByRole("button", { name: "看板", exact: true }).click();
+    await until(() => sawFirst, "先卡住第一次保存");
+    await page.getByRole("button", { name: "列表", exact: true }).click();
+    releaseFirst();
+    await until(async () => (await page.getByRole("button", { name: "列表", exact: true }).getAttribute("aria-pressed")) === "true", "列表保持选中");
+    assert.equal(await page.getByRole("button", { name: "看板", exact: true }).getAttribute("aria-pressed"), "false");
+    await until(async () => bodies.at(-1)?.type === "list", "最后一次请求是列表");
+    const stored = await databaseOf(database.id);
+    assert.equal(stored.type, "list");
+    assert.equal(bodies[0].type, "board");
+    assert.equal(bodies.at(-1).type, "list");
+  } finally {
+    await page.close();
+  }
+});
+
+test("连续加筛选时，后发出的请求才是最终结果", async () => {
+  const created = await createPage("竞态筛选");
+  const database = await createDatabase(created.id, "page");
+  const number = await addProperty(database.id, { name: "数量", type: "number" });
+  await addRow(database.id, "甲");
+  await addRow(database.id, "乙");
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  const bodies = [];
+  let releaseFirst = () => {};
+  let sawFirst = false;
+  try {
+    await page.route(`**/api/databases/${database.id}/view`, async (route) => {
+      const request = route.request();
+      if (request.method() !== "PUT") {
+        await route.continue();
+        return;
+      }
+      bodies.push(request.postDataJSON());
+      if (!sawFirst) {
+        sawFirst = true;
+        await new Promise((resolve) => {
+          releaseFirst = resolve;
+        });
+      }
+      await route.continue();
+    });
+    await openLibrary(page, created.id);
+    await page.getByRole("link", { name: "甲", exact: true }).waitFor();
+    await page.getByRole("link", { name: "乙", exact: true }).waitFor();
+    await page.getByRole("button", { name: "筛选", exact: true }).click();
+    await page.getByRole("menuitem", { name: "数量", exact: true }).click();
+    await page.getByLabel("条件 1 操作").selectOption("gt");
+    await page.getByLabel("条件 1 值").fill("0");
+    await page.getByRole("button", { name: "添加", exact: true }).click();
+    await until(() => sawFirst, "先卡住第一次筛选");
+    await page.getByRole("button", { name: "数量 大于 0", exact: true }).waitFor();
+    await page.getByRole("button", { name: "筛选", exact: true }).click();
+    await page.getByRole("menuitem", { name: "数量", exact: true }).click();
+    await page.getByLabel("条件 2 操作").selectOption("gt");
+    await page.getByLabel("条件 2 值").fill("8");
+    await page.getByRole("button", { name: "添加", exact: true }).click();
+    await page.getByRole("button", { name: "数量 大于 8", exact: true }).waitFor();
+    releaseFirst();
+    await until(async () => bodies.at(-1)?.filters?.length === 2, "最后一次请求带两条筛选");
+    await page.getByRole("button", { name: "数量 大于 0", exact: true }).waitFor();
+    await page.getByRole("button", { name: "数量 大于 8", exact: true }).waitFor();
+    const stored = await databaseOf(database.id);
+    assert.equal(stored.filters.length, 2);
+    assert.equal(stored.filters[0].propertyId, number.id);
+    assert.equal(bodies[0].filters.length, 1);
+    assert.equal(bodies.at(-1).filters.length, 2);
+  } finally {
+    await page.close();
+  }
+});
+
+test("后一次视图保存失败时，界面停在服务器已经接受的那次", async () => {
+  const created = await createPage("竞态失败");
+  const database = await createDatabase(created.id, "page");
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  let releaseFirst = () => {};
+  let sawFirst = false;
+  try {
+    await page.route(`**/api/databases/${database.id}/view`, async (route) => {
+      const request = route.request();
+      if (request.method() !== "PUT") {
+        await route.continue();
+        return;
+      }
+      if (!sawFirst) {
+        sawFirst = true;
+        await new Promise((resolve) => {
+          releaseFirst = resolve;
+        });
+        await route.continue();
+        return;
+      }
+      await route.fulfill({ status: 500, contentType: "application/json", body: "{}" });
+    });
+    await openLibrary(page, created.id);
+    await page.getByRole("button", { name: "表格", pressed: true }).waitFor();
+    await page.getByRole("button", { name: "看板", exact: true }).click();
+    await until(() => sawFirst, "先卡住第一次保存");
+    await page.getByRole("button", { name: "列表", exact: true }).click();
+    releaseFirst();
+    await page.getByRole("alert").filter({ hasText: "没能保存视图" }).waitFor();
+    assert.equal(await page.getByRole("button", { name: "看板", exact: true }).getAttribute("aria-pressed"), "true");
+    assert.equal(await page.getByRole("button", { name: "列表", exact: true }).getAttribute("aria-pressed"), "false");
+    assert.equal(await page.getByRole("button", { name: "表格", exact: true }).getAttribute("aria-pressed"), "false");
+    const stored = await databaseOf(database.id);
+    assert.equal(stored.type, "board");
   } finally {
     await page.close();
   }

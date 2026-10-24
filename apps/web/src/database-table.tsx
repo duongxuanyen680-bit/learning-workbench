@@ -1,16 +1,11 @@
 import {
-  filterOperators,
   propertyWritable,
   type DatabaseDetail,
   type DatabaseProperty,
   type DatabaseQueryRow,
-  type FilterGroup,
-  type FilterNode,
   type PropertyType,
   type PublicCell,
   type ViewConfig,
-  type ViewFilter,
-  type ViewSort,
 } from "@workbench/domain";
 import { useEffect, useId, useRef, useState, type ReactNode, type UIEvent } from "react";
 import {
@@ -25,8 +20,9 @@ import {
   saveDatabaseView,
   type StoredFile,
 } from "./api";
-import { RecordViews, ViewBar, applyView, viewPayload } from "./database-views";
+import { RecordViews, ViewBar, applyView, mergeConfig, viewPayload } from "./database-views";
 import { deletedClock, pageLabel } from "./page-tree";
+import { FilterControls } from "./view-filters";
 
 // shortcut: 客户端最多累积 2000 行，再多就要改成只保留窗口附近的游标页。
 const CLIENT_ROW_CAP = 2000;
@@ -91,45 +87,11 @@ const TYPE_LABEL: Record<PropertyType, string> = {
   edited_time: "编辑时间",
 };
 
-const OPERATOR_LABEL: Record<string, string> = {
-  equals: "等于",
-  contains: "包含",
-  is_empty: "为空",
-  is_not_empty: "不为空",
-  eq: "等于",
-  gt: "大于",
-  lt: "小于",
-  is: "是",
-  is_not: "不是",
-  on: "当天",
-  before: "早于",
-  after: "晚于",
-};
-
 const GROUP_LABEL = { todo: "未开始", doing: "进行中", done: "完成" } as const;
 
 const CHOICE_TYPES = new Set<PropertyType>(["select", "multi_select", "status"]);
 
 type Phase = "loading" | "error" | "ready";
-
-type DraftFilter = {
-  propertyId: string;
-  operator: string;
-  text: string;
-  bool: boolean;
-};
-
-type DraftSort = {
-  propertyId: string;
-  direction: "asc" | "desc";
-};
-
-type DraftNode = { kind: "filter"; filter: DraftFilter } | { kind: "group"; group: DraftGroup };
-
-type DraftGroup = {
-  op: "and" | "or";
-  items: DraftNode[];
-};
 
 function pageHref(id: string): string {
   return `#/library/${encodeURIComponent(id)}`;
@@ -192,6 +154,10 @@ function shownValue(row: DatabaseQueryRow, property: DatabaseProperty): PublicCe
   return row.cells[property.id] ?? null;
 }
 
+function viewQueryKey(config: ViewConfig): string {
+  return JSON.stringify({ filters: config.filters, sorts: config.sorts, filter: config.filter ?? null });
+}
+
 function capRows(rows: DatabaseQueryRow[], nextCursor: string | null): { rows: DatabaseQueryRow[]; nextCursor: string | null; capped: boolean } {
   if (rows.length < CLIENT_ROW_CAP) {
     return { rows, nextCursor, capped: false };
@@ -225,541 +191,6 @@ function Modal({ title, onClose, children }: { title: string; onClose: () => voi
       <h2 id={titleId}>{title}</h2>
       {children}
     </dialog>
-  );
-}
-
-function draftFilters(filters: readonly ViewFilter[]): DraftFilter[] {
-  return filters.map((filter) => ({
-    propertyId: filter.propertyId,
-    operator: filter.operator,
-    text: typeof filter.value === "string" || typeof filter.value === "number" ? String(filter.value) : "",
-    bool: filter.value === true,
-  }));
-}
-
-function packFilters(detail: DatabaseDetail, drafts: readonly DraftFilter[]): ViewFilter[] | null {
-  const packed: ViewFilter[] = [];
-  for (const draft of drafts) {
-    const property = detail.properties.find((item) => item.id === draft.propertyId);
-    if (!property) {
-      return null;
-    }
-    const spec = filterOperators(property.type).find((item) => item.operator === draft.operator);
-    if (!spec) {
-      return null;
-    }
-    if (spec.value === "none") {
-      packed.push({ propertyId: draft.propertyId, operator: draft.operator });
-      continue;
-    }
-    if (spec.value === "boolean") {
-      packed.push({ propertyId: draft.propertyId, operator: draft.operator, value: draft.bool });
-      continue;
-    }
-    if (spec.value === "number") {
-      const value = Number(draft.text);
-      if (!Number.isFinite(value)) {
-        return null;
-      }
-      packed.push({ propertyId: draft.propertyId, operator: draft.operator, value });
-      continue;
-    }
-    if (draft.text === "") {
-      return null;
-    }
-    packed.push({ propertyId: draft.propertyId, operator: draft.operator, value: draft.text });
-  }
-  return packed;
-}
-
-function blankDraft(detail: DatabaseDetail): DraftFilter | null {
-  const first = detail.properties[0];
-  if (!first) {
-    return null;
-  }
-  return { propertyId: first.id, operator: filterOperators(first.type)[0]?.operator ?? "is_empty", text: "", bool: false };
-}
-
-function draftNode(node: FilterNode): DraftNode {
-  if ("items" in node && (node.op === "and" || node.op === "or")) {
-    return { kind: "group", group: { op: node.op, items: node.items.map(draftNode) } };
-  }
-  const filter = node as ViewFilter;
-  return {
-    kind: "filter",
-    filter: {
-      propertyId: filter.propertyId,
-      operator: filter.operator,
-      text: typeof filter.value === "string" || typeof filter.value === "number" ? String(filter.value) : "",
-      bool: filter.value === true,
-    },
-  };
-}
-
-function draftGroup(group: FilterGroup): DraftGroup {
-  return { op: group.op, items: group.items.map(draftNode) };
-}
-
-function packGroup(detail: DatabaseDetail, group: DraftGroup): FilterGroup | null {
-  const items: FilterNode[] = [];
-  for (const node of group.items) {
-    if (node.kind === "filter") {
-      const packed = packFilters(detail, [node.filter]);
-      const one = packed?.[0];
-      if (!one) {
-        return null;
-      }
-      items.push(one);
-      continue;
-    }
-    const child = packGroup(detail, node.group);
-    if (!child) {
-      return null;
-    }
-    items.push(child);
-  }
-  if (items.length === 0 || (group.op !== "and" && group.op !== "or")) {
-    return null;
-  }
-  return { op: group.op, items };
-}
-
-function storesTree(group: DraftGroup): boolean {
-  if (group.op === "or") {
-    return true;
-  }
-  return group.items.some((item) => item.kind === "group");
-}
-
-function RuleFields({
-  detail,
-  filter,
-  prefix,
-  onChange,
-  onRemove,
-}: {
-  detail: DatabaseDetail;
-  filter: DraftFilter;
-  prefix: string;
-  onChange: (next: DraftFilter) => void;
-  onRemove: () => void;
-}) {
-  const property = detail.properties.find((item) => item.id === filter.propertyId) ?? detail.properties[0];
-  const operators = property ? filterOperators(property.type) : [];
-  const spec = operators.find((item) => item.operator === filter.operator) ?? operators[0];
-  return (
-    <div className="db-rule">
-      <label>
-        <span className="db-label">{prefix}</span>
-        <select
-          aria-label={`${prefix} 属性`}
-          value={filter.propertyId}
-          onChange={(event) => {
-            const propertyId = event.currentTarget.value;
-            const nextProperty = detail.properties.find((item) => item.id === propertyId);
-            const operator = nextProperty ? (filterOperators(nextProperty.type)[0]?.operator ?? "is_empty") : filter.operator;
-            onChange({ ...filter, propertyId, operator, text: "" });
-          }}
-        >
-          {detail.properties.map((item) => (
-            <option key={item.id} value={item.id}>
-              {item.name}
-            </option>
-          ))}
-        </select>
-      </label>
-      <select aria-label={`${prefix} 操作`} value={filter.operator} onChange={(event) => onChange({ ...filter, operator: event.currentTarget.value })}>
-        {operators.map((item) => (
-          <option key={item.operator} value={item.operator}>
-            {OPERATOR_LABEL[item.operator] ?? item.operator}
-          </option>
-        ))}
-      </select>
-      {spec && spec.value !== "none" ? (
-        spec.value === "boolean" ? (
-          <select aria-label={`${prefix} 值`} value={filter.bool ? "true" : "false"} onChange={(event) => onChange({ ...filter, bool: event.currentTarget.value === "true" })}>
-            <option value="true">是</option>
-            <option value="false">否</option>
-          </select>
-        ) : spec.value === "option" && property ? (
-          <select aria-label={`${prefix} 值`} value={filter.text} onChange={(event) => onChange({ ...filter, text: event.currentTarget.value })}>
-            <option value="">选择</option>
-            {property.options.map((option) => (
-              <option key={option.id} value={option.id}>
-                {option.name}
-              </option>
-            ))}
-          </select>
-        ) : (
-          <input
-            aria-label={`${prefix} 值`}
-            type={spec.value === "date" ? "date" : "text"}
-            inputMode={spec.value === "number" ? "decimal" : undefined}
-            value={filter.text}
-            onChange={(event) => onChange({ ...filter, text: event.currentTarget.value })}
-          />
-        )
-      ) : null}
-      <button type="button" className="ghost" onClick={onRemove}>
-        移除
-      </button>
-    </div>
-  );
-}
-
-function GroupEditor({
-  detail,
-  depth,
-  group,
-  onChange,
-  onRemove,
-}: {
-  detail: DatabaseDetail;
-  depth: number;
-  group: DraftGroup;
-  onChange: (next: DraftGroup) => void;
-  onRemove: () => void;
-}) {
-  const first = detail.properties[0];
-  let condition = 0;
-  return (
-    <div className="db-group">
-      <p className="db-label">第{depth}层</p>
-      <div className="db-group-actions">
-        <button type="button" className="ghost" aria-pressed={group.op === "and"} onClick={() => onChange({ ...group, op: "and" })}>
-          满足全部
-        </button>
-        <button type="button" className="ghost" aria-pressed={group.op === "or"} onClick={() => onChange({ ...group, op: "or" })}>
-          满足任一
-        </button>
-        <button
-          type="button"
-          className="ghost"
-          disabled={!first}
-          onClick={() => {
-            const filter = blankDraft(detail);
-            if (!filter) {
-              return;
-            }
-            onChange({ ...group, items: [...group.items, { kind: "filter", filter }] });
-          }}
-        >
-          添加条件
-        </button>
-        <button
-          type="button"
-          className="ghost"
-          disabled={depth >= 3 || !first}
-          onClick={() => {
-            const filter = blankDraft(detail);
-            if (!filter) {
-              return;
-            }
-            onChange({ ...group, items: [...group.items, { kind: "group", group: { op: "and", items: [{ kind: "filter", filter }] } }] });
-          }}
-        >
-          添加一组
-        </button>
-        <button type="button" className="ghost" onClick={onRemove}>
-          移除这组
-        </button>
-      </div>
-      {group.items.map((node, index) => {
-        if (node.kind === "group") {
-          return (
-            <GroupEditor
-              key={`group-${depth}-${index}`}
-              detail={detail}
-              depth={depth + 1}
-              group={node.group}
-              onChange={(next) => onChange({ ...group, items: group.items.map((item, itemIndex) => (itemIndex === index ? { kind: "group", group: next } : item)) })}
-              onRemove={() => onChange({ ...group, items: group.items.filter((_, itemIndex) => itemIndex !== index) })}
-            />
-          );
-        }
-        condition += 1;
-        const prefix = `第${depth}层 条件 ${condition}`;
-        return (
-          <RuleFields
-            key={`filter-${depth}-${index}`}
-            detail={detail}
-            filter={node.filter}
-            prefix={prefix}
-            onChange={(next) => onChange({ ...group, items: group.items.map((item, itemIndex) => (itemIndex === index ? { kind: "filter", filter: next } : item)) })}
-            onRemove={() => onChange({ ...group, items: group.items.filter((_, itemIndex) => itemIndex !== index) })}
-          />
-        );
-      })}
-    </div>
-  );
-}
-
-function FilterDialog({ detail, onClose, onSave }: { detail: DatabaseDetail; onClose: () => void; onSave: (config: ViewConfig) => Promise<void> }) {
-  const [filters, setFilters] = useState<DraftFilter[]>(() => draftFilters(detail.filters));
-  const [sorts, setSorts] = useState<DraftSort[]>(() => detail.sorts.map((sort) => ({ ...sort })));
-  const [tree, setTree] = useState<DraftGroup | null>(() => (detail.filter ? draftGroup(detail.filter) : null));
-  const [failed, setFailed] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const first = detail.properties[0];
-
-  function addFilter() {
-    if (!first) {
-      return;
-    }
-    const operator = filterOperators(first.type)[0]?.operator ?? "is_empty";
-    setFilters((current) => [...current, { propertyId: first.id, operator, text: "", bool: false }]);
-  }
-
-  function addSort() {
-    if (!first) {
-      return;
-    }
-    setSorts((current) => [...current, { propertyId: first.id, direction: "asc" }]);
-  }
-
-  async function save() {
-    const packed = packFilters(detail, filters);
-    if (!packed || sorts.some((sort) => !detail.properties.some((property) => property.id === sort.propertyId))) {
-      setFailed("把条件和排序填完整");
-      return;
-    }
-    const patch: Partial<ViewConfig> = { filters: packed, sorts };
-    if (tree) {
-      const packedTree = packGroup(detail, tree);
-      if (!packedTree) {
-        setFailed("把条件和排序填完整");
-        return;
-      }
-      if (storesTree(tree)) {
-        patch.filter = packedTree;
-      } else {
-        const leaves = packedTree.items.filter((item): item is ViewFilter => !("items" in item));
-        patch.filters = [...packed, ...leaves];
-        if (detail.filter) {
-          patch.filter = null;
-        }
-      }
-    } else if (detail.filter) {
-      patch.filter = null;
-    }
-    setBusy(true);
-    setFailed(null);
-    try {
-      await onSave(viewPayload(detail, patch));
-    } catch {
-      setFailed("没能保存筛选");
-      setBusy(false);
-    }
-  }
-
-  return (
-    <Modal title="筛选和排序" onClose={onClose}>
-      {failed ? <p role="alert">{failed}</p> : null}
-      <div className="db-rules">
-        {filters.map((filter, index) => {
-          const property = detail.properties.find((item) => item.id === filter.propertyId) ?? first;
-          const operators = property ? filterOperators(property.type) : [];
-          const spec = operators.find((item) => item.operator === filter.operator) ?? operators[0];
-          return (
-            <div className="db-rule" key={`filter-${index}`}>
-              <label>
-                <span className="db-label">条件 {index + 1}</span>
-                <select
-                  aria-label={`条件 ${index + 1} 属性`}
-                  value={filter.propertyId}
-                  onChange={(event) => {
-                    const propertyId = event.currentTarget.value;
-                    const nextProperty = detail.properties.find((item) => item.id === propertyId);
-                    const nextOperator = nextProperty ? (filterOperators(nextProperty.type)[0]?.operator ?? "is_empty") : filter.operator;
-                    setFilters((current) => current.map((item, itemIndex) => (itemIndex === index ? { ...item, propertyId, operator: nextOperator, text: "" } : item)));
-                  }}
-                >
-                  {detail.properties.map((item) => (
-                    <option key={item.id} value={item.id}>
-                      {item.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <select
-                aria-label={`条件 ${index + 1} 操作`}
-                value={filter.operator}
-                onChange={(event) => {
-                  const operator = event.currentTarget.value;
-                  setFilters((current) => current.map((item, itemIndex) => (itemIndex === index ? { ...item, operator } : item)));
-                }}
-              >
-                {operators.map((item) => (
-                  <option key={item.operator} value={item.operator}>
-                    {OPERATOR_LABEL[item.operator] ?? item.operator}
-                  </option>
-                ))}
-              </select>
-              {spec && spec.value !== "none" ? (
-                spec.value === "boolean" ? (
-                  <select
-                    aria-label={`条件 ${index + 1} 值`}
-                    value={filter.bool ? "true" : "false"}
-                    onChange={(event) => {
-                      const bool = event.currentTarget.value === "true";
-                      setFilters((current) => current.map((item, itemIndex) => (itemIndex === index ? { ...item, bool } : item)));
-                    }}
-                  >
-                    <option value="true">是</option>
-                    <option value="false">否</option>
-                  </select>
-                ) : spec.value === "option" && property ? (
-                  <select
-                    aria-label={`条件 ${index + 1} 值`}
-                    value={filter.text}
-                    onChange={(event) => {
-                      const text = event.currentTarget.value;
-                      setFilters((current) => current.map((item, itemIndex) => (itemIndex === index ? { ...item, text } : item)));
-                    }}
-                  >
-                    <option value="">选择</option>
-                    {property.options.map((option) => (
-                      <option key={option.id} value={option.id}>
-                        {option.name}
-                      </option>
-                    ))}
-                  </select>
-                ) : (
-                  <input
-                    aria-label={`条件 ${index + 1} 值`}
-                    type={spec.value === "date" ? "date" : "text"}
-                    inputMode={spec.value === "number" ? "decimal" : undefined}
-                    value={filter.text}
-                    onChange={(event) => {
-                      const text = event.currentTarget.value;
-                      setFilters((current) => current.map((item, itemIndex) => (itemIndex === index ? { ...item, text } : item)));
-                    }}
-                  />
-                )
-              ) : null}
-              <button
-                type="button"
-                className="ghost"
-                onClick={() => setFilters((current) => current.filter((_, itemIndex) => itemIndex !== index))}
-              >
-                移除
-              </button>
-            </div>
-          );
-        })}
-        <button type="button" className="ghost" onClick={addFilter} disabled={!first}>
-          添加条件
-        </button>
-      </div>
-      {tree ? (
-        <GroupEditor detail={detail} depth={1} group={tree} onChange={setTree} onRemove={() => setTree(null)} />
-      ) : (
-        <button
-          type="button"
-          className="ghost"
-          disabled={!first}
-          onClick={() => {
-            const filter = blankDraft(detail);
-            if (!filter) {
-              return;
-            }
-            setTree({ op: "and", items: [{ kind: "filter", filter }] });
-          }}
-        >
-          添加一组
-        </button>
-      )}
-      <div className="db-rules">
-        {sorts.map((sort, index) => (
-          <div className="db-rule" key={`sort-${index}`}>
-            <label>
-              <span className="db-label">排序 {index + 1}</span>
-              <select
-                aria-label={`排序 ${index + 1} 属性`}
-                value={sort.propertyId}
-                onChange={(event) => {
-                  const propertyId = event.currentTarget.value;
-                  setSorts((current) => current.map((item, itemIndex) => (itemIndex === index ? { ...item, propertyId } : item)));
-                }}
-              >
-                {detail.properties.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <select
-              aria-label={`排序 ${index + 1} 方向`}
-              value={sort.direction}
-              onChange={(event) => {
-                const direction = event.currentTarget.value === "desc" ? "desc" : "asc";
-                setSorts((current) => current.map((item, itemIndex) => (itemIndex === index ? { ...item, direction } : item)));
-              }}
-            >
-              <option value="asc">升序</option>
-              <option value="desc">降序</option>
-            </select>
-            <button
-              type="button"
-              className="ghost"
-              aria-label={`排序 ${index + 1} 上移`}
-              disabled={index === 0}
-              onClick={() => {
-                setSorts((current) => {
-                  const next = current.slice();
-                  const swap = next[index - 1];
-                  const item = next[index];
-                  if (!swap || !item) {
-                    return current;
-                  }
-                  next[index - 1] = item;
-                  next[index] = swap;
-                  return next;
-                });
-              }}
-            >
-              上移
-            </button>
-            <button
-              type="button"
-              className="ghost"
-              aria-label={`排序 ${index + 1} 下移`}
-              disabled={index === sorts.length - 1}
-              onClick={() => {
-                setSorts((current) => {
-                  const next = current.slice();
-                  const swap = next[index + 1];
-                  const item = next[index];
-                  if (!swap || !item) {
-                    return current;
-                  }
-                  next[index + 1] = item;
-                  next[index] = swap;
-                  return next;
-                });
-              }}
-            >
-              下移
-            </button>
-            <button type="button" className="ghost" onClick={() => setSorts((current) => current.filter((_, itemIndex) => itemIndex !== index))}>
-              移除
-            </button>
-          </div>
-        ))}
-        <button type="button" className="ghost" onClick={addSort} disabled={!first}>
-          添加排序
-        </button>
-      </div>
-      <div className="dialog-actions">
-        <button type="button" className="ghost" onClick={onClose}>
-          取消
-        </button>
-        <button type="button" className="ghost" disabled={busy} onClick={() => void save()}>
-          保存
-        </button>
-      </div>
-    </Modal>
   );
 }
 
@@ -1125,7 +556,6 @@ export function DatabaseTable({ databaseId, variant }: { databaseId: string; var
   const rowGate = useRef(false);
   const [dialog, setDialog] = useState<
     | null
-    | { kind: "filter" }
     | { kind: "column" }
     | { kind: "delete-row"; row: DatabaseQueryRow }
     | { kind: "delete-column"; property: DatabaseProperty }
@@ -1139,6 +569,12 @@ export function DatabaseTable({ databaseId, variant }: { databaseId: string; var
   const booted = useRef(false);
   const flight = useRef(false);
   const generation = useRef(0);
+  const desiredRef = useRef<ViewConfig | null>(null);
+  const ackedRef = useRef<ViewConfig | null>(null);
+  const ticketRef = useRef(0);
+  const tailRef = useRef<Promise<void>>(Promise.resolve());
+  const rowsKeyRef = useRef("");
+  const dbRef = useRef(databaseId);
   const rowsRef = useRef<DatabaseQueryRow[]>([]);
   const scroller = useRef<HTMLDivElement>(null);
   const loadMoreRef = useRef<() => void>(() => {});
@@ -1154,6 +590,8 @@ export function DatabaseTable({ databaseId, variant }: { databaseId: string; var
   useEffect(() => {
     const ticket = generation.current + 1;
     generation.current = ticket;
+    ticketRef.current += 1;
+    dbRef.current = databaseId;
     let alive = true;
     booted.current = false;
     moreRef.current = null;
@@ -1175,6 +613,10 @@ export function DatabaseTable({ databaseId, variant }: { databaseId: string; var
         moreRef.current = cappedPage.nextCursor;
         booted.current = true;
         rowsRef.current = cappedPage.rows;
+        const config = viewPayload(nextDetail);
+        desiredRef.current = config;
+        ackedRef.current = config;
+        rowsKeyRef.current = viewQueryKey(config);
         setDetail(nextDetail);
         setRows(cappedPage.rows);
         setCapped(cappedPage.capped);
@@ -1457,19 +899,90 @@ export function DatabaseTable({ databaseId, variant }: { databaseId: string; var
     </button>
   );
 
-  const ready = detail;
-  async function persistView(patch: Partial<ViewConfig>) {
-    if (patch.type !== undefined && Object.keys(patch).length === 1 && patch.type === ready.type) {
+  async function reloadRows(id: string, ticket: number) {
+    const gen = generation.current;
+    try {
+      const page = await loadDatabaseRows(id, null);
+      if (ticket !== ticketRef.current || gen !== generation.current || dbRef.current !== id) {
+        return;
+      }
+      const cappedPage = capRows(page.rows, page.nextCursor);
+      moreRef.current = cappedPage.nextCursor;
+      rowsRef.current = cappedPage.rows;
+      setRows(cappedPage.rows);
+      setCapped(cappedPage.capped);
+      setScrollIndex(0);
+    } catch {
+      if (ticket === ticketRef.current && dbRef.current === id) {
+        setNotice("没能读取表格");
+      }
+    }
+  }
+
+  async function persistView(patch: Partial<ViewConfig>): Promise<void> {
+    const id = databaseId;
+    const base = desiredRef.current;
+    if (!base || dbRef.current !== id) {
       return;
     }
+    if (patch.type !== undefined && Object.keys(patch).length === 1 && patch.type === base.type) {
+      return;
+    }
+    const next = mergeConfig(base, patch);
+    desiredRef.current = next;
+    const ticket = (ticketRef.current += 1);
     setNotice(null);
     setMenu(null);
-    try {
-      const saved = await saveDatabaseView(databaseId, viewPayload(ready, patch));
-      setDetail((current) => (current ? applyView(current, saved) : current));
-    } catch {
-      setNotice("没能保存视图");
-    }
+    setDetail((current) => (current && current.id === id ? applyView(current, next) : current));
+    const run = tailRef.current.then(async () => {
+      if (ticket !== ticketRef.current || dbRef.current !== id) {
+        return;
+      }
+      const snapshot = desiredRef.current;
+      if (!snapshot) {
+        return;
+      }
+      try {
+        const saved = await saveDatabaseView(id, snapshot);
+        const acked = mergeConfig(snapshot, saved);
+        ackedRef.current = acked;
+        if (ticket !== ticketRef.current || dbRef.current !== id) {
+          return;
+        }
+        desiredRef.current = acked;
+        setDetail((current) => (current && current.id === id ? applyView(current, acked) : current));
+        const key = viewQueryKey(acked);
+        if (key !== rowsKeyRef.current) {
+          await reloadRows(id, ticket);
+          if (ticket === ticketRef.current && dbRef.current === id) {
+            rowsKeyRef.current = key;
+          }
+        }
+      } catch {
+        if (ticket !== ticketRef.current || dbRef.current !== id) {
+          return;
+        }
+        const acked = ackedRef.current;
+        if (acked) {
+          desiredRef.current = acked;
+          setDetail((current) => (current && current.id === id ? applyView(current, acked) : current));
+          const key = viewQueryKey(acked);
+          if (key !== rowsKeyRef.current) {
+            await reloadRows(id, ticket);
+            if (ticket === ticketRef.current && dbRef.current === id) {
+              rowsKeyRef.current = key;
+            }
+          }
+        }
+        setNotice("没能保存视图");
+        throw new Error("view");
+      }
+    });
+    tailRef.current = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
   }
 
   return (
@@ -1491,9 +1004,12 @@ export function DatabaseTable({ databaseId, variant }: { databaseId: string; var
         <button type="button" className="ghost" onClick={() => setDialog({ kind: "column" })}>
           新列
         </button>
-        <button type="button" className="ghost" onClick={() => setDialog({ kind: "filter" })}>
-          筛选
-        </button>
+        <FilterControls
+          detail={detail}
+          onSave={async (patch) => {
+            await persistView(patch);
+          }}
+        />
         <ViewBar
           detail={detail}
           onPatch={(patch) => {
@@ -1708,18 +1224,6 @@ export function DatabaseTable({ databaseId, variant }: { databaseId: string; var
           onEditGroup={(row, property) => setDialog({ kind: "choice", row, property })}
         />
       )}
-      {dialog?.kind === "filter" ? (
-        <FilterDialog
-          detail={detail}
-          onClose={() => setDialog(null)}
-          onSave={async (config) => {
-            const saved = await saveDatabaseView(databaseId, config);
-            setDetail((current) => (current ? applyView(current, saved) : current));
-            setDialog(null);
-            await reload();
-          }}
-        />
-      ) : null}
       {dialog?.kind === "column" ? (
         <ColumnDialog
           onClose={() => setDialog(null)}

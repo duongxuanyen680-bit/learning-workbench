@@ -1397,11 +1397,20 @@ dialog h2 {
     width: 44px;
     min-height: 44px;
   }
+
+  .db-chip,
+  .db-pop button,
+  .block-menu-item,
+  .page-handle {
+    min-height: 44px;
+  }
 }
 
 @media (prefers-color-scheme: dark) {
   .db-dialog,
-  .db-menu {
+  .db-menu,
+  .db-pop,
+  .page-menu {
     box-shadow: 0 18px 40px rgba(0, 0, 0, 0.18);
   }
 
@@ -1415,6 +1424,180 @@ dialog h2 {
 
 .db-hit {
   min-height: 40px;
+}
+
+.db-chips {
+  flex-basis: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.db-chip {
+  box-sizing: border-box;
+  min-height: 40px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--page);
+  color: var(--text);
+  font: 15px/1.4 var(--sans);
+  cursor: pointer;
+}
+
+.db-chip:hover { background: var(--hover); }
+
+.db-pop {
+  position: fixed;
+  z-index: 7;
+  width: min(320px, calc(100vw - 16px));
+  max-height: min(480px, calc(100vh - 24px));
+  overflow: auto;
+  padding: 8px;
+  border-radius: 12px;
+  background: var(--page);
+  box-shadow: 0 18px 40px rgba(31, 31, 31, 0.05);
+}
+
+.db-pop button {
+  display: block;
+  width: 100%;
+  min-height: 40px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font: 15px/1.4 var(--sans);
+  text-align: left;
+  cursor: pointer;
+}
+
+.db-pop button:hover,
+.db-pop button:focus-visible { background: var(--hover); }
+
+.title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.title-row .title-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.page-handle-wrap {
+  position: relative;
+  flex: none;
+}
+
+.page-handle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.page-handle:hover { background: var(--hover); color: var(--text); }
+
+.page-menu {
+  position: absolute;
+  z-index: 8;
+  top: 44px;
+  left: 0;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--page);
+  box-shadow: 0 18px 40px rgba(31, 31, 31, 0.05);
+}
+
+.page-children {
+  margin: 0 0 16px;
+  padding: 0;
+  list-style: none;
+}
+
+.page-child {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+}
+
+.page-child a {
+  color: var(--text);
+  text-decoration: none;
+}
+
+.page-child .tree-rename {
+  flex: 1;
+  min-height: 40px;
+}
+
+.side-preview {
+  position: fixed;
+  z-index: 5;
+  top: var(--bar);
+  right: 0;
+  bottom: 0;
+  width: min(420px, 100vw);
+  padding: 16px;
+  overflow: auto;
+  border-left: 1px solid var(--line);
+  background: var(--page);
+}
+
+.block-ops {
+  width: min(280px, calc(100vw - 16px));
+  padding: 4px;
+}
+
+.block-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 40px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font: 15px/1.4 var(--sans);
+  text-align: left;
+  cursor: pointer;
+}
+
+.block-menu-item:hover,
+.block-menu-item:focus-visible { background: var(--hover); }
+
+.block-menu-label { flex: 1; min-width: 0; }
+
+.block-menu-key {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.block-menu-rule {
+  display: block;
+  height: 1px;
+  margin: 4px 0;
+  background: var(--line);
+}
+
+.block-menu-foot {
+  margin: 4px 0 0;
+  padding: 8px;
+  color: var(--muted);
+  font-size: 12px;
 }
 
 .db-views {

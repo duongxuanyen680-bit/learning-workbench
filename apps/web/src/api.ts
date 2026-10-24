@@ -297,6 +297,14 @@ export async function renamePage(id: string, title: string): Promise<LivePage> {
   return readLivePage(await response.json());
 }
 
+export async function updatePage(id: string, patch: { title?: string; icon?: string | null }): Promise<LivePage> {
+  const response = await sendPage(`/api/pages/${encodeURIComponent(id)}`, "PATCH", patch);
+  if (!response.ok) {
+    throw new Error("update");
+  }
+  return readLivePage(await response.json());
+}
+
 export async function movePage(id: string, parentId: string | null, beforeId: string | null): Promise<"ok" | "cycle"> {
   const response = await sendPage(`/api/pages/${encodeURIComponent(id)}/move`, "POST", { parentId, beforeId });
   if (response.status === 409) {

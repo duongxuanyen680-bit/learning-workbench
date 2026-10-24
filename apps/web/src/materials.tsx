@@ -39,10 +39,13 @@ import {
   loadPageDatabaseLink,
   movePage,
   purgePage,
+  putBlockDiff,
   renamePage,
   restorePage,
   trashPage,
+  updatePage,
 } from "./api";
+import { PageBlockMenu, PageMark, PagePicker } from "./block-menu";
 import { DatabaseTable } from "./database-table";
 import { PageEditor } from "./editor";
 import { libraryPageId } from "./nav";
@@ -993,6 +996,8 @@ function PageSurface({ page, pages }: { page: LivePage; pages: LivePage[] }) {
   );
 }
 
+type PageUndo = { undo: () => Promise<void>; redo: () => Promise<void> };
+
 function PageDetail({ id }: { id: string }) {
   const store = usePages();
   const listed = store.index.byId.get(id);
@@ -1000,9 +1005,33 @@ function PageDetail({ id }: { id: string }) {
   const page = listed ?? (lookup?.id === id ? lookup.page : null);
   const [draft, setDraft] = useState(page?.title ?? "");
   const [failed, setFailed] = useState(false);
+  const [previewId, setPreviewId] = useState<string | null>(null);
+  const [moving, setMoving] = useState<LivePage | null>(null);
+  const [menuError, setMenuError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const undoStack = useRef<PageUndo[]>([]);
+  const redoStack = useRef<PageUndo[]>([]);
+  const applying = useRef(false);
+  const pageRef = useRef(page);
+  pageRef.current = page;
   const ancestors = page ? ancestorPages(store.index, page.id) : [];
   const pages = useMemo(() => [...store.index.byId.values()], [store.index]);
+
+  function pushUndo(entry: PageUndo) {
+    if (applying.current) {
+      return;
+    }
+    undoStack.current.push(entry);
+    redoStack.current = [];
+  }
+
+  function dropUndo(entry: PageUndo) {
+    const stack = undoStack.current;
+    const at = stack.lastIndexOf(entry);
+    if (at >= 0) {
+      stack.splice(at, 1);
+    }
+  }
 
   useEffect(() => {
     if (store.status !== "ready" || store.index.byId.has(id)) {
@@ -1039,20 +1068,263 @@ function PageDetail({ id }: { id: string }) {
   }, [page, store]);
 
   async function commit(next: string) {
-    if (!page || next === page.title) {
+    const current = pageRef.current;
+    if (!current || next === current.title) {
       return;
     }
+    const previous = current.title;
     setFailed(false);
     try {
-      await store.rename(page.id, next);
+      await store.rename(current.id, next);
       if (!listed) {
-        setLookup({ id: page.id, page: { ...page, title: next } });
+        setLookup({ id: current.id, page: { ...current, title: next } });
       }
+      pushUndo({
+        undo: async () => {
+          await store.rename(current.id, previous);
+        },
+        redo: async () => {
+          await store.rename(current.id, next);
+        },
+      });
     } catch {
       setFailed(true);
-      setDraft(page.title);
+      setDraft(previous);
     }
   }
+
+  async function changeIcon(target: LivePage, icon: string | null) {
+    const previous = target.icon;
+    setMenuError(null);
+    try {
+      await updatePage(target.id, { icon });
+      await store.refresh();
+      pushUndo({
+        undo: async () => {
+          await updatePage(target.id, { icon: previous });
+          await store.refresh();
+        },
+        redo: async () => {
+          await updatePage(target.id, { icon });
+          await store.refresh();
+        },
+      });
+    } catch {
+      setMenuError("没能保存图标");
+    }
+  }
+
+  async function duplicatePage(source: LivePage) {
+    setMenuError(null);
+    let undone = false;
+    try {
+      const created = await store.create(source.parentId);
+      pushUndo({
+        undo: async () => {
+          undone = true;
+          await trashPage(created.id);
+          await store.refresh();
+        },
+        redo: async () => {
+          await restorePage(created.id);
+          await store.refresh();
+        },
+      });
+      if (undone) {
+        return;
+      }
+      if (source.title !== "") {
+        await store.rename(created.id, source.title);
+      }
+      if (undone) {
+        return;
+      }
+      if (source.icon) {
+        await updatePage(created.id, { icon: source.icon });
+      }
+      if (undone) {
+        return;
+      }
+      const blocks = await loadPageBlocks(source.id);
+      if (undone) {
+        return;
+      }
+      if (blocks.length > 0) {
+        const idMap = new Map(blocks.map((block) => [block.id, crypto.randomUUID()]));
+        await putBlockDiff(created.id, {
+          upserts: blocks.map((block) => ({
+            id: idMap.get(block.id),
+            parentBlockId: block.parentBlockId ? (idMap.get(block.parentBlockId) ?? null) : null,
+            sortKey: block.sortKey,
+            type: block.type,
+            props: block.props,
+            content: block.content,
+            baseVersion: null,
+          })),
+          deletes: [],
+        });
+      }
+      if (undone) {
+        return;
+      }
+      await store.refresh();
+    } catch {
+      if (!undone) {
+        setMenuError("没能创建副本");
+      }
+    }
+  }
+
+  async function trashOne(target: LivePage) {
+    setMenuError(null);
+    let phase: "pending" | "done" | "failed" = "pending";
+    let cancel = false;
+    const entry: PageUndo = {
+      undo: async () => {
+        if (phase === "pending") {
+          cancel = true;
+          return;
+        }
+        if (phase === "failed") {
+          return;
+        }
+        await restorePage(target.id);
+        await store.refresh();
+      },
+      redo: async () => {
+        await store.trash(target.id);
+      },
+    };
+    pushUndo(entry);
+    try {
+      await store.trash(target.id);
+      phase = "done";
+      if (previewId === target.id) {
+        setPreviewId(null);
+      }
+      if (cancel) {
+        await restorePage(target.id);
+        await store.refresh();
+      }
+    } catch {
+      phase = "failed";
+      if (!cancel) {
+        dropUndo(entry);
+        setMenuError("没能移到垃圾箱");
+      }
+    }
+  }
+
+  async function moveOne(target: LivePage, parentId: string) {
+    const previous = target.parentId;
+    setMenuError(null);
+    let phase: "pending" | "done" | "failed" = "pending";
+    let cancel = false;
+    const entry: PageUndo = {
+      undo: async () => {
+        if (phase === "pending") {
+          cancel = true;
+          return;
+        }
+        if (phase === "failed") {
+          return;
+        }
+        await store.move(target.id, previous, null);
+      },
+      redo: async () => {
+        await store.move(target.id, parentId, null);
+      },
+    };
+    pushUndo(entry);
+    try {
+      const result = await store.move(target.id, parentId, null);
+      if (result === "cycle") {
+        phase = "failed";
+        if (!cancel) {
+          dropUndo(entry);
+        }
+        setMenuError(CYCLE);
+        return;
+      }
+      phase = "done";
+      if (cancel) {
+        await store.move(target.id, previous, null);
+      }
+    } catch {
+      phase = "failed";
+      if (!cancel) {
+        dropUndo(entry);
+        setMenuError("没能移动页面");
+      }
+    }
+  }
+
+  useEffect(() => {
+    function onKey(event: KeyboardEvent) {
+      const target = event.target;
+      if (target instanceof Element && target.closest("input, textarea, .bn-editor, [role=menu], [role=dialog]")) {
+        return;
+      }
+      const mod = event.metaKey || event.ctrlKey;
+      if (!mod) {
+        return;
+      }
+      const key = event.key.toLowerCase();
+      if (key === "z" && !event.shiftKey) {
+        const entry = undoStack.current.pop();
+        if (!entry) {
+          return;
+        }
+        event.preventDefault();
+        applying.current = true;
+        void entry.undo().then(
+          () => {
+            redoStack.current.push(entry);
+          },
+          () => {
+            undoStack.current.push(entry);
+          },
+        ).finally(() => {
+          applying.current = false;
+        });
+        return;
+      }
+      if ((key === "z" && event.shiftKey) || key === "y") {
+        const entry = redoStack.current.pop();
+        if (!entry) {
+          return;
+        }
+        event.preventDefault();
+        applying.current = true;
+        void entry.redo().then(
+          () => {
+            undoStack.current.push(entry);
+          },
+          () => {
+            redoStack.current.push(entry);
+          },
+        ).finally(() => {
+          applying.current = false;
+        });
+        return;
+      }
+      const current = pageRef.current;
+      if (!current) {
+        return;
+      }
+      if (key === "d" && !event.shiftKey) {
+        event.preventDefault();
+        void duplicatePage(current);
+        return;
+      }
+      if (key === "p" && event.shiftKey) {
+        event.preventDefault();
+        setMoving(current);
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [previewId, store]);
 
   if (store.status === "loading" || (store.status === "ready" && !listed && lookup?.id !== id)) {
     return <p role="status">正在读取</p>;
@@ -1084,25 +1356,219 @@ function PageDetail({ id }: { id: string }) {
         </span>
       </nav>
       {failed ? <p role="alert">没能保存标题</p> : null}
-      <input
-        ref={inputRef}
-        className="title-input"
-        aria-label="页面标题"
-        value={draft}
-        placeholder={pageLabel("")}
-        onChange={(event) => setDraft(event.currentTarget.value)}
-        onBlur={() => {
-          void commit(draft);
+      {menuError ? <p role="alert">{menuError}</p> : null}
+      <div className="title-row">
+        <PageMark name={page.icon} />
+        <PageBlockMenu
+          label={pageLabel(draft)}
+          page={page}
+          favorite={page.isFavorite}
+          onRename={() => {
+            inputRef.current?.focus();
+            inputRef.current?.select();
+          }}
+          onFavorite={() => {
+            void store.setFavorite(page.id, !page.isFavorite).catch(() => setMenuError("没能保存收藏"));
+          }}
+          onIcon={(icon) => {
+            void changeIcon(page, icon);
+          }}
+          onTrash={() => {
+            void trashOne(page);
+          }}
+          onDuplicate={() => {
+            void duplicatePage(page);
+          }}
+          onMove={() => setMoving(page)}
+          onPreview={() => setPreviewId(page.id)}
+        />
+        <input
+          ref={inputRef}
+          className="title-input"
+          aria-label="页面标题"
+          value={draft}
+          placeholder={pageLabel("")}
+          onChange={(event) => setDraft(event.currentTarget.value)}
+          onBlur={() => {
+            void commit(draft);
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") {
+              event.preventDefault();
+              event.currentTarget.blur();
+            }
+          }}
+        />
+      </div>
+      <PageChildren
+        parent={page}
+        index={store.index}
+        onIcon={changeIcon}
+        onTrash={trashOne}
+        onDuplicate={duplicatePage}
+        onMove={setMoving}
+        onPreview={setPreviewId}
+        onFavorite={(target) => {
+          void store.setFavorite(target.id, !target.isFavorite).catch(() => setMenuError("没能保存收藏"));
         }}
-        onKeyDown={(event) => {
-          if (event.key === "Enter") {
-            event.preventDefault();
-            event.currentTarget.blur();
-          }
+        onRenameTitle={(target, title) => {
+          const previous = target.title;
+          void store.rename(target.id, title).then(() => {
+            pushUndo({
+              undo: async () => {
+                await store.rename(target.id, previous);
+              },
+              redo: async () => {
+                await store.rename(target.id, title);
+              },
+            });
+          }).catch(() => setMenuError("没能保存标题"));
         }}
       />
       <PageSurface key={page.id} page={page} pages={pages} />
+      {previewId ? (
+        <aside className="side-preview" aria-label="侧边预览">
+          <button type="button" className="ghost db-hit" onClick={() => setPreviewId(null)}>
+            关闭预览
+          </button>
+          {previewId === page.id ? (
+            <p className="note">这一页已经打开</p>
+          ) : (
+            <PageEditor pageId={previewId} pages={pages} />
+          )}
+        </aside>
+      ) : null}
+      {moving ? (
+        <PagePicker
+          title="移动到"
+          pages={pages
+            .filter((item) => item.id !== moving.id && !isUnder(store.index, moving.id, item.id))
+            .map((item) => ({ id: item.id, label: pageLabel(item.title) }))}
+          onClose={() => setMoving(null)}
+          onPick={(parentId) => {
+            const target = moving;
+            setMoving(null);
+            void moveOne(target, parentId);
+          }}
+        />
+      ) : null}
     </div>
+  );
+}
+
+function PageChildRow({
+  child,
+  onIcon,
+  onTrash,
+  onDuplicate,
+  onMove,
+  onPreview,
+  onFavorite,
+  onRenameTitle,
+}: {
+  child: LivePage;
+  onIcon: (page: LivePage, icon: string | null) => void;
+  onTrash: (page: LivePage) => void;
+  onDuplicate: (page: LivePage) => void;
+  onMove: (page: LivePage) => void;
+  onPreview: (id: string) => void;
+  onFavorite: (page: LivePage) => void;
+  onRenameTitle: (page: LivePage, title: string) => void;
+}) {
+  const [renaming, setRenaming] = useState(false);
+  const [title, setTitle] = useState(child.title);
+  const label = pageLabel(child.title);
+  useEffect(() => {
+    setTitle(child.title);
+  }, [child.title]);
+  return (
+    <li className="page-child">
+      <PageMark name={child.icon} />
+      <PageBlockMenu
+        label={label}
+        page={child}
+        favorite={child.isFavorite}
+        onRename={() => setRenaming(true)}
+        onFavorite={() => onFavorite(child)}
+        onIcon={(icon) => onIcon(child, icon)}
+        onTrash={() => onTrash(child)}
+        onDuplicate={() => onDuplicate(child)}
+        onMove={() => onMove(child)}
+        onPreview={() => onPreview(child.id)}
+      />
+      {renaming ? (
+        <input
+          className="tree-rename"
+          aria-label="页面标题"
+          value={title}
+          autoFocus
+          onChange={(event) => setTitle(event.currentTarget.value)}
+          onBlur={() => {
+            setRenaming(false);
+            if (title !== child.title) {
+              onRenameTitle(child, title);
+            }
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") {
+              event.currentTarget.blur();
+            }
+          }}
+        />
+      ) : (
+        <a href={pageHref(child.id)}>{label}</a>
+      )}
+    </li>
+  );
+}
+
+function PageChildren({
+  parent,
+  index,
+  onIcon,
+  onTrash,
+  onDuplicate,
+  onMove,
+  onPreview,
+  onFavorite,
+  onRenameTitle,
+}: {
+  parent: LivePage;
+  index: PageIndex;
+  onIcon: (page: LivePage, icon: string | null) => void;
+  onTrash: (page: LivePage) => void;
+  onDuplicate: (page: LivePage) => void;
+  onMove: (page: LivePage) => void;
+  onPreview: (id: string) => void;
+  onFavorite: (page: LivePage) => void;
+  onRenameTitle: (page: LivePage, title: string) => void;
+}) {
+  const ids = index.childrenOf.get(parent.id) ?? [];
+  if (ids.length === 0) {
+    return null;
+  }
+  return (
+    <ul className="page-children">
+      {ids.map((childId) => {
+        const child = index.byId.get(childId);
+        if (!child) {
+          return null;
+        }
+        return (
+          <PageChildRow
+            key={child.id}
+            child={child}
+            onIcon={onIcon}
+            onTrash={onTrash}
+            onDuplicate={onDuplicate}
+            onMove={onMove}
+            onPreview={onPreview}
+            onFavorite={onFavorite}
+            onRenameTitle={onRenameTitle}
+          />
+        );
+      })}
+    </ul>
   );
 }
 

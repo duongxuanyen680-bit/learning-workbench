@@ -210,16 +210,14 @@ test("筛选和排序保存后，刷新菜单条件和行顺序还在", async ()
     await openLibrary(page, created.id);
     await page.getByRole("link", { name: "甲", exact: true }).waitFor();
     await page.getByRole("button", { name: "筛选", exact: true }).click();
-    const dialog = page.getByRole("dialog", { name: "筛选和排序" });
-    await dialog.getByRole("button", { name: "添加条件", exact: true }).click();
-    await dialog.getByLabel("条件 1 操作").selectOption({ label: "大于" });
-    await dialog.getByLabel("条件 1 值").fill("0");
-    await dialog.getByRole("button", { name: "添加排序", exact: true }).click();
-    await dialog.getByLabel("排序 1 方向").selectOption({ label: "降序" });
-    await dialog.getByRole("button", { name: "排序 1 上移" }).waitFor();
-    await dialog.getByRole("button", { name: "排序 1 下移" }).waitFor();
-    await dialog.getByRole("button", { name: "保存", exact: true }).click();
-    await dialog.waitFor({ state: "detached" });
+    await page.getByRole("menuitem", { name: "数字", exact: true }).click();
+    await page.getByLabel("条件 1 操作").selectOption({ label: "大于" });
+    await page.getByLabel("条件 1 值").fill("0");
+    await page.getByRole("button", { name: "添加", exact: true }).click();
+    await page.getByRole("button", { name: "排序", exact: true }).click();
+    await page.getByRole("menuitem", { name: "数字", exact: true }).click();
+    await page.getByLabel("排序 1 方向").selectOption({ label: "降序" });
+    await page.getByRole("button", { name: "添加", exact: true }).click();
     await until(async () => {
       const names = (await page.locator(".db-name").allTextContents()).map((item) => item.trim());
       return names[0] === "甲" && names[1] === "乙";
@@ -228,11 +226,14 @@ test("筛选和排序保存后，刷新菜单条件和行顺序还在", async ()
     await page.getByRole("link", { name: "甲", exact: true }).waitFor();
     const names = (await page.locator(".db-name").allTextContents()).map((item) => item.trim());
     assert.deepEqual(names.slice(0, 2), ["甲", "乙"]);
-    await page.getByRole("button", { name: "筛选", exact: true }).click();
-    const again = page.getByRole("dialog", { name: "筛选和排序" });
-    assert.equal(await again.getByLabel("条件 1 操作").inputValue(), "gt");
-    assert.equal(await again.getByLabel("条件 1 值").inputValue(), "0");
-    assert.equal(await again.getByLabel("排序 1 方向").inputValue(), "desc");
+    await page.getByRole("button", { name: "数字 大于 0", exact: true }).click();
+    assert.equal(await page.getByLabel("条件 1 操作").inputValue(), "gt");
+    assert.equal(await page.getByLabel("条件 1 值").inputValue(), "0");
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "数字 降序", exact: true }).click();
+    assert.equal(await page.getByLabel("排序 1 方向").inputValue(), "desc");
+    await page.getByRole("button", { name: "排序 1 上移" }).waitFor();
+    await page.getByRole("button", { name: "排序 1 下移" }).waitFor();
   } finally {
     await page.close();
   }
@@ -368,7 +369,7 @@ test("删除内联数据库块后行在垃圾箱，宿主页还在", async () =>
     await page.getByRole("link", { name: "要丢掉", exact: true }).waitFor();
     await page.locator(".db-embed").hover();
     await page.getByRole("button", { name: "打开菜单" }).click();
-    await page.getByRole("menuitem", { name: "删除", exact: true }).click();
+    await page.getByRole("menuitem", { name: "移至垃圾箱", exact: true }).click();
     await until(async () => {
       const blocks = await getBlocks(created.id);
       return blocks.every((block) => block.type !== "databaseBlock");
@@ -418,7 +419,7 @@ test("筛选藏起的行，删掉内联数据库块后也在垃圾箱", async ()
     assert.equal(await page.getByRole("link", { name: "看不到", exact: true }).count(), 0);
     await page.locator(".db-embed").hover();
     await page.getByRole("button", { name: "打开菜单" }).click();
-    await page.getByRole("menuitem", { name: "删除", exact: true }).click();
+    await page.getByRole("menuitem", { name: "移至垃圾箱", exact: true }).click();
     await until(async () => {
       const blocks = await getBlocks(created.id);
       return blocks.every((block) => block.type !== "databaseBlock");

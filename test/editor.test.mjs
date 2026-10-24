@@ -722,10 +722,10 @@ test("聚焦正文没有外框，菜单项按钮和公式输入仍有焦点环",
     await page.getByText("一句", { exact: true }).hover();
     await handle.waitFor();
     await handle.click();
-    await page.getByText("上移", { exact: true }).waitFor();
+    await page.getByRole("menuitem", { name: "拷贝链接" }).waitFor();
     await page.keyboard.press("Shift");
     const itemRing = await page.evaluate(() => {
-      const item = document.querySelector(".bn-ak-menu-item");
+      const item = document.querySelector("[role=menuitem]");
       if (!(item instanceof HTMLElement)) {
         return null;
       }
@@ -773,5 +773,318 @@ test("聚焦正文没有外框，菜单项按钮和公式输入仍有焦点环",
     assert.equal(sourceRing.color, "rgb(0, 0, 0)");
   } finally {
     await page.close();
+  }
+});
+
+async function openHandle(page, text) {
+  await page.getByText(text, { exact: true }).hover();
+  const handle = page.getByRole("button", { name: "打开菜单" });
+  await handle.waitFor();
+  await handle.click();
+  await page.getByRole("menu", { name: "块操作" }).waitFor();
+  return handle;
+}
+
+test("块菜单能按字过滤，没有匹配时说明没有操作", async () => {
+  const created = await createPage("搜索菜单");
+  await putBlocks(created.id, [paragraph("find1", "a0", "过滤这句")]);
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  try {
+    await openPage(page, created.id);
+    await openHandle(page, "过滤这句");
+    await page.getByRole("menuitem", { name: "拷贝链接" }).waitFor();
+    const search = page.getByLabel("搜索操作");
+    await search.fill("没有这种操作");
+    await page.getByText("没有匹配的操作", { exact: true }).waitFor();
+    assert.equal(await page.getByRole("menuitem", { name: "拷贝链接" }).count(), 0);
+    await search.fill("副本");
+    await page.getByRole("menuitem", { name: "创建副本" }).waitFor();
+    assert.equal(await page.getByText("没有匹配的操作", { exact: true }).count(), 0);
+    assert.ok((await page.getByRole("menu", { name: "块操作" }).innerText()).includes("个字"));
+  } finally {
+    await page.close();
+  }
+});
+
+test("块菜单用方向键进入子菜单，Esc 后焦点回到把手", async () => {
+  const created = await createPage("键盘菜单");
+  await putBlocks(created.id, [paragraph("key1", "a0", "键盘这句")]);
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  try {
+    await openPage(page, created.id);
+    const handle = await openHandle(page, "键盘这句");
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("ArrowRight");
+    await page.getByRole("menuitem", { name: "标题 1", exact: true }).waitFor();
+    await page.keyboard.press("Escape");
+    await until(async () => handle.evaluate((element) => document.activeElement === element), "焦点回到把手");
+    assert.equal(await page.getByRole("menu", { name: "块操作" }).count(), 0);
+  } finally {
+    await page.close();
+  }
+});
+
+test("转换成标题后，撤销和重做能还原", async () => {
+  const created = await createPage("转换");
+  await putBlocks(created.id, [paragraph("conv1", "a0", "原句")]);
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  try {
+    await openPage(page, created.id);
+    await openHandle(page, "原句");
+    await page.getByRole("menuitem", { name: "转换成" }).click();
+    await page.getByRole("menuitem", { name: "标题 1", exact: true }).click();
+    await page.getByRole("heading", { name: "原句", exact: true }).waitFor();
+    await page.locator(".bn-editor").click();
+    await page.keyboard.press("Control+z");
+    await until(async () => (await page.getByRole("heading", { name: "原句", exact: true }).count()) === 0, "撤销标题");
+    await page.getByText("原句", { exact: true }).waitFor();
+    await page.keyboard.press("Control+y");
+    await page.getByRole("heading", { name: "原句", exact: true }).waitFor();
+  } finally {
+    await page.close();
+  }
+});
+
+test("文字改成红色后，撤销和重做能还原", async () => {
+  const created = await createPage("颜色");
+  await putBlocks(created.id, [paragraph("color1", "a0", "红字")]);
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  try {
+    await openPage(page, created.id);
+    await openHandle(page, "红字");
+    await page.getByRole("menuitem", { name: "颜色" }).click();
+    await page.getByRole("menuitem", { name: "文字 红色", exact: true }).click();
+    await page.locator(".bn-block[data-text-color='red']").waitFor();
+    await page.locator(".bn-editor").click();
+    await page.keyboard.press("Control+z");
+    await until(async () => (await page.locator(".bn-block[data-text-color='red']").count()) === 0, "撤销颜色");
+    await page.keyboard.press("Control+y");
+    await page.locator(".bn-block[data-text-color='red']").waitFor();
+  } finally {
+    await page.close();
+  }
+});
+
+test("拷贝链接放进剪贴板，创建副本后撤销能去掉副本", async () => {
+  const created = await createPage("副本链接");
+  await putBlocks(created.id, [paragraph("dup1", "a0", "只此一句")]);
+  const context = await browser.newContext();
+  await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: server.origin });
+  const page = await context.newPage({ viewport: { width: 1280, height: 800 } });
+  try {
+    await openPage(page, created.id);
+    await openHandle(page, "只此一句");
+    await page.getByRole("menuitem", { name: "拷贝链接", exact: true }).click();
+    await page.getByText("已拷贝链接", { exact: true }).waitFor();
+    const copied = await page.evaluate(() => navigator.clipboard.readText());
+    assert.equal(copied.includes(created.id), true);
+    assert.equal(copied.includes("#/library/"), true);
+    await openHandle(page, "只此一句");
+    await page.getByRole("menuitem", { name: "创建副本" }).click();
+    await until(async () => (await page.getByText("只此一句", { exact: true }).count()) === 2, "出现副本");
+    await page.locator(".bn-editor").click();
+    await page.keyboard.press("Control+z");
+    await until(async () => (await page.getByText("只此一句", { exact: true }).count()) === 1, "撤销副本");
+    await page.keyboard.press("Control+y");
+    await until(async () => (await page.getByText("只此一句", { exact: true }).count()) === 2, "重做副本");
+  } finally {
+    await page.close();
+    await context.close();
+  }
+});
+
+test("Ctrl+D 创建副本，移动到另一页后撤销能搬回来", async () => {
+  const source = await createPage("移出页");
+  const target = await createPage("移入页");
+  await putBlocks(source.id, [paragraph("move1", "a0", "搬走这句")]);
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  try {
+    await openPage(page, source.id);
+    await page.getByText("搬走这句", { exact: true }).click();
+    await page.keyboard.press("Control+d");
+    await until(async () => (await page.getByText("搬走这句", { exact: true }).count()) === 2, "快捷键副本");
+    await page.keyboard.press("Control+z");
+    await until(async () => (await page.getByText("搬走这句", { exact: true }).count()) === 1, "撤销快捷键副本");
+    await openHandle(page, "搬走这句");
+    await page.getByRole("menuitem", { name: "移动到" }).click();
+    const picker = page.getByRole("dialog", { name: "移动到" });
+    await picker.getByRole("button", { name: "移入页", exact: true }).click();
+    await until(async () => {
+      const there = await getBlocks(target.id);
+      return there.some((block) => JSON.stringify(block.content).includes("搬走这句"));
+    }, "句子到了移入页");
+    await until(async () => (await page.getByText("搬走这句", { exact: true }).count()) === 0, "原页不再显示");
+    await page.locator(".bn-editor").click();
+    await page.keyboard.press("Control+z");
+    await until(async () => (await page.getByText("搬走这句", { exact: true }).count()) === 1, "撤销后搬回");
+    await until(async () => {
+      const there = await getBlocks(target.id);
+      return there.every((block) => !JSON.stringify(block.content).includes("搬走这句"));
+    }, "移入页不再留着");
+  } finally {
+    await page.close();
+  }
+});
+
+test("移动后再打字，撤销先去掉刚打的字", async () => {
+  const source = await createPage("先打字页");
+  const target = await createPage("先打字目标");
+  await putBlocks(source.id, [paragraph("type1", "a0", "先搬走")]);
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  try {
+    await openPage(page, source.id);
+    await openHandle(page, "先搬走");
+    await page.getByRole("menuitem", { name: "移动到" }).click();
+    await page.getByRole("dialog", { name: "移动到" }).getByRole("button", { name: "先打字目标", exact: true }).click();
+    await until(async () => (await page.getByText("先搬走", { exact: true }).count()) === 0, "原页先空着");
+    await page.locator(".bn-editor").click();
+    await page.keyboard.type("临时");
+    await page.getByText("临时", { exact: true }).waitFor();
+    await page.keyboard.press("Control+z");
+    await until(async () => (await page.getByText("临时", { exact: true }).count()) === 0, "撤销先去掉刚打的字");
+    await until(async () => {
+      const there = await getBlocks(target.id);
+      return there.some((block) => JSON.stringify(block.content).includes("先搬走"));
+    }, "目标页还留着原句");
+    await page.keyboard.press("Control+z");
+    await page.getByText("先搬走", { exact: true }).waitFor();
+    await until(async () => {
+      const there = await getBlocks(target.id);
+      return there.every((block) => !JSON.stringify(block.content).includes("先搬走"));
+    }, "再撤销才把句子搬回来");
+  } finally {
+    await page.close();
+  }
+});
+
+test("内容块移至垃圾箱后，撤销能把句子请回来", async () => {
+  const created = await createPage("块垃圾箱");
+  await putBlocks(created.id, [paragraph("trash1", "a0", "丢掉这句")]);
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  try {
+    await openPage(page, created.id);
+    await openHandle(page, "丢掉这句");
+    await page.getByRole("menuitem", { name: "移至垃圾箱", exact: true }).click();
+    await until(async () => (await page.getByText("丢掉这句", { exact: true }).count()) === 0, "句子离开页面");
+    const trash = await fetch(`${server.origin}/api/trash?pageSize=50`);
+    const body = await trash.json();
+    assert.equal(body.pages.some((item) => item.id === created.id), false);
+    await page.locator(".bn-editor").click();
+    await page.keyboard.press("Control+z");
+    await page.getByText("丢掉这句", { exact: true }).waitFor();
+    await page.keyboard.press("Control+y");
+    await until(async () => (await page.getByText("丢掉这句", { exact: true }).count()) === 0, "重做再次移走");
+  } finally {
+    await page.close();
+  }
+});
+
+test("页面块可以改图标、收藏、重命名、预览、新选项卡、复制、移动和丢进垃圾箱", async () => {
+  const parent = await createPage("页面菜单");
+  const child = await createPage("子页面", parent.id);
+  const other = await createPage("另一页");
+  const context = await browser.newContext();
+  await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: server.origin });
+  const page = await context.newPage({ viewport: { width: 1280, height: 800 } });
+  try {
+    await openPage(page, parent.id);
+    const handle = page.getByRole("button", { name: "页面菜单的块菜单" });
+    await handle.click();
+    await page.getByRole("menuitem", { name: "编辑图标" }).click();
+    await page.getByRole("menuitem", { name: "星标", exact: true }).click();
+    await page.locator("[data-icon='star']").waitFor();
+    await page.evaluate(() => {
+      document.body.focus();
+    });
+    await page.keyboard.press("Control+z");
+    await until(async () => (await page.locator("[data-icon='star']").count()) === 0, "撤销图标");
+    await page.keyboard.press("Control+y");
+    await page.locator("[data-icon='star']").waitFor();
+
+    await handle.click();
+    await page.getByRole("menuitem", { name: "添加到最爱", exact: true }).click();
+    await page.getByRole("region", { name: "收藏" }).getByRole("link", { name: "页面菜单", exact: true }).waitFor();
+
+    await handle.click();
+    await page.getByRole("menuitem", { name: "重命名", exact: true }).click();
+    const title = page.getByLabel("页面标题");
+    await until(async () => title.evaluate((node) => node === document.activeElement), "标题拿到焦点");
+    await title.fill("改过的名字");
+    await title.blur();
+    await page.getByRole("navigation", { name: "面包屑" }).getByText("改过的名字", { exact: true }).waitFor();
+    await page.getByRole("treeitem", { name: "改过的名字", exact: true }).waitFor();
+    await page.evaluate(() => {
+      document.body.focus();
+    });
+    await page.keyboard.press("Control+z");
+    await page.getByLabel("页面标题").waitFor();
+    await until(async () => (await page.getByLabel("页面标题").inputValue()) === "页面菜单", "撤销重命名");
+
+    await page.getByRole("button", { name: "子页面的块菜单" }).click();
+    const popupPromise = page.waitForEvent("popup");
+    await page.getByRole("menuitem", { name: "在新选项卡中打开", exact: true }).click();
+    const popup = await popupPromise;
+    await popup.waitForURL((url) => url.hash === `#/library/${child.id}`);
+    assert.equal(new URL(popup.url()).hash, `#/library/${child.id}`);
+    await popup.close();
+    assert.equal(new URL(page.url()).hash, `#/library/${parent.id}`);
+
+    await page.getByRole("button", { name: "子页面的块菜单" }).click();
+    await page.getByRole("menuitem", { name: "在侧边预览中打开", exact: true }).click();
+    await page.getByRole("complementary", { name: "侧边预览" }).waitFor();
+    assert.equal(new URL(page.url()).hash, `#/library/${parent.id}`);
+    await page.getByRole("button", { name: "关闭预览", exact: true }).click();
+
+    await handle.click();
+    await page.getByRole("menuitem", { name: "拷贝链接", exact: true }).click();
+    await page.getByText("已拷贝链接", { exact: true }).waitFor();
+    const copied = await page.evaluate(() => navigator.clipboard.readText());
+    assert.equal(copied.includes(parent.id), true);
+
+    await handle.click();
+    await page.getByRole("menuitem", { name: "创建副本" }).click();
+    await until(async () => (await page.getByRole("treeitem", { name: "页面菜单", exact: true }).count()) === 2, "出现页面副本");
+    await page.evaluate(() => {
+      document.body.focus();
+    });
+    await page.keyboard.press("Control+z");
+    await until(async () => (await page.getByRole("treeitem", { name: "页面菜单", exact: true }).count()) === 1, "撤销页面副本");
+
+    await handle.click();
+    await page.getByRole("menuitem", { name: "移动到" }).click();
+    await page.getByRole("dialog", { name: "移动到" }).getByRole("button", { name: "另一页", exact: true }).click();
+    await until(async () => {
+      const response = await fetch(`${server.origin}/api/pages/${parent.id}`);
+      const body = await response.json();
+      return body.parentId === other.id;
+    }, "页面移到另一页下面");
+    await page.evaluate(() => {
+      document.body.focus();
+    });
+    await page.keyboard.press("Control+z");
+    await until(async () => {
+      const response = await fetch(`${server.origin}/api/pages/${parent.id}`);
+      const body = await response.json();
+      return body.parentId === null;
+    }, "撤销移动");
+
+    await handle.click();
+    await page.getByRole("menuitem", { name: "移至垃圾箱", exact: true }).click();
+    await page.getByRole("heading", { name: "没有这一页" }).waitFor();
+    const trashed = await fetch(`${server.origin}/api/trash?pageSize=50`);
+    const trashBody = await trashed.json();
+    assert.equal(trashBody.pages.some((item) => item.id === parent.id), true);
+    await page.evaluate(() => {
+      document.body.focus();
+    });
+    await page.keyboard.press("Control+z");
+    await page.getByLabel("页面标题").waitFor();
+    await until(async () => {
+      const response = await fetch(`${server.origin}/api/pages/${parent.id}`);
+      return response.status === 200;
+    }, "撤销后页面恢复");
+  } finally {
+    await page.close();
+    await context.close();
   }
 });
