@@ -142,6 +142,21 @@ async function openLibrary(page, id) {
   await page.locator("main").waitFor();
 }
 
+async function keysBeforeNextTask(page, codes) {
+  await page.evaluate(async (steps) => {
+    const active = document.activeElement;
+    if (!(active instanceof HTMLElement)) {
+      throw new Error("没有焦点");
+    }
+    active.dispatchEvent(new KeyboardEvent("keydown", { code: "Space", key: " ", bubbles: true, cancelable: true }));
+    await Promise.resolve();
+    for (const code of steps) {
+      document.dispatchEvent(new KeyboardEvent("keydown", { code, key: code, bubbles: true, cancelable: true }));
+    }
+    document.dispatchEvent(new KeyboardEvent("keydown", { code: "Space", key: " ", bubbles: true, cancelable: true }));
+  }, codes);
+}
+
 async function dragKey(page, title, key, placed) {
   const handle = page.getByRole("button", { name: `拖动${title}` });
   await handle.focus();
@@ -538,6 +553,81 @@ test("方向键把卡片送到屏幕外的日期时，表格里是新日期", as
     await until(async () => (await page.getByRole("button", { name: "日期 甲" }).innerText()).includes(next), "表格里是两周后");
   } finally {
     await page.close();
+  }
+});
+
+test("拿起后马上连按方向键，屏幕外的列和日期也每次走一格", async () => {
+  const created = await createPage("连按方向键");
+  const database = await createDatabase(created.id, "page");
+  const names = ["甲", "乙", "丙", "丁", "戊", "己", "庚", "辛"];
+  const status = await addProperty(database.id, {
+    name: "状态",
+    type: "status",
+    options: names.map((name) => ({ name, group: "todo" })),
+  });
+  const row = await addRow(database.id, "远");
+  await writeCell(database.id, row.id, status.id, status.options[0].id);
+  await putView(database.id, {
+    filters: [],
+    sorts: [],
+    type: "board",
+    groupPropertyId: status.id,
+    coverPropertyId: null,
+    datePropertyId: null,
+    filter: null,
+  });
+  const board = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  try {
+    await openLibrary(board, created.id);
+    await board.getByRole("region", { name: "甲" }).getByRole("link", { name: "远", exact: true }).waitFor();
+    await board.getByRole("button", { name: "拖动远" }).focus();
+    await keysBeforeNextTask(board, Array.from({ length: 7 }, () => "ArrowRight"));
+    await until(async () => {
+      const live = await board.locator(".db-live").evaluate((node) => node.textContent ?? "");
+      if (!live.includes("已放到辛")) {
+        throw new Error(live);
+      }
+      return true;
+    }, "连按放到辛");
+    await board.getByRole("button", { name: "表格" }).click();
+    await until(async () => (await board.getByRole("button", { name: "状态 远" }).innerText()).includes("辛"), "连按后表格是辛");
+  } finally {
+    await board.close();
+  }
+
+  const dated = await createPage("连按日期");
+  const calendarDb = await createDatabase(dated.id, "page");
+  const date = await addProperty(calendarDb.id, { name: "日期", type: "date" });
+  const card = await addRow(calendarDb.id, "甲");
+  const from = stamp(2);
+  const next = stamp(16);
+  await writeCell(calendarDb.id, card.id, date.id, from);
+  await putView(calendarDb.id, {
+    filters: [],
+    sorts: [],
+    type: "calendar",
+    groupPropertyId: null,
+    coverPropertyId: null,
+    datePropertyId: date.id,
+    filter: null,
+  });
+  const calendar = await browser.newPage({ viewport: { width: 1280, height: 360 } });
+  try {
+    await openLibrary(calendar, dated.id);
+    await calendar.getByRole("region", { name: from }).getByRole("link", { name: "甲", exact: true }).waitFor();
+    await calendar.getByRole("button", { name: "拖动甲" }).focus();
+    await keysBeforeNextTask(calendar, ["ArrowDown", "ArrowDown"]);
+    await until(async () => {
+      const live = await calendar.locator(".db-live").evaluate((node) => node.textContent ?? "");
+      if (!live.includes(`已放到${next}`)) {
+        throw new Error(live);
+      }
+      return true;
+    }, "连按放到日期");
+    await calendar.getByRole("button", { name: "表格" }).click();
+    await until(async () => (await calendar.getByRole("button", { name: "日期 甲" }).innerText()).includes(next), "连按后表格是两周后");
+  } finally {
+    await calendar.close();
   }
 });
 
