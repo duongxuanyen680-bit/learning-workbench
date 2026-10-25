@@ -765,6 +765,284 @@ async function shootViews() {
   }
 }
 
+async function chooseLabeled(page, locator, label) {
+  await locator.selectOption({ label });
+  const selected = await locator.evaluate((node) => node.options[node.selectedIndex]?.label ?? "");
+  if (selected !== label) {
+    throw new Error(`未选中 ${label}`);
+  }
+}
+
+async function hitText(page, box) {
+  return page.evaluate((point) => {
+    const node = document.elementFromPoint(point.x, point.y);
+    const element = node instanceof Element ? node : null;
+    const control = element?.closest("button, a, input, select, textarea");
+    return (control ?? element)?.textContent?.replace(/\s+/g, " ").trim() ?? "";
+  }, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
+}
+
+async function assertDarkPaint(page) {
+  const paint = await paintOf(page);
+  if (paint.bg !== "rgb(14, 19, 26)" || paint.color !== "rgb(255, 255, 255)" || paint.side !== "rgb(23, 28, 36)") {
+    throw new Error(`dark paint ${JSON.stringify(paint)}`);
+  }
+}
+
+async function shootStep7() {
+  execFileSync("npm", ["run", "build", "-w", "@workbench/web"], {
+    cwd: root,
+    stdio: "inherit",
+    env: { ...process.env, CI: "1" },
+  });
+  const server = await startLocalWorker();
+  const browser = await launchBrowser();
+  const qaDir = path.join(root, "qa");
+  const shotsDir = "/workspace/workbench-plan/step7-shots";
+  await mkdir(qaDir, { recursive: true });
+  await mkdir(shotsDir, { recursive: true });
+  const wide = { width: 1280, height: 800 };
+  const narrow = { width: 560, height: 800 };
+  try {
+    const course = await seedPage(server.origin, "课程关联", null);
+    const book = await seedPage(server.origin, "教材库", null);
+    const courseDb = await postJson(server.origin, "/api/databases", { pageId: course.id, placement: "page" }, 201);
+    const bookDb = await postJson(server.origin, "/api/databases", { pageId: book.id, placement: "page" }, 201);
+    const score = await postJson(server.origin, `/api/databases/${bookDb.id}/properties`, { name: "分数", type: "number" }, 201);
+    const fnRow = await postJson(server.origin, `/api/databases/${bookDb.id}/rows`, { title: "函数" }, 201);
+    const limitRow = await postJson(server.origin, `/api/databases/${bookDb.id}/rows`, { title: "极限" }, 201);
+    await putJson(server.origin, `/api/databases/${bookDb.id}/rows/${fnRow.id}/cells`, { propertyId: score.id, value: 12 });
+    await putJson(server.origin, `/api/databases/${bookDb.id}/rows/${limitRow.id}/cells`, { propertyId: score.id, value: 8 });
+    const link = await postJson(
+      server.origin,
+      `/api/databases/${courseDb.id}/properties`,
+      { name: "教材", type: "relation", relation: { targetDatabaseId: bookDb.id, twoWay: true } },
+      201,
+    );
+    await postJson(
+      server.origin,
+      `/api/databases/${courseDb.id}/properties`,
+      {
+        name: "总分",
+        type: "rollup",
+        rollup: { relationPropertyId: link.id, targetPropertyId: score.id, fn: "sum" },
+      },
+      201,
+    );
+    const monday = await postJson(server.origin, `/api/databases/${courseDb.id}/rows`, { title: "周一复习" }, 201);
+    await putJson(server.origin, `/api/databases/${courseDb.id}/rows/${monday.id}/cells`, {
+      propertyId: link.id,
+      value: [fnRow.id, limitRow.id],
+    });
+
+    const formulaHost = await seedPage(server.origin, "公式预览", null);
+    const formulaDb = await postJson(server.origin, "/api/databases", { pageId: formulaHost.id, placement: "page" }, 201);
+    const amount = await postJson(server.origin, `/api/databases/${formulaDb.id}/properties`, { name: "题量", type: "number" }, 201);
+    const sample = await postJson(server.origin, `/api/databases/${formulaDb.id}/rows`, { title: "样例" }, 201);
+    await putJson(server.origin, `/api/databases/${formulaDb.id}/rows/${sample.id}/cells`, { propertyId: amount.id, value: -8 });
+
+    const columnHost = await seedPage(server.origin, "分栏笔记", null);
+    await putBlocks(server.origin, columnHost.id, [
+      { id: "col-list", parentBlockId: null, sortKey: "a0", type: "columnList", props: {}, content: null, baseVersion: null },
+      { id: "col-left", parentBlockId: "col-list", sortKey: "a0", type: "column", props: {}, content: null, baseVersion: null },
+      { id: "col-right", parentBlockId: "col-list", sortKey: "a1", type: "column", props: {}, content: null, baseVersion: null },
+      {
+        id: "col-left-text",
+        parentBlockId: "col-left",
+        sortKey: "a0",
+        type: "paragraph",
+        props: {},
+        content: [{ type: "text", text: "左栏先看错题", styles: {} }],
+        baseVersion: null,
+      },
+      {
+        id: "col-right-text",
+        parentBlockId: "col-right",
+        sortKey: "a0",
+        type: "paragraph",
+        props: {},
+        content: [{ type: "text", text: "右栏再做五道题", styles: {} }],
+        baseVersion: null,
+      },
+    ]);
+
+    async function openRelation(context) {
+      const page = await context.newPage();
+      await openLibrary(page, server.origin, course.id);
+      await page.getByRole("button", { name: "教材 周一复习 函数、极限" }).waitFor();
+      await page.getByRole("cell", { name: "20", exact: true }).waitFor();
+      await assertOneCreate(page);
+      return page;
+    }
+
+    const relationContext = await browser.newContext({ viewport: wide, colorScheme: "light", reducedMotion: "reduce" });
+    const relationPage = await openRelation(relationContext);
+    await relationPage.screenshot({ path: path.join(qaDir, "relation-1280.png") });
+    await relationContext.close();
+
+    const relationDarkContext = await browser.newContext({ viewport: wide, colorScheme: "dark", reducedMotion: "reduce" });
+    const relationDark = await openRelation(relationDarkContext);
+    await assertDarkPaint(relationDark);
+    const relationColor = await relationDark.getByRole("button", { name: "教材 周一复习 函数、极限" }).evaluate((element) => getComputedStyle(element).color);
+    if (relationColor !== "rgb(255, 255, 255)") {
+      throw new Error(`relation text ${relationColor}`);
+    }
+    await relationDark.screenshot({ path: path.join(qaDir, "relation-dark.png") });
+    await relationDarkContext.close();
+
+    const relationNarrowContext = await browser.newContext({ viewport: narrow, colorScheme: "light", reducedMotion: "reduce" });
+    const relationNarrow = await openRelation(relationNarrowContext);
+    await assertNarrow(relationNarrow);
+    const relationButton = relationNarrow.getByRole("button", { name: "教材 周一复习 函数、极限" });
+    const relationBox = assertInside(await relationButton.boundingBox(), narrow, "关联");
+    if (relationBox.height < 44) {
+      throw new Error(`关联热区 ${relationBox.height}`);
+    }
+    const relationHit = await hitText(relationNarrow, relationBox);
+    if (!relationHit.includes("函数")) {
+      throw new Error(`关联点中 ${relationHit}`);
+    }
+    await relationNarrow.screenshot({ path: path.join(qaDir, "relation-560.png") });
+    await relationNarrowContext.close();
+
+    async function openFormula(context) {
+      const page = await context.newPage();
+      await openLibrary(page, server.origin, formulaHost.id);
+      await page.getByRole("link", { name: "样例", exact: true }).waitFor();
+      await page.getByRole("button", { name: "新列", exact: true }).click();
+      const dialog = page.getByRole("dialog", { name: "新列" });
+      await dialog.waitFor();
+      await dialog.getByLabel("列名").fill("绝对值");
+      await chooseLabeled(page, dialog.getByLabel("列类型"), "公式");
+      await dialog.getByLabel("公式").fill('abs(prop("题量"))');
+      await dialog.locator(".db-result").filter({ hasText: /^8$/ }).waitFor();
+      await dialog.getByText("算术。对数字取绝对值、四舍五入、最大最小和余数。", { exact: true }).waitFor();
+      await dialog.locator(".db-result").scrollIntoViewIfNeeded();
+      await assertOneCreate(page);
+      return { page, dialog };
+    }
+
+    const formulaContext = await browser.newContext({ viewport: wide, colorScheme: "light", reducedMotion: "reduce" });
+    const formulaOpened = await openFormula(formulaContext);
+    await formulaOpened.page.screenshot({ path: path.join(qaDir, "formula-1280.png") });
+    await formulaContext.close();
+
+    const formulaDarkContext = await browser.newContext({ viewport: wide, colorScheme: "dark", reducedMotion: "reduce" });
+    const formulaDark = await openFormula(formulaDarkContext);
+    await assertDarkPaint(formulaDark.page);
+    const dialogPaint = await formulaDark.dialog.evaluate((element) => {
+      const style = getComputedStyle(element);
+      return { bg: style.backgroundColor, color: style.color };
+    });
+    if (dialogPaint.bg !== "rgb(14, 19, 26)" || dialogPaint.color !== "rgb(255, 255, 255)") {
+      throw new Error(`formula dialog ${JSON.stringify(dialogPaint)}`);
+    }
+    await formulaDark.page.screenshot({ path: path.join(qaDir, "formula-dark.png") });
+    await formulaDarkContext.close();
+
+    const formulaNarrowContext = await browser.newContext({ viewport: narrow, colorScheme: "light", reducedMotion: "reduce" });
+    const formulaNarrow = await openFormula(formulaNarrowContext);
+    const absChip = formulaNarrow.dialog.getByRole("button", { name: "abs", exact: true });
+    await absChip.scrollIntoViewIfNeeded();
+    const absBox = assertInside(await absChip.boundingBox(), narrow, "abs");
+    if (absBox.height < 44) {
+      throw new Error(`公式按钮热区 ${absBox.height}`);
+    }
+    const absHit = await hitText(formulaNarrow.page, absBox);
+    if (absHit !== "abs") {
+      throw new Error(`公式点中 ${absHit}`);
+    }
+    const preview = formulaNarrow.dialog.locator(".db-result");
+    await preview.scrollIntoViewIfNeeded();
+    const previewBox = assertInside(await preview.boundingBox(), narrow, "预览");
+    if ((await preview.innerText()).trim() !== "8") {
+      throw new Error(`预览 ${(await preview.innerText()).trim()}`);
+    }
+    if (previewBox.height < 24) {
+      throw new Error(`预览热区 ${previewBox.height}`);
+    }
+    await formulaNarrow.page.screenshot({ path: path.join(qaDir, "formula-560.png") });
+    await formulaNarrowContext.close();
+
+    async function openColumns(context) {
+      const page = await context.newPage();
+      await openLibrary(page, server.origin, columnHost.id);
+      await page.getByText("左栏先看错题", { exact: true }).waitFor();
+      await page.getByText("右栏再做五道题", { exact: true }).waitFor();
+      await page.getByRole("button", { name: "加一栏", exact: true }).waitFor();
+      return page;
+    }
+
+    function columnBoxes(page) {
+      return page.locator(".column").evaluateAll((nodes) =>
+        nodes.map((node) => {
+          const box = node.getBoundingClientRect();
+          return { x: box.x, y: box.y, width: box.width, height: box.height };
+        }),
+      );
+    }
+
+    const columnContext = await browser.newContext({ viewport: wide, colorScheme: "light", reducedMotion: "reduce" });
+    const columnPage = await openColumns(columnContext);
+    const sideBySide = await columnBoxes(columnPage);
+    if (sideBySide.length !== 2 || sideBySide[1].x < sideBySide[0].x + 40) {
+      throw new Error(`分栏并排 ${JSON.stringify(sideBySide)}`);
+    }
+    await columnPage.screenshot({ path: path.join(qaDir, "columns-1280.png") });
+    await columnContext.close();
+
+    const columnDarkContext = await browser.newContext({ viewport: wide, colorScheme: "dark", reducedMotion: "reduce" });
+    const columnDark = await openColumns(columnDarkContext);
+    await assertDarkPaint(columnDark);
+    await columnDark.screenshot({ path: path.join(qaDir, "columns-dark.png") });
+    await columnDarkContext.close();
+
+    const columnNarrowContext = await browser.newContext({ viewport: narrow, colorScheme: "light", reducedMotion: "reduce" });
+    const columnNarrow = await openColumns(columnNarrowContext);
+    const stacked = await columnBoxes(columnNarrow);
+    if (stacked.length !== 2 || stacked[1].y < stacked[0].y + 20 || Math.abs(stacked[1].x - stacked[0].x) > 24) {
+      throw new Error(`分栏上下 ${JSON.stringify(stacked)}`);
+    }
+    const addColumn = columnNarrow.getByRole("button", { name: "加一栏", exact: true });
+    const addBox = assertInside(await addColumn.boundingBox(), narrow, "加一栏");
+    if (addBox.height < 44) {
+      throw new Error(`加一栏热区 ${addBox.height}`);
+    }
+    const addHit = await hitText(columnNarrow, addBox);
+    if (addHit !== "加一栏") {
+      throw new Error(`加一栏点中 ${addHit}`);
+    }
+    const overflow = await columnNarrow.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    if (overflow > 1) {
+      throw new Error(`分栏窄屏撑出 ${overflow}`);
+    }
+    await columnNarrow.screenshot({ path: path.join(qaDir, "columns-560.png") });
+    await columnNarrowContext.close();
+
+    await compareShot(browser, qaDir, "relation");
+    await compareShot(browser, qaDir, "formula");
+    await compareShot(browser, qaDir, "columns");
+
+    const names = ["relation", "formula", "columns"].flatMap((name) => [
+      `${name}-1280.png`,
+      `${name}-dark.png`,
+      `${name}-560.png`,
+      `compare-${name}.png`,
+    ]);
+    for (const name of names) {
+      await copyFile(path.join(qaDir, name), path.join(shotsDir, name));
+    }
+  } finally {
+    await browser.close();
+    await server.stop();
+  }
+}
+
+if (process.argv.includes("--step7")) {
+  await shootStep7();
+  process.exit(0);
+}
+
 if (process.argv.includes("--tables")) {
   await shootTables();
   process.exit(0);
