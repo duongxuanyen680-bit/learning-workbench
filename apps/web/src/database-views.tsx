@@ -1,6 +1,5 @@
 import {
   DndContext,
-  KeyboardSensor,
   PointerSensor,
   closestCenter,
   useDraggable,
@@ -15,6 +14,7 @@ import type { DatabaseDetail, DatabaseProperty, DatabaseQueryRow, PublicCell, Vi
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { fileContentPath } from "./api";
 import { pageLabel } from "./page-tree";
+import { PromptKeyboardSensor } from "./prompt-keyboard-sensor";
 
 // 单列或单月先画 200 张。刚放下的那张如果落在窗口外，多画这一张，避免拖进去却看不见。
 const DRAW_CAP = 200;
@@ -834,7 +834,7 @@ export function RecordViews({
   const coordinateGetter = useCallback<KeyboardCoordinateGetter>((event, args) => getterRef.current(event, args), []);
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
-    useSensor(KeyboardSensor, {
+    useSensor(PromptKeyboardSensor, {
       coordinateGetter,
       scrollBehavior: "auto",
       keyboardCodes: { start: ["Space"], cancel: ["Escape"], end: ["Space"] },
