@@ -1897,11 +1897,30 @@ dialog h2 {
   cursor: grab;
 }
 
+.db-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+
+.db-list-row .db-card-head {
+  display: contents;
+}
+
 .db-card-title {
+  min-width: 0;
   color: var(--text);
   font-size: 14px;
   line-height: 1.4;
   text-decoration: none;
+}
+
+.db-date-button {
+  max-width: 100%;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .db-list {

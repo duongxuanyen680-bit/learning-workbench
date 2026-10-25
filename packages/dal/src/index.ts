@@ -40,7 +40,7 @@ import {
   type UserData,
   type UserId,
 } from "@workbench/domain";
-import { databaseMethods, pageMethods, purgeExpiredPages, searchUpsert } from "./pages";
+import { databaseMethods, pageMethods, purgeExpiredPages, restoreRowStatements, searchUpsert, trashRowsForBlock } from "./pages";
 
 export { purgeExpiredPages };
 
@@ -256,6 +256,9 @@ const LIVE_SEARCH = `(
   OR (d.kind = 'block' AND EXISTS (
     SELECT 1 FROM pages AS live
     WHERE live.user_id = d.user_id AND live.id = d.page_id AND live.deleted_at IS NULL
+  ) AND EXISTS (
+    SELECT 1 FROM blocks AS live_block
+    WHERE live_block.user_id = d.user_id AND live_block.id = d.doc_id AND live_block.deleted_at IS NULL
   ))
 )`;
 
@@ -532,7 +535,7 @@ export function forUser(db: D1Database, userId: UserId, objects: ObjectStore, no
         .prepare(
           `SELECT id, page_id, position, type, content_json
            FROM blocks
-           WHERE user_id = ? AND page_id = ?
+           WHERE user_id = ? AND page_id = ? AND deleted_at IS NULL
              AND (position > ? OR (position = ? AND id > ?))
            ORDER BY position ASC, id ASC
            LIMIT ?`,
@@ -566,7 +569,7 @@ export function forUser(db: D1Database, userId: UserId, objects: ObjectStore, no
         .prepare(
           `SELECT id, parent_block_id, sort_key, type, content_json, version, updated_at
            FROM blocks
-           WHERE user_id = ? AND page_id = ?
+           WHERE user_id = ? AND page_id = ? AND deleted_at IS NULL
              AND (
                COALESCE(parent_block_id, '') > ?
                OR (
@@ -604,16 +607,18 @@ export function forUser(db: D1Database, userId: UserId, objects: ObjectStore, no
       }
       const stored = await db
         .prepare(
-          `SELECT id, parent_block_id, version
+          `SELECT id, parent_block_id, version, type, content_json, deleted_at
            FROM blocks
            WHERE user_id = ? AND page_id = ?`,
         )
         .bind(userId, id)
         .all<Row>();
+      const storedById = new Map(stored.results.map((row) => [asText(row.id), row]));
       const existing = stored.results.map((row) => ({
         id: asText(row.id),
         parentBlockId: row.parent_block_id === null ? null : asText(row.parent_block_id),
         version: asInt(row.version),
+        deleted: row.deleted_at !== null && row.deleted_at !== undefined,
       }));
       const opIds = [...diff.upserts.map((item) => item.id), ...diff.deletes.map((item) => item.id)];
       const foreign = new Set<string>();
@@ -638,6 +643,7 @@ export function forUser(db: D1Database, userId: UserId, objects: ObjectStore, no
       await assertDatabaseBlocks(db, userId, id, plan.upserts);
       const timestamp = now();
       // A 0-row write still counts as batch success. This statement throws so D1 rolls the batch back.
+      // Row trash is optional: an empty database changes 0 rows and must not trip this guard.
       const rollback = () =>
         db.prepare(
           `INSERT INTO blocks (user_id, id, page_id, position, type, content_json)
@@ -646,18 +652,52 @@ export function forUser(db: D1Database, userId: UserId, objects: ObjectStore, no
         );
       const statements: D1PreparedStatement[] = [];
       for (const item of plan.deletes) {
+        const stored = storedById.get(item.id);
+        const databaseId = stored ? linkedDatabaseId(asText(stored.type), asText(stored.content_json)) : null;
+        if (databaseId) {
+          statements.push(...trashRowsForBlock(db, userId, databaseId, item.id, timestamp));
+        }
         statements.push(
           db
             .prepare(
-              `DELETE FROM blocks
-               WHERE user_id = ? AND page_id = ? AND id = ? AND version = ?`,
+              `UPDATE blocks
+               SET deleted_at = ?, trashed_root = ?, version = version + 1
+               WHERE user_id = ? AND page_id = ? AND id = ? AND version = ? AND deleted_at IS NULL`,
             )
-            .bind(userId, id, item.id, item.baseVersion),
+            .bind(timestamp, item.trashedRoot, userId, id, item.id, item.baseVersion),
           rollback(),
           searchUpsert(db, userId, "block", item.id, id, ""),
         );
       }
       for (const item of plan.upserts) {
+        if (item.restore) {
+          if (item.type === "databaseBlock" && typeof item.props.databaseId === "string") {
+            statements.push(...(await restoreRowStatements(db, userId, item.id, timestamp)));
+          }
+          statements.push(
+            db
+              .prepare(
+                `UPDATE blocks
+                 SET parent_block_id = ?, sort_key = ?, position = 0, type = ?, content_json = ?,
+                     updated_at = ?, version = version + 1, deleted_at = NULL, trashed_root = NULL
+                 WHERE user_id = ? AND page_id = ? AND id = ? AND version = ? AND deleted_at IS NOT NULL`,
+              )
+              .bind(
+                item.parentBlockId,
+                item.sortKey,
+                item.type,
+                item.contentJson,
+                timestamp,
+                userId,
+                id,
+                item.id,
+                item.previousVersion,
+              ),
+            rollback(),
+            searchUpsert(db, userId, "block", item.id, id, extractBlockText(item.content)),
+          );
+          continue;
+        }
         if (item.previousVersion === null) {
           statements.push(
             db
@@ -842,6 +882,18 @@ async function assertFileReferences(
     if (!file || file.status !== "ready" || claimed !== asText(file.content_type) || !fileReferenceAllowed(item.type, asText(file.content_type))) {
       throw new ValidationError("File reference is not allowed");
     }
+  }
+}
+
+function linkedDatabaseId(type: string, contentJson: string): string | null {
+  if (type !== "databaseBlock") {
+    return null;
+  }
+  try {
+    const stored = readBlockContent(JSON.parse(contentJson));
+    return typeof stored.props.databaseId === "string" ? stored.props.databaseId : null;
+  } catch {
+    return null;
   }
 }
 

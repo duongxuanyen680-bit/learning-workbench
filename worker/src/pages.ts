@@ -37,7 +37,21 @@ export async function routePages(request: Request, url: URL, data: UserData): Pr
   }
   if (request.method === "GET" && path === "/api/trash") {
     const page = await data.listTrash(listQuery(url));
-    return Response.json({ pages: page.items, nextCursor: page.nextCursor });
+    const blocks = await data.listTrashBlocks();
+    return Response.json({ pages: page.items, nextCursor: page.nextCursor, blocks });
+  }
+
+  const blockRestore = path.match(/^\/api\/trash\/blocks\/([^/]+)\/restore$/);
+  if (blockRestore && request.method === "POST") {
+    const stored = await data.restoreTrashBlock(parsePathId(blockRestore[1] ?? ""));
+    return stored ? Response.json(stored) : missing();
+  }
+
+  const blockPurge = path.match(/^\/api\/trash\/blocks\/([^/]+)$/);
+  if (blockPurge && request.method === "DELETE") {
+    const id = parsePathId(blockPurge[1] ?? "");
+    const removed = await data.purgeTrashBlock(id);
+    return removed ? Response.json({ id, deleted: true }) : missing();
   }
 
   const pageDatabase = path.match(/^\/api\/pages\/([^/]+)\/database$/);

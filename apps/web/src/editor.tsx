@@ -40,7 +40,7 @@ import katex from "katex";
 import { redoDepth, undoDepth } from "prosemirror-history";
 import { Plugin, PluginKey, TextSelection } from "prosemirror-state";
 import { Component, createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type ReactNode } from "react";
-import { BlockSaveError, createDatabase, loadPageBlocks, putBlockDiff, trashAllDatabaseRows, type ServerBlock } from "./api";
+import { BlockSaveError, createDatabase, loadPageBlocks, putBlockDiff, type ServerBlock } from "./api";
 import { bindEditorSession, BlockDragHandle, duplicateBlock, EditorPageContext, moveBlockTo, PagePicker, sessionOf } from "./block-menu";
 import { DatabaseTable } from "./database-table";
 import { StoredFileBlock } from "./file-block";
@@ -908,24 +908,6 @@ function diffRows(current: readonly Snap[], previous: ReadonlyMap<string, Snap>)
   return { upserts, deletes };
 }
 
-function droppedDatabaseIds(sent: readonly Snap[], previous: ReadonlyMap<string, Snap>): string[] {
-  const ids: string[] = [];
-  for (const [id, prev] of previous) {
-    if (!prev.loaded || prev.type !== "databaseBlock") {
-      continue;
-    }
-    const databaseId = prev.props.databaseId;
-    if (typeof databaseId !== "string" || databaseId.length === 0) {
-      continue;
-    }
-    const next = sent.find((row) => row.id === id);
-    if (!next || next.type !== "databaseBlock" || next.props.databaseId !== databaseId) {
-      ids.push(databaseId);
-    }
-  }
-  return ids;
-}
-
 function recordBytes(props: unknown, content: unknown): number {
   return new TextEncoder().encode(JSON.stringify({ props, content })).length;
 }
@@ -1166,7 +1148,6 @@ function EditorSession({ pageId, blocks }: { pageId: string; blocks: ServerBlock
   const pickRef = useRef<HTMLInputElement>(null);
   const replaceRef = useRef<string | undefined>(undefined);
   const pickKind = useRef<FileBlockType>("fileBlock");
-  const pendingTrash = useRef<string[]>([]);
   const pages = useContext(PageListContext);
 
   useEffect(() => {
@@ -1436,7 +1417,6 @@ function EditorSession({ pageId, blocks }: { pageId: string; blocks: ServerBlock
     const sent = rowsFromDocument(asBlocks(editor.document), acknowledged.current);
     const change = diffRows(sent, acknowledged.current);
     const count = change.upserts.length + change.deletes.length;
-    const removedDatabases = droppedDatabaseIds(sent, acknowledged.current);
     if (count === 0) {
       return;
     }
@@ -1467,7 +1447,6 @@ function EditorSession({ pageId, blocks }: { pageId: string; blocks: ServerBlock
           return [row.id, version === undefined ? row : { ...row, version, loaded: true }];
         }),
       );
-      pendingTrash.current.push(...removedDatabases);
       if (alive.current) {
         const latest = rowsFromDocument(asBlocks(editor.document), acknowledged.current);
         if (depth < 4 && signature(latest) !== signature(sent)) {
@@ -1477,24 +1456,10 @@ function EditorSession({ pageId, blocks }: { pageId: string; blocks: ServerBlock
       if (depth !== 0) {
         return;
       }
-      const trashIds = [...new Set(pendingTrash.current)].filter((databaseId) => !alive.current || !blockTreeHasDatabase(editor.document, databaseId));
-      const failed: string[] = [];
-      for (const databaseId of trashIds) {
-        try {
-          await trashAllDatabaseRows(databaseId);
-        } catch {
-          failed.push(databaseId);
-        }
-      }
-      pendingTrash.current = failed;
       if (!alive.current) {
         return;
       }
       setAttach(null);
-      if (failed.length > 0) {
-        setAlert("没能把行放进垃圾箱");
-        return;
-      }
       setAlert(null);
       setSaved(true);
     } catch (error) {

@@ -426,6 +426,75 @@ describe("blocks", { concurrency: false }, () => {
     assert.equal(still.blocks[0].content, "还在");
   });
 
+  test("内容块进垃圾箱，搜索找不到，30 天后定时任务才彻底删", async () => {
+    const now = Date.now();
+    const day = 24 * 60 * 60 * 1000;
+    const page = await createPage(USER_A, { title: "块宿主" });
+    const created = await put(USER_A, page.id, [block({ id: "blk-trash-old", content: "过期句子" })]);
+    assert.equal(created.status, 200, created.text);
+    const dropped = await put(USER_A, page.id, [], [{ id: "blk-trash-old", baseVersion: 1 }], { [CLOCK]: String(now - 31 * day) });
+    assert.equal(dropped.status, 200, dropped.text);
+    assert.deepEqual((await listed(USER_A, page.id)).blocks, []);
+    const freshPage = await createPage(USER_A, { title: "新块宿主" });
+    await put(USER_A, freshPage.id, [block({ id: "blk-trash-new", content: "还新的句子" })]);
+    const freshDrop = await put(USER_A, freshPage.id, [], [{ id: "blk-trash-new", baseVersion: 1 }], { [CLOCK]: String(now - 29 * day) });
+    assert.equal(freshDrop.status, 200, freshDrop.text);
+    // Listing trash purges with the request clock. now-2d is 29 days after the old delete, still inside 30 days.
+    const safe = { [CLOCK]: String(now - 2 * day) };
+    const trash = body(await send(USER_A, "/api/trash", { headers: safe }));
+    assert.equal(trash.pages.some((item) => item.id === page.id), false);
+    assert.equal(trash.blocks.some((item) => item.id === "blk-trash-old" && item.title.includes("过期句子")), true);
+    assert.equal(trash.blocks.some((item) => item.id === "blk-trash-new"), true);
+    const found = await send(USER_A, `/api/search?q=${encodeURIComponent("过期句子")}`);
+    assert.equal(found.status, 200, found.text);
+    assert.equal(found.text.includes("过期句子"), false);
+    const other = await send(USER_B, "/api/trash", { headers: { [CLOCK]: String(now + 31 * day) } });
+    assert.equal(other.status, 200, other.text);
+    assert.equal(body(other).blocks.some((item) => item.id === "blk-trash-old"), false);
+    assert.equal(body(await send(USER_A, "/api/trash", { headers: safe })).blocks.some((item) => item.id === "blk-trash-old"), true);
+    const stolen = await send(USER_B, "/api/trash/blocks/blk-trash-old", { method: "DELETE" });
+    assertError(stolen, 404, "NOT_FOUND");
+    assert.equal(stolen.text.includes("过期句子"), false);
+    const ran = await send(null, `/__scheduled?cron=${encodeURIComponent("0 3 * * *")}`);
+    assert.equal(ran.status, 200, ran.text);
+    assert.equal(ran.text, "Ran scheduled event");
+    const after = body(await send(USER_A, "/api/trash", { headers: safe })).blocks;
+    assert.equal(after.some((item) => item.id === "blk-trash-old"), false);
+    assert.equal(after.some((item) => item.id === "blk-trash-new"), true);
+    const again = await send(USER_A, "/api/trash/blocks/blk-trash-old", { method: "DELETE" });
+    assert.equal(again.status, 200, again.text);
+  });
+
+  test("父块还在垃圾箱时，不能单独恢复子块", async () => {
+    const page = await createPage(USER_A);
+    const created = await put(USER_A, page.id, [
+      block({ id: "blk-held-parent", content: "父" }),
+      block({ id: "blk-held-child", parentBlockId: "blk-held-parent", sortKey: "a1", content: "子" }),
+    ]);
+    assert.equal(created.status, 200, created.text);
+    const dropChild = await put(USER_A, page.id, [], [{ id: "blk-held-child", baseVersion: 1 }]);
+    assert.equal(dropChild.status, 200, dropChild.text);
+    const dropParent = await put(USER_A, page.id, [], [{ id: "blk-held-parent", baseVersion: 1 }]);
+    assert.equal(dropParent.status, 200, dropParent.text);
+    assert.deepEqual((await listed(USER_A, page.id)).blocks, []);
+    const early = await send(USER_A, "/api/trash/blocks/blk-held-child/restore", { method: "POST" });
+    assertError(early, 409, "CONFLICT", "Parent block is in the trash");
+    assert.deepEqual((await listed(USER_A, page.id)).blocks, []);
+    const held = body(await send(USER_A, "/api/trash"));
+    assert.equal(held.blocks.some((item) => item.id === "blk-held-child"), true);
+    assert.equal(held.blocks.some((item) => item.id === "blk-held-parent"), true);
+    const parentBack = await send(USER_A, "/api/trash/blocks/blk-held-parent/restore", { method: "POST" });
+    assert.equal(parentBack.status, 200, parentBack.text);
+    const afterParent = byId((await listed(USER_A, page.id)).blocks);
+    assert.equal(afterParent.get("blk-held-parent").content, "父");
+    assert.equal(afterParent.has("blk-held-child"), false);
+    const childBack = await send(USER_A, "/api/trash/blocks/blk-held-child/restore", { method: "POST" });
+    assert.equal(childBack.status, 200, childBack.text);
+    const afterChild = byId((await listed(USER_A, page.id)).blocks);
+    assert.equal(afterChild.get("blk-held-child").content, "子");
+    assert.equal(afterChild.get("blk-held-child").parentBlockId, "blk-held-parent");
+  });
+
   test("已删除的页和另一页上的块 id 都是 404", async () => {
     const page = await createPage(USER_A);
     const other = await createPage(USER_A, { title: "另一页" });

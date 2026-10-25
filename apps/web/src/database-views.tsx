@@ -12,11 +12,11 @@ import {
 } from "@dnd-kit/core";
 import { CSS } from "@dnd-kit/utilities";
 import type { DatabaseDetail, DatabaseProperty, DatabaseQueryRow, PublicCell, ViewConfig, ViewType } from "@workbench/domain";
-import { useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { fileContentPath } from "./api";
 import { pageLabel } from "./page-tree";
 
-// shortcut: 单列或单月最多画 200 张，再多就沿用表格那套固定行高窗口。
+// 单列或单月先画 200 张。刚放下的那张如果落在窗口外，多画这一张，避免拖进去却看不见。
 const DRAW_CAP = 200;
 
 const VIEW_LABEL: Record<ViewType, string> = {
@@ -51,6 +51,14 @@ type Bucket = {
 type Spot = {
   data: DropData;
   rect: { left: number; top: number; width: number; height: number };
+  node: HTMLElement;
+};
+
+type Aim = {
+  flow: Flow;
+  index: number;
+  value: string | null;
+  label: string;
 };
 
 export function viewPayload(detail: DatabaseDetail, patch: Partial<ViewConfig> = {}): ViewConfig {
@@ -169,11 +177,31 @@ function bucketsFor(property: DatabaseProperty, rows: readonly DatabaseQueryRow[
   return [...buckets, ungrouped];
 }
 
-function drawn(rows: readonly DatabaseQueryRow[]): { shown: DatabaseQueryRow[]; more: boolean } {
+function drawn(rows: readonly DatabaseQueryRow[], pinId: string | null): { shown: DatabaseQueryRow[]; more: boolean } {
   if (rows.length <= DRAW_CAP) {
     return { shown: [...rows], more: false };
   }
-  return { shown: rows.slice(0, DRAW_CAP), more: true };
+  const shown = rows.slice(0, DRAW_CAP);
+  if (pinId && !shown.some((row) => row.id === pinId)) {
+    const pinned = rows.find((row) => row.id === pinId);
+    if (pinned) {
+      shown.push(pinned);
+    }
+  }
+  return { shown, more: true };
+}
+
+function takeWithPin(list: readonly DatabaseQueryRow[], budget: { left: number }, pinId: string | null): DatabaseQueryRow[] {
+  const room = budget.left > 0 ? budget.left : 0;
+  const shown = list.slice(0, room);
+  budget.left = room - shown.length;
+  if (pinId && !shown.some((row) => row.id === pinId)) {
+    const pinned = list.find((row) => row.id === pinId);
+    if (pinned) {
+      shown.push(pinned);
+    }
+  }
+  return shown;
 }
 
 function optionName(property: DatabaseProperty, row: DatabaseQueryRow): string {
@@ -200,53 +228,95 @@ function closestSpot(spots: Spot[], point: { x: number; y: number }): Spot {
   return nearest;
 }
 
-const viewKeyboardCoordinates: KeyboardCoordinateGetter = (event, { currentCoordinates, context }) => {
-  const code = event.code;
-  if (code !== "ArrowRight" && code !== "ArrowLeft" && code !== "ArrowDown" && code !== "ArrowUp") {
-    return;
-  }
-  event.preventDefault();
-  const horizontal = code === "ArrowLeft" || code === "ArrowRight";
-  const dir = code === "ArrowRight" || code === "ArrowDown" ? 1 : -1;
-  const spots = context.droppableContainers.getEnabled().flatMap((container) => {
+function collectSpots(context: Parameters<KeyboardCoordinateGetter>[1]["context"]): Spot[] {
+  return context.droppableContainers.getEnabled().flatMap((container) => {
     const data = container.data.current;
     const rect = context.droppableRects.get(container.id) ?? container.rect.current;
-    if (!data || typeof data.index !== "number" || (data.flow !== "x" && data.flow !== "y" && data.flow !== "grid") || !rect) {
+    const node = container.node.current;
+    if (!data || typeof data.index !== "number" || (data.flow !== "x" && data.flow !== "y" && data.flow !== "grid") || !rect || !node) {
       return [];
     }
-    return [{ data: data as DropData, rect }];
+    return [{ data: data as DropData, rect, node }];
   });
-  const collision = context.collisionRect;
-  if (!collision || spots.length === 0) {
-    const step = (horizontal ? 240 : 96) * dir;
-    return horizontal ? { x: currentCoordinates.x + step, y: currentCoordinates.y } : { x: currentCoordinates.x, y: currentCoordinates.y + step };
+}
+
+function stepIndex(data: DropData, code: string): number {
+  const forward = code === "ArrowRight" || code === "ArrowDown";
+  const horizontal = code === "ArrowLeft" || code === "ArrowRight";
+  const dir = forward ? 1 : -1;
+  if (data.flow === "x") {
+    return horizontal ? data.index + dir : data.index;
   }
-  const here = { x: collision.left + collision.width / 2, y: collision.top + collision.height / 2 };
-  const inside = spots.filter((spot) => contains(spot.rect, here));
-  const nearest = closestSpot(inside.length > 0 ? inside : spots, here);
-  let nextIndex = nearest.data.index;
-  if (nearest.data.flow === "x" && horizontal) {
-    nextIndex += dir;
-  } else if (nearest.data.flow === "y" && !horizontal) {
-    nextIndex += dir;
-  } else if (nearest.data.flow === "grid") {
-    const columns = nearest.data.columns ?? 7;
-    if (code === "ArrowRight") {
-      nextIndex += 1;
-    } else if (code === "ArrowLeft") {
-      nextIndex -= 1;
-    } else if (code === "ArrowDown") {
-      nextIndex += columns;
-    } else {
-      nextIndex -= columns;
+  if (data.flow === "y") {
+    return horizontal ? data.index : data.index + dir;
+  }
+  const columns = data.columns ?? 7;
+  if (code === "ArrowRight") {
+    return data.index + 1;
+  }
+  if (code === "ArrowLeft") {
+    return data.index - 1;
+  }
+  if (code === "ArrowDown") {
+    return data.index + columns;
+  }
+  return data.index - columns;
+}
+
+function scrollParent(node: HTMLElement): HTMLElement {
+  let current = node.parentElement;
+  while (current) {
+    const style = getComputedStyle(current);
+    if (/(auto|scroll)/.test(`${style.overflow}${style.overflowX}${style.overflowY}`)) {
+      return current;
     }
+    current = current.parentElement;
   }
-  const target = spots.find((spot) => spot.data.flow === nearest.data.flow && spot.data.index === nextIndex) ?? nearest;
-  return {
-    x: currentCoordinates.x + (target.rect.left + target.rect.width / 2 - here.x),
-    y: currentCoordinates.y + (target.rect.top + target.rect.height / 2 - here.y),
-  };
-};
+  return document.documentElement;
+}
+
+function revealInScroller(node: HTMLElement) {
+  const port = scrollParent(node);
+  const box = node.getBoundingClientRect();
+  const view = port.getBoundingClientRect();
+  let deltaX = 0;
+  let deltaY = 0;
+  if (box.left < view.left) {
+    deltaX = box.left - view.left;
+  } else if (box.right > view.right) {
+    deltaX = box.right - view.right;
+  }
+  if (box.top < view.top) {
+    deltaY = box.top - view.top;
+  } else if (box.bottom > view.bottom && box.height <= view.height + 1) {
+    deltaY = box.bottom - view.bottom;
+  }
+  port.scrollLeft += deltaX;
+  port.scrollTop += deltaY;
+  if (port === document.documentElement || port === document.body) {
+    return;
+  }
+  const next = node.getBoundingClientRect();
+  const root = document.scrollingElement;
+  if (!root || next.height > window.innerHeight) {
+    return;
+  }
+  if (next.top < 0) {
+    root.scrollTop += next.top;
+  } else if (next.bottom > window.innerHeight) {
+    root.scrollTop += next.bottom - window.innerHeight;
+  }
+}
+
+function outsideView(node: HTMLElement): boolean {
+  const box = node.getBoundingClientRect();
+  const port = scrollParent(node).getBoundingClientRect();
+  const left = Math.max(port.left, 0);
+  const right = Math.min(port.right, window.innerWidth);
+  const top = Math.max(port.top, 0);
+  const bottom = Math.min(port.bottom, window.innerHeight);
+  return box.left < left - 1 || box.right > right + 1 || box.top < top - 1 || box.bottom > bottom + 1;
+}
 
 function Grip() {
   return (
@@ -307,14 +377,16 @@ function DragCard({
   const label = pageLabel(row.title);
   const inner = (
     <>
-      {handle ? (
-        <button type="button" className="db-grip" ref={setActivatorNodeRef} aria-label={`拖动${label}`} data-db-drag="" {...listeners} {...attributes}>
-          <Grip />
-        </button>
-      ) : null}
-      <a className="db-card-title" href={`#/library/${encodeURIComponent(row.id)}`}>
-        {label}
-      </a>
+      <div className="db-card-head">
+        {handle ? (
+          <button type="button" className="db-grip" ref={setActivatorNodeRef} aria-label={`拖动${label}`} data-db-drag="" {...listeners} {...attributes}>
+            <Grip />
+          </button>
+        ) : null}
+        <a className="db-card-title" href={`#/library/${encodeURIComponent(row.id)}`}>
+          {label}
+        </a>
+      </div>
       {children}
     </>
   );
@@ -351,7 +423,15 @@ function Cover({ property, row }: { property: DatabaseProperty | null; row: Data
   return <img className="db-cover" src={fileContentPath(file.fileId)} alt={file.name === "" ? "封面" : file.name} />;
 }
 
-export function ViewBar({ detail, onPatch }: { detail: DatabaseDetail; onPatch: (patch: Partial<ViewConfig>) => void }) {
+export function ViewBar({
+  detail,
+  onPatch,
+  groupDescribedBy,
+}: {
+  detail: DatabaseDetail;
+  onPatch: (patch: Partial<ViewConfig>) => void;
+  groupDescribedBy?: string;
+}) {
   const type = detail.type;
   const grouped = type === "board" || type === "list" || type === "gallery";
   const groupChoices = detail.properties.filter((property) => property.type === "select" || property.type === "status");
@@ -369,7 +449,12 @@ export function ViewBar({ detail, onPatch }: { detail: DatabaseDetail; onPatch: 
       {grouped ? (
         <label className="db-inline-field">
           分组
-          <select aria-label="分组" value={detail.groupPropertyId ?? ""} onChange={(event) => onPatch({ groupPropertyId: event.currentTarget.value === "" ? null : event.currentTarget.value })}>
+          <select
+            aria-label="分组"
+            aria-describedby={groupDescribedBy}
+            value={detail.groupPropertyId ?? ""}
+            onChange={(event) => onPatch({ groupPropertyId: event.currentTarget.value === "" ? null : event.currentTarget.value })}
+          >
             <option value="">不分组</option>
             {groupChoices.map((property) => (
               <option key={property.id} value={property.id}>
@@ -417,6 +502,7 @@ function BucketStack({
   cardClass,
   property,
   cover,
+  pinId,
   onEdit,
 }: {
   buckets: Bucket[];
@@ -426,12 +512,13 @@ function BucketStack({
   cardClass: string;
   property: DatabaseProperty;
   cover: DatabaseProperty | null;
+  pinId: string | null;
   onEdit: (row: DatabaseQueryRow, property: DatabaseProperty) => void;
 }) {
   return (
     <div className={className}>
       {buckets.map((bucket, index) => {
-        const slice = drawn(bucket.rows);
+        const slice = drawn(bucket.rows, pinId);
         return (
           <DropSpot
             key={bucket.id}
@@ -477,13 +564,15 @@ function PlainCards({
   className,
   cardClass,
   cover,
+  pinId,
 }: {
   rows: readonly DatabaseQueryRow[];
   className: string;
   cardClass: string;
   cover: DatabaseProperty | null;
+  pinId: string | null;
 }) {
-  const slice = drawn(rows);
+  const slice = drawn(rows, pinId);
   return (
     <div className={className}>
       {slice.shown.map((row) => (
@@ -501,13 +590,81 @@ function PlainCards({
   );
 }
 
+function DateControl({
+  row,
+  property,
+  onCommit,
+}: {
+  row: DatabaseQueryRow;
+  property: DatabaseProperty;
+  onCommit: (row: DatabaseQueryRow, property: DatabaseProperty, value: unknown) => Promise<void>;
+}) {
+  const label = pageLabel(row.title);
+  const current = cellString(row, property.id);
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    const dialog = ref.current;
+    if (!dialog) {
+      return;
+    }
+    dialog.showModal();
+    return () => {
+      dialog.close();
+    };
+  }, [open]);
+  return (
+    <>
+      <button type="button" className="ghost db-hit db-date-button" aria-label={`改${label}的日期`} onClick={() => setOpen(true)}>
+        {current ? "日期" : "未定"}
+      </button>
+      {open ? (
+        <dialog
+          ref={ref}
+          className="db-dialog"
+          aria-labelledby={titleId}
+          onCancel={(event) => {
+            event.preventDefault();
+            setOpen(false);
+          }}
+        >
+          <h2 id={titleId}>改日期</h2>
+          <label className="db-date-field">
+            日期
+            <input
+              type="date"
+              aria-label={`${label}的日期`}
+              value={current ?? ""}
+              onChange={(event) => {
+                const next = event.currentTarget.value;
+                void onCommit(row, property, next === "" ? null : next);
+              }}
+            />
+          </label>
+          <div className="dialog-actions">
+            <button type="button" className="ghost" onClick={() => setOpen(false)}>
+              完成
+            </button>
+          </div>
+        </dialog>
+      ) : null}
+    </>
+  );
+}
+
 function CalendarView({
   rows,
   property,
+  pinId,
   onCommit,
 }: {
   rows: readonly DatabaseQueryRow[];
   property: DatabaseProperty;
+  pinId: string | null;
   onCommit: (row: DatabaseQueryRow, property: DatabaseProperty, value: unknown) => Promise<void>;
 }) {
   const today = localToday();
@@ -531,23 +688,13 @@ function CalendarView({
   const dayCards = new Map<string, DatabaseQueryRow[]>();
   for (const cell of inMonth) {
     const list = byDay.get(cell.key) ?? [];
-    if (budget.left <= 0) {
-      dayCards.set(cell.key, []);
-      if (list.length > 0) {
-        monthMore = true;
-      }
-      continue;
-    }
-    if (list.length <= budget.left) {
-      dayCards.set(cell.key, list);
-      budget.left -= list.length;
-    } else {
-      dayCards.set(cell.key, list.slice(0, budget.left));
-      budget.left = 0;
+    const cards = takeWithPin(list, budget, pinId);
+    dayCards.set(cell.key, cards);
+    if (list.length > cards.length) {
       monthMore = true;
     }
   }
-  const undatedSlice = drawn(undated);
+  const undatedSlice = drawn(undated, pinId);
   let dayIndex = 0;
   return (
     <div className="db-calendar">
@@ -586,18 +733,7 @@ function CalendarView({
                 <p className="db-day-num">{Number(cell.key.slice(8))}</p>
                 {cards.map((row) => (
                   <DragCard key={row.id} row={row} className="db-ccard" handle>
-                    <label className="db-date-field">
-                      日期
-                      <input
-                        type="date"
-                        aria-label={`${pageLabel(row.title)}的日期`}
-                        value={cellString(row, property.id) ?? ""}
-                        onChange={(event) => {
-                          const next = event.currentTarget.value;
-                          void onCommit(row, property, next === "" ? null : next);
-                        }}
-                      />
-                    </label>
+                    <DateControl row={row} property={property} onCommit={onCommit} />
                   </DragCard>
                 ))}
               </DropSpot>
@@ -610,18 +746,7 @@ function CalendarView({
         <p className="db-sec-head">未定日期</p>
         {undatedSlice.shown.map((row) => (
           <DragCard key={row.id} row={row} className="db-ccard" handle>
-            <label className="db-date-field">
-              日期
-              <input
-                type="date"
-                aria-label={`${pageLabel(row.title)}的日期`}
-                value=""
-                onChange={(event) => {
-                  const next = event.currentTarget.value;
-                  void onCommit(row, property, next === "" ? null : next);
-                }}
-              />
-            </label>
+            <DateControl row={row} property={property} onCommit={onCommit} />
           </DragCard>
         ))}
         {undatedSlice.more ? <MoreCards /> : null}
@@ -630,27 +755,14 @@ function CalendarView({
   );
 }
 
-function BoardEmpty({ detail, onPatch }: { detail: DatabaseDetail; onPatch: (patch: Partial<ViewConfig>) => void }) {
+function BoardEmpty({ detail }: { detail: DatabaseDetail }) {
   const choices = detail.properties.filter((property) => property.type === "select" || property.type === "status");
+  const text = choices.length === 0 ? "还没有单选或状态。先加一个，才能分成列。" : "先在上面的分组里选一个单选或状态，列才会出现。";
   return (
     <div className="db-board-empty">
-      <p className="note">看板按一个单选或状态属性分成几列。</p>
-      <label className="db-inline-field">
-        分组属性
-        <select
-          aria-label="看板分组属性"
-          value={detail.groupPropertyId ?? ""}
-          disabled={choices.length === 0}
-          onChange={(event) => onPatch({ groupPropertyId: event.currentTarget.value === "" ? null : event.currentTarget.value })}
-        >
-          <option value="">{choices.length === 0 ? "还没有单选或状态" : "选择属性"}</option>
-          {choices.map((property) => (
-            <option key={property.id} value={property.id}>
-              {property.name}
-            </option>
-          ))}
-        </select>
-      </label>
+      <p className="note" id="board-group-note">
+        {text}
+      </p>
     </div>
   );
 }
@@ -660,7 +772,6 @@ export function RecordViews({
   rows,
   onCommit,
   onEditGroup,
-  onPatch,
 }: {
   detail: DatabaseDetail;
   rows: readonly DatabaseQueryRow[];
@@ -668,14 +779,65 @@ export function RecordViews({
   onEditGroup: (row: DatabaseQueryRow, property: DatabaseProperty) => void;
   onPatch: (patch: Partial<ViewConfig>) => void;
 }) {
+  const aimRef = useRef<Aim | null>(null);
+  const getterRef = useRef<KeyboardCoordinateGetter>(() => undefined);
+  getterRef.current = (event, { currentCoordinates, context }) => {
+    const code = event.code;
+    if (code !== "ArrowRight" && code !== "ArrowLeft" && code !== "ArrowDown" && code !== "ArrowUp") {
+      return;
+    }
+    event.preventDefault();
+    const spots = collectSpots(context);
+    if (spots.length === 0) {
+      return;
+    }
+    const saved = aimRef.current;
+    let origin = saved ? spots.find((spot) => spot.data.flow === saved.flow && spot.data.index === saved.index) : undefined;
+    if (!origin) {
+      const collision = context.collisionRect;
+      if (!collision) {
+        return;
+      }
+      const here = { x: collision.left + collision.width / 2, y: collision.top + collision.height / 2 };
+      const inside = spots.filter((spot) => contains(spot.rect, here));
+      origin = closestSpot(inside.length > 0 ? inside : spots, here);
+    }
+    const nextIndex = stepIndex(origin.data, code);
+    const target = spots.find((spot) => spot.data.flow === origin.data.flow && spot.data.index === nextIndex) ?? origin;
+    aimRef.current = { flow: target.data.flow, index: target.data.index, value: target.data.value, label: target.data.label };
+    // dnd-kit drops the move when the other-axis delta is 0 and the target is outside the scrollport.
+    if (outsideView(target.node)) {
+      // scrollIntoView can scroll the window and make dnd-kit cancel the drag on resize.
+      revealInScroller(target.node);
+      return currentCoordinates;
+    }
+    const collision = context.collisionRect;
+    const here = collision
+      ? { x: collision.left + collision.width / 2, y: collision.top + collision.height / 2 }
+      : { x: origin.rect.left + origin.rect.width / 2, y: origin.rect.top + origin.rect.height / 2 };
+    return {
+      x: currentCoordinates.x + (target.rect.left + target.rect.width / 2 - here.x),
+      y: currentCoordinates.y + (target.rect.top + target.rect.height / 2 - here.y),
+    };
+  };
+  const coordinateGetter = useCallback<KeyboardCoordinateGetter>((event, args) => getterRef.current(event, args), []);
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
     useSensor(KeyboardSensor, {
-      coordinateGetter: viewKeyboardCoordinates,
+      coordinateGetter,
+      scrollBehavior: "auto",
       keyboardCodes: { start: ["Space"], cancel: ["Escape"], end: ["Space"] },
     }),
   );
   const [live, setLive] = useState("");
+  const viewKey = `${detail.type}\0${detail.groupPropertyId ?? ""}\0${detail.datePropertyId ?? ""}`;
+  const [pinnedId, setPinnedId] = useState<string | null>(null);
+  const [pinScope, setPinScope] = useState(viewKey);
+  if (pinScope !== viewKey) {
+    setPinScope(viewKey);
+    setPinnedId(null);
+  }
+  const activePin = pinScope === viewKey ? pinnedId : null;
   if (detail.type === "table") {
     return null;
   }
@@ -684,40 +846,52 @@ export function RecordViews({
   const dateProperty = detail.type === "calendar" ? propertyById(detail, detail.datePropertyId) : null;
   const dateOk = dateProperty?.type === "date" ? dateProperty : null;
 
+  function remember(row: DatabaseQueryRow, property: DatabaseProperty, value: unknown) {
+    return onCommit(row, property, value).then(() => {
+      setPinnedId(row.id);
+    });
+  }
+
   function onDragEnd(event: DragEndEvent) {
+    const aim = aimRef.current;
+    aimRef.current = null;
     const property = detail.type === "calendar" ? dateOk : grouped;
     const rowId = String(event.active.id).startsWith("card:") ? String(event.active.id).slice(5) : "";
     const row = rows.find((item) => item.id === rowId);
     const data = event.over?.data.current as Partial<DropData> | undefined;
-    if (!property || !row || !event.over || !data || !("value" in data)) {
+    const aimed = aim ?? (data && "value" in data ? { value: data.value ?? null, label: typeof data.label === "string" ? data.label : "" } : null);
+    if (!property || !row || !aimed) {
       setLive("已取消拖动");
       return;
     }
-    const next = data.value ?? null;
-    const label = typeof data.label === "string" ? data.label : "";
+    const next = aimed.value;
+    const label = aimed.label;
     const current = cellString(row, property.id);
+    setLive(`已放到${label}`);
     if (current === next) {
-      setLive(`已放到${label}`);
       return;
     }
-    void onCommit(row, property, next).then(
-      () => setLive(`已放到${label}`),
-      () => setLive(""),
-    );
+    void remember(row, property, next).catch(() => setLive(""));
   }
 
   let body: ReactNode = null;
   if (detail.type === "calendar") {
     body = dateOk ? (
-      <CalendarView rows={rows} property={dateOk} onCommit={onCommit} />
+      <CalendarView rows={rows} property={dateOk} pinId={activePin} onCommit={remember} />
     ) : (
       <p className="note">先选一个日期属性</p>
     );
   } else if (detail.type === "board" && !grouped) {
-    body = <BoardEmpty detail={detail} onPatch={onPatch} />;
+    body = <BoardEmpty detail={detail} />;
   } else if (!grouped) {
     body = (
-      <PlainCards rows={rows} className={detail.type === "gallery" ? "db-gallery" : "db-list"} cardClass={detail.type === "gallery" ? "db-gcard" : "db-list-row"} cover={cover} />
+      <PlainCards
+        rows={rows}
+        className={detail.type === "gallery" ? "db-gallery" : "db-list"}
+        cardClass={detail.type === "gallery" ? "db-gcard" : "db-list-row"}
+        cover={cover}
+        pinId={activePin}
+      />
     );
   } else if (detail.type === "board") {
     body = (
@@ -729,6 +903,7 @@ export function RecordViews({
         cardClass="db-bcard"
         property={grouped}
         cover={null}
+        pinId={activePin}
         onEdit={onEditGroup}
       />
     );
@@ -742,6 +917,7 @@ export function RecordViews({
         cardClass="db-list-row"
         property={grouped}
         cover={null}
+        pinId={activePin}
         onEdit={onEditGroup}
       />
     );
@@ -755,6 +931,7 @@ export function RecordViews({
         cardClass="db-gcard"
         property={grouped}
         cover={cover?.type === "file" ? cover : null}
+        pinId={activePin}
         onEdit={onEditGroup}
       />
     );
@@ -773,8 +950,14 @@ export function RecordViews({
         },
         screenReaderInstructions: { draggable: "按空格拿起，方向键移动，再按空格放下，按 Esc 取消。" },
       }}
-      onDragStart={() => setLive("已拿起")}
-      onDragCancel={() => setLive("已取消拖动")}
+      onDragStart={() => {
+        aimRef.current = null;
+        setLive("已拿起");
+      }}
+      onDragCancel={() => {
+        aimRef.current = null;
+        setLive("已取消拖动");
+      }}
       onDragEnd={onDragEnd}
     >
       <p className="db-live" role="status">

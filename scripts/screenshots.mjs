@@ -708,8 +708,8 @@ async function shootViews() {
     const boardPage = await boardContext.newPage();
     await openLibrary(boardPage, server.origin, boardHost.id);
     await boardPage.getByRole("button", { name: "看板", pressed: true }).waitFor();
-    await boardPage.getByText("看板按一个单选或状态属性分成几列。", { exact: true }).waitFor();
-    await boardPage.getByLabel("看板分组属性").waitFor();
+    await boardPage.getByText("先在上面的分组里选一个单选或状态，列才会出现。", { exact: true }).waitFor();
+    await boardPage.getByLabel("分组").waitFor();
     if ((await boardPage.locator(".db-bcard").count()) !== 0 || (await boardPage.getByRole("link", { name: "甲", exact: true }).count()) !== 0) {
       throw new Error("ungrouped board still shows a card");
     }

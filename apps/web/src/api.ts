@@ -13,6 +13,7 @@ import {
   type PublicCell,
   type PublicOption,
   type FilterGroup,
+  type TrashBlock,
   type TrashPage,
   type ViewConfig,
   type ViewFilter,
@@ -233,8 +234,25 @@ export function loadAllFavorites(): Promise<LivePage[]> {
   return loadEveryPage("/api/favorites");
 }
 
-export async function loadAllTrash(): Promise<TrashPage[]> {
-  const items: TrashPage[] = [];
+function readTrashBlock(value: unknown): TrashBlock {
+  if (typeof value !== "object" || value === null) {
+    throw new Error("trash");
+  }
+  const record = value as Record<string, unknown>;
+  return {
+    id: readString(record, "id"),
+    pageId: readString(record, "pageId"),
+    pageTitle: readString(record, "pageTitle"),
+    type: readString(record, "type"),
+    title: readString(record, "title"),
+    deletedAt: readString(record, "deletedAt"),
+  };
+}
+
+export async function loadAllTrash(): Promise<{ pages: TrashPage[]; blocks: TrashBlock[] }> {
+  const pages: TrashPage[] = [];
+  const blocks: TrashBlock[] = [];
+  const seenBlocks = new Set<string>();
   const seen = new Set<string>();
   let cursor: string | null = null;
   for (let hop = 0; hop < 40; hop += 1) {
@@ -251,15 +269,24 @@ export async function loadAllTrash(): Promise<TrashPage[]> {
     if (typeof body !== "object" || body === null || !("pages" in body) || !Array.isArray(body.pages) || !("nextCursor" in body)) {
       throw new Error("trash");
     }
-    items.push(...body.pages.map(readTrashPage));
+    pages.push(...body.pages.map(readTrashPage));
+    if ("blocks" in body && Array.isArray(body.blocks)) {
+      for (const item of body.blocks) {
+        const block = readTrashBlock(item);
+        if (!seenBlocks.has(block.id)) {
+          seenBlocks.add(block.id);
+          blocks.push(block);
+        }
+      }
+    }
     const next = readCursor(body.nextCursor);
     if (next === null || seen.has(next)) {
-      return items;
+      return { pages, blocks };
     }
     seen.add(next);
     cursor = next;
   }
-  return items;
+  return { pages, blocks };
 }
 
 async function sendPage(path: string, method: string, body?: unknown): Promise<Response> {
@@ -340,6 +367,20 @@ export async function restorePage(id: string): Promise<void> {
 
 export async function purgePage(id: string): Promise<void> {
   const response = await sendPage(`/api/trash/${encodeURIComponent(id)}`, "DELETE");
+  if (!response.ok) {
+    throw new Error("purge");
+  }
+}
+
+export async function restoreTrashBlock(id: string): Promise<void> {
+  const response = await sendPage(`/api/trash/blocks/${encodeURIComponent(id)}/restore`, "POST");
+  if (!response.ok) {
+    throw new Error("restore");
+  }
+}
+
+export async function purgeTrashBlock(id: string): Promise<void> {
+  const response = await sendPage(`/api/trash/blocks/${encodeURIComponent(id)}`, "DELETE");
   if (!response.ok) {
     throw new Error("purge");
   }
@@ -950,25 +991,4 @@ export async function loadDatabaseRows(id: string, cursor: string | null, unfilt
   return { rows: body.rows.map(parseQueryRow), nextCursor: readCursor(body.nextCursor) };
 }
 
-export async function trashAllDatabaseRows(id: string): Promise<void> {
-  let cursor: string | null = null;
-  const ids: string[] = [];
-  for (let hop = 0; hop < 80; hop += 1) {
-    const page = await loadDatabaseRows(id, cursor, true);
-    ids.push(...page.rows.map((row) => row.id));
-    if (page.nextCursor === null) {
-      cursor = null;
-      break;
-    }
-    cursor = page.nextCursor;
-  }
-  if (cursor !== null) {
-    throw new Error("trash row");
-  }
-  for (const pageId of ids) {
-    const response = await fetch(`/api/databases/${encodeURIComponent(id)}/rows/${encodeURIComponent(pageId)}`, { method: "DELETE" });
-    if (!response.ok && response.status !== 404) {
-      throw new Error("trash row");
-    }
-  }
-}
+

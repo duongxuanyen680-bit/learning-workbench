@@ -40,6 +40,7 @@ import {
   type PropertyCreate,
   type PropertyPatch,
   type PublicOption,
+  type TrashBlock,
   type TrashPage,
   type UserId,
   type ViewConfig,
@@ -231,6 +232,82 @@ export function searchUpsert(
     .bind(userId, kind, docId, pageId, indexed);
 }
 
+export function trashRowsForBlock(
+  db: D1Database,
+  userId: UserId,
+  databaseId: string,
+  blockId: string,
+  timestamp: number,
+): D1PreparedStatement[] {
+  return [
+    db
+      .prepare(
+        `DELETE FROM search_docs
+         WHERE user_id = ? AND page_id IN (
+           SELECT id FROM pages WHERE user_id = ? AND database_id = ? AND deleted_at IS NULL
+         )`,
+      )
+      .bind(userId, userId, databaseId),
+    db
+      .prepare(
+        `UPDATE pages
+         SET deleted_at = ?, trashed_root = id, trash_block_id = ?, create_key = NULL, updated_at = ?, version = version + 1
+         WHERE user_id = ? AND database_id = ? AND deleted_at IS NULL`,
+      )
+      .bind(timestamp, blockId, timestamp, userId, databaseId),
+  ];
+}
+
+export async function restoreRowStatements(
+  db: D1Database,
+  userId: UserId,
+  blockId: string,
+  timestamp: number,
+): Promise<D1PreparedStatement[]> {
+  const rows = await db
+    .prepare(
+      `SELECT id, title FROM pages
+       WHERE user_id = ? AND trash_block_id = ? AND deleted_at IS NOT NULL AND trashed_root = id`,
+    )
+    .bind(userId, blockId)
+    .all<Row>();
+  return [
+    db
+      .prepare(
+        `UPDATE pages
+         SET deleted_at = NULL, trashed_root = NULL, trash_block_id = NULL, updated_at = ?, version = version + 1
+         WHERE user_id = ? AND trash_block_id = ? AND deleted_at IS NOT NULL AND trashed_root = id`,
+      )
+      .bind(timestamp, userId, blockId),
+    ...rows.results.map((row) => searchUpsert(db, userId, "page", asText(row.id), asText(row.id), asText(row.title))),
+  ];
+}
+
+function blockTrashTitle(type: string, contentJson: string): string {
+  try {
+    const stored = readBlockContent(JSON.parse(contentJson));
+    const text = extractBlockText(stored.content).trim().slice(0, 80);
+    if (text !== "") {
+      return text;
+    }
+  } catch {
+    // A trash title is display text. Unreadable content still needs a label.
+  }
+  return type === "databaseBlock" ? "内联数据库" : "内容";
+}
+
+function trashBlock(row: Row): TrashBlock {
+  const type = asText(row.type);
+  return {
+    id: asText(row.id),
+    pageId: asText(row.page_id),
+    pageTitle: row.page_title === null || row.page_title === undefined ? "" : asText(row.page_title),
+    type,
+    title: blockTrashTitle(type, asText(row.content_json)),
+    deletedAt: typeof row.deleted_at === "number" ? new Date(row.deleted_at).toISOString() : new Date(0).toISOString(),
+  };
+}
+
 function deleteSearchForPages(db: D1Database, userId: UserId, pageIds: readonly string[]): D1PreparedStatement | null {
   if (pageIds.length === 0) {
     return null;
@@ -256,7 +333,7 @@ async function rebuildSearch(db: D1Database, userId: UserId, pageIds: readonly s
   const blockRows = await db
     .prepare(
       `SELECT id, page_id, content_json FROM blocks
-       WHERE user_id = ? AND page_id IN (${marks})`,
+       WHERE user_id = ? AND deleted_at IS NULL AND page_id IN (${marks})`,
     )
     .bind(userId, ...pageIds)
     .all<Row>();
@@ -422,6 +499,37 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
     return (deleted?.meta?.changes ?? 0) > 0;
   }
 
+  async function purgeExpiredBlocks(cutoff: number): Promise<void> {
+    const roots = await db
+      .prepare(
+        `SELECT id FROM blocks
+         WHERE user_id = ? AND deleted_at IS NOT NULL AND deleted_at < ? AND trashed_root = id`,
+      )
+      .bind(userId, cutoff)
+      .all<Row>();
+    if (roots.results.length === 0) {
+      return;
+    }
+    const marks = roots.results.map(() => "?").join(", ");
+    const ids = roots.results.map((row) => asText(row.id));
+    await db.batch([
+      db
+        .prepare(
+          `DELETE FROM search_docs
+           WHERE user_id = ? AND kind = 'block' AND doc_id IN (
+             SELECT id FROM blocks WHERE user_id = ? AND (id IN (${marks}) OR trashed_root IN (${marks}))
+           )`,
+        )
+        .bind(userId, userId, ...ids, ...ids),
+      db
+        .prepare(
+          `DELETE FROM blocks
+           WHERE user_id = ? AND deleted_at IS NOT NULL AND (id IN (${marks}) OR trashed_root IN (${marks}))`,
+        )
+        .bind(userId, ...ids, ...ids),
+    ]);
+  }
+
   async function purgeExpired(): Promise<void> {
     const cutoff = now() - TRASH_RETENTION_MS;
     const pending = await db
@@ -433,10 +541,10 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
       )
       .bind(userId, cutoff)
       .first<Row>();
-    if (!pending) {
-      return;
+    if (pending) {
+      await deleteWhere("deleted_at IS NOT NULL AND deleted_at < ?", [cutoff]);
     }
-    await deleteWhere("deleted_at IS NOT NULL AND deleted_at < ?", [cutoff]);
+    await purgeExpiredBlocks(cutoff);
   }
 
   return {
@@ -527,6 +635,145 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
             ? encodeCursor(`${asInt(last.deleted_at)}\n${asText(last.id)}`)
             : null,
       };
+    },
+
+    async listTrashBlocks(): Promise<TrashBlock[]> {
+      const result = await db
+        .prepare(
+          `SELECT b.id, b.page_id, b.type, b.content_json, b.deleted_at, p.title AS page_title
+           FROM blocks AS b
+           LEFT JOIN pages AS p ON p.user_id = b.user_id AND p.id = b.page_id
+           WHERE b.user_id = ? AND b.deleted_at IS NOT NULL AND b.trashed_root = b.id
+           ORDER BY b.deleted_at DESC, b.id ASC`,
+        )
+        .bind(userId)
+        .all<Row>();
+      return result.results.map(trashBlock);
+    },
+
+    async restoreTrashBlock(id: string): Promise<TrashBlock | null> {
+      const row = await db
+        .prepare(
+          `SELECT b.id, b.page_id, b.type, b.content_json, b.deleted_at, b.trashed_root, p.title AS page_title, p.deleted_at AS page_deleted
+           FROM blocks AS b
+           LEFT JOIN pages AS p ON p.user_id = b.user_id AND p.id = b.page_id
+           WHERE b.user_id = ? AND b.id = ?`,
+        )
+        .bind(userId, id)
+        .first<Row>();
+      if (!row) {
+        return null;
+      }
+      if (row.deleted_at === null || row.deleted_at === undefined) {
+        return trashBlock(row);
+      }
+      if (asText(row.trashed_root) !== id) {
+        return null;
+      }
+      if (row.page_deleted !== null && row.page_deleted !== undefined) {
+        throw new ConflictError("Host page is in the trash");
+      }
+      const pageId = asText(row.page_id);
+      // A page database never mounts the editor, so a restored block would be live and invisible.
+      const pageDatabase = await db
+        .prepare(
+          `SELECT 1 AS hit
+           FROM databases
+           WHERE user_id = ? AND page_id = ? AND placement = 'page'`,
+        )
+        .bind(userId, pageId)
+        .first<Row>();
+      if (pageDatabase) {
+        throw new ConflictError("Host page is a database");
+      }
+      const timestamp = now();
+      const group = await db
+        .prepare(
+          `SELECT id, page_id, parent_block_id, content_json
+           FROM blocks
+           WHERE user_id = ? AND trashed_root = ? AND deleted_at IS NOT NULL`,
+        )
+        .bind(userId, id)
+        .all<Row>();
+      // A child deleted earlier is its own trash root. Restoring it under a missing parent makes the page unreadable.
+      const restoring = new Set(group.results.map((block) => asText(block.id)));
+      const parents = new Set<string>();
+      for (const block of group.results) {
+        if (block.parent_block_id === null || block.parent_block_id === undefined) {
+          continue;
+        }
+        const parentId = asText(block.parent_block_id);
+        if (!restoring.has(parentId)) {
+          parents.add(parentId);
+        }
+      }
+      if (parents.size > 0) {
+        const parentIds = [...parents];
+        const placeholders = parentIds.map(() => "?").join(", ");
+        const liveParents = await db
+          .prepare(
+            `SELECT id
+             FROM blocks
+             WHERE user_id = ? AND page_id = ? AND deleted_at IS NULL AND id IN (${placeholders})`,
+          )
+          .bind(userId, pageId, ...parentIds)
+          .all<Row>();
+        const live = new Set(liveParents.results.map((block) => asText(block.id)));
+        if (parentIds.some((parentId) => !live.has(parentId))) {
+          throw new ConflictError("Parent block is in the trash");
+        }
+      }
+      const statements: D1PreparedStatement[] = [
+        db
+          .prepare(
+            `UPDATE blocks
+             SET deleted_at = NULL, trashed_root = NULL, updated_at = ?, version = version + 1
+             WHERE user_id = ? AND trashed_root = ? AND deleted_at IS NOT NULL`,
+          )
+          .bind(timestamp, userId, id),
+        // A purge can commit after the SELECT. A 0-row update must roll back the later row restore.
+        db.prepare(
+          `INSERT INTO blocks (user_id, id, page_id, position, type, content_json)
+           SELECT NULL, NULL, NULL, NULL, NULL, NULL
+           WHERE changes() = 0`,
+        ),
+      ];
+      for (const block of group.results) {
+        const stored = readBlockContent(JSON.parse(asText(block.content_json)));
+        statements.push(searchUpsert(db, userId, "block", asText(block.id), asText(block.page_id), extractBlockText(stored.content)));
+      }
+      if (asText(row.type) === "databaseBlock") {
+        statements.push(...(await restoreRowStatements(db, userId, id, timestamp)));
+      }
+      await db.batch(statements);
+      return trashBlock(row);
+    },
+
+    async purgeTrashBlock(id: string): Promise<boolean> {
+      const row = await db.prepare("SELECT user_id, deleted_at, trashed_root FROM blocks WHERE id = ?").bind(id).first<Row>();
+      if (!row) {
+        return true;
+      }
+      if (asText(row.user_id) !== userId || row.deleted_at === null || row.deleted_at === undefined || asText(row.trashed_root) !== id) {
+        return false;
+      }
+      await db.batch([
+        db
+          .prepare(
+            `DELETE FROM search_docs
+             WHERE user_id = ? AND kind = 'block' AND doc_id IN (
+               SELECT id FROM blocks WHERE user_id = ? AND (id = ? OR trashed_root = ?)
+             )`,
+          )
+          .bind(userId, userId, id, id),
+        db
+          .prepare(
+            `DELETE FROM blocks
+             WHERE user_id = ? AND deleted_at IS NOT NULL AND (id = ? OR trashed_root = ?)`,
+          )
+          .bind(userId, id, id),
+      ]);
+      return true;
     },
 
     getPage,
@@ -814,6 +1061,7 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
                END,
                deleted_at = NULL,
                trashed_root = NULL,
+               trash_block_id = NULL,
                updated_at = ?,
                version = version + 1
            WHERE user_id = ? AND trashed_root = ?
@@ -1078,7 +1326,7 @@ export function databaseMethods(db: D1Database, userId: UserId, objects: ObjectS
         `SELECT
            EXISTS(
              SELECT 1 FROM blocks
-             WHERE blocks.user_id = pages.user_id AND blocks.page_id = pages.id
+             WHERE blocks.user_id = pages.user_id AND blocks.page_id = pages.id AND blocks.deleted_at IS NULL
            ) AS has_blocks,
            EXISTS(
              SELECT 1 FROM databases
@@ -1119,7 +1367,7 @@ export function databaseMethods(db: D1Database, userId: UserId, objects: ObjectS
                AND (
                  ? = 'inline'
                  OR (
-                   NOT EXISTS (SELECT 1 FROM blocks WHERE user_id = ? AND page_id = ?)
+                   NOT EXISTS (SELECT 1 FROM blocks WHERE user_id = ? AND page_id = ? AND deleted_at IS NULL)
                    AND NOT EXISTS (SELECT 1 FROM databases WHERE user_id = ? AND page_id = ?)
                  )
                )`,
@@ -1652,11 +1900,11 @@ export async function purgeExpiredPages(db: D1Database, objects: ObjectStore, no
   const cutoff = nowMs - TRASH_RETENTION_MS;
   const result = await db
     .prepare(
-      `SELECT DISTINCT user_id
-       FROM pages
-       WHERE deleted_at IS NOT NULL AND deleted_at < ?`,
+      `SELECT user_id FROM pages WHERE deleted_at IS NOT NULL AND deleted_at < ?
+       UNION
+       SELECT user_id FROM blocks WHERE deleted_at IS NOT NULL AND deleted_at < ?`,
     )
-    .bind(cutoff)
+    .bind(cutoff, cutoff)
     .all<Row>();
   for (const row of result.results) {
     await pageMethods(db, asUserId(asText(row.user_id)), objects, () => nowMs).purgeExpired();

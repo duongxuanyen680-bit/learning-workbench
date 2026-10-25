@@ -1,5 +1,8 @@
 import {
+  appendViewFilter,
   filterOperators,
+  removeViewFilterLeaf,
+  replaceViewFilterLeaf,
   type DatabaseDetail,
   type DatabaseProperty,
   type FilterGroup,
@@ -179,11 +182,7 @@ function advancedPatch(detail: DatabaseDetail, tree: DraftGroup | null): Partial
     return null;
   }
   if (storesTree(tree)) {
-    const patch: Partial<ViewConfig> = { filter: packedTree };
-    if (!detail.filter) {
-      patch.filters = [];
-    }
-    return patch;
+    return { filter: packedTree, filters: [] };
   }
   const leaves = packedTree.items.filter((item): item is ViewFilter => !("items" in item));
   return { filters: leaves, filter: null };
@@ -647,7 +646,12 @@ export function FilterControls({
       setFailed("把条件填完整");
       return;
     }
-    await commit({ filters: [...detail.filters, one] });
+    const next = appendViewFilter(detail, one);
+    if (!next) {
+      setFailed("筛选最多 3 层、30 个条件，这条没有加上");
+      return;
+    }
+    await commit(next);
   }
 
   async function saveFilter(index: number, draft: DraftFilter) {
@@ -657,11 +661,28 @@ export function FilterControls({
       setFailed("把条件填完整");
       return;
     }
+    if (detail.filter) {
+      const next = replaceViewFilterLeaf(detail, index, one);
+      if (!next) {
+        setFailed("把条件填完整");
+        return;
+      }
+      await commit(next);
+      return;
+    }
     const filters = detail.filters.map((item, itemIndex) => (itemIndex === index ? one : item));
     await commit({ filters });
   }
 
   async function removeFilter(index: number) {
+    if (detail.filter) {
+      const next = removeViewFilterLeaf(detail, index);
+      if (!next) {
+        return;
+      }
+      await commit(next);
+      return;
+    }
     await commit({ filters: detail.filters.filter((_, itemIndex) => itemIndex !== index) });
   }
 
@@ -733,28 +754,35 @@ export function FilterControls({
       </div>
       {showChips ? (
         <div className="db-chips">
-          {detail.filters.map((filter, index) => (
-            <button
-              key={`filter-${filter.propertyId}-${index}`}
-              ref={(node) => {
-                if (node) {
-                  chipAnchors.current.set(`f-${index}`, node);
-                }
-              }}
-              type="button"
-              className="db-chip"
-              data-filter-anchor=""
-              aria-expanded={pop?.kind === "filter" && pop.index === index}
-              onClick={() => openPop({ kind: "filter", index }, chipAnchors.current.get(`f-${index}`) ?? null)}
-            >
-              {filterLabel(detail, filter)}
-            </button>
-          ))}
-          {detail.filter ? (
-            <button type="button" className="db-chip" data-filter-anchor="" onClick={() => openPop({ kind: "advanced" }, filterAnchor.current)}>
-              高级筛选
-            </button>
-          ) : null}
+          {filterChips(detail).map((chip) =>
+            chip.kind === "group" ? (
+              <button
+                key={`group-${chip.key}`}
+                type="button"
+                className="db-chip"
+                data-filter-anchor=""
+                onClick={() => openPop({ kind: "advanced" }, filterAnchor.current)}
+              >
+                一组条件
+              </button>
+            ) : (
+              <button
+                key={`filter-${chip.filter.propertyId}-${chip.index}`}
+                ref={(node) => {
+                  if (node) {
+                    chipAnchors.current.set(`f-${chip.index}`, node);
+                  }
+                }}
+                type="button"
+                className="db-chip"
+                data-filter-anchor=""
+                aria-expanded={pop?.kind === "filter" && pop.index === chip.index}
+                onClick={() => openPop({ kind: "filter", index: chip.index }, chipAnchors.current.get(`f-${chip.index}`) ?? null)}
+              >
+                {filterLabel(detail, chip.filter)}
+              </button>
+            ),
+          )}
           {detail.sorts.map((sort, index) => (
             <button
               key={`sort-${sort.propertyId}-${index}`}
@@ -858,6 +886,7 @@ export function FilterControls({
         <FilterChipEditor
           detail={detail}
           index={pop.index}
+          filter={leafAt(detail, pop.index)}
           anchor={anchor}
           failed={failed}
           onClose={closePop}
@@ -882,9 +911,35 @@ export function FilterControls({
   );
 }
 
+function isGroupNode(node: FilterNode): node is FilterGroup {
+  return "items" in node;
+}
+
+function leafAt(detail: DatabaseDetail, index: number): ViewFilter | undefined {
+  if (detail.filter?.op === "and") {
+    const item = detail.filter.items[index];
+    return item && !isGroupNode(item) ? item : undefined;
+  }
+  return detail.filters[index];
+}
+
+type FilterChip = { kind: "leaf"; index: number; filter: ViewFilter } | { kind: "group"; key: string };
+
+function filterChips(detail: DatabaseDetail): FilterChip[] {
+  const tree = detail.filter;
+  if (!tree) {
+    return detail.filters.map((filter, index) => ({ kind: "leaf", index, filter }));
+  }
+  if (tree.op === "or") {
+    return [{ kind: "group", key: "or" }];
+  }
+  return tree.items.map((item, index) => (isGroupNode(item) ? { kind: "group", key: String(index) } : { kind: "leaf", index, filter: item }));
+}
+
 function FilterChipEditor({
   detail,
   index,
+  filter,
   anchor,
   failed,
   onClose,
@@ -893,13 +948,14 @@ function FilterChipEditor({
 }: {
   detail: DatabaseDetail;
   index: number;
+  filter: ViewFilter | undefined;
   anchor: HTMLElement | null;
   failed: string | null;
   onClose: () => void;
   onSave: (draft: DraftFilter) => void;
   onRemove: () => void;
 }) {
-  const current = detail.filters[index];
+  const current = filter;
   const [draft, setDraft] = useState<DraftFilter | null>(() => (current ? (draftFilters([current])[0] ?? null) : null));
   if (!current || !draft) {
     return null;

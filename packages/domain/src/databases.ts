@@ -731,6 +731,95 @@ export function readViewConfig(stored: unknown, properties: readonly DatabasePro
   }
 }
 
+function filterNodeCount(node: FilterNode): number {
+  if (!isFilterGroup(node)) {
+    return 1;
+  }
+  let count = 1;
+  for (const item of node.items) {
+    count += filterNodeCount(item);
+  }
+  return count;
+}
+
+function filterGroupDepth(node: FilterNode): number {
+  if (!isFilterGroup(node)) {
+    return 0;
+  }
+  let nested = 0;
+  for (const item of node.items) {
+    nested = Math.max(nested, filterGroupDepth(item));
+  }
+  return 1 + nested;
+}
+
+function filterTreeFits(tree: FilterGroup): boolean {
+  return filterGroupDepth(tree) <= MAX_FILTER_DEPTH && filterNodeCount(tree) <= MAX_FILTER_NODES;
+}
+
+function publishFilterTree(tree: FilterGroup): { filters: ViewFilter[]; filter: FilterGroup | null } {
+  if (tree.op === "and" && tree.items.every((item) => !isFilterGroup(item))) {
+    return { filters: tree.items.filter((item): item is ViewFilter => !isFilterGroup(item)), filter: null };
+  }
+  return { filters: [], filter: tree };
+}
+
+export function appendViewFilter(
+  config: { filters: readonly ViewFilter[]; filter?: FilterGroup | null },
+  leaf: ViewFilter,
+): { filters: ViewFilter[]; filter?: FilterGroup | null } | null {
+  const tree = config.filter ?? null;
+  if (!tree) {
+    return { filters: [...config.filters, leaf] };
+  }
+  const extras: FilterNode[] = [...config.filters, leaf];
+  const next: FilterGroup = tree.op === "and" ? { op: "and", items: [...tree.items, ...extras] } : { op: "and", items: [tree, ...extras] };
+  if (!filterTreeFits(next)) {
+    return null;
+  }
+  return publishFilterTree(next);
+}
+
+export function replaceViewFilterLeaf(
+  config: { filter?: FilterGroup | null },
+  index: number,
+  leaf: ViewFilter,
+): { filters: ViewFilter[]; filter: FilterGroup | null } | null {
+  const tree = config.filter;
+  if (!tree || tree.op !== "and") {
+    return null;
+  }
+  const current = tree.items[index];
+  if (!current || isFilterGroup(current)) {
+    return null;
+  }
+  const items = tree.items.map((item, itemIndex) => (itemIndex === index ? leaf : item));
+  const next: FilterGroup = { op: "and", items };
+  if (!filterTreeFits(next)) {
+    return null;
+  }
+  return publishFilterTree(next);
+}
+
+export function removeViewFilterLeaf(
+  config: { filter?: FilterGroup | null },
+  index: number,
+): { filters: ViewFilter[]; filter: FilterGroup | null } | null {
+  const tree = config.filter;
+  if (!tree || tree.op !== "and") {
+    return null;
+  }
+  const current = tree.items[index];
+  if (!current || isFilterGroup(current)) {
+    return null;
+  }
+  const items = tree.items.filter((_, itemIndex) => itemIndex !== index);
+  if (items.length === 0) {
+    return { filters: [], filter: null };
+  }
+  return publishFilterTree({ op: "and", items });
+}
+
 export function readPropertyOptions(type: PropertyType, stored: unknown): PublicOption[] {
   const body = plain(stored);
   if (!body || !Array.isArray(body.options)) {

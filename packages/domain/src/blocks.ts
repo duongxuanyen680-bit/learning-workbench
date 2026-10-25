@@ -66,6 +66,7 @@ export type BlockSnapshot = {
   id: string;
   parentBlockId: string | null;
   version: number;
+  deleted?: boolean;
 };
 
 export type PlannedUpsert = {
@@ -78,11 +79,13 @@ export type PlannedUpsert = {
   contentJson: string;
   previousVersion: number | null;
   version: number;
+  restore?: boolean;
 };
 
 export type PlannedDelete = {
   id: string;
   baseVersion: number;
+  trashedRoot: string;
 };
 
 function plainObject(value: unknown): Record<string, unknown> | null {
@@ -263,6 +266,20 @@ export function readBlockContent(value: unknown): { props: Record<string, unknow
   return { props: {}, content: value };
 }
 
+function trashRootOf(id: string, existing: readonly BlockSnapshot[], deleted: ReadonlySet<string>): string {
+  // One delete batch is one trash row: children point at the top deleted ancestor.
+  const parents = new Map(existing.map((row) => [row.id, row.parentBlockId]));
+  let root = id;
+  let parent = parents.get(id) ?? null;
+  const seen = new Set<string>([id]);
+  while (parent !== null && deleted.has(parent) && !seen.has(parent)) {
+    seen.add(parent);
+    root = parent;
+    parent = parents.get(parent) ?? null;
+  }
+  return root;
+}
+
 function refuseCycle(nodes: ReadonlyMap<string, string | null>): void {
   const mark = new Map<string, number>();
   function walk(id: string): boolean {
@@ -307,13 +324,20 @@ export function planBlockDiff(
   }
   for (const item of diff.deletes) {
     const row = current.get(item.id);
-    if (!row || row.version !== item.baseVersion) {
+    if (!row || row.deleted || row.version !== item.baseVersion) {
       throw new ConflictError("Block version conflict");
     }
   }
   const upserts: PlannedUpsert[] = [];
   for (const item of diff.upserts) {
     const row = current.get(item.id);
+    if (row?.deleted) {
+      if (item.baseVersion !== null) {
+        throw new ConflictError("Block version conflict");
+      }
+      upserts.push({ ...item, previousVersion: row.version, version: row.version + 1, restore: true });
+      continue;
+    }
     if (row) {
       if (item.baseVersion !== row.version) {
         throw new ConflictError("Block version conflict");
@@ -329,6 +353,9 @@ export function planBlockDiff(
 
   const next = new Map<string, string | null>();
   for (const row of existing) {
+    if (row.deleted) {
+      continue;
+    }
     next.set(row.id, row.parentBlockId);
   }
   for (const item of diff.deletes) {
@@ -343,8 +370,13 @@ export function planBlockDiff(
     }
   }
   refuseCycle(next);
+  const deleted = new Set(diff.deletes.map((item) => item.id));
   return {
     upserts,
-    deletes: diff.deletes.map((item) => ({ id: item.id, baseVersion: item.baseVersion })),
+    deletes: diff.deletes.map((item) => ({
+      id: item.id,
+      baseVersion: item.baseVersion,
+      trashedRoot: trashRootOf(item.id, existing, deleted),
+    })),
   };
 }

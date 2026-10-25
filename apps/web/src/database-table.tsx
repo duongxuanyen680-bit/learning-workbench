@@ -27,6 +27,17 @@ import { FilterControls } from "./view-filters";
 // shortcut: 客户端最多累积 2000 行，再多就要改成只保留窗口附近的游标页。
 const CLIENT_ROW_CAP = 2000;
 
+function boardGroupHint(detail: DatabaseDetail): string | undefined {
+  if (detail.type !== "board") {
+    return undefined;
+  }
+  const property = detail.properties.find((item) => item.id === detail.groupPropertyId);
+  if (property && (property.type === "select" || property.type === "status")) {
+    return undefined;
+  }
+  return "board-group-note";
+}
+
 function rowCreateStorageKey(databaseId: string): string {
   return `wb:row-create:${databaseId}`;
 }
@@ -1007,6 +1018,7 @@ export function DatabaseTable({ databaseId, variant }: { databaseId: string; var
         leading={
           <ViewBar
             detail={detail}
+            groupDescribedBy={boardGroupHint(detail)}
             onPatch={(patch) => {
               void persistView(patch);
             }}

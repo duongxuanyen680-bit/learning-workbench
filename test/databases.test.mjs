@@ -805,6 +805,81 @@ describe("databases", { concurrency: false }, () => {
     assert.equal(listed.text.includes(elsewhere.id), false);
   });
 
+  test("一次删掉内联数据库块，行和块一起进垃圾箱，恢复只带回这次的行", async () => {
+    const host = await createPage(USER_A, { title: "内联宿主" });
+    const inline = await createDatabase(USER_A, host.id, "inline");
+    const shown = await addRow(USER_A, inline.id, "看得见");
+    const hidden = await addRow(USER_A, inline.id, "藏起来");
+    const placed = await putBlocks(USER_A, host.id, [
+      block({ id: "db-block-gone", type: "databaseBlock", props: { databaseId: inline.id }, content: null }),
+    ]);
+    assert.equal(placed.status, 200, placed.text);
+    const removed = await send(USER_A, `/api/pages/${host.id}/blocks`, {
+      method: "PUT",
+      body: JSON.stringify({ upserts: [], deletes: [{ id: "db-block-gone", baseVersion: 1 }] }),
+    });
+    assert.equal(removed.status, 200, removed.text);
+    const listed = body(await send(USER_A, `/api/pages/${host.id}/blocks`));
+    assert.equal(listed.blocks.some((item) => item.id === "db-block-gone"), false);
+    const trash = body(await send(USER_A, "/api/trash"));
+    assert.equal(trash.pages.some((item) => item.id === host.id), false);
+    assert.equal(trash.pages.some((item) => item.id === shown.id), true);
+    assert.equal(trash.pages.some((item) => item.id === hidden.id), true);
+    assert.equal(trash.blocks.some((item) => item.id === "db-block-gone"), true);
+    const marks = await readD1(`SELECT id, trash_block_id FROM pages WHERE id IN (${quote(shown.id)}, ${quote(hidden.id)})`);
+    assert.equal(marks.length, 2);
+    assert.equal(marks.every((row) => row.trash_block_id === "db-block-gone"), true);
+    const stolen = await send(USER_B, "/api/trash/blocks/db-block-gone/restore", { method: "POST" });
+    assertError(stolen, 404, "NOT_FOUND");
+    assert.equal(stolen.text.includes("看得见"), false);
+    const restored = await send(USER_A, "/api/trash/blocks/db-block-gone/restore", { method: "POST" });
+    assert.equal(restored.status, 200, restored.text);
+    const again = await send(USER_A, "/api/trash/blocks/db-block-gone/restore", { method: "POST" });
+    assert.equal(again.status, 200, again.text);
+    const back = body(await send(USER_A, `/api/pages/${host.id}/blocks`));
+    assert.equal(back.blocks.some((item) => item.id === "db-block-gone"), true);
+    const rows = body(await send(USER_A, `/api/databases/${inline.id}/rows?pageSize=50`));
+    assert.equal(rows.rows.some((item) => item.id === shown.id), true);
+    assert.equal(rows.rows.some((item) => item.id === hidden.id), true);
+    const cleared = await readD1(
+      `SELECT id,
+         CASE WHEN trash_block_id IS NULL THEN 1 ELSE 0 END AS cleared,
+         CASE WHEN deleted_at IS NULL THEN 1 ELSE 0 END AS live
+       FROM pages WHERE id IN (${quote(shown.id)}, ${quote(hidden.id)})`,
+    );
+    assert.equal(cleared.length, 2, JSON.stringify(cleared));
+    assert.equal(cleared.every((row) => row.cleared === 1 && row.live === 1), true, JSON.stringify(cleared));
+    const removedAgain = await send(USER_A, `/api/pages/${host.id}/blocks`, {
+      method: "PUT",
+      body: JSON.stringify({ upserts: [], deletes: [{ id: "db-block-gone", baseVersion: back.blocks.find((item) => item.id === "db-block-gone").version }] }),
+    });
+    assert.equal(removedAgain.status, 200, removedAgain.text);
+    const purged = await send(USER_A, "/api/trash/blocks/db-block-gone", { method: "DELETE" });
+    assert.equal(purged.status, 200, purged.text);
+    const left = body(await send(USER_A, "/api/trash"));
+    assert.equal(left.blocks.some((item) => item.id === "db-block-gone"), false);
+    assert.equal(left.pages.some((item) => item.id === shown.id), true);
+    assert.equal(left.pages.some((item) => item.id === hidden.id), true);
+  });
+
+  test("页已经变成数据库后，不能把内容块恢复回去", async () => {
+    const host = await createPage(USER_A, { title: "将变成库" });
+    const placed = await putBlocks(USER_A, host.id, [block({ id: "blk-before-db", content: "先写的句子" })]);
+    assert.equal(placed.status, 200, placed.text);
+    const dropped = await send(USER_A, `/api/pages/${host.id}/blocks`, {
+      method: "PUT",
+      body: JSON.stringify({ upserts: [], deletes: [{ id: "blk-before-db", baseVersion: 1 }] }),
+    });
+    assert.equal(dropped.status, 200, dropped.text);
+    await createDatabase(USER_A, host.id, "page");
+    const refused = await send(USER_A, "/api/trash/blocks/blk-before-db/restore", { method: "POST" });
+    assertError(refused, 409, "CONFLICT", "Host page is a database");
+    const trash = body(await send(USER_A, "/api/trash"));
+    assert.equal(trash.blocks.some((item) => item.id === "blk-before-db"), true);
+    const listed = body(await send(USER_A, `/api/pages/${host.id}/blocks`));
+    assert.equal(listed.blocks.some((item) => item.id === "blk-before-db"), false);
+  });
+
   test("不认识的旧视图配置当成没有筛选和排序", async () => {
     const host = await createPage(USER_A, { title: "旧配置页" });
     const database = await createDatabase(USER_A, host.id, "page");

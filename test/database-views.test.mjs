@@ -381,12 +381,206 @@ test("日历里改日期输入，表格里跟着变", async () => {
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   try {
     await openLibrary(page, created.id);
-    await page.getByLabel("乙的日期").fill(next);
+    await page.getByRole("button", { name: "改乙的日期" }).click();
+    await page.getByRole("textbox", { name: "乙的日期", exact: true }).fill(next);
     await page.getByRole("region", { name: next }).getByRole("link", { name: "乙", exact: true }).waitFor();
     await page.getByRole("button", { name: "表格" }).click();
     await until(async () => (await page.getByRole("button", { name: "日期 乙" }).innerText()).includes(next), "输入后表格是新日期");
     const rows = await rowsOf(database.id);
     assert.equal(rows.find((item) => item.id === row.id).cells[date.id], next);
+  } finally {
+    await page.close();
+  }
+});
+
+test("单列超过 200 张时，刚拖进去的卡片还在这一列", async () => {
+  const created = await createPage("看板窗口");
+  const database = await createDatabase(created.id, "page");
+  const status = await addProperty(database.id, {
+    name: "状态",
+    type: "status",
+    options: [
+      { name: "待办", group: "todo" },
+      { name: "其他", group: "doing" },
+    ],
+  });
+  const titles = [];
+  for (let index = 0; index < 200; index += 1) {
+    const title = `行${String(index).padStart(3, "0")}`;
+    titles.push(title);
+    const row = await addRow(database.id, title);
+    await writeCell(database.id, row.id, status.id, status.options[0].id);
+  }
+  const extra = await addRow(database.id, "外来");
+  await writeCell(database.id, extra.id, status.id, status.options[1].id);
+  await putView(database.id, {
+    filters: [],
+    sorts: [],
+    type: "board",
+    groupPropertyId: status.id,
+    coverPropertyId: null,
+    datePropertyId: null,
+    filter: null,
+  });
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  page.setDefaultNavigationTimeout(60_000);
+  try {
+    await openLibrary(page, created.id);
+    await page.getByRole("region", { name: "其他" }).getByRole("link", { name: "外来", exact: true }).waitFor();
+    const handle = page.getByRole("button", { name: "拖动外来" });
+    await handle.focus();
+    await page.keyboard.press("Space");
+    await page.locator(".db-live").getByText("已拿起").waitFor();
+    await page.keyboard.press("ArrowLeft");
+    await page.waitForTimeout(40);
+    await page.keyboard.press("Space");
+    await page.locator(".db-live").getByText("已放到待办").waitFor();
+    const column = page.getByRole("region", { name: "待办" });
+    await column.getByText("201", { exact: true }).waitFor();
+    const landed = column.getByRole("link", { name: "外来", exact: true });
+    await landed.waitFor({ state: "attached" });
+    await landed.scrollIntoViewIfNeeded();
+    await landed.waitFor();
+    const kept = column.getByRole("link", { name: "行199", exact: true });
+    await kept.scrollIntoViewIfNeeded();
+    await kept.waitFor();
+    assert.equal(await page.getByRole("link", { name: "外来", exact: true }).count(), 1);
+  } finally {
+    await page.close();
+  }
+});
+
+test("方向键把卡片送到屏幕外的列和日期时，值会跟着变", async () => {
+  const created = await createPage("越界方向键");
+  const database = await createDatabase(created.id, "page");
+  const names = ["甲", "乙", "丙", "丁", "戊", "己", "庚", "辛"];
+  const status = await addProperty(database.id, {
+    name: "状态",
+    type: "status",
+    options: names.map((name) => ({ name, group: "todo" })),
+  });
+  const row = await addRow(database.id, "远");
+  await writeCell(database.id, row.id, status.id, status.options[0].id);
+  await putView(database.id, {
+    filters: [],
+    sorts: [],
+    type: "board",
+    groupPropertyId: status.id,
+    coverPropertyId: null,
+    datePropertyId: null,
+    filter: null,
+  });
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  try {
+    await openLibrary(page, created.id);
+    await page.getByRole("region", { name: "甲" }).getByRole("link", { name: "远", exact: true }).waitFor();
+    const handle = page.getByRole("button", { name: "拖动远" });
+    await handle.focus();
+    await page.keyboard.press("Space");
+    await page.locator(".db-live").getByText("已拿起").waitFor();
+    for (let step = 0; step < 7; step += 1) {
+      await page.keyboard.press("ArrowRight");
+      await page.waitForTimeout(40);
+    }
+    await page.keyboard.press("Space");
+    await until(async () => {
+      const live = await page.locator(".db-live").evaluate((node) => node.textContent ?? "");
+      if (!live.includes("已放到辛")) {
+        throw new Error(live);
+      }
+      return true;
+    }, "放到辛");
+    await page.getByRole("button", { name: "表格" }).click();
+    await until(async () => (await page.getByRole("button", { name: "状态 远" }).innerText()).includes("辛"), "表格里是辛");
+  } finally {
+    await page.close();
+  }
+});
+
+test("方向键把卡片送到屏幕外的日期时，表格里是新日期", async () => {
+  const created = await createPage("越界日期");
+  const database = await createDatabase(created.id, "page");
+  const date = await addProperty(database.id, { name: "日期", type: "date" });
+  const row = await addRow(database.id, "甲");
+  const from = stamp(2);
+  const next = stamp(16);
+  await writeCell(database.id, row.id, date.id, from);
+  await putView(database.id, {
+    filters: [],
+    sorts: [],
+    type: "calendar",
+    groupPropertyId: null,
+    coverPropertyId: null,
+    datePropertyId: date.id,
+    filter: null,
+  });
+  const page = await browser.newPage({ viewport: { width: 1280, height: 360 } });
+  try {
+    await openLibrary(page, created.id);
+    await page.getByRole("region", { name: from }).getByRole("link", { name: "甲", exact: true }).waitFor();
+    const handle = page.getByRole("button", { name: "拖动甲" });
+    await handle.focus();
+    await page.keyboard.press("Space");
+    await page.locator(".db-live").getByText("已拿起").waitFor();
+    await page.keyboard.press("ArrowDown");
+    await page.waitForTimeout(40);
+    await page.keyboard.press("ArrowDown");
+    await page.waitForTimeout(40);
+    await page.keyboard.press("Space");
+    await until(async () => {
+      const live = await page.locator(".db-live").evaluate((node) => node.textContent ?? "");
+      if (!live.includes(`已放到${next}`)) {
+        throw new Error(live);
+      }
+      return true;
+    }, "放到日期");
+    await page.getByRole("button", { name: "表格" }).click();
+    await until(async () => (await page.getByRole("button", { name: "日期 甲" }).innerText()).includes(next), "表格里是两周后");
+  } finally {
+    await page.close();
+  }
+});
+
+test("月历预算用尽后，拖到后面某一天的卡片仍然显示", async () => {
+  const created = await createPage("日历窗口");
+  const database = await createDatabase(created.id, "page");
+  const date = await addProperty(database.id, { name: "日期", type: "date" });
+  const day = stamp(1);
+  const later = stamp(20);
+  for (let index = 0; index < 200; index += 1) {
+    const row = await addRow(database.id, `日${String(index).padStart(3, "0")}`);
+    await writeCell(database.id, row.id, date.id, day);
+  }
+  const extra = await addRow(database.id, "后补");
+  await putView(database.id, {
+    filters: [],
+    sorts: [],
+    type: "calendar",
+    groupPropertyId: null,
+    coverPropertyId: null,
+    datePropertyId: date.id,
+    filter: null,
+  });
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  page.setDefaultNavigationTimeout(60_000);
+  try {
+    await openLibrary(page, created.id);
+    await page.getByRole("region", { name: "未定日期" }).getByRole("link", { name: "后补", exact: true }).waitFor();
+    const handle = page.getByRole("button", { name: "拖动后补" });
+    await handle.focus();
+    await page.keyboard.press("Space");
+    await page.locator(".db-live").getByText("已拿起").waitFor();
+    await page.keyboard.press("ArrowUp");
+    await page.waitForTimeout(40);
+    await page.keyboard.press("Space");
+    await page.locator(".db-live").getByText(/已放到\d{4}-\d{2}-\d{2}/).waitFor();
+    const live = await page.locator(".db-live").innerText();
+    const placed = live.match(/已放到(\d{4}-\d{2}-\d{2})/);
+    assert.ok(placed, live);
+    const landed = page.getByRole("region", { name: placed[1] }).getByRole("link", { name: "后补", exact: true });
+    await landed.waitFor({ state: "attached" });
+    await landed.scrollIntoViewIfNeeded();
+    await landed.waitFor();
   } finally {
     await page.close();
   }
@@ -503,26 +697,71 @@ test("看板里改平铺筛选后，刷新仍是看板且嵌套筛选还在", as
     await page.getByRole("menuitem", { name: "数量", exact: true }).click();
     await page.getByLabel("条件 1 操作", { exact: true }).selectOption("is_empty");
     await page.getByRole("button", { name: "添加", exact: true }).click();
+    await until(async () => (await page.getByRole("link", { name: "甲", exact: true }).count()) === 0, "数量不为空，甲离开看板");
+    await page.getByRole("button", { name: "数量 为空", exact: true }).waitFor();
     await page.reload();
     await page.getByRole("button", { name: "看板", pressed: true }).waitFor();
-    await page.getByRole("region", { name: "待办" }).getByRole("link", { name: "甲", exact: true }).waitFor();
+    await page.getByRole("button", { name: "数量 为空", exact: true }).waitFor();
+    assert.equal(await page.getByRole("link", { name: "甲", exact: true }).count(), 0);
     await page.getByRole("button", { name: "筛选", exact: true }).click();
     await page.getByRole("menuitem", { name: "高级筛选", exact: true }).click();
     const again = page.getByRole("dialog", { name: "高级筛选" });
-    await again.getByRole("button", { name: "满足任一", exact: true }).first().waitFor();
-    assert.equal(await again.getByRole("button", { name: "满足任一", exact: true }).first().getAttribute("aria-pressed"), "true");
-    await again.getByLabel("第1层 条件 1 操作").waitFor();
-    await again.getByLabel("第2层 条件 1 操作").waitFor();
+    const root = again.locator(".db-group").first().locator("> .db-group-actions");
+    await root.getByRole("button", { name: "满足全部", exact: true }).waitFor();
+    assert.equal(await root.getByRole("button", { name: "满足全部", exact: true }).getAttribute("aria-pressed"), "true");
+    const nested = again.locator(".db-group").nth(1).locator("> .db-group-actions");
+    assert.equal(await nested.getByRole("button", { name: "满足任一", exact: true }).getAttribute("aria-pressed"), "true");
     await page.keyboard.press("Escape");
     await page.getByRole("button", { name: "数量 为空", exact: true }).click();
-    assert.equal(await page.getByLabel("条件 1 操作", { exact: true }).inputValue(), "is_empty");
+    assert.equal(await page.getByLabel("条件 2 操作", { exact: true }).inputValue(), "is_empty");
     const stored = await databaseOf(database.id);
     assert.equal(stored.type, "board");
     assert.equal(stored.groupPropertyId, status.id);
+    assert.equal(stored.filters.length, 0);
+    assert.equal(stored.filter.op, "and");
+    assert.equal(stored.filter.items[0].op, "or");
+    assert.equal(stored.filter.items[0].items[0].operator, "gt");
+    assert.equal(stored.filter.items[0].items[1].op, "and");
+    assert.equal(stored.filter.items[0].items[1].items[0].operator, "eq");
+    assert.equal(stored.filter.items[1].operator, "is_empty");
+  } finally {
+    await page.close();
+  }
+});
+
+test("嵌套筛选已经三层时，工具栏再加的条件不加进去", async () => {
+  const created = await createPage("筛选满层");
+  const database = await createDatabase(created.id, "page");
+  const number = await addProperty(database.id, { name: "数量", type: "number" });
+  const row = await addRow(database.id, "甲");
+  await writeCell(database.id, row.id, number.id, 9);
+  await putView(database.id, {
+    filters: [],
+    sorts: [],
+    filter: {
+      op: "or",
+      items: [
+        {
+          op: "and",
+          items: [{ op: "or", items: [{ propertyId: number.id, operator: "gt", value: 0 }] }],
+        },
+      ],
+    },
+  });
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  try {
+    await openLibrary(page, created.id);
+    await page.locator(".db-block").getByRole("link", { name: "甲", exact: true }).waitFor();
+    await page.getByRole("button", { name: "筛选", exact: true }).click();
+    await page.getByRole("menuitem", { name: "数量", exact: true }).click();
+    await page.getByLabel("条件 1 操作", { exact: true }).selectOption("is_empty");
+    await page.getByRole("button", { name: "添加", exact: true }).click();
+    await page.getByText("筛选最多 3 层、30 个条件，这条没有加上", { exact: true }).waitFor();
+    assert.equal(await page.getByRole("button", { name: "数量 为空", exact: true }).count(), 0);
+    assert.equal(await page.locator(".db-block").getByRole("link", { name: "甲", exact: true }).count(), 1);
+    const stored = await databaseOf(database.id);
+    assert.equal(stored.filters.length, 0);
     assert.equal(stored.filter.op, "or");
-    assert.equal(stored.filter.items[0].operator, "gt");
-    assert.equal(stored.filter.items[1].op, "and");
-    assert.equal(stored.filter.items[1].items[0].operator, "eq");
   } finally {
     await page.close();
   }
@@ -718,7 +957,7 @@ test("整页数据库只有新建是主按钮，内联数据库切到看板也�
     assert.equal((await page.locator("main .primary").innerText()).trim(), "新建");
     await page.getByRole("button", { name: "看板", exact: true }).click();
     await page.getByRole("button", { name: "看板", pressed: true }).waitFor();
-    await page.getByText("看板按一个单选或状态属性分成几列。", { exact: true }).waitFor();
+    await page.getByText("还没有单选或状态。先加一个，才能分成列。", { exact: true }).waitFor();
     assert.equal(await page.locator("main .primary").count(), 1);
     assert.equal(await page.locator(".db-block .primary").count(), 1);
     await openLibrary(page, inlineHost.id);
@@ -943,10 +1182,11 @@ test("看板没选分组时说明怎么分列，选中状态后才出现列", as
   try {
     await openLibrary(page, created.id);
     await page.getByRole("button", { name: "看板", pressed: true }).waitFor();
-    await page.getByText("看板按一个单选或状态属性分成几列。", { exact: true }).waitFor();
+    await page.getByText("先在上面的分组里选一个单选或状态，列才会出现。", { exact: true }).waitFor();
     assert.equal(await page.locator(".db-bcard").count(), 0);
     assert.equal(await page.getByRole("link", { name: "甲", exact: true }).count(), 0);
-    await page.getByLabel("看板分组属性").selectOption({ label: "状态" });
+    assert.equal(await page.getByLabel("看板分组属性").count(), 0);
+    await page.getByLabel("分组").selectOption({ label: "状态" });
     await page.getByRole("region", { name: "待办" }).getByRole("link", { name: "甲", exact: true }).waitFor();
     await page.getByRole("region", { name: "完成" }).waitFor();
   } finally {

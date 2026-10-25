@@ -966,14 +966,47 @@ test("内容块移至垃圾箱后，撤销能把句子请回来", async () => {
     await openHandle(page, "丢掉这句");
     await page.getByRole("menuitem", { name: "移至垃圾箱", exact: true }).click();
     await until(async () => (await page.getByText("丢掉这句", { exact: true }).count()) === 0, "句子离开页面");
+    await until(async () => {
+      const listed = await getBlocks(created.id);
+      return listed.every((block) => !JSON.stringify(block.content).includes("丢掉这句"));
+    }, "接口里没有这块");
     const trash = await fetch(`${server.origin}/api/trash?pageSize=50`);
     const body = await trash.json();
     assert.equal(body.pages.some((item) => item.id === created.id), false);
+    assert.equal(body.blocks.some((item) => item.title.includes("丢掉这句")), true);
+    const found = await fetch(`${server.origin}/api/search?q=${encodeURIComponent("丢掉这句")}`);
+    assert.equal((await found.text()).includes("丢掉这句"), false);
     await page.locator(".bn-editor").click();
     await page.keyboard.press("Control+z");
     await page.getByText("丢掉这句", { exact: true }).waitFor();
+    await until(async () => {
+      const listed = await getBlocks(created.id);
+      return listed.some((block) => JSON.stringify(block.content).includes("丢掉这句"));
+    }, "撤销已经写回服务器");
     await page.keyboard.press("Control+y");
     await until(async () => (await page.getByText("丢掉这句", { exact: true }).count()) === 0, "重做再次移走");
+  } finally {
+    await page.close();
+  }
+});
+
+test("内容块撤销后刷新，句子还在", async () => {
+  const created = await createPage("块刷新");
+  await putBlocks(created.id, [paragraph("keep1", "a0", "刷新还在")]);
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  try {
+    await openPage(page, created.id);
+    await openHandle(page, "刷新还在");
+    await page.getByRole("menuitem", { name: "移至垃圾箱", exact: true }).click();
+    await until(async () => (await page.getByText("刷新还在", { exact: true }).count()) === 0, "句子先离开");
+    await page.locator(".bn-editor").click();
+    await page.keyboard.press("Control+z");
+    await until(async () => {
+      const listed = await getBlocks(created.id);
+      return listed.some((block) => JSON.stringify(block.content).includes("刷新还在"));
+    }, "撤销写回后再刷新");
+    await page.reload();
+    await page.getByText("刷新还在", { exact: true }).waitFor();
   } finally {
     await page.close();
   }
@@ -1092,6 +1125,56 @@ test("页面块可以改图标、收藏、重命名、预览、新选项卡、�
   } finally {
     await page.close();
     await context.close();
+  }
+});
+
+test("收藏可以撤销和重做，之后撤销重命名不会把收藏清掉", async () => {
+  const created = await createPage("收藏撤销");
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  try {
+    await openPage(page, created.id);
+    await page.getByRole("button", { name: "收藏撤销的菜单" }).click();
+    await page.getByRole("menuitem", { name: "收藏", exact: true }).click();
+    await page.getByRole("region", { name: "收藏" }).getByRole("link", { name: "收藏撤销", exact: true }).waitFor();
+    await page.evaluate(() => {
+      document.body.focus();
+    });
+    await page.keyboard.press("Control+z");
+    await until(async () => (await page.getByRole("region", { name: "收藏" }).getByRole("link", { name: "收藏撤销", exact: true }).count()) === 0, "侧栏撤销收藏");
+    await until(async () => {
+      const response = await fetch(`${server.origin}/api/pages/${created.id}`);
+      const body = await response.json();
+      return body.isFavorite === false;
+    }, "接口里也不再收藏");
+    await page.keyboard.press("Control+y");
+    await page.getByRole("region", { name: "收藏" }).getByRole("link", { name: "收藏撤销", exact: true }).waitFor();
+
+    await page.getByLabel("页面标题").hover();
+    await page.getByRole("button", { name: "收藏撤销的块菜单" }).click();
+    await page.getByRole("menuitem", { name: "从最爱移除", exact: true }).click();
+    await until(async () => (await page.getByRole("region", { name: "收藏" }).getByRole("link", { name: "收藏撤销", exact: true }).count()) === 0, "标题菜单取消收藏");
+    await page.evaluate(() => {
+      document.body.focus();
+    });
+    await page.keyboard.press("Control+z");
+    await page.getByRole("region", { name: "收藏" }).getByRole("link", { name: "收藏撤销", exact: true }).waitFor();
+
+    await page.getByLabel("页面标题").hover();
+    await page.getByRole("button", { name: "收藏撤销的块菜单" }).click();
+    await page.getByRole("menuitem", { name: "重命名", exact: true }).click();
+    const title = page.getByLabel("页面标题");
+    await title.fill("改过的收藏");
+    await title.blur();
+    await page.getByRole("navigation", { name: "面包屑" }).getByText("改过的收藏", { exact: true }).waitFor();
+    await page.getByRole("treeitem", { name: "改过的收藏", exact: true }).waitFor();
+    await page.evaluate(() => {
+      document.body.focus();
+    });
+    await page.keyboard.press("Control+z");
+    await until(async () => (await page.getByLabel("页面标题").inputValue()) === "收藏撤销", "撤销的是重命名");
+    await page.getByRole("region", { name: "收藏" }).getByRole("link", { name: "收藏撤销", exact: true }).waitFor();
+  } finally {
+    await page.close();
   }
 });
 

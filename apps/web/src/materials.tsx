@@ -15,9 +15,10 @@ import {
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { TRASH_RETENTION_MS, type LivePage, type PageDatabaseLink, type TrashPage } from "@workbench/domain";
+import { TRASH_RETENTION_MS, type LivePage, type PageDatabaseLink, type TrashBlock, type TrashPage } from "@workbench/domain";
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useMemo,
@@ -39,9 +40,11 @@ import {
   loadPageDatabaseLink,
   movePage,
   purgePage,
+  purgeTrashBlock,
   putBlockDiff,
   renamePage,
   restorePage,
+  restoreTrashBlock,
   trashPage,
   updatePage,
 } from "./api";
@@ -97,6 +100,8 @@ const dragAnnouncements = {
 
 const dragInstructions = { draggable: "按空格拿起，方向键移动，再按空格放下，按 Esc 取消。" };
 
+type PageUndo = { undo: () => Promise<void>; redo: () => Promise<void> };
+
 type PageStore = {
   status: "loading" | "ready" | "error";
   problem: string | null;
@@ -108,6 +113,9 @@ type PageStore = {
   rename: (id: string, title: string) => Promise<void>;
   move: (id: string, parentId: string | null, beforeId: string | null) => Promise<"ok" | "cycle">;
   setFavorite: (id: string, favorite: boolean) => Promise<void>;
+  rememberFavorite: (id: string, favorite: boolean) => Promise<void>;
+  pushUndo: (entry: PageUndo) => void;
+  dropUndo: (entry: PageUndo) => void;
   trash: (id: string) => Promise<void>;
   takeTitleFocus: (id: string) => boolean;
 };
@@ -129,6 +137,76 @@ export function PageProvider({ children }: { children: ReactNode }) {
   const [favorites, setFavorites] = useState<LivePage[]>([]);
   const refreshSeq = useRef(0);
   const pendingTitle = useRef<string | null>(null);
+  const undoStack = useRef<PageUndo[]>([]);
+  const redoStack = useRef<PageUndo[]>([]);
+  const applying = useRef(false);
+  const pushUndo = useCallback((entry: PageUndo) => {
+    if (applying.current) {
+      return;
+    }
+    undoStack.current.push(entry);
+    redoStack.current = [];
+  }, []);
+  const dropUndo = useCallback((entry: PageUndo) => {
+    const stack = undoStack.current;
+    const at = stack.lastIndexOf(entry);
+    if (at >= 0) {
+      stack.splice(at, 1);
+    }
+  }, []);
+
+  useEffect(() => {
+    function onKey(event: KeyboardEvent) {
+      const target = event.target;
+      if (target instanceof Element && target.closest("input, textarea, .bn-editor, [role=menu], [role=dialog]")) {
+        return;
+      }
+      const mod = event.metaKey || event.ctrlKey;
+      if (!mod) {
+        return;
+      }
+      const key = event.key.toLowerCase();
+      if (key === "z" && !event.shiftKey) {
+        const entry = undoStack.current.pop();
+        if (!entry) {
+          return;
+        }
+        event.preventDefault();
+        applying.current = true;
+        void entry.undo().then(
+          () => {
+            redoStack.current.push(entry);
+          },
+          () => {
+            undoStack.current.push(entry);
+          },
+        ).finally(() => {
+          applying.current = false;
+        });
+        return;
+      }
+      if ((key === "z" && event.shiftKey) || key === "y") {
+        const entry = redoStack.current.pop();
+        if (!entry) {
+          return;
+        }
+        event.preventDefault();
+        applying.current = true;
+        void entry.redo().then(
+          () => {
+            undoStack.current.push(entry);
+          },
+          () => {
+            redoStack.current.push(entry);
+          },
+        ).finally(() => {
+          applying.current = false;
+        });
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   const refresh = useMemo(() => {
     return async () => {
@@ -168,6 +246,21 @@ export function PageProvider({ children }: { children: ReactNode }) {
   const index = useMemo(() => indexPages(pages), [pages]);
 
   const store = useMemo<PageStore>(() => {
+    async function writeFavorite(id: string, favorite: boolean) {
+      await favoritePage(id, favorite);
+      try {
+        await refresh();
+      } catch {
+        setPages((current) => current.map((page) => (page.id === id ? { ...page, isFavorite: favorite } : page)));
+        setFavorites((current) => {
+          if (favorite) {
+            const page = pages.find((item) => item.id === id);
+            return page && !current.some((item) => item.id === id) ? [...current, { ...page, isFavorite: true }] : current;
+          }
+          return current.filter((page) => page.id !== id);
+        });
+      }
+    }
     return {
       status,
       problem,
@@ -208,20 +301,21 @@ export function PageProvider({ children }: { children: ReactNode }) {
         return result;
       },
       async setFavorite(id, favorite) {
-        await favoritePage(id, favorite);
-        try {
-          await refresh();
-        } catch {
-          setPages((current) => current.map((page) => (page.id === id ? { ...page, isFavorite: favorite } : page)));
-          setFavorites((current) => {
-            if (favorite) {
-              const page = pages.find((item) => item.id === id);
-              return page && !current.some((item) => item.id === id) ? [...current, { ...page, isFavorite: true }] : current;
-            }
-            return current.filter((page) => page.id !== id);
-          });
-        }
+        await writeFavorite(id, favorite);
       },
+      async rememberFavorite(id, favorite) {
+        await writeFavorite(id, favorite);
+        pushUndo({
+          undo: async () => {
+            await writeFavorite(id, !favorite);
+          },
+          redo: async () => {
+            await writeFavorite(id, favorite);
+          },
+        });
+      },
+      pushUndo,
+      dropUndo,
       async trash(id) {
         await trashPage(id);
         try {
@@ -245,7 +339,7 @@ export function PageProvider({ children }: { children: ReactNode }) {
         return true;
       },
     };
-  }, [status, problem, pages, favorites, index, refresh]);
+  }, [status, problem, pages, favorites, index, refresh, pushUndo, dropUndo]);
 
   return <PageContext.Provider value={store}>{children}</PageContext.Provider>;
 }
@@ -428,7 +522,7 @@ export function SidebarPages({ hash }: { hash: string }) {
     setMenuId(null);
     setNotice(null);
     try {
-      await store.setFavorite(page.id, !page.isFavorite);
+      await store.rememberFavorite(page.id, !page.isFavorite);
     } catch {
       setNotice("没能保存收藏");
     }
@@ -996,8 +1090,6 @@ function PageSurface({ page, pages }: { page: LivePage; pages: LivePage[] }) {
   );
 }
 
-type PageUndo = { undo: () => Promise<void>; redo: () => Promise<void> };
-
 function PageDetail({ id }: { id: string }) {
   const store = usePages();
   const listed = store.index.byId.get(id);
@@ -1009,28 +1101,17 @@ function PageDetail({ id }: { id: string }) {
   const [moving, setMoving] = useState<LivePage | null>(null);
   const [menuError, setMenuError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-  const undoStack = useRef<PageUndo[]>([]);
-  const redoStack = useRef<PageUndo[]>([]);
-  const applying = useRef(false);
   const pageRef = useRef(page);
   pageRef.current = page;
   const ancestors = page ? ancestorPages(store.index, page.id) : [];
   const pages = useMemo(() => [...store.index.byId.values()], [store.index]);
 
   function pushUndo(entry: PageUndo) {
-    if (applying.current) {
-      return;
-    }
-    undoStack.current.push(entry);
-    redoStack.current = [];
+    store.pushUndo(entry);
   }
 
   function dropUndo(entry: PageUndo) {
-    const stack = undoStack.current;
-    const at = stack.lastIndexOf(entry);
-    if (at >= 0) {
-      stack.splice(at, 1);
-    }
+    store.dropUndo(entry);
   }
 
   useEffect(() => {
@@ -1270,44 +1351,6 @@ function PageDetail({ id }: { id: string }) {
         return;
       }
       const key = event.key.toLowerCase();
-      if (key === "z" && !event.shiftKey) {
-        const entry = undoStack.current.pop();
-        if (!entry) {
-          return;
-        }
-        event.preventDefault();
-        applying.current = true;
-        void entry.undo().then(
-          () => {
-            redoStack.current.push(entry);
-          },
-          () => {
-            undoStack.current.push(entry);
-          },
-        ).finally(() => {
-          applying.current = false;
-        });
-        return;
-      }
-      if ((key === "z" && event.shiftKey) || key === "y") {
-        const entry = redoStack.current.pop();
-        if (!entry) {
-          return;
-        }
-        event.preventDefault();
-        applying.current = true;
-        void entry.redo().then(
-          () => {
-            undoStack.current.push(entry);
-          },
-          () => {
-            redoStack.current.push(entry);
-          },
-        ).finally(() => {
-          applying.current = false;
-        });
-        return;
-      }
       const current = pageRef.current;
       if (!current) {
         return;
@@ -1368,7 +1411,7 @@ function PageDetail({ id }: { id: string }) {
             inputRef.current?.select();
           }}
           onFavorite={() => {
-            void store.setFavorite(page.id, !page.isFavorite).catch(() => setMenuError("没能保存收藏"));
+            void store.rememberFavorite(page.id, !page.isFavorite).catch(() => setMenuError("没能保存收藏"));
           }}
           onIcon={(icon) => {
             void changeIcon(page, icon);
@@ -1409,7 +1452,7 @@ function PageDetail({ id }: { id: string }) {
         onMove={setMoving}
         onPreview={setPreviewId}
         onFavorite={(target) => {
-          void store.setFavorite(target.id, !target.isFavorite).catch(() => setMenuError("没能保存收藏"));
+          void store.rememberFavorite(target.id, !target.isFavorite).catch(() => setMenuError("没能保存收藏"));
         }}
         onRenameTitle={(target, title) => {
           const previous = target.title;
@@ -1580,18 +1623,43 @@ export function LibraryPage({ hash }: { hash: string }) {
   return <LibraryList />;
 }
 
+type TrashEntry = {
+  kind: "page" | "block";
+  id: string;
+  title: string;
+  deletedAt: string;
+  pageTitle: string;
+};
+
+function trashEntries(loaded: { pages: TrashPage[]; blocks: TrashBlock[] }): TrashEntry[] {
+  const pages = loaded.pages.map((page) => ({ kind: "page" as const, id: page.id, title: page.title, deletedAt: page.deletedAt, pageTitle: "" }));
+  const blocks = loaded.blocks.map((block) => ({
+    kind: "block" as const,
+    id: block.id,
+    title: block.title,
+    deletedAt: block.deletedAt,
+    pageTitle: block.pageTitle,
+  }));
+  return [...pages, ...blocks].sort((left, right) => {
+    if (left.deletedAt !== right.deletedAt) {
+      return left.deletedAt < right.deletedAt ? 1 : -1;
+    }
+    return left.id < right.id ? -1 : 1;
+  });
+}
+
 export function TrashPage() {
   const store = usePages();
-  const [rows, setRows] = useState<TrashPage[] | null>(null);
+  const [rows, setRows] = useState<TrashEntry[] | null>(null);
   const [failed, setFailed] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [pending, setPending] = useState<TrashPage | null>(null);
+  const [pending, setPending] = useState<TrashEntry | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const now = Date.now();
 
   async function reload() {
     const next = await loadAllTrash();
-    setRows(next);
+    setRows(trashEntries(next));
     setFailed(false);
   }
 
@@ -1600,7 +1668,7 @@ export function TrashPage() {
     loadAllTrash().then(
       (next) => {
         if (alive) {
-          setRows(next);
+          setRows(trashEntries(next));
         }
       },
       () => {
@@ -1618,7 +1686,7 @@ export function TrashPage() {
     setBusyId(id);
     setActionError(null);
     try {
-      await restorePage(id);
+      await (rows?.find((item) => item.id === id)?.kind === "block" ? restoreTrashBlock(id) : restorePage(id));
       await store.refresh();
       await reload();
     } catch {
@@ -1633,7 +1701,7 @@ export function TrashPage() {
     setActionError(null);
     setPending(null);
     try {
-      await purgePage(id);
+      await (pending?.kind === "block" ? purgeTrashBlock(id) : purgePage(id));
       await reload();
     } catch {
       setActionError("没能彻底删除");
@@ -1664,8 +1732,11 @@ export function TrashPage() {
             {rows.map((page) => {
               const label = pageLabel(page.title);
               return (
-                <tr key={page.id}>
-                  <td>{label}</td>
+                <tr key={`${page.kind}:${page.id}`}>
+                  <td>
+                    {label}
+                    {page.kind === "block" && page.pageTitle !== "" ? <span className="when"> {pageLabel(page.pageTitle)}</span> : null}
+                  </td>
                   <td className="when">{deletedClock(page.deletedAt)}</td>
                   <td className="when">{remainingDays(page.deletedAt, now)} 天</td>
                   <td className="row-actions">
@@ -1685,6 +1756,7 @@ export function TrashPage() {
       {pending ? (
         <ConfirmPurge
           label={pageLabel(pending.title)}
+          withPages={pending.kind === "page"}
           onCancel={() => setPending(null)}
           onConfirm={() => void onPurge(pending.id)}
         />
@@ -1693,7 +1765,17 @@ export function TrashPage() {
   );
 }
 
-function ConfirmPurge({ label, onCancel, onConfirm }: { label: string; onCancel: () => void; onConfirm: () => void }) {
+function ConfirmPurge({
+  label,
+  withPages,
+  onCancel,
+  onConfirm,
+}: {
+  label: string;
+  withPages: boolean;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const dialog = ref.current;
@@ -1715,7 +1797,7 @@ function ConfirmPurge({ label, onCancel, onConfirm }: { label: string; onCancel:
       }}
     >
       <h2 id="purge-title">彻底删除</h2>
-      <p>彻底删除「{label}」后不能恢复。下面的页面会一起删掉。</p>
+      <p>彻底删除「{label}」后不能恢复。{withPages ? "下面的页面会一起删掉。" : null}</p>
       <div className="dialog-actions">
         <button type="button" className="ghost" onClick={onCancel}>
           取消

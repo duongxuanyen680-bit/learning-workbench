@@ -55,8 +55,11 @@ export {
   isPropertyType,
   isViewType,
   parseIdempotencyKey,
+  appendViewFilter,
   parseViewConfig,
   propertyWritable,
+  removeViewFilterLeaf,
+  replaceViewFilterLeaf,
   readPropertyOptions,
   readViewConfig,
   toPublicRow,
@@ -418,6 +421,15 @@ export type TrashPage = {
   deletedAt: string;
 };
 
+export type TrashBlock = {
+  id: string;
+  pageId: string;
+  pageTitle: string;
+  type: string;
+  title: string;
+  deletedAt: string;
+};
+
 export type BlockRow = {
   id: string;
   pageId: string;
@@ -448,6 +460,9 @@ export type UserData = {
   listPageTree(query?: ListQuery): Promise<CursorPage<LivePage>>;
   listFavoritePages(query?: ListQuery): Promise<CursorPage<LivePage>>;
   listTrash(query?: ListQuery): Promise<CursorPage<TrashPage>>;
+  listTrashBlocks(): Promise<TrashBlock[]>;
+  restoreTrashBlock(id: string): Promise<TrashBlock | null>;
+  purgeTrashBlock(id: string): Promise<boolean>;
   getPage(id: string): Promise<LivePage | null>;
   createPage(input: PageCreate): Promise<LivePage | null>;
   updatePage(id: string, patch: PagePatch): Promise<LivePage | null>;
