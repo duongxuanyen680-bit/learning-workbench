@@ -1347,4 +1347,365 @@ describe("databases", { concurrency: false }, () => {
     assert.equal(both.rows.some((row) => row.id === body(first).id && row.title === "同一行"), true);
     assert.equal(both.rows.some((row) => row.id === body(reborn).id && row.title === "同一行"), true);
   });
+
+  test("双向关联去掉一端，另一端一起清空，再提交同一份列表不会重复", async () => {
+    const hostA = await createPage(USER_A, { title: "关联甲" });
+    const hostB = await createPage(USER_A, { title: "关联乙" });
+    const left = await createDatabase(USER_A, hostA.id, "page");
+    const right = await createDatabase(USER_A, hostB.id, "page");
+    const link = await addProperty(USER_A, left.id, {
+      name: "对方",
+      type: "relation",
+      relation: { targetDatabaseId: right.id, twoWay: true },
+    });
+    assert.equal(link.relation.twoWay, true);
+    const mirror = (await databaseOf(USER_A, right.id)).properties.find((item) => item.id === link.relation.reversePropertyId);
+    assert.ok(mirror);
+    assert.equal(mirror.relation.reversePropertyId, link.id);
+    const rowA = await addRow(USER_A, left.id, "甲");
+    const rowB = await addRow(USER_A, right.id, "乙");
+    await writeCell(USER_A, left.id, rowA.id, link.id, [rowB.id, rowB.id]);
+    assert.deepEqual(rowByTitle(await rowsOf(USER_A, left.id), "甲").cells[link.id], [{ pageId: rowB.id, title: "乙" }]);
+    assert.deepEqual(rowByTitle(await rowsOf(USER_A, right.id), "乙").cells[mirror.id], [{ pageId: rowA.id, title: "甲" }]);
+    await writeCell(USER_A, right.id, rowB.id, mirror.id, []);
+    assert.deepEqual(rowByTitle(await rowsOf(USER_A, left.id), "甲").cells[link.id], []);
+    assert.deepEqual(rowByTitle(await rowsOf(USER_A, right.id), "乙").cells[mirror.id], []);
+    await writeCell(USER_A, left.id, rowA.id, link.id, [rowB.id]);
+    await writeCell(USER_A, left.id, rowA.id, link.id, [rowB.id]);
+    assert.deepEqual(rowByTitle(await rowsOf(USER_A, left.id), "甲").cells[link.id], [{ pageId: rowB.id, title: "乙" }]);
+    assert.deepEqual(rowByTitle(await rowsOf(USER_A, right.id), "乙").cells[mirror.id], [{ pageId: rowA.id, title: "甲" }]);
+    const titled = await addProperty(USER_A, left.id, {
+      name: "标题",
+      type: "formula",
+      formula: { source: 'prop("对方")' },
+    });
+    assert.equal(rowByTitle(await rowsOf(USER_A, left.id), "甲").cells[titled.id], "乙");
+  });
+
+  test("单向关联不给对方库加列", async () => {
+    const hostA = await createPage(USER_A, { title: "单向甲" });
+    const hostB = await createPage(USER_A, { title: "单向乙" });
+    const left = await createDatabase(USER_A, hostA.id, "page");
+    const right = await createDatabase(USER_A, hostB.id, "page");
+    const before = (await databaseOf(USER_A, right.id)).properties.length;
+    const link = await addProperty(USER_A, left.id, {
+      name: "对方",
+      type: "relation",
+      relation: { targetDatabaseId: right.id, twoWay: false },
+    });
+    assert.equal(link.relation.twoWay, false);
+    assert.equal(link.relation.reversePropertyId, null);
+    assert.equal((await databaseOf(USER_A, right.id)).properties.length, before);
+  });
+
+  test("同一张库的双向关联只多出一列", async () => {
+    const host = await createPage(USER_A, { title: "自关联" });
+    const database = await createDatabase(USER_A, host.id, "page");
+    const before = (await databaseOf(USER_A, database.id)).properties.length;
+    const link = await addProperty(USER_A, database.id, {
+      name: "自己",
+      type: "relation",
+      relation: { targetDatabaseId: database.id, twoWay: true },
+    });
+    assert.equal(link.relation.reversePropertyId, link.id);
+    const after = (await databaseOf(USER_A, database.id)).properties;
+    assert.equal(after.length, before + 1);
+    assert.equal(after.filter((item) => item.type === "relation").length, 1);
+  });
+
+  test("对方库已经有 40 列时双向关联两边都不新增", async () => {
+    const hostA = await createPage(USER_A, { title: "满列甲" });
+    const hostB = await createPage(USER_A, { title: "满列乙" });
+    const left = await createDatabase(USER_A, hostA.id, "page");
+    const right = await createDatabase(USER_A, hostB.id, "page");
+    for (let index = 0; index < 40; index += 1) {
+      await addProperty(USER_A, right.id, { name: `列${index}`, type: "text" });
+    }
+    const denied = await send(USER_A, `/api/databases/${left.id}/properties`, {
+      method: "POST",
+      body: JSON.stringify({
+        name: "对方",
+        type: "relation",
+        relation: { targetDatabaseId: right.id, twoWay: true },
+      }),
+    });
+    assertError(denied, 400, "VALIDATION_ERROR", "Property limit reached");
+    assert.equal((await databaseOf(USER_A, left.id)).properties.length, 0);
+    assert.equal((await databaseOf(USER_A, right.id)).properties.length, 40);
+  });
+
+  test("别人的库不能读、不能加列、不能写关联", async () => {
+    const host = await createPage(USER_A, { title: "机密库标题" });
+    const database = await createDatabase(USER_A, host.id, "page");
+    const row = await addRow(USER_A, database.id, "机密行");
+    const link = await addProperty(USER_A, database.id, {
+      name: "自己",
+      type: "relation",
+      relation: { targetDatabaseId: database.id, twoWay: false },
+    });
+    const read = await send(USER_B, `/api/databases/${database.id}`);
+    assertError(read, 404, "NOT_FOUND");
+    assert.equal(read.text.includes("机密库标题"), false);
+    assert.equal(read.text.includes("机密行"), false);
+    const added = await send(USER_B, `/api/databases/${database.id}/properties`, {
+      method: "POST",
+      body: JSON.stringify({ name: "偷看", type: "text" }),
+    });
+    assertError(added, 404, "NOT_FOUND");
+    assert.equal(added.text.includes("机密库标题"), false);
+    const written = await send(USER_B, `/api/databases/${database.id}/rows/${row.id}/cells`, {
+      method: "PUT",
+      body: JSON.stringify({ propertyId: link.id, value: [] }),
+    });
+    assertError(written, 404, "NOT_FOUND");
+    assert.equal(written.text.includes("机密库标题"), false);
+    assert.equal(written.text.includes("机密行"), false);
+  });
+
+  test("写入不属于目标库的页会被拒绝，原来的关联还在", async () => {
+    const hostA = await createPage(USER_A, { title: "目标甲" });
+    const hostB = await createPage(USER_A, { title: "目标乙" });
+    const left = await createDatabase(USER_A, hostA.id, "page");
+    const right = await createDatabase(USER_A, hostB.id, "page");
+    const link = await addProperty(USER_A, left.id, {
+      name: "对方",
+      type: "relation",
+      relation: { targetDatabaseId: right.id, twoWay: false },
+    });
+    const rowA = await addRow(USER_A, left.id, "甲");
+    const rowB = await addRow(USER_A, right.id, "乙");
+    await writeCell(USER_A, left.id, rowA.id, link.id, [rowB.id]);
+    const stranger = await createPage(USER_B, { title: "乙的页" });
+    const denied = await putCell(USER_A, left.id, rowA.id, link.id, [stranger.id]);
+    assertError(denied, 400, "VALIDATION_ERROR", "Invalid property value");
+    assert.equal(denied.text.includes("乙的页"), false);
+    assert.deepEqual(rowByTitle(await rowsOf(USER_A, left.id), "甲").cells[link.id], [{ pageId: rowB.id, title: "乙" }]);
+  });
+
+  test("关联进垃圾箱后隐藏，恢复后标题还在，彻底删除后仍是 200", async () => {
+    const hostA = await createPage(USER_A, { title: "垃圾甲" });
+    const hostB = await createPage(USER_A, { title: "垃圾乙" });
+    const left = await createDatabase(USER_A, hostA.id, "page");
+    const right = await createDatabase(USER_A, hostB.id, "page");
+    const link = await addProperty(USER_A, left.id, {
+      name: "对方",
+      type: "relation",
+      relation: { targetDatabaseId: right.id, twoWay: true },
+    });
+    const mirrorId = link.relation.reversePropertyId;
+    const rowA = await addRow(USER_A, left.id, "甲");
+    const rowB = await addRow(USER_A, right.id, "乙");
+    await writeCell(USER_A, left.id, rowA.id, link.id, [rowB.id]);
+    const trashed = await send(USER_A, `/api/databases/${right.id}/rows/${rowB.id}`, { method: "DELETE" });
+    assert.equal(trashed.status, 200, trashed.text);
+    assert.deepEqual(rowByTitle(await rowsOf(USER_A, left.id), "甲").cells[link.id], []);
+    assert.equal((await rowsOf(USER_A, right.id)).rows.some((item) => item.id === rowB.id), false);
+    const restored = await send(USER_A, `/api/trash/${rowB.id}/restore`, { method: "POST" });
+    assert.equal(restored.status, 200, restored.text);
+    assert.deepEqual(rowByTitle(await rowsOf(USER_A, left.id), "甲").cells[link.id], [{ pageId: rowB.id, title: "乙" }]);
+    assert.deepEqual(rowByTitle(await rowsOf(USER_A, right.id), "乙").cells[mirrorId], [{ pageId: rowA.id, title: "甲" }]);
+    const trashedAgain = await send(USER_A, `/api/databases/${right.id}/rows/${rowB.id}`, { method: "DELETE" });
+    assert.equal(trashedAgain.status, 200, trashedAgain.text);
+    const purged = await send(USER_A, `/api/trash/${rowB.id}`, { method: "DELETE" });
+    assert.equal(purged.status, 200, purged.text);
+    const after = await rowsOf(USER_A, left.id);
+    assert.equal(after.rows.some((item) => item.id === rowA.id), true);
+    assert.deepEqual(rowByTitle(after, "甲").cells[link.id], []);
+  });
+
+  test("汇总的 count、sum、average、min、max、percent 按手算结果", async () => {
+    const taskHost = await createPage(USER_A, { title: "任务页" });
+    const boardHost = await createPage(USER_A, { title: "看板页" });
+    const tasks = await createDatabase(USER_A, taskHost.id, "page");
+    const board = await createDatabase(USER_A, boardHost.id, "page");
+    const score = await addProperty(USER_A, tasks.id, { name: "分", type: "number" });
+    const done = await addProperty(USER_A, tasks.id, { name: "完成", type: "checkbox" });
+    const day = await addProperty(USER_A, tasks.id, { name: "日", type: "date" });
+    const broken = await addProperty(USER_A, tasks.id, { name: "坏", type: "formula", formula: { source: "1 / 0" } });
+    const link = await addProperty(USER_A, board.id, {
+      name: "任务",
+      type: "relation",
+      relation: { targetDatabaseId: tasks.id, twoWay: false },
+    });
+    async function rollup(name, fn, targetPropertyId) {
+      return addProperty(USER_A, board.id, {
+        name,
+        type: "rollup",
+        rollup: { relationPropertyId: link.id, targetPropertyId, fn },
+      });
+    }
+    const count = await rollup("个数", "count", null);
+    const sum = await rollup("总和", "sum", score.id);
+    const average = await rollup("平均", "average", score.id);
+    const minNumber = await rollup("最小分", "min", score.id);
+    const maxNumber = await rollup("最大分", "max", score.id);
+    const minDay = await rollup("最早", "min", day.id);
+    const maxDay = await rollup("最晚", "max", day.id);
+    const percent = await rollup("完成率", "percent", done.id);
+    const summedError = await rollup("坏总和", "sum", broken.id);
+    const rowA = await addRow(USER_A, tasks.id, "甲");
+    const rowB = await addRow(USER_A, tasks.id, "乙");
+    const rowC = await addRow(USER_A, tasks.id, "丙");
+    await writeCell(USER_A, tasks.id, rowA.id, score.id, 10);
+    await writeCell(USER_A, tasks.id, rowA.id, done.id, true);
+    await writeCell(USER_A, tasks.id, rowA.id, day.id, "2026-03-04");
+    await writeCell(USER_A, tasks.id, rowB.id, score.id, 20);
+    await writeCell(USER_A, tasks.id, rowB.id, done.id, false);
+    await writeCell(USER_A, tasks.id, rowB.id, day.id, "2026-01-02");
+    await writeCell(USER_A, tasks.id, rowC.id, done.id, true);
+    const full = await addRow(USER_A, board.id, "全");
+    const empty = await addRow(USER_A, board.id, "空");
+    await writeCell(USER_A, board.id, full.id, link.id, [rowA.id, rowB.id, rowC.id]);
+    const listed = await rowsOf(USER_A, board.id);
+    const filled = rowByTitle(listed, "全").cells;
+    const blank = rowByTitle(listed, "空").cells;
+    assert.equal(filled[count.id], 3);
+    assert.equal(filled[sum.id], 30);
+    assert.equal(filled[average.id], 15);
+    assert.equal(filled[minNumber.id], 10);
+    assert.equal(filled[maxNumber.id], 20);
+    assert.equal(filled[minDay.id], "2026-01-02");
+    assert.equal(filled[maxDay.id], "2026-03-04");
+    assert.equal(filled[percent.id], 67);
+    assert.deepEqual(filled[summedError.id], { error: "divide" });
+    assert.equal(blank[count.id], 0);
+    assert.equal(blank[sum.id], 0);
+    assert.equal(blank[average.id], null);
+    assert.equal(blank[minNumber.id], null);
+    assert.equal(blank[maxNumber.id], null);
+    assert.equal(blank[percent.id], null);
+    const config = { filters: [{ propertyId: count.id, operator: "eq", value: 3 }], sorts: [] };
+    const saved = await send(USER_A, `/api/databases/${board.id}/view`, {
+      method: "PUT",
+      body: JSON.stringify(config),
+    });
+    assert.equal(saved.status, 200, saved.text);
+    assert.deepEqual(body(saved), config);
+    assert.deepEqual((await rowsOf(USER_A, board.id)).rows.map((row) => row.title), ["全"]);
+  });
+
+  test("文本列不能带着公式，一次也不能带两份配置", async () => {
+    const host = await createPage(USER_A, { title: "配置页" });
+    const database = await createDatabase(USER_A, host.id, "page");
+    const text = await send(USER_A, `/api/databases/${database.id}/properties`, {
+      method: "POST",
+      body: JSON.stringify({ name: "文本", type: "text", formula: { source: "1" } }),
+    });
+    assertError(text, 400, "VALIDATION_ERROR", "Invalid property");
+    const both = await send(USER_A, `/api/databases/${database.id}/properties`, {
+      method: "POST",
+      body: JSON.stringify({
+        name: "双",
+        type: "formula",
+        formula: { source: "1" },
+        rollup: {},
+      }),
+    });
+    assertError(both, 400, "VALIDATION_ERROR", "Invalid property");
+    assert.equal((await databaseOf(USER_A, database.id)).properties.length, 0);
+  });
+
+  test("可见库列表带宿主标题，宿主进垃圾箱后不再出现", async () => {
+    const host = await createPage(USER_A, { title: "可见宿主标题" });
+    const database = await createDatabase(USER_A, host.id, "page");
+    async function listed() {
+      const found = [];
+      let cursor = null;
+      for (;;) {
+        const query = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
+        const result = await send(USER_A, `/api/databases${query}`);
+        assert.equal(result.status, 200, result.text);
+        const page = body(result);
+        found.push(...page.databases);
+        if (!page.nextCursor) {
+          return found;
+        }
+        cursor = page.nextCursor;
+      }
+    }
+    const visible = (await listed()).find((item) => item.id === database.id);
+    assert.ok(visible);
+    assert.equal(visible.pageId, host.id);
+    assert.equal(visible.title, "可见宿主标题");
+    const trashed = await send(USER_A, `/api/pages/${host.id}`, { method: "DELETE" });
+    assert.equal(trashed.status, 200, trashed.text);
+    assert.equal((await listed()).some((item) => item.id === database.id), false);
+  });
+
+  test("公式和关联可以筛选，分组不能指到公式", async () => {
+    const hostA = await createPage(USER_A, { title: "筛选甲" });
+    const hostB = await createPage(USER_A, { title: "筛选乙" });
+    const left = await createDatabase(USER_A, hostA.id, "page");
+    const right = await createDatabase(USER_A, hostB.id, "page");
+    const number = await addProperty(USER_A, left.id, { name: "数字", type: "number" });
+    const link = await addProperty(USER_A, left.id, {
+      name: "对方",
+      type: "relation",
+      relation: { targetDatabaseId: right.id, twoWay: false },
+    });
+    const computed = await addProperty(USER_A, left.id, {
+      name: "公式",
+      type: "formula",
+      formula: { source: 'prop("数字")' },
+    });
+    const quotient = await addProperty(USER_A, left.id, {
+      name: "商",
+      type: "formula",
+      formula: { source: '1 / prop("数字")' },
+    });
+    const target = await addRow(USER_A, right.id, "目标");
+    const four = await addRow(USER_A, left.id, "四");
+    const zero = await addRow(USER_A, left.id, "零");
+    await addRow(USER_A, left.id, "空");
+    await writeCell(USER_A, left.id, four.id, number.id, 4);
+    await writeCell(USER_A, left.id, zero.id, number.id, 0);
+    await writeCell(USER_A, left.id, four.id, link.id, [target.id]);
+    const matched = { filters: [{ propertyId: computed.id, operator: "eq", value: 4 }], sorts: [] };
+    const saved = await send(USER_A, `/api/databases/${left.id}/view`, {
+      method: "PUT",
+      body: JSON.stringify(matched),
+    });
+    assert.equal(saved.status, 200, saved.text);
+    assert.deepEqual(body(saved), matched);
+    assert.deepEqual((await rowsOf(USER_A, left.id)).rows.map((row) => row.title), ["四"]);
+    const mismatch = { filters: [{ propertyId: computed.id, operator: "equals", value: "x" }], sorts: [] };
+    const mismatched = await send(USER_A, `/api/databases/${left.id}/view`, {
+      method: "PUT",
+      body: JSON.stringify(mismatch),
+    });
+    assert.equal(mismatched.status, 200, mismatched.text);
+    assert.deepEqual((await rowsOf(USER_A, left.id)).rows, []);
+    const emptyRelation = { filters: [{ propertyId: link.id, operator: "is_empty" }], sorts: [] };
+    const emptied = await send(USER_A, `/api/databases/${left.id}/view`, {
+      method: "PUT",
+      body: JSON.stringify(emptyRelation),
+    });
+    assert.equal(emptied.status, 200, emptied.text);
+    assert.deepEqual((await rowsOf(USER_A, left.id)).rows.map((row) => row.title), ["零", "空"]);
+    const badOperator = await send(USER_A, `/api/databases/${left.id}/view`, {
+      method: "PUT",
+      body: JSON.stringify({ filters: [{ propertyId: link.id, operator: "eq", value: 1 }], sorts: [] }),
+    });
+    assertError(badOperator, 400, "VALIDATION_ERROR", "Invalid view");
+    const grouped = await send(USER_A, `/api/databases/${left.id}/view`, {
+      method: "PUT",
+      body: JSON.stringify({ filters: [], sorts: [], groupPropertyId: computed.id }),
+    });
+    assertError(grouped, 400, "VALIDATION_ERROR", "Invalid view");
+    const ascending = { filters: [], sorts: [{ propertyId: quotient.id, direction: "asc" }] };
+    const sorted = await send(USER_A, `/api/databases/${left.id}/view`, {
+      method: "PUT",
+      body: JSON.stringify(ascending),
+    });
+    assert.equal(sorted.status, 200, sorted.text);
+    assert.deepEqual(body(sorted), ascending);
+    assert.equal((await rowsOf(USER_A, left.id)).rows[0].title, "四");
+    const descending = { filters: [], sorts: [{ propertyId: quotient.id, direction: "desc" }] };
+    const reversed = await send(USER_A, `/api/databases/${left.id}/view`, {
+      method: "PUT",
+      body: JSON.stringify(descending),
+    });
+    assert.equal(reversed.status, 200, reversed.text);
+    assert.equal((await rowsOf(USER_A, left.id)).rows[0].title, "四");
+  });
 });

@@ -755,3 +755,22 @@ test("数字和日期的表头与首格靠同一侧", async () => {
     await page.close();
   }
 });
+
+test("公式布尔值在表格里写成是或否，而且不能点进编辑", async () => {
+  const created = await createPage("布尔表");
+  const database = await createDatabase(created.id, "page");
+  await addProperty(database.id, { name: "成立", type: "formula", formula: { source: "1 == 1" } });
+  await addProperty(database.id, { name: "不成立", type: "formula", formula: { source: "1 == 0" } });
+  await addRow(database.id, "布尔行");
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  try {
+    await openLibrary(page, created.id);
+    await page.getByRole("button", { name: "成立", exact: true }).waitFor();
+    const row = page.locator("tr", { has: page.getByRole("link", { name: "布尔行", exact: true }) });
+    await until(async () => (await row.locator(".db-read").allInnerTexts()).join(",") === "是,否", "formula booleans");
+    assert.equal(await row.getByRole("button", { name: "成立 布尔行" }).count(), 0);
+    assert.equal(await row.getByRole("button", { name: "不成立 布尔行" }).count(), 0);
+  } finally {
+    await page.close();
+  }
+});
