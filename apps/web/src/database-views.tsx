@@ -151,7 +151,7 @@ function shortDateLabel(value: string | null): string {
 }
 
 function fileOf(value: PublicCell | null | undefined): { fileId: string; name: string | null } | null {
-  if (!value || typeof value !== "object" || Array.isArray(value) || typeof value.fileId !== "string") {
+  if (!value || typeof value !== "object" || Array.isArray(value) || "error" in value || typeof value.fileId !== "string") {
     return null;
   }
   return { fileId: value.fileId, name: typeof value.name === "string" ? value.name : null };

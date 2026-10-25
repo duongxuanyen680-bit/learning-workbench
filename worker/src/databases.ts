@@ -27,6 +27,10 @@ export async function routeDatabases(request: Request, url: URL, data: UserData)
     const created = await data.createDatabase(parseDatabaseCreate(await readJson(request)));
     return created ? Response.json(created, { status: 201 }) : missing();
   }
+  if (request.method === "GET" && path === "/api/databases") {
+    const page = await data.listVisibleDatabases(listQuery(url));
+    return Response.json({ databases: page.items, nextCursor: page.nextCursor });
+  }
 
   const view = path.match(/^\/api\/databases\/([^/]+)\/view$/);
   if (view && request.method === "PUT") {

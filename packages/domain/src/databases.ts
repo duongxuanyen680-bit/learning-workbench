@@ -22,7 +22,15 @@ export const PROPERTY_TYPES = [
   "file",
   "created_time",
   "edited_time",
+  "relation",
+  "rollup",
+  "formula",
 ] as const;
+
+export const ROLLUP_FNS = ["count", "sum", "average", "min", "max", "percent"] as const;
+export type RollupFn = (typeof ROLLUP_FNS)[number];
+
+const ROLLUP_FN_SET = new Set<string>(ROLLUP_FNS);
 
 export type PropertyType = (typeof PROPERTY_TYPES)[number];
 
@@ -41,6 +49,7 @@ export const MAX_EMAIL_LENGTH = 200;
 export const MAX_PHONE_LENGTH = 40;
 export const MAX_NUMBER = 1e15;
 export const MAX_VALUE_JSON_BYTES = 8192;
+export const MAX_RELATION_LINKS = 100;
 const MAX_FILTER_DEPTH = 3;
 const MAX_FILTER_NODES = 30;
 const MAX_VIEW_JSON_BYTES = 8192;
@@ -124,6 +133,37 @@ const PROPERTY_RULES: Record<PropertyType, PropertyRule> = {
     options: "none",
     operators: { on: "date", before: "date", after: "date" },
   },
+  relation: {
+    writable: true,
+    options: "none",
+    operators: { is_empty: "none", is_not_empty: "none" },
+  },
+  rollup: {
+    writable: false,
+    options: "none",
+    operators: {
+      is_empty: "none",
+      is_not_empty: "none",
+      eq: "number",
+      gt: "number",
+      lt: "number",
+      equals: "text",
+      contains: "text",
+    },
+  },
+  formula: {
+    writable: false,
+    options: "none",
+    operators: {
+      is_empty: "none",
+      is_not_empty: "none",
+      eq: "number",
+      gt: "number",
+      lt: "number",
+      equals: "text",
+      contains: "text",
+    },
+  },
 };
 
 const PROPERTY_TYPE_SET = new Set<string>(PROPERTY_TYPES);
@@ -134,11 +174,37 @@ export type PublicOption = {
   group?: StatusGroup;
 };
 
+export type RelationConfig = {
+  targetDatabaseId: string;
+  twoWay: boolean;
+  reversePropertyId: string | null;
+};
+
+export type RollupConfig = {
+  relationPropertyId: string;
+  targetPropertyId: string | null;
+  fn: RollupFn;
+};
+
+export type FormulaConfig = {
+  source: string;
+};
+
+export type RelationLink = {
+  pageId: string;
+  title: string;
+};
+
+export type FormulaErrorCode = "type" | "divide" | "cycle" | "missing" | "syntax";
+
 export type DatabaseProperty = {
   id: string;
   name: string;
   type: PropertyType;
   options: PublicOption[];
+  relation: RelationConfig | null;
+  rollup: RollupConfig | null;
+  formula: FormulaConfig | null;
 };
 
 export type ViewFilter = {
@@ -210,11 +276,17 @@ export type PropertyCreate = {
   name: string;
   type: PropertyType;
   options: OptionDraft[];
+  relation: { targetDatabaseId: string; twoWay: boolean } | null;
+  rollup: RollupConfig | null;
+  formula: FormulaConfig | null;
 };
 
 export type PropertyPatch = {
   name: string | null;
   options: OptionDraft[] | null;
+  relation: { twoWay: boolean } | null;
+  rollup: RollupConfig | null;
+  formula: FormulaConfig | null;
 };
 
 export type CellRequest = {
@@ -228,7 +300,14 @@ export type EncodedCell = {
   fileId: string | null;
 };
 
-export type PublicCell = string | number | boolean | string[] | { fileId: string; name: string | null };
+export type PublicCell =
+  | string
+  | number
+  | boolean
+  | string[]
+  | RelationLink[]
+  | { fileId: string; name: string | null }
+  | { error: FormulaErrorCode };
 
 export type DatabaseQueryRow = {
   id: string;
@@ -245,7 +324,8 @@ type CellValue =
   | { kind: "options"; optionIds: string[] }
   | { kind: "date"; date: string }
   | { kind: "checkbox"; checked: boolean }
-  | { kind: "file"; fileId: string; name: string | null };
+  | { kind: "file"; fileId: string; name: string | null }
+  | { kind: "relation"; pageIds: string[] };
 
 export type LoadedRow = {
   id: string;
@@ -415,16 +495,102 @@ function parseDrafts(type: PropertyType, value: unknown, creating: boolean): Opt
   });
 }
 
+function onlyKeys(body: Record<string, unknown>, allowed: readonly string[]): void {
+  for (const key of Object.keys(body)) {
+    if (!allowed.includes(key)) {
+      invalid("Invalid property");
+    }
+  }
+}
+
+function rowIdOrInvalid(value: unknown): string {
+  if (typeof value !== "string" || !ROW_ID_PATTERN.test(value)) {
+    invalid("Invalid property");
+  }
+  return value;
+}
+
+function parseRelationCreate(value: unknown): { targetDatabaseId: string; twoWay: boolean } {
+  const body = plain(value);
+  if (!body || typeof body.twoWay !== "boolean") {
+    invalid("Invalid property");
+  }
+  onlyKeys(body, ["targetDatabaseId", "twoWay"]);
+  return { targetDatabaseId: rowIdOrInvalid(body.targetDatabaseId), twoWay: body.twoWay };
+}
+
+function parseRelationPatch(value: unknown): { twoWay: boolean } {
+  const body = plain(value);
+  if (!body || typeof body.twoWay !== "boolean") {
+    invalid("Invalid property");
+  }
+  onlyKeys(body, ["twoWay"]);
+  return { twoWay: body.twoWay };
+}
+
+function parseRollupBody(value: unknown): RollupConfig {
+  const body = plain(value);
+  if (!body || typeof body.fn !== "string" || !ROLLUP_FN_SET.has(body.fn)) {
+    invalid("Invalid property");
+  }
+  onlyKeys(body, ["relationPropertyId", "targetPropertyId", "fn"]);
+  const relationPropertyId = rowIdOrInvalid(body.relationPropertyId);
+  const fn = body.fn as RollupFn;
+  if (fn === "count") {
+    if (body.targetPropertyId !== null) {
+      invalid("Invalid property");
+    }
+    return { relationPropertyId, targetPropertyId: null, fn };
+  }
+  return { relationPropertyId, targetPropertyId: rowIdOrInvalid(body.targetPropertyId), fn };
+}
+
+function parseFormulaBody(value: unknown): FormulaConfig {
+  const body = plain(value);
+  if (!body || typeof body.source !== "string") {
+    invalid("Invalid property");
+  }
+  onlyKeys(body, ["source"]);
+  return { source: body.source };
+}
+
 export function parsePropertyCreate(value: unknown): PropertyCreate {
   const body = plain(value);
   if (!body || typeof body.type !== "string" || !isPropertyType(body.type)) {
     invalid("Invalid property type");
   }
-  return {
-    name: parseName(body.name, "Invalid property name"),
-    type: body.type,
-    options: parseDrafts(body.type, "options" in body ? body.options : undefined, true),
-  };
+  const type = body.type;
+  const relation = "relation" in body ? body.relation : undefined;
+  const rollup = "rollup" in body ? body.rollup : undefined;
+  const formula = "formula" in body ? body.formula : undefined;
+  const present = [relation, rollup, formula].filter((item) => item !== undefined);
+  if (present.length > 1) {
+    invalid("Invalid property");
+  }
+  const options = parseDrafts(type, "options" in body ? body.options : undefined, true);
+  const name = parseName(body.name, "Invalid property name");
+  if (type === "relation") {
+    if (relation === undefined) {
+      invalid("Invalid property");
+    }
+    return { name, type, options, relation: parseRelationCreate(relation), rollup: null, formula: null };
+  }
+  if (type === "rollup") {
+    if (rollup === undefined) {
+      invalid("Invalid property");
+    }
+    return { name, type, options, relation: null, rollup: parseRollupBody(rollup), formula: null };
+  }
+  if (type === "formula") {
+    if (formula === undefined) {
+      invalid("Invalid property");
+    }
+    return { name, type, options, relation: null, rollup: null, formula: parseFormulaBody(formula) };
+  }
+  if (present.length > 0) {
+    invalid("Invalid property");
+  }
+  return { name, type, options, relation: null, rollup: null, formula: null };
 }
 
 export function parsePropertyPatch(type: PropertyType, value: unknown): PropertyPatch {
@@ -434,10 +600,31 @@ export function parsePropertyPatch(type: PropertyType, value: unknown): Property
   }
   const name = "name" in body ? parseName(body.name, "Invalid property name") : null;
   const options = "options" in body ? parseDrafts(type, body.options, false) : null;
-  if (name === null && options === null) {
+  let relation: { twoWay: boolean } | null = null;
+  let rollup: RollupConfig | null = null;
+  let formula: FormulaConfig | null = null;
+  if ("relation" in body) {
+    if (type !== "relation") {
+      invalid("Invalid property");
+    }
+    relation = parseRelationPatch(body.relation);
+  }
+  if ("rollup" in body) {
+    if (type !== "rollup") {
+      invalid("Invalid property");
+    }
+    rollup = parseRollupBody(body.rollup);
+  }
+  if ("formula" in body) {
+    if (type !== "formula") {
+      invalid("Invalid property");
+    }
+    formula = parseFormulaBody(body.formula);
+  }
+  if (name === null && options === null && relation === null && rollup === null && formula === null) {
     invalid("Invalid property");
   }
-  return { name, options };
+  return { name, options, relation, rollup, formula };
 }
 
 export function parseCellRequest(value: unknown): CellRequest {
@@ -524,6 +711,24 @@ export function encodeCell(property: DatabaseProperty, value: unknown): EncodedC
     const seen = new Set<string>();
     for (const item of value) {
       if (typeof item !== "string" || !optionIdOk(property.options, item)) {
+        invalid("Invalid property value");
+      }
+      if (seen.has(item)) {
+        continue;
+      }
+      seen.add(item);
+      ids.push(item);
+    }
+    return { clear: false, json: storedJson(ids), fileId: null };
+  }
+  if (property.type === "relation") {
+    if (!Array.isArray(value) || value.length > MAX_RELATION_LINKS) {
+      invalid("Invalid property value");
+    }
+    const ids: string[] = [];
+    const seen = new Set<string>();
+    for (const item of value) {
+      if (typeof item !== "string" || !ROW_ID_PATTERN.test(item)) {
         invalid("Invalid property value");
       }
       if (seen.has(item)) {
@@ -864,10 +1069,92 @@ export function readPropertyOptions(type: PropertyType, stored: unknown): Public
   return options;
 }
 
+function optionPayload(options: readonly PublicOption[]): { id: string; name: string; group?: StatusGroup }[] {
+  return options.map((option) => (option.group === undefined ? { id: option.id, name: option.name } : option));
+}
+
 export function configJson(options: readonly PublicOption[]): string {
-  return JSON.stringify({
-    options: options.map((option) => (option.group === undefined ? { id: option.id, name: option.name } : option)),
-  });
+  return JSON.stringify({ options: optionPayload(options) });
+}
+
+export function propertyConfigJson(property: {
+  options: readonly PublicOption[];
+  relation: RelationConfig | null;
+  rollup: RollupConfig | null;
+  formula: FormulaConfig | null;
+}): string {
+  const payload: {
+    options: { id: string; name: string; group?: StatusGroup }[];
+    relation?: RelationConfig;
+    rollup?: RollupConfig;
+    formula?: FormulaConfig;
+  } = { options: optionPayload(property.options) };
+  if (property.relation) {
+    payload.relation = property.relation;
+  }
+  if (property.rollup) {
+    payload.rollup = property.rollup;
+  }
+  if (property.formula) {
+    payload.formula = property.formula;
+  }
+  return JSON.stringify(payload);
+}
+
+function readRelation(value: unknown): RelationConfig | null {
+  const body = plain(value);
+  if (!body || typeof body.twoWay !== "boolean" || typeof body.targetDatabaseId !== "string" || !ROW_ID_PATTERN.test(body.targetDatabaseId)) {
+    return null;
+  }
+  const reverse = body.reversePropertyId;
+  if (reverse !== null && (typeof reverse !== "string" || !ROW_ID_PATTERN.test(reverse))) {
+    return null;
+  }
+  return { targetDatabaseId: body.targetDatabaseId, twoWay: body.twoWay, reversePropertyId: reverse };
+}
+
+function readRollup(value: unknown): RollupConfig | null {
+  const body = plain(value);
+  if (!body || typeof body.fn !== "string" || !ROLLUP_FN_SET.has(body.fn) || typeof body.relationPropertyId !== "string" || !ROW_ID_PATTERN.test(body.relationPropertyId)) {
+    return null;
+  }
+  const fn = body.fn as RollupFn;
+  if (fn === "count") {
+    return body.targetPropertyId === null ? { relationPropertyId: body.relationPropertyId, targetPropertyId: null, fn } : null;
+  }
+  if (typeof body.targetPropertyId !== "string" || !ROW_ID_PATTERN.test(body.targetPropertyId)) {
+    return null;
+  }
+  return { relationPropertyId: body.relationPropertyId, targetPropertyId: body.targetPropertyId, fn };
+}
+
+function readFormula(value: unknown): FormulaConfig | null {
+  const body = plain(value);
+  if (!body || typeof body.source !== "string") {
+    return null;
+  }
+  return { source: body.source };
+}
+
+export function readPropertyConfig(
+  type: PropertyType,
+  stored: unknown,
+): { options: PublicOption[]; relation: RelationConfig | null; rollup: RollupConfig | null; formula: FormulaConfig | null } {
+  const options = readPropertyOptions(type, stored);
+  const body = plain(stored);
+  if (!body) {
+    return { options, relation: null, rollup: null, formula: null };
+  }
+  if (type === "relation") {
+    return { options, relation: readRelation(body.relation), rollup: null, formula: null };
+  }
+  if (type === "rollup") {
+    return { options, relation: null, rollup: readRollup(body.rollup), formula: null };
+  }
+  if (type === "formula") {
+    return { options, relation: null, rollup: null, formula: readFormula(body.formula) };
+  }
+  return { options, relation: null, rollup: null, formula: null };
 }
 
 function filterJson(filter: ViewFilter): ViewFilter {
@@ -988,6 +1275,12 @@ function readStoredCell(type: PropertyType, parsed: unknown): CellValue | null {
     }
     return { kind: "file", fileId: body.fileId, name: null };
   }
+  if (type === "relation") {
+    if (!Array.isArray(parsed) || parsed.some((item) => typeof item !== "string")) {
+      return null;
+    }
+    return { kind: "relation", pageIds: parsed as string[] };
+  }
   return null;
 }
 
@@ -1011,7 +1304,57 @@ function isEmpty(row: LoadedRow, property: DatabaseProperty): boolean {
   if (!cell) {
     return true;
   }
+  if (cell.kind === "relation") {
+    return cell.pageIds.length === 0;
+  }
   return cell.kind === "options" && cell.optionIds.length === 0;
+}
+
+function isComputedEmpty(value: PublicCell | null): boolean {
+  if (value === null) {
+    return true;
+  }
+  if (typeof value === "string") {
+    return value === "";
+  }
+  if (typeof value === "number" || typeof value === "boolean") {
+    return false;
+  }
+  if (Array.isArray(value)) {
+    return value.length === 0;
+  }
+  return "error" in value;
+}
+
+function matchesComputed(property: DatabaseProperty, filter: ViewFilter, value: PublicCell | null): boolean {
+  const kind = propertyRule(property.type).operators[filter.operator];
+  if (!kind) {
+    return false;
+  }
+  if (kind === "none") {
+    const empty = isComputedEmpty(value);
+    return filter.operator === "is_empty" ? empty : !empty;
+  }
+  if (kind === "number" && typeof value === "number" && typeof filter.value === "number") {
+    if (filter.operator === "eq") {
+      return value === filter.value;
+    }
+    if (filter.operator === "gt") {
+      return value > filter.value;
+    }
+    if (filter.operator === "lt") {
+      return value < filter.value;
+    }
+  }
+  if (kind === "text" && typeof value === "string" && typeof filter.value === "string") {
+    if (filter.operator === "equals") {
+      return value === filter.value;
+    }
+    if (filter.operator === "contains") {
+      return value.includes(filter.value);
+    }
+  }
+  return false;
 }
 
 function utcDay(ms: number): string {
@@ -1037,7 +1380,15 @@ function checked(row: LoadedRow, property: DatabaseProperty): boolean {
   return cell !== undefined && cell.kind === "checkbox" ? cell.checked : false;
 }
 
-function matches(row: LoadedRow, property: DatabaseProperty, filter: ViewFilter): boolean {
+function matches(
+  row: LoadedRow,
+  property: DatabaseProperty,
+  filter: ViewFilter,
+  computed?: ReadonlyMap<string, PublicCell | null>,
+): boolean {
+  if (property.type === "relation" || property.type === "formula" || property.type === "rollup") {
+    return matchesComputed(property, filter, computed?.get(property.id) ?? null);
+  }
   const kind = propertyRule(property.type).operators[filter.operator];
   if (!kind) {
     return false;
@@ -1100,7 +1451,39 @@ function matches(row: LoadedRow, property: DatabaseProperty, filter: ViewFilter)
   return false;
 }
 
-function sortToken(row: LoadedRow, property: DatabaseProperty): SortToken {
+function relationText(value: PublicCell): string {
+  if (!Array.isArray(value) || value.length === 0) {
+    return "";
+  }
+  if (typeof value[0] === "string") {
+    return value.join("、");
+  }
+  return value
+    .map((item) => (typeof item === "string" ? item : item.title))
+    .join("、");
+}
+
+function sortToken(row: LoadedRow, property: DatabaseProperty, computed?: ReadonlyMap<string, PublicCell | null>): SortToken {
+  if (property.type === "relation" || property.type === "formula" || property.type === "rollup") {
+    const value = computed?.get(property.id) ?? null;
+    if (isComputedEmpty(value) || value === null) {
+      return { empty: true };
+    }
+    if (typeof value === "number") {
+      return { empty: false, kind: "number", number: value };
+    }
+    if (typeof value === "boolean") {
+      return { empty: false, kind: "bool", checked: value };
+    }
+    if (typeof value === "string") {
+      return { empty: false, kind: "text", text: value };
+    }
+    if (Array.isArray(value)) {
+      const text = relationText(value);
+      return text === "" ? { empty: true } : { empty: false, kind: "text", text };
+    }
+    return { empty: true };
+  }
   if (isEmpty(row, property)) {
     return { empty: true };
   }
@@ -1132,6 +1515,9 @@ function sortToken(row: LoadedRow, property: DatabaseProperty): SortToken {
   if (cell.kind === "file") {
     return { empty: false, kind: "text", text: cell.name ?? cell.fileId };
   }
+  if (cell.kind === "relation") {
+    return cell.pageIds.length === 0 ? { empty: true } : { empty: false, kind: "text", text: cell.pageIds.join("、") };
+  }
   return { empty: false, kind: "bool", checked: cell.checked };
 }
 
@@ -1153,22 +1539,32 @@ function compareTokens(left: SortToken, right: SortToken, direction: "asc" | "de
   return direction === "desc" ? -compared : compared;
 }
 
-function matchNode(row: LoadedRow, byId: ReadonlyMap<string, DatabaseProperty>, node: FilterNode): boolean {
+function matchNode(
+  row: LoadedRow,
+  byId: ReadonlyMap<string, DatabaseProperty>,
+  node: FilterNode,
+  computed?: ReadonlyMap<string, PublicCell | null>,
+): boolean {
   if (isFilterGroup(node)) {
-    const checks = node.items.map((item) => matchNode(row, byId, item));
+    const checks = node.items.map((item) => matchNode(row, byId, item, computed));
     return node.op === "or" ? checks.some(Boolean) : checks.every(Boolean);
   }
   const property = byId.get(node.propertyId);
-  return property ? matches(row, property, node) : false;
+  return property ? matches(row, property, node, computed) : false;
 }
 
-function rowMatches(row: LoadedRow, byId: ReadonlyMap<string, DatabaseProperty>, config: ViewConfig): boolean {
+function rowMatches(
+  row: LoadedRow,
+  byId: ReadonlyMap<string, DatabaseProperty>,
+  config: ViewConfig,
+  computed?: ReadonlyMap<string, PublicCell | null>,
+): boolean {
   if (config.filter) {
-    return matchNode(row, byId, config.filter);
+    return matchNode(row, byId, config.filter, computed);
   }
   return config.filters.every((filter) => {
     const property = byId.get(filter.propertyId);
-    return property ? matches(row, property, filter) : false;
+    return property ? matches(row, property, filter, computed) : false;
   });
 }
 
@@ -1176,9 +1572,10 @@ export function orderRows(
   rows: readonly LoadedRow[],
   properties: readonly DatabaseProperty[],
   config: ViewConfig,
+  computed?: ReadonlyMap<string, ReadonlyMap<string, PublicCell | null>>,
 ): LoadedRow[] {
   const byId = new Map(properties.map((property) => [property.id, property]));
-  const filtered = rows.filter((row) => rowMatches(row, byId, config));
+  const filtered = rows.filter((row) => rowMatches(row, byId, config, computed?.get(row.id)));
   const ordered = filtered.slice();
   ordered.sort((left, right) => {
     for (const sort of config.sorts) {
@@ -1186,7 +1583,11 @@ export function orderRows(
       if (!property) {
         continue;
       }
-      const compared = compareTokens(sortToken(left, property), sortToken(right, property), sort.direction);
+      const compared = compareTokens(
+        sortToken(left, property, computed?.get(left.id)),
+        sortToken(right, property, computed?.get(right.id)),
+        sort.direction,
+      );
       if (compared !== 0) {
         return compared;
       }
@@ -1205,7 +1606,14 @@ export function orderRows(
   return ordered;
 }
 
-function publicCell(row: LoadedRow, property: DatabaseProperty): PublicCell | null {
+function publicCell(row: LoadedRow, property: DatabaseProperty, computed?: ReadonlyMap<string, PublicCell | null>): PublicCell | null {
+  if (property.type === "relation") {
+    const value = computed?.get(property.id);
+    return Array.isArray(value) ? value : [];
+  }
+  if (property.type === "formula" || property.type === "rollup") {
+    return computed?.get(property.id) ?? null;
+  }
   if (property.type === "created_time") {
     return row.createdAt;
   }
@@ -1241,13 +1649,20 @@ function publicCell(row: LoadedRow, property: DatabaseProperty): PublicCell | nu
   if (cell.kind === "checkbox") {
     return cell.checked;
   }
+  if (cell.kind === "relation") {
+    return [];
+  }
   return { fileId: cell.fileId, name: cell.name };
 }
 
-export function toPublicRow(row: LoadedRow, properties: readonly DatabaseProperty[]): DatabaseQueryRow {
+export function toPublicRow(
+  row: LoadedRow,
+  properties: readonly DatabaseProperty[],
+  computed?: ReadonlyMap<string, PublicCell | null>,
+): DatabaseQueryRow {
   const cells: Record<string, PublicCell | null> = {};
   for (const property of properties) {
-    cells[property.id] = publicCell(row, property);
+    cells[property.id] = publicCell(row, property, computed);
   }
   return {
     id: row.id,

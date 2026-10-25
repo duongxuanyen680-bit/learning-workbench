@@ -42,6 +42,7 @@ export {
 export {
   MAX_OPTIONS,
   MAX_PROPERTIES,
+  MAX_RELATION_LINKS,
   cellFromJson,
   configJson,
   encodeCell,
@@ -60,6 +61,8 @@ export {
   propertyWritable,
   removeViewFilterLeaf,
   replaceViewFilterLeaf,
+  propertyConfigJson,
+  readPropertyConfig,
   readPropertyOptions,
   readViewConfig,
   toPublicRow,
@@ -108,6 +111,8 @@ export type {
   DatabaseProperty,
   DatabaseQueryRow,
   EncodedCell,
+  FormulaConfig,
+  FormulaErrorCode,
   FilterGroup,
   FilterNode,
   LoadedRow,
@@ -116,6 +121,10 @@ export type {
   PropertyCreate,
   PropertyPatch,
   PropertyType,
+  RelationConfig,
+  RelationLink,
+  RollupConfig,
+  RollupFn,
   PageDatabaseLink,
   PublicCell,
   PublicOption,
@@ -170,6 +179,21 @@ export class ValidationError extends Error {
     this.name = "ValidationError";
   }
 }
+
+export {
+  MAX_FORMULA_HOPS,
+  MAX_FORMULA_NESTING,
+  MAX_FORMULA_NODES,
+  MAX_FORMULA_SOURCE,
+  MAX_FORMULA_STRING,
+  compileFormula,
+  displayFormula,
+  evaluateFormula,
+  formulaHasCycle,
+  formulaPropIds,
+  projectComputedCells,
+} from "./formula";
+export type { FormulaCell, FormulaDatabase, FormulaRow } from "./formula";
 
 export class ConflictError extends Error {
   readonly code = "CONFLICT";
@@ -477,6 +501,7 @@ export type UserData = {
   listPageBlocks(pageId: string, query?: ListQuery): Promise<CursorPage<PageBlock> | null>;
   applyBlockDiff(pageId: string, diff: BlockDiff): Promise<PageBlock[] | null>;
   listDatabases(query?: ListQuery): Promise<CursorPage<DatabaseRow>>;
+  listVisibleDatabases(query?: ListQuery): Promise<CursorPage<{ id: string; pageId: string; title: string }>>;
   listDatabaseViews(databaseId: string, query?: ListQuery): Promise<CursorPage<DatabaseViewRow>>;
   createDatabase(input: DatabaseCreate): Promise<DatabaseCreated | null>;
   getDatabase(id: string): Promise<DatabaseDetail | null>;

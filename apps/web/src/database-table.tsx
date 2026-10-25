@@ -96,7 +96,34 @@ const TYPE_LABEL: Record<PropertyType, string> = {
   file: "文件",
   created_time: "创建时间",
   edited_time: "编辑时间",
+  relation: "关联",
+  rollup: "汇总",
+  formula: "公式",
 };
+
+const CREATABLE_TYPES = [
+  "text",
+  "number",
+  "select",
+  "multi_select",
+  "status",
+  "date",
+  "checkbox",
+  "url",
+  "email",
+  "phone",
+  "file",
+  "created_time",
+  "edited_time",
+] as const satisfies readonly PropertyType[];
+
+const FORMULA_ERROR_TEXT = {
+  type: "类型不对",
+  divide: "不能除以 0",
+  cycle: "循环引用",
+  missing: "找不到这个属性",
+  syntax: "公式写错了",
+} as const;
 
 const GROUP_LABEL = { todo: "未开始", doing: "进行中", done: "完成" } as const;
 
@@ -121,11 +148,23 @@ function optionOf(property: DatabaseProperty, id: string) {
 }
 
 function cellText(property: DatabaseProperty, value: PublicCell | null | undefined): string {
+  if (value && typeof value === "object" && !Array.isArray(value) && "error" in value) {
+    return FORMULA_ERROR_TEXT[value.error];
+  }
+  if (property.type === "relation") {
+    if (!Array.isArray(value)) {
+      return "";
+    }
+    return value
+      .map((item) => (item && typeof item === "object" && "title" in item ? item.title : ""))
+      .filter((title) => title !== "")
+      .join("、");
+  }
   if (property.type === "checkbox") {
     return value === true ? "是" : "否";
   }
   if (property.type === "multi_select") {
-    const ids = Array.isArray(value) ? value : [];
+    const ids = Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
     return ids.map((id) => optionOf(property, id)?.name ?? "未命名选项").join("、");
   }
   if (property.type === "select" || property.type === "status") {
@@ -135,7 +174,7 @@ function cellText(property: DatabaseProperty, value: PublicCell | null | undefin
     if (value === null || value === undefined) {
       return "";
     }
-    if (typeof value === "object" && !Array.isArray(value)) {
+    if (typeof value === "object" && !Array.isArray(value) && "fileId" in value) {
       return value.name ?? "文件已删除";
     }
   }
@@ -144,6 +183,9 @@ function cellText(property: DatabaseProperty, value: PublicCell | null | undefin
   }
   if (value === null || value === undefined) {
     return "";
+  }
+  if (typeof value === "boolean") {
+    return value ? "是" : "否";
   }
   return typeof value === "string" || typeof value === "number" ? String(value) : "";
 }
@@ -250,7 +292,7 @@ function ColumnDialog({ onClose, onCreate }: { onClose: () => void; onCreate: (n
             }
           }}
         >
-          {(Object.keys(TYPE_LABEL) as PropertyType[]).map((item) => (
+          {CREATABLE_TYPES.map((item) => (
             <option key={item} value={item}>
               {TYPE_LABEL[item]}
             </option>
@@ -291,7 +333,7 @@ function ChoiceDialog({
   onClose: () => void;
   onSave: (value: string | string[] | null) => Promise<void>;
 }) {
-  const initial = Array.isArray(value) ? value : [];
+  const initial = Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
   const [picked, setPicked] = useState<string[]>(initial);
   const [single, setSingle] = useState(typeof value === "string" ? value : "");
   const [failed, setFailed] = useState(false);
@@ -1133,7 +1175,7 @@ export function DatabaseTable({ databaseId, variant }: { databaseId: string; var
                       const value = shownValue(row, property);
                       const numeric = isNumeric(property.type);
                       const editing = edit?.rowId === row.id && edit.propertyId === property.id;
-                      if (!propertyWritable(property.type)) {
+                      if (!propertyWritable(property.type) || property.type === "relation") {
                         return (
                           <td key={property.id} className={numeric ? "num" : undefined}>
                             <span className="db-read">{cellText(property, value)}</span>

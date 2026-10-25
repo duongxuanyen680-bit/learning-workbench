@@ -716,6 +716,60 @@ function parseOption(value: unknown): PublicOption {
   return { id: record.id, name: record.name, group: record.group };
 }
 
+function parseRelationConfig(value: unknown): DatabaseProperty["relation"] {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  const record = plainRecord(value);
+  if (typeof record.targetDatabaseId !== "string" || typeof record.twoWay !== "boolean") {
+    throw new Error("property");
+  }
+  if (record.reversePropertyId !== null && typeof record.reversePropertyId !== "string") {
+    throw new Error("property");
+  }
+  return {
+    targetDatabaseId: record.targetDatabaseId,
+    twoWay: record.twoWay,
+    reversePropertyId: typeof record.reversePropertyId === "string" ? record.reversePropertyId : null,
+  };
+}
+
+function parseRollupConfig(value: unknown): DatabaseProperty["rollup"] {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  const record = plainRecord(value);
+  const fns = ["count", "sum", "average", "min", "max", "percent"];
+  if (typeof record.relationPropertyId !== "string" || typeof record.fn !== "string" || !fns.includes(record.fn)) {
+    throw new Error("property");
+  }
+  if (record.fn === "count") {
+    if (record.targetPropertyId !== null) {
+      throw new Error("property");
+    }
+    return { relationPropertyId: record.relationPropertyId, targetPropertyId: null, fn: "count" };
+  }
+  if (typeof record.targetPropertyId !== "string") {
+    throw new Error("property");
+  }
+  return {
+    relationPropertyId: record.relationPropertyId,
+    targetPropertyId: record.targetPropertyId,
+    fn: record.fn as "sum" | "average" | "min" | "max" | "percent",
+  };
+}
+
+function parseFormulaConfig(value: unknown): DatabaseProperty["formula"] {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  const record = plainRecord(value);
+  if (typeof record.source !== "string") {
+    throw new Error("property");
+  }
+  return { source: record.source };
+}
+
 function parseProperty(value: unknown): DatabaseProperty {
   const record = plainRecord(value);
   if (typeof record.id !== "string" || typeof record.name !== "string" || typeof record.type !== "string" || !isPropertyType(record.type)) {
@@ -724,7 +778,15 @@ function parseProperty(value: unknown): DatabaseProperty {
   if (!Array.isArray(record.options)) {
     throw new Error("property");
   }
-  return { id: record.id, name: record.name, type: record.type, options: record.options.map(parseOption) };
+  return {
+    id: record.id,
+    name: record.name,
+    type: record.type,
+    options: record.options.map(parseOption),
+    relation: parseRelationConfig(record.relation),
+    rollup: parseRollupConfig(record.rollup),
+    formula: parseFormulaConfig(record.formula),
+  };
 }
 
 function parseCellValue(value: unknown): PublicCell | null {
@@ -735,16 +797,34 @@ function parseCellValue(value: unknown): PublicCell | null {
     return value;
   }
   if (Array.isArray(value)) {
-    if (value.some((item) => typeof item !== "string")) {
-      throw new Error("cell");
+    if (value.every((item) => typeof item === "string")) {
+      return value as string[];
     }
-    return value as string[];
+    return value.map((item) => {
+      const record = plainRecord(item);
+      if (typeof record.pageId !== "string" || typeof record.title !== "string") {
+        throw new Error("cell");
+      }
+      return { pageId: record.pageId, title: record.title };
+    });
   }
   const record = plainRecord(value);
+  if ("error" in record) {
+    if (
+      record.error !== "type" &&
+      record.error !== "divide" &&
+      record.error !== "cycle" &&
+      record.error !== "missing" &&
+      record.error !== "syntax"
+    ) {
+      throw new Error("cell");
+    }
+    return { error: record.error };
+  }
   if (typeof record.fileId !== "string" || (record.name !== null && typeof record.name !== "string")) {
     throw new Error("cell");
   }
-  return { fileId: record.fileId, name: record.name };
+  return { fileId: record.fileId, name: typeof record.name === "string" ? record.name : null };
 }
 
 function parseFilter(value: unknown): ViewFilter {

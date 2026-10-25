@@ -1,20 +1,28 @@
 import {
+  MAX_FORMULA_HOPS,
   MAX_PAGE_SIZE,
   MAX_PROPERTIES,
+  MAX_RELATION_LINKS,
   ROW_ID_PATTERN,
   TRASH_RETENTION_MS,
   ValidationError,
   ConflictError,
   asUserId,
   cellFromJson,
-  configJson,
+  compileFormula,
+  displayFormula,
   encodeCell,
   extractBlockText,
+  formulaHasCycle,
+  formulaPropIds,
   indexText,
+  isPropertyType,
   orderRows,
+  projectComputedCells,
+  propertyConfigJson,
   readBlockContent,
   parseViewConfig,
-  readPropertyOptions,
+  readPropertyConfig,
   isViewType,
   readViewConfig,
   sortKeyBetween,
@@ -28,6 +36,11 @@ import {
   type DatabaseDetail,
   type DatabaseProperty,
   type DatabaseQueryRow,
+  type FormulaCell,
+  type FormulaDatabase,
+  type FormulaRow,
+  type PublicCell,
+  type RollupConfig,
   type ListQuery,
   type LivePage,
   type LoadedRow,
@@ -1094,6 +1107,31 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
   };
 }
 
+const BIND_CHUNK = 80;
+
+function chunks<T>(items: readonly T[], size: number): T[][] {
+  const groups: T[][] = [];
+  for (let index = 0; index < items.length; index += size) {
+    groups.push(items.slice(index, index + size));
+  }
+  return groups;
+}
+
+function parseIdList(value: unknown): string[] {
+  if (typeof value !== "string") {
+    return [];
+  }
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (!Array.isArray(parsed)) {
+      return [];
+    }
+    return parsed.filter((item): item is string => typeof item === "string");
+  } catch {
+    return [];
+  }
+}
+
 function rollbackGuard(db: D1Database) {
   return db.prepare(
     `INSERT INTO databases (user_id, id)
@@ -1144,6 +1182,292 @@ export function databaseMethods(db: D1Database, userId: UserId, objects: ObjectS
     return { id: asText(row.id), pageId: asText(row.page_id), placement };
   }
 
+  async function propertyCount(databaseId: string): Promise<number> {
+    const count = await db
+      .prepare(
+        `SELECT COUNT(*) AS n
+         FROM database_properties
+         WHERE user_id = ? AND database_id = ?`,
+      )
+      .bind(userId, databaseId)
+      .first<Row>();
+    return asInt(count?.n);
+  }
+
+  async function tailSortKey(databaseId: string): Promise<string | null> {
+    const tail = await db
+      .prepare(
+        `SELECT sort_key
+         FROM database_properties
+         WHERE user_id = ? AND database_id = ?
+         ORDER BY sort_key DESC
+         LIMIT 1`,
+      )
+      .bind(userId, databaseId)
+      .first<Row>();
+    return tail ? asText(tail.sort_key) : null;
+  }
+
+  function insertProperty(id: string, databaseId: string, type: string, name: string, config: string, sortKey: string) {
+    return db
+      .prepare(
+        `INSERT INTO database_properties (user_id, id, database_id, type, name, config_json, sort_key)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(userId, id, databaseId, type, name, config, sortKey);
+  }
+
+  function updateProperty(databaseId: string, propertyId: string, name: string, config: string) {
+    return db
+      .prepare(
+        `UPDATE database_properties
+         SET name = ?, config_json = ?
+         WHERE user_id = ? AND id = ? AND database_id = ?`,
+      )
+      .bind(name, config, userId, propertyId, databaseId);
+  }
+
+  function lookupName(properties: readonly DatabaseProperty[], self: { id: string; name: string }) {
+    const names = new Map<string, string | null>();
+    for (const property of properties) {
+      if (property.id === self.id) {
+        continue;
+      }
+      if (names.has(property.name)) {
+        names.set(property.name, null);
+      } else {
+        names.set(property.name, property.id);
+      }
+    }
+    if (names.has(self.name)) {
+      names.set(self.name, null);
+    } else {
+      names.set(self.name, self.id);
+    }
+    return (label: string): string | null => {
+      if (!names.has(label)) {
+        return null;
+      }
+      return names.get(label) ?? null;
+    };
+  }
+
+  function showFormulas(properties: readonly DatabaseProperty[]): DatabaseProperty[] {
+    const names = new Map(properties.map((property) => [property.id, property.name]));
+    return properties.map((property) => {
+      if (property.type !== "formula" || !property.formula) {
+        return property;
+      }
+      return {
+        ...property,
+        formula: { source: displayFormula(property.formula.source, (id) => names.get(id) ?? null) },
+      };
+    });
+  }
+
+  async function dependencyEdges(
+    databaseId: string,
+    property: DatabaseProperty,
+    loaded: Map<string, DatabaseProperty[]>,
+  ): Promise<string[]> {
+    if (property.type === "formula" && property.formula) {
+      const local = loaded.get(databaseId) ?? [];
+      return formulaPropIds(property.formula.source).filter((id) => {
+        const target = local.find((item) => item.id === id);
+        return target?.type === "formula" || target?.type === "rollup";
+      });
+    }
+    const rollup = property.rollup;
+    if (property.type !== "rollup" || !rollup?.targetPropertyId) {
+      return [];
+    }
+    const local = loaded.get(databaseId) ?? [];
+    const relation = local.find((item) => item.id === rollup.relationPropertyId);
+    const targetDatabaseId = relation?.relation?.targetDatabaseId;
+    if (!targetDatabaseId) {
+      return [];
+    }
+    if (!loaded.has(targetDatabaseId)) {
+      loaded.set(targetDatabaseId, await propertyRows(targetDatabaseId));
+    }
+    const target = loaded.get(targetDatabaseId)?.find((item) => item.id === rollup.targetPropertyId);
+    if (target?.type === "formula" || target?.type === "rollup") {
+      return [target.id];
+    }
+    return [];
+  }
+
+  async function assertNoCycle(databaseId: string, changed: DatabaseProperty, locals: readonly DatabaseProperty[]) {
+    const loaded = new Map<string, DatabaseProperty[]>();
+    const merged = locals.some((item) => item.id === changed.id)
+      ? locals.map((item) => (item.id === changed.id ? changed : item))
+      : [...locals, changed];
+    loaded.set(databaseId, merged);
+    const deps = new Map<string, string[]>();
+    async function fill(dbId: string, property: DatabaseProperty, depth: number) {
+      if (deps.has(property.id)) {
+        return;
+      }
+      const edges = await dependencyEdges(dbId, property, loaded);
+      deps.set(property.id, edges);
+      if (depth >= MAX_FORMULA_HOPS) {
+        return;
+      }
+      for (const nextId of edges) {
+        let owner = dbId;
+        let next = loaded.get(dbId)?.find((item) => item.id === nextId);
+        if (!next) {
+          for (const [id, list] of loaded) {
+            const found = list.find((item) => item.id === nextId);
+            if (found) {
+              next = found;
+              owner = id;
+              break;
+            }
+          }
+        }
+        if (next) {
+          await fill(owner, next, depth + 1);
+        }
+      }
+    }
+    await fill(databaseId, changed, 0);
+    if (formulaHasCycle(changed.id, deps)) {
+      throw new ValidationError("Cycle");
+    }
+  }
+
+  async function assertRollup(databaseId: string, properties: readonly DatabaseProperty[], rollup: RollupConfig) {
+    const relation = properties.find((item) => item.id === rollup.relationPropertyId);
+    if (!relation || relation.type !== "relation" || !relation.relation) {
+      throw new ValidationError("Invalid property");
+    }
+    if (rollup.fn === "count") {
+      return;
+    }
+    const targetProperties =
+      relation.relation.targetDatabaseId === databaseId ? properties : await propertyRows(relation.relation.targetDatabaseId);
+    const target = targetProperties.find((item) => item.id === rollup.targetPropertyId);
+    if (!target) {
+      throw new ValidationError("Invalid property");
+    }
+    const numeric = target.type === "number" || target.type === "formula" || target.type === "rollup";
+    const ordered = numeric || target.type === "date";
+    if ((rollup.fn === "sum" || rollup.fn === "average") && !numeric) {
+      throw new ValidationError("Invalid property");
+    }
+    if ((rollup.fn === "min" || rollup.fn === "max") && !ordered) {
+      throw new ValidationError("Invalid property");
+    }
+  }
+
+  function formulaRow(row: LoadedRow, databaseId: string): FormulaRow {
+    const cells = new Map<string, FormulaCell>();
+    for (const [id, cell] of row.cells) {
+      if (cell.kind === "file") {
+        cells.set(id, { kind: "file", name: cell.name });
+      } else {
+        cells.set(id, cell);
+      }
+    }
+    return {
+      id: row.id,
+      title: row.title,
+      databaseId,
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
+      cells,
+    };
+  }
+
+  async function livePages(ids: readonly string[]): Promise<Map<string, { title: string; databaseId: string }>> {
+    const live = new Map<string, { title: string; databaseId: string }>();
+    for (const chunk of chunks(ids, BIND_CHUNK)) {
+      const marks = chunk.map(() => "?").join(", ");
+      const result = await db
+        .prepare(
+          `SELECT id, title, database_id
+           FROM pages
+           WHERE user_id = ? AND deleted_at IS NULL AND database_id IS NOT NULL AND id IN (${marks})`,
+        )
+        .bind(userId, ...chunk)
+        .all<Row>();
+      for (const row of result.results) {
+        if (row.database_id === null || row.database_id === undefined) {
+          continue;
+        }
+        live.set(asText(row.id), { title: asText(row.title), databaseId: asText(row.database_id) });
+      }
+    }
+    return live;
+  }
+
+  async function bundleOf(databaseId: string, properties: readonly DatabaseProperty[], rows: readonly LoadedRow[]): Promise<FormulaDatabase> {
+    return { id: databaseId, properties, rows: rows.map((row) => formulaRow(row, databaseId)) };
+  }
+
+  async function gather(databaseId: string, properties: readonly DatabaseProperty[], rows: readonly LoadedRow[]) {
+    const bundles = new Map<string, FormulaDatabase>();
+    bundles.set(databaseId, await bundleOf(databaseId, properties, rows));
+    const hopCycles = new Set<string>();
+    const queued = new Set<string>([databaseId]);
+    const queue: { id: string; depth: number }[] = [];
+    function enqueue(bundle: FormulaDatabase, depth: number) {
+      for (const property of bundle.properties) {
+        if (property.type !== "rollup" || !property.rollup) {
+          continue;
+        }
+        const relation = bundle.properties.find((item) => item.id === property.rollup?.relationPropertyId);
+        const targetDatabaseId = relation?.relation?.targetDatabaseId;
+        if (!targetDatabaseId) {
+          continue;
+        }
+        if (depth + 1 > MAX_FORMULA_HOPS) {
+          hopCycles.add(property.id);
+          continue;
+        }
+        if (!queued.has(targetDatabaseId)) {
+          queued.add(targetDatabaseId);
+          queue.push({ id: targetDatabaseId, depth: depth + 1 });
+        }
+      }
+    }
+    enqueue(bundles.get(databaseId)!, 0);
+    while (queue.length > 0) {
+      const next = queue.shift();
+      if (!next || bundles.has(next.id)) {
+        continue;
+      }
+      const nextProperties = await propertyRows(next.id);
+      const nextRows = await loadRows(next.id, nextProperties);
+      const bundle = await bundleOf(next.id, nextProperties, nextRows);
+      bundles.set(next.id, bundle);
+      enqueue(bundle, next.depth);
+    }
+    const ids = new Set<string>();
+    for (const bundle of bundles.values()) {
+      for (const row of bundle.rows) {
+        for (const cell of row.cells.values()) {
+          if (cell.kind === "relation") {
+            for (const id of cell.pageIds) {
+              ids.add(id);
+            }
+          }
+        }
+      }
+    }
+    return { databases: [...bundles.values()], live: await livePages([...ids]), hopCycles };
+  }
+
+  async function computedTable(databaseId: string, properties: readonly DatabaseProperty[], rows: readonly LoadedRow[]) {
+    const needs = properties.some((property) => property.type === "relation" || property.type === "rollup" || property.type === "formula");
+    if (!needs) {
+      return new Map<string, Map<string, PublicCell | null>>();
+    }
+    const gathered = await gather(databaseId, properties, rows);
+    return projectComputedCells(gathered.databases, gathered.live, now(), gathered.hopCycles);
+  }
+
   async function propertyRows(databaseId: string): Promise<DatabaseProperty[]> {
     const result = await db
       .prepare(
@@ -1157,21 +1481,7 @@ export function databaseMethods(db: D1Database, userId: UserId, objects: ObjectS
     const properties: DatabaseProperty[] = [];
     for (const row of result.results) {
       const type = asText(row.type);
-      if (
-        type !== "text" &&
-        type !== "number" &&
-        type !== "select" &&
-        type !== "multi_select" &&
-        type !== "status" &&
-        type !== "date" &&
-        type !== "checkbox" &&
-        type !== "url" &&
-        type !== "email" &&
-        type !== "phone" &&
-        type !== "file" &&
-        type !== "created_time" &&
-        type !== "edited_time"
-      ) {
+      if (!isPropertyType(type)) {
         continue;
       }
       let stored: unknown = null;
@@ -1180,11 +1490,15 @@ export function databaseMethods(db: D1Database, userId: UserId, objects: ObjectS
       } catch {
         stored = null;
       }
+      const config = readPropertyConfig(type, stored);
       properties.push({
         id: asText(row.id),
         name: asText(row.name),
         type,
-        options: readPropertyOptions(type, stored),
+        options: config.options,
+        relation: config.relation,
+        rollup: config.rollup,
+        formula: config.formula,
       });
     }
     return properties;
@@ -1303,7 +1617,7 @@ export function databaseMethods(db: D1Database, userId: UserId, objects: ObjectS
     const view = await viewConfig(id, properties);
     return {
       ...database,
-      properties,
+      properties: showFormulas(properties),
       filters: view.config.filters,
       sorts: view.config.sorts,
       type: view.type ?? "table",
@@ -1317,7 +1631,11 @@ export function databaseMethods(db: D1Database, userId: UserId, objects: ObjectS
   async function oneRow(databaseId: string, pageId: string, properties: readonly DatabaseProperty[]): Promise<DatabaseQueryRow | null> {
     const loaded = await loadRows(databaseId, properties);
     const row = loaded.find((item) => item.id === pageId);
-    return row ? toPublicRow(row, properties) : null;
+    if (!row) {
+      return null;
+    }
+    const computed = await computedTable(databaseId, properties, loaded);
+    return toPublicRow(row, properties, computed.get(row.id));
   }
 
   function hostPage(pageId: string) {
@@ -1493,48 +1811,73 @@ export function databaseMethods(db: D1Database, userId: UserId, objects: ObjectS
       if (!(await visibleDatabase(databaseId))) {
         return null;
       }
-      const count = await db
-        .prepare(
-          `SELECT COUNT(*) AS n
-           FROM database_properties
-           WHERE user_id = ? AND database_id = ?`,
-        )
-        .bind(userId, databaseId)
-        .first<Row>();
-      if (asInt(count?.n) >= MAX_PROPERTIES) {
+      if ((await propertyCount(databaseId)) >= MAX_PROPERTIES) {
         throw new ValidationError("Property limit reached");
       }
-      const tail = await db
-        .prepare(
-          `SELECT sort_key
-           FROM database_properties
-           WHERE user_id = ? AND database_id = ?
-           ORDER BY sort_key DESC
-           LIMIT 1`,
-        )
-        .bind(userId, databaseId)
-        .first<Row>();
-      const options = publicOptions(input.options, null);
+      const existing = await propertyRows(databaseId);
       const id = crypto.randomUUID();
-      const inserted = await db
-        .prepare(
-          `INSERT INTO database_properties (user_id, id, database_id, type, name, config_json, sort_key)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        )
-        .bind(
-          userId,
+      const options = publicOptions(input.options, null);
+      let relation = null as DatabaseProperty["relation"];
+      let rollup = null as DatabaseProperty["rollup"];
+      let formula = null as DatabaseProperty["formula"];
+      const statements = [];
+      if (input.type === "relation" && input.relation) {
+        if (!(await visibleDatabase(input.relation.targetDatabaseId))) {
+          return null;
+        }
+        const cross = input.relation.twoWay && input.relation.targetDatabaseId !== databaseId;
+        if (cross && (await propertyCount(input.relation.targetDatabaseId)) >= MAX_PROPERTIES) {
+          throw new ValidationError("Property limit reached");
+        }
+        const reverseId = input.relation.twoWay ? (cross ? crypto.randomUUID() : id) : null;
+        relation = {
+          targetDatabaseId: input.relation.targetDatabaseId,
+          twoWay: input.relation.twoWay,
+          reversePropertyId: reverseId,
+        };
+        if (cross && reverseId) {
+          const reverse = {
+            targetDatabaseId: databaseId,
+            twoWay: true,
+            reversePropertyId: id,
+          };
+          statements.push(
+            insertProperty(
+              reverseId,
+              input.relation.targetDatabaseId,
+              "relation",
+              input.name,
+              propertyConfigJson({ options: [], relation: reverse, rollup: null, formula: null }),
+              sortKeyBetween(await tailSortKey(input.relation.targetDatabaseId), null),
+            ),
+            rollbackGuard(db),
+          );
+        }
+      } else if (input.type === "rollup" && input.rollup) {
+        await assertRollup(databaseId, existing, input.rollup);
+        rollup = input.rollup;
+      } else if (input.type === "formula" && input.formula) {
+        formula = {
+          source: compileFormula(input.formula.source, lookupName(existing, { id, name: input.name })),
+        };
+      }
+      const created: DatabaseProperty = { id, name: input.name, type: input.type, options, relation, rollup, formula };
+      if (created.type === "formula" || created.type === "rollup") {
+        await assertNoCycle(databaseId, created, existing);
+      }
+      statements.push(
+        insertProperty(
           id,
           databaseId,
           input.type,
           input.name,
-          configJson(options),
-          sortKeyBetween(tail ? asText(tail.sort_key) : null, null),
-        )
-        .run();
-      if ((inserted.meta?.changes ?? 0) === 0) {
-        return null;
-      }
-      return { id, name: input.name, type: input.type, options };
+          propertyConfigJson(created),
+          sortKeyBetween(await tailSortKey(databaseId), null),
+        ),
+        rollbackGuard(db),
+      );
+      await db.batch(statements);
+      return showFormulas([...existing, created]).find((property) => property.id === id) ?? created;
     },
 
     async updateDatabaseProperty(
@@ -1552,6 +1895,72 @@ export function databaseMethods(db: D1Database, userId: UserId, objects: ObjectS
       }
       const name = patch.name ?? current.name;
       let options = current.options;
+      let relation = current.relation;
+      let rollup = current.rollup;
+      let formula = current.formula;
+      const linked: ReturnType<typeof insertProperty>[] = [];
+      if (current.type === "relation" && patch.relation && current.relation && patch.relation.twoWay !== current.relation.twoWay) {
+        if (!patch.relation.twoWay) {
+          const reverseId = current.relation.reversePropertyId;
+          const targetDatabaseId = current.relation.targetDatabaseId;
+          relation = { ...current.relation, twoWay: false, reversePropertyId: null };
+          if (reverseId && reverseId !== current.id) {
+            const reverse = (await propertyRows(targetDatabaseId)).find((item) => item.id === reverseId);
+            if (reverse?.relation) {
+              linked.push(
+                updateProperty(
+                  targetDatabaseId,
+                  reverse.id,
+                  reverse.name,
+                  propertyConfigJson({
+                    options: reverse.options,
+                    relation: { ...reverse.relation, twoWay: false, reversePropertyId: null },
+                    rollup: null,
+                    formula: null,
+                  }),
+                ),
+              );
+            }
+          }
+        } else if (current.relation.targetDatabaseId === databaseId) {
+          relation = { ...current.relation, twoWay: true, reversePropertyId: current.id };
+        } else {
+          if ((await propertyCount(current.relation.targetDatabaseId)) >= MAX_PROPERTIES) {
+            throw new ValidationError("Property limit reached");
+          }
+          const reverseId = crypto.randomUUID();
+          relation = { ...current.relation, twoWay: true, reversePropertyId: reverseId };
+          linked.push(
+            insertProperty(
+              reverseId,
+              current.relation.targetDatabaseId,
+              "relation",
+              name,
+              propertyConfigJson({
+                options: [],
+                relation: { targetDatabaseId: databaseId, twoWay: true, reversePropertyId: current.id },
+                rollup: null,
+                formula: null,
+              }),
+              sortKeyBetween(await tailSortKey(current.relation.targetDatabaseId), null),
+            ),
+            rollbackGuard(db),
+          );
+        }
+      }
+      if (current.type === "rollup" && patch.rollup) {
+        await assertRollup(databaseId, properties, patch.rollup);
+        rollup = patch.rollup;
+      }
+      if (current.type === "formula" && patch.formula) {
+        formula = {
+          source: compileFormula(patch.formula.source, lookupName(properties, { id: current.id, name })),
+        };
+      }
+      const nextProperty: DatabaseProperty = { id: propertyId, name, type: current.type, options, relation, rollup, formula };
+      if ((current.type === "formula" && patch.formula) || (current.type === "rollup" && patch.rollup)) {
+        await assertNoCycle(databaseId, nextProperty, properties);
+      }
       const removed: string[] = [];
       if (patch.options) {
         const existing = new Set(current.options.map((option) => option.id));
@@ -1637,18 +2046,12 @@ export function databaseMethods(db: D1Database, userId: UserId, objects: ObjectS
           );
         }
       }
-      statements.push(
-        db
-          .prepare(
-            `UPDATE database_properties
-             SET name = ?, config_json = ?
-             WHERE user_id = ? AND id = ? AND database_id = ?`,
-          )
-          .bind(name, configJson(options), userId, propertyId, databaseId),
-        rollbackGuard(db),
-      );
+      const saved = { ...nextProperty, options };
+      statements.push(...linked);
+      statements.push(updateProperty(databaseId, propertyId, name, propertyConfigJson(saved)), rollbackGuard(db));
       await db.batch(statements);
-      return { id: propertyId, name, type: current.type, options };
+      const listed = properties.map((property) => (property.id === propertyId ? saved : property));
+      return showFormulas(listed).find((property) => property.id === propertyId) ?? saved;
     },
 
     async deleteDatabaseProperty(databaseId: string, propertyId: string): Promise<boolean> {
@@ -1657,12 +2060,17 @@ export function databaseMethods(db: D1Database, userId: UserId, objects: ObjectS
         return false;
       }
       const properties = await propertyRows(databaseId);
-      if (!properties.some((property) => property.id === propertyId)) {
+      const current = properties.find((property) => property.id === propertyId);
+      if (!current) {
         return false;
       }
       const view = await viewConfig(databaseId, properties);
       const nextView = viewWithoutProperty(view.config, propertyId);
       const timestamp = now();
+      const reverse =
+        current.type === "relation" && current.relation?.reversePropertyId && current.relation.reversePropertyId !== current.id
+          ? (await propertyRows(current.relation.targetDatabaseId)).find((item) => item.id === current.relation?.reversePropertyId)
+          : undefined;
       await db.batch([
         db
           .prepare(
@@ -1690,6 +2098,21 @@ export function databaseMethods(db: D1Database, userId: UserId, objects: ObjectS
              WHERE user_id = ? AND database_id = ?`,
           )
           .bind(viewJson(nextView), userId, databaseId),
+        ...(reverse?.relation && current.relation
+          ? [
+              updateProperty(
+                current.relation.targetDatabaseId,
+                reverse.id,
+                reverse.name,
+                propertyConfigJson({
+                  options: reverse.options,
+                  relation: { ...reverse.relation, twoWay: false, reversePropertyId: null },
+                  rollup: null,
+                  formula: null,
+                }),
+              ),
+            ]
+          : []),
       ]);
       return true;
     },
@@ -1822,6 +2245,97 @@ export function databaseMethods(db: D1Database, userId: UserId, objects: ObjectS
         }
       }
       const timestamp = now();
+      const reverseWrites = [];
+      if (property.type === "relation") {
+        if (!property.relation) {
+          throw new ValidationError("Invalid property value");
+        }
+        const nextIds = encoded.clear ? [] : parseIdList(encoded.json);
+        if (nextIds.length > 0) {
+          const found = new Set<string>();
+          for (const chunk of chunks(nextIds, BIND_CHUNK)) {
+            const marks = chunk.map(() => "?").join(", ");
+            const result = await db
+              .prepare(
+                `SELECT id
+                 FROM pages
+                 WHERE user_id = ? AND database_id = ? AND deleted_at IS NULL AND id IN (${marks})`,
+              )
+              .bind(userId, property.relation.targetDatabaseId, ...chunk)
+              .all<Row>();
+            for (const row of result.results) {
+              found.add(asText(row.id));
+            }
+          }
+          if (found.size !== nextIds.length) {
+            throw new ValidationError("Invalid property value");
+          }
+        }
+        if (property.relation.twoWay && property.relation.reversePropertyId) {
+          const currentCell = await db
+            .prepare(
+              `SELECT value_json
+               FROM page_properties
+               WHERE user_id = ? AND page_id = ? AND property_id = ?`,
+            )
+            .bind(userId, pageId, property.id)
+            .first<Row>();
+          const currentIds = currentCell ? parseIdList(currentCell.value_json) : [];
+          const currentSet = new Set(currentIds);
+          const nextSet = new Set(nextIds);
+          const added = nextIds.filter((item) => !currentSet.has(item));
+          const removed = currentIds.filter((item) => !nextSet.has(item));
+          const reverseId = property.relation.reversePropertyId;
+          const others = [...new Set([...added, ...removed])].filter((item) => !(item === pageId && reverseId === property.id));
+          const existing = new Map<string, string[]>();
+          for (const chunk of chunks(others, BIND_CHUNK)) {
+            const marks = chunk.map(() => "?").join(", ");
+            const result = await db
+              .prepare(
+                `SELECT page_id, value_json
+                 FROM page_properties
+                 WHERE user_id = ? AND property_id = ? AND page_id IN (${marks})`,
+              )
+              .bind(userId, reverseId, ...chunk)
+              .all<Row>();
+            for (const row of result.results) {
+              existing.set(asText(row.page_id), parseIdList(row.value_json));
+            }
+          }
+          for (const otherId of others) {
+            let list = existing.get(otherId) ?? [];
+            if (added.includes(otherId) && !list.includes(pageId)) {
+              list = [...list, pageId];
+            }
+            if (removed.includes(otherId)) {
+              list = list.filter((item) => item !== pageId);
+            }
+            if (list.length > MAX_RELATION_LINKS) {
+              throw new ValidationError("Invalid property value");
+            }
+            const previous = existing.get(otherId) ?? [];
+            if (JSON.stringify(list) === JSON.stringify(previous)) {
+              continue;
+            }
+            reverseWrites.push(
+              db
+                .prepare(
+                  `INSERT INTO page_properties (user_id, page_id, property_id, value_json)
+                   VALUES (?, ?, ?, ?)
+                   ON CONFLICT (user_id, page_id, property_id) DO UPDATE SET value_json = excluded.value_json`,
+                )
+                .bind(userId, otherId, reverseId, JSON.stringify(list)),
+              db
+                .prepare(
+                  `UPDATE pages
+                   SET updated_at = ?, version = version + 1
+                   WHERE user_id = ? AND id = ? AND deleted_at IS NULL`,
+                )
+                .bind(timestamp, userId, otherId),
+            );
+          }
+        }
+      }
       // D1 rejects a data-modifying CTE (WITH ... UPDATE). batch is the local transaction.
       // The guard aborts the batch when the page update matches nothing, so the cell write cannot commit alone.
       const touch = db
@@ -1848,7 +2362,7 @@ export function databaseMethods(db: D1Database, userId: UserId, objects: ObjectS
             .bind(userId, pageId, property.id, encoded.json);
       let touched: D1Result<Row>[];
       try {
-        touched = await db.batch([touch, rollbackGuard(db), write]);
+        touched = await db.batch([touch, rollbackGuard(db), write, ...reverseWrites]);
       } catch (error) {
         const message = error instanceof Error ? error.message : "";
         if (/constraint failed/i.test(message)) {
@@ -1873,11 +2387,9 @@ export function databaseMethods(db: D1Database, userId: UserId, objects: ObjectS
       }
       const properties = await propertyRows(id);
       const view = await viewConfig(id, properties);
-      const ordered = orderRows(
-        await loadRows(id, properties),
-        properties,
-        query?.unfiltered ? { filters: [], sorts: [] } : view.config,
-      );
+      const loaded = await loadRows(id, properties);
+      const computed = await computedTable(id, properties, loaded);
+      const ordered = orderRows(loaded, properties, query?.unfiltered ? { filters: [], sorts: [] } : view.config, computed);
       let start = 0;
       if (page.cursor !== null) {
         const index = ordered.findIndex((row) => row.id === page.cursor);
@@ -1889,9 +2401,39 @@ export function databaseMethods(db: D1Database, userId: UserId, objects: ObjectS
       const slice = ordered.slice(start, start + page.pageSize);
       const last = slice[slice.length - 1];
       return {
-        items: slice.map((row) => toPublicRow(row, properties)),
+        items: slice.map((row) => toPublicRow(row, properties, computed.get(row.id))),
         nextCursor: start + page.pageSize < ordered.length && last ? encodeCursor(last.id) : null,
       };
+    },
+
+    async listVisibleDatabases(query?: ListQuery): Promise<CursorPage<{ id: string; pageId: string; title: string }>> {
+      const page = resolvePage(query);
+      const after = page.cursor === null ? "" : asId(page.cursor);
+      const result = await db
+        .prepare(
+          `SELECT databases.id AS id, databases.page_id AS page_id, host.title AS title
+           FROM databases
+           JOIN pages AS host
+             ON host.user_id = databases.user_id
+            AND host.id = databases.page_id
+            AND host.deleted_at IS NULL
+           WHERE databases.user_id = ?
+             AND databases.placement IN ('page', 'inline')
+             AND databases.id > ?
+           ORDER BY databases.id ASC
+           LIMIT ?`,
+        )
+        .bind(userId, after, page.pageSize + 1)
+        .all<Row>();
+      const items = result.results.map((row) => ({
+        id: asText(row.id),
+        pageId: asText(row.page_id),
+        title: asText(row.title),
+      }));
+      const hasMore = items.length > page.pageSize;
+      const kept = hasMore ? items.slice(0, page.pageSize) : items;
+      const last = kept[kept.length - 1];
+      return { items: kept, nextCursor: hasMore && last ? encodeCursor(last.id) : null };
     },
   };
 }
