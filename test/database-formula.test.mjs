@@ -766,3 +766,43 @@ test("关联目标超过 50 个库时说明先显示 50 个", async () => {
     await page.close();
   }
 });
+
+test("设置里打开双向后，对方库能看到旧链接", async () => {
+  const sideA = await createPage("回填甲方");
+  const sideB = await createPage("回填乙方");
+  const databaseA = await createDatabase(sideA.id);
+  const databaseB = await createDatabase(sideB.id);
+  const relation = await addProperty(databaseA.id, {
+    name: "关联",
+    type: "relation",
+    relation: { targetDatabaseId: databaseB.id, twoWay: false },
+  });
+  const origin = await addRow(databaseA.id, "甲行");
+  const other = await addRow(databaseB.id, "乙行");
+  await writeCell(databaseA.id, origin.id, relation.id, [other.id]);
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  try {
+    await openLibrary(page, sideA.id);
+    await page.getByRole("button", { name: "关联 甲行 乙行" }).waitFor();
+    await page.getByRole("button", { name: "关联", exact: true }).focus();
+    await page.keyboard.press("Enter");
+    await page.getByRole("menuitem", { name: "编辑", exact: true }).waitFor();
+    await page.keyboard.press("Enter");
+    const editing = page.getByRole("dialog", { name: "编辑关联" });
+    await assertOnePrimary(page);
+    const toggle = editing.getByRole("checkbox", { name: "在对方也显示" });
+    await toggle.focus();
+    assert.equal(await toggle.isChecked(), false);
+    await page.keyboard.press("Space");
+    assert.equal(await toggle.isChecked(), true);
+    await editing.getByRole("button", { name: "保存", exact: true }).focus();
+    await page.keyboard.press("Enter");
+    await editing.waitFor({ state: "detached" });
+    await page.getByRole("button", { name: "关联 甲行 乙行" }).waitFor();
+    await openLibrary(page, sideB.id);
+    await page.getByRole("button", { name: "关联 乙行 甲行" }).waitFor();
+    await assertOnePrimary(page);
+  } finally {
+    await page.close();
+  }
+});

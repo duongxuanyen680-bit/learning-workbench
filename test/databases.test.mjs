@@ -223,6 +223,34 @@ function rowByTitle(page, title) {
   return row;
 }
 
+function patchProperty(user, databaseId, propertyId, patch) {
+  return send(user, `/api/databases/${databaseId}/properties/${propertyId}`, {
+    method: "PATCH",
+    body: JSON.stringify(patch),
+  });
+}
+
+async function allRows(user, databaseId) {
+  const rows = [];
+  let cursor = null;
+  for (;;) {
+    const query = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
+    const page = await rowsOf(user, databaseId, query);
+    rows.push(...page.rows);
+    if (!page.nextCursor) {
+      return rows;
+    }
+    cursor = page.nextCursor;
+  }
+}
+
+function sameLinks(cell, expected) {
+  assert.ok(Array.isArray(cell));
+  const got = cell.map((item) => `${item.pageId}\t${item.title}`).sort();
+  const want = expected.map((item) => `${item.pageId}\t${item.title}`).sort();
+  assert.deepEqual(got, want);
+}
+
 describe("databases", { concurrency: false }, () => {
   before(async () => {
     previousDir = process.cwd();
@@ -1707,5 +1735,195 @@ describe("databases", { concurrency: false }, () => {
     });
     assert.equal(reversed.status, 200, reversed.text);
     assert.equal((await rowsOf(USER_A, left.id)).rows[0].title, "四");
+  });
+
+  test("单向关联改成双向后对方行能看到旧链接，重复提交不增多，改回单向不删", async () => {
+    const hostA = await createPage(USER_A, { title: "回填甲标题" });
+    const hostB = await createPage(USER_A, { title: "回填乙标题" });
+    const hostC = await createPage(USER_B, { title: "别人的库标题" });
+    const left = await createDatabase(USER_A, hostA.id, "page");
+    const right = await createDatabase(USER_A, hostB.id, "page");
+    const outsider = await createDatabase(USER_B, hostC.id, "page");
+    const outsiderRow = await addRow(USER_B, outsider.id, "别人的行");
+    const link = await addProperty(USER_A, left.id, {
+      name: "对方",
+      type: "relation",
+      relation: { targetDatabaseId: right.id, twoWay: false },
+    });
+    const rowA = await addRow(USER_A, left.id, "甲");
+    const rowD = await addRow(USER_A, left.id, "丁");
+    const rowB = await addRow(USER_A, right.id, "乙");
+    const rowC = await addRow(USER_A, right.id, "丙");
+    await writeCell(USER_A, left.id, rowA.id, link.id, [rowB.id, rowC.id]);
+    await writeCell(USER_A, left.id, rowD.id, link.id, [rowB.id]);
+    const denied = await patchProperty(USER_B, left.id, link.id, { relation: { twoWay: true } });
+    assertError(denied, 404, "NOT_FOUND");
+    assert.equal(denied.text.includes("回填甲标题"), false);
+    assert.equal(denied.text.includes("回填乙标题"), false);
+    assert.equal((await databaseOf(USER_B, outsider.id)).properties.length, 0);
+    assert.equal((await rowsOf(USER_B, outsider.id)).rows.some((item) => item.id === outsiderRow.id && item.title === "别人的行"), true);
+
+    const opened = await patchProperty(USER_A, left.id, link.id, { relation: { twoWay: true } });
+    assert.equal(opened.status, 200, opened.text);
+    const mirrorId = body(opened).relation.reversePropertyId;
+    assert.equal(body(opened).relation.twoWay, true);
+    const mirror = (await databaseOf(USER_A, right.id)).properties.find((item) => item.id === mirrorId);
+    assert.ok(mirror);
+    assert.equal(mirror.relation.reversePropertyId, link.id);
+    assert.equal(mirror.relation.targetDatabaseId, left.id);
+    const firstRight = await rowsOf(USER_A, right.id);
+    sameLinks(rowByTitle(firstRight, "乙").cells[mirrorId], [
+      { pageId: rowA.id, title: "甲" },
+      { pageId: rowD.id, title: "丁" },
+    ]);
+    sameLinks(rowByTitle(firstRight, "丙").cells[mirrorId], [{ pageId: rowA.id, title: "甲" }]);
+    const firstLeft = await rowsOf(USER_A, left.id);
+    sameLinks(rowByTitle(firstLeft, "甲").cells[link.id], [
+      { pageId: rowB.id, title: "乙" },
+      { pageId: rowC.id, title: "丙" },
+    ]);
+    sameLinks(rowByTitle(firstLeft, "丁").cells[link.id], [{ pageId: rowB.id, title: "乙" }]);
+
+    const repeated = await patchProperty(USER_A, left.id, link.id, { relation: { twoWay: true } });
+    assert.equal(repeated.status, 200, repeated.text);
+    assert.equal(body(repeated).relation.reversePropertyId, mirrorId);
+    const againRight = await rowsOf(USER_A, right.id);
+    sameLinks(rowByTitle(againRight, "乙").cells[mirrorId], [
+      { pageId: rowA.id, title: "甲" },
+      { pageId: rowD.id, title: "丁" },
+    ]);
+    sameLinks(rowByTitle(againRight, "丙").cells[mirrorId], [{ pageId: rowA.id, title: "甲" }]);
+    assert.equal((await databaseOf(USER_A, right.id)).properties.length, 1);
+
+    const closed = await patchProperty(USER_A, left.id, link.id, { relation: { twoWay: false } });
+    assert.equal(closed.status, 200, closed.text);
+    assert.equal(body(closed).relation.twoWay, false);
+    assert.equal(body(closed).relation.reversePropertyId, null);
+    const closedAgain = await patchProperty(USER_A, left.id, link.id, { relation: { twoWay: false } });
+    assert.equal(closedAgain.status, 200, closedAgain.text);
+    const keptMirror = (await databaseOf(USER_A, right.id)).properties.find((item) => item.id === mirrorId);
+    assert.equal(keptMirror.relation.twoWay, false);
+    assert.equal(keptMirror.relation.reversePropertyId, null);
+    const keptRight = await rowsOf(USER_A, right.id);
+    sameLinks(rowByTitle(keptRight, "乙").cells[mirrorId], [
+      { pageId: rowA.id, title: "甲" },
+      { pageId: rowD.id, title: "丁" },
+    ]);
+    sameLinks(rowByTitle(keptRight, "丙").cells[mirrorId], [{ pageId: rowA.id, title: "甲" }]);
+    const keptLeft = await rowsOf(USER_A, left.id);
+    sameLinks(rowByTitle(keptLeft, "甲").cells[link.id], [
+      { pageId: rowB.id, title: "乙" },
+      { pageId: rowC.id, title: "丙" },
+    ]);
+    sameLinks(rowByTitle(keptLeft, "丁").cells[link.id], [{ pageId: rowB.id, title: "乙" }]);
+
+    const reopened = await patchProperty(USER_A, left.id, link.id, { relation: { twoWay: true } });
+    assert.equal(reopened.status, 200, reopened.text);
+    const freshId = body(reopened).relation.reversePropertyId;
+    assert.notEqual(freshId, mirrorId);
+    const reopenedRight = await rowsOf(USER_A, right.id);
+    sameLinks(rowByTitle(reopenedRight, "乙").cells[freshId], [
+      { pageId: rowA.id, title: "甲" },
+      { pageId: rowD.id, title: "丁" },
+    ]);
+    sameLinks(rowByTitle(reopenedRight, "乙").cells[mirrorId], [
+      { pageId: rowA.id, title: "甲" },
+      { pageId: rowD.id, title: "丁" },
+    ]);
+    sameLinks(rowByTitle(reopenedRight, "丙").cells[freshId], [{ pageId: rowA.id, title: "甲" }]);
+    assert.equal((await databaseOf(USER_B, outsider.id)).properties.length, 0);
+  });
+
+  test("同一张库的单向关联改成双向后补上反向，再打开不重复", async () => {
+    const host = await createPage(USER_A, { title: "自关联回填" });
+    const database = await createDatabase(USER_A, host.id, "page");
+    const link = await addProperty(USER_A, database.id, {
+      name: "自己",
+      type: "relation",
+      relation: { targetDatabaseId: database.id, twoWay: false },
+    });
+    const rowA = await addRow(USER_A, database.id, "甲");
+    const rowB = await addRow(USER_A, database.id, "乙");
+    await writeCell(USER_A, database.id, rowA.id, link.id, [rowB.id]);
+    const opened = await patchProperty(USER_A, database.id, link.id, { relation: { twoWay: true } });
+    assert.equal(opened.status, 200, opened.text);
+    assert.equal(body(opened).relation.reversePropertyId, link.id);
+    const linked = await rowsOf(USER_A, database.id);
+    sameLinks(rowByTitle(linked, "甲").cells[link.id], [{ pageId: rowB.id, title: "乙" }]);
+    sameLinks(rowByTitle(linked, "乙").cells[link.id], [{ pageId: rowA.id, title: "甲" }]);
+    const repeated = await patchProperty(USER_A, database.id, link.id, { relation: { twoWay: true } });
+    assert.equal(repeated.status, 200, repeated.text);
+    const again = await rowsOf(USER_A, database.id);
+    sameLinks(rowByTitle(again, "甲").cells[link.id], [{ pageId: rowB.id, title: "乙" }]);
+    sameLinks(rowByTitle(again, "乙").cells[link.id], [{ pageId: rowA.id, title: "甲" }]);
+    const closed = await patchProperty(USER_A, database.id, link.id, { relation: { twoWay: false } });
+    assert.equal(closed.status, 200, closed.text);
+    assert.equal(body(closed).relation.twoWay, false);
+    const kept = await rowsOf(USER_A, database.id);
+    sameLinks(rowByTitle(kept, "甲").cells[link.id], [{ pageId: rowB.id, title: "乙" }]);
+    sameLinks(rowByTitle(kept, "乙").cells[link.id], [{ pageId: rowA.id, title: "甲" }]);
+    const reopened = await patchProperty(USER_A, database.id, link.id, { relation: { twoWay: true } });
+    assert.equal(reopened.status, 200, reopened.text);
+    const restored = await rowsOf(USER_A, database.id);
+    sameLinks(rowByTitle(restored, "甲").cells[link.id], [{ pageId: rowB.id, title: "乙" }]);
+    sameLinks(rowByTitle(restored, "乙").cells[link.id], [{ pageId: rowA.id, title: "甲" }]);
+    assert.equal((await databaseOf(USER_A, database.id)).properties.filter((item) => item.type === "relation").length, 1);
+  });
+
+  test("第 201 行上的旧链接改成双向后也会出现在对方行", async () => {
+    const hostA = await createPage(USER_A, { title: "窗口外甲" });
+    const hostB = await createPage(USER_A, { title: "窗口外乙" });
+    const left = await createDatabase(USER_A, hostA.id, "page");
+    const right = await createDatabase(USER_A, hostB.id, "page");
+    const link = await addProperty(USER_A, left.id, {
+      name: "对方",
+      type: "relation",
+      relation: { targetDatabaseId: right.id, twoWay: false },
+    });
+    let last = null;
+    for (let index = 0; index < 201; index += 1) {
+      last = await addRow(USER_A, left.id, `行${index}`);
+    }
+    const target = await addRow(USER_A, right.id, "乙");
+    await writeCell(USER_A, left.id, last.id, link.id, [target.id]);
+    const opened = await patchProperty(USER_A, left.id, link.id, { relation: { twoWay: true } });
+    assert.equal(opened.status, 200, opened.text);
+    const mirrorId = body(opened).relation.reversePropertyId;
+    sameLinks(rowByTitle(await rowsOf(USER_A, right.id), "乙").cells[mirrorId], [{ pageId: last.id, title: "行200" }]);
+    const source = await allRows(USER_A, left.id);
+    assert.equal(source.length, 201);
+    sameLinks(source.find((item) => item.id === last.id).cells[link.id], [{ pageId: target.id, title: "乙" }]);
+    const firstPage = await rowsOf(USER_A, left.id, "?pageSize=50");
+    assert.equal(firstPage.rows.some((item) => item.id === last.id), false);
+  });
+
+  test("反向会超过 100 条时改双向被拒绝，原来的链接还在", async () => {
+    const hostA = await createPage(USER_A, { title: "上限甲" });
+    const hostB = await createPage(USER_A, { title: "上限乙" });
+    const left = await createDatabase(USER_A, hostA.id, "page");
+    const right = await createDatabase(USER_A, hostB.id, "page");
+    const link = await addProperty(USER_A, left.id, {
+      name: "对方",
+      type: "relation",
+      relation: { targetDatabaseId: right.id, twoWay: false },
+    });
+    const target = await addRow(USER_A, right.id, "乙");
+    const sources = [];
+    for (let index = 0; index < 101; index += 1) {
+      const row = await addRow(USER_A, left.id, `源${index}`);
+      await writeCell(USER_A, left.id, row.id, link.id, [target.id]);
+      sources.push(row);
+    }
+    const denied = await patchProperty(USER_A, left.id, link.id, { relation: { twoWay: true } });
+    assertError(denied, 400, "VALIDATION_ERROR", "Invalid property value");
+    const stored = (await databaseOf(USER_A, left.id)).properties.find((item) => item.id === link.id);
+    assert.equal(stored.relation.twoWay, false);
+    assert.equal(stored.relation.reversePropertyId, null);
+    assert.equal((await databaseOf(USER_A, right.id)).properties.length, 0);
+    const leftRows = await allRows(USER_A, left.id);
+    assert.equal(leftRows.length, 101);
+    sameLinks(leftRows.find((item) => item.id === sources[0].id).cells[link.id], [{ pageId: target.id, title: "乙" }]);
+    sameLinks(leftRows.find((item) => item.id === sources[100].id).cells[link.id], [{ pageId: target.id, title: "乙" }]);
+    assert.equal((await rowsOf(USER_A, right.id)).rows.length, 1);
   });
 });
