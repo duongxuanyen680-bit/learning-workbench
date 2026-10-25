@@ -214,6 +214,16 @@ function formulaPreviewFailed(text: string): boolean {
   return FORMULA_ERROR_SENTENCES.includes(text);
 }
 
+function formulaAlertText(failed: string | null, formula: boolean): string | null {
+  if (!formula || failed === null) {
+    return null;
+  }
+  if (failed === "先写公式" || failed === "没能保存公式" || formulaPreviewFailed(failed)) {
+    return failed;
+  }
+  return null;
+}
+
 function formulaFailureText(error: unknown): string {
   const message = error instanceof Error ? error.message : "";
   if (message === "Cycle") {
@@ -391,6 +401,7 @@ function FormulaFields({
   properties,
   row,
   invalid,
+  alert,
   alertId,
 }: {
   source: string;
@@ -398,6 +409,7 @@ function FormulaFields({
   properties: readonly DatabaseProperty[];
   row: DatabaseQueryRow | null;
   invalid: boolean;
+  alert: string | null;
   alertId?: string;
 }) {
   const box = useRef<HTMLTextAreaElement>(null);
@@ -433,6 +445,18 @@ function FormulaFields({
           onChange={(event) => onSource(event.currentTarget.value)}
         />
       </label>
+      {alert ? (
+        <p id={alertId} role="alert">
+          {alert}
+        </p>
+      ) : null}
+      <p className="note">预览用的是这台电脑的今天</p>
+      <p className="db-label" id={resultId}>
+        结果
+      </p>
+      <p className="db-result" aria-live="polite" aria-labelledby={resultId}>
+        {preview}
+      </p>
       {FORMULA_GROUPS.map((group) => (
         <div key={group.label}>
           <p className="db-label">
@@ -457,13 +481,6 @@ function FormulaFields({
           ))}
         </div>
       </div>
-      <p className="note">预览用的是这台电脑的今天</p>
-      <p className="db-label" id={resultId}>
-        结果
-      </p>
-      <p className="db-result" aria-live="polite" aria-labelledby={resultId}>
-        {preview}
-      </p>
     </>
   );
 }
@@ -737,9 +754,10 @@ function ColumnDialog({
     }
   }
 
+  const formulaAlert = formulaAlertText(failed, type === "formula");
   return (
     <Modal title="新列" onClose={onClose}>
-      {failed ? (
+      {failed && !formulaAlert ? (
         <p id={alertId} role="alert">
           {failed}
         </p>
@@ -804,6 +822,7 @@ function ColumnDialog({
           properties={properties}
           row={previewRow}
           invalid={formulaInvalid}
+          alert={formulaAlert}
           alertId={alertId}
         />
       ) : null}
@@ -914,9 +933,10 @@ function PropertyEditDialog({
     }
   }
 
+  const formulaAlert = formulaAlertText(failed, property.type === "formula");
   return (
     <Modal title={`编辑${property.name}`} onClose={onClose}>
-      {failed ? (
+      {failed && !formulaAlert ? (
         <p id={alertId} role="alert">
           {failed}
         </p>
@@ -956,6 +976,7 @@ function PropertyEditDialog({
           properties={properties}
           row={previewRow}
           invalid={formulaInvalid}
+          alert={formulaAlert}
           alertId={alertId}
         />
       ) : null}
@@ -1335,6 +1356,8 @@ function columnWidth(type: PropertyType): number {
   }
   return 160;
 }
+
+const NAME_COLUMN_MIN = 160;
 
 function CellEditor({
   label,
@@ -1754,7 +1777,7 @@ export function DatabaseTable({ databaseId, variant }: { databaseId: string; var
   const top = start * rowPx;
   const bottom = Math.max(0, rows.length - end) * rowPx;
   const columnWidths = detail.properties.map((property) => columnWidth(property.type));
-  const tableMin = 220 + columnWidths.reduce((sum, width) => sum + width, 0);
+  const tableMin = NAME_COLUMN_MIN + columnWidths.reduce((sum, width) => sum + width, 0);
   const createClass = variant === "page" ? "primary" : "ghost";
   const createButton = (
     <button type="button" className={createClass} disabled={rowBusy} onClick={() => void addRow()}>

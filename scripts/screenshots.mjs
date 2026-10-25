@@ -917,7 +917,6 @@ async function shootStep7() {
       await dialog.getByLabel("公式").fill('abs(prop("题量"))');
       await dialog.locator(".db-result").filter({ hasText: /^8$/ }).waitFor();
       await dialog.getByText("算术。对数字取绝对值、四舍五入、最大最小和余数。", { exact: true }).waitFor();
-      await dialog.locator(".db-result").scrollIntoViewIfNeeded();
       await assertOneCreate(page);
       return { page, dialog };
     }
@@ -952,8 +951,10 @@ async function shootStep7() {
     if (absHit !== "abs") {
       throw new Error(`公式点中 ${absHit}`);
     }
+    await formulaNarrow.dialog.evaluate((node) => {
+      node.scrollTop = 0;
+    });
     const preview = formulaNarrow.dialog.locator(".db-result");
-    await preview.scrollIntoViewIfNeeded();
     const previewBox = assertInside(await preview.boundingBox(), narrow, "预览");
     if ((await preview.innerText()).trim() !== "8") {
       throw new Error(`预览 ${(await preview.innerText()).trim()}`);
