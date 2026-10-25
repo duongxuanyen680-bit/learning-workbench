@@ -1660,6 +1660,102 @@ export function databaseMethods(db: D1Database, userId: UserId, objects: ObjectS
     return placement === "page" && (asInt(host.has_blocks) === 1 || asInt(host.has_database) === 1);
   }
 
+  async function relationMirrorStatements(
+    sourceDatabaseId: string,
+    sourcePropertyId: string,
+    targetDatabaseId: string,
+    reversePropertyId: string,
+  ) {
+    const stored = await db
+      .prepare(
+        `SELECT page_properties.page_id AS page_id, page_properties.value_json AS value_json
+         FROM page_properties
+         JOIN pages
+           ON pages.user_id = page_properties.user_id
+          AND pages.id = page_properties.page_id
+          AND pages.database_id = ?
+          AND pages.deleted_at IS NULL
+         WHERE page_properties.user_id = ? AND page_properties.property_id = ?`,
+      )
+      .bind(sourceDatabaseId, userId, sourcePropertyId)
+      .all<Row>();
+    const sameColumn = reversePropertyId === sourcePropertyId;
+    const existing = new Map<string, string[]>();
+    const incoming = new Map<string, string[]>();
+    for (const row of stored.results) {
+      const pageId = asText(row.page_id);
+      const list = parseIdList(row.value_json);
+      if (sameColumn) {
+        existing.set(pageId, list);
+      }
+      for (const targetId of list) {
+        if (!ROW_ID_PATTERN.test(targetId)) {
+          continue;
+        }
+        const bucket = incoming.get(targetId);
+        if (bucket) {
+          if (!bucket.includes(pageId)) {
+            bucket.push(pageId);
+          }
+        } else {
+          incoming.set(targetId, [pageId]);
+        }
+      }
+    }
+    const wanted = [...incoming.keys()];
+    if (wanted.length === 0) {
+      return [];
+    }
+    const valid = new Set<string>();
+    for (const chunk of chunks(wanted, BIND_CHUNK)) {
+      const marks = chunk.map(() => "?").join(", ");
+      const found = await db
+        .prepare(`SELECT id FROM pages WHERE user_id = ? AND database_id = ? AND id IN (${marks})`)
+        .bind(userId, targetDatabaseId, ...chunk)
+        .all<Row>();
+      for (const row of found.results) {
+        valid.add(asText(row.id));
+      }
+    }
+    const timestamp = now();
+    const writes: ReturnType<typeof insertProperty>[] = [];
+    for (const [targetId, sources] of incoming) {
+      if (!valid.has(targetId)) {
+        continue;
+      }
+      const prior = sameColumn ? (existing.get(targetId) ?? []) : [];
+      const list = prior.slice();
+      for (const sourceId of sources) {
+        if (!list.includes(sourceId)) {
+          list.push(sourceId);
+        }
+      }
+      if (sameColumn && list.length === prior.length) {
+        continue;
+      }
+      if (list.length > MAX_RELATION_LINKS) {
+        throw new ValidationError("Invalid property value");
+      }
+      writes.push(
+        db
+          .prepare(
+            `INSERT INTO page_properties (user_id, page_id, property_id, value_json)
+             VALUES (?, ?, ?, ?)
+             ON CONFLICT (user_id, page_id, property_id) DO UPDATE SET value_json = excluded.value_json`,
+          )
+          .bind(userId, targetId, reversePropertyId, JSON.stringify(list)),
+        db
+          .prepare(
+            `UPDATE pages
+             SET updated_at = ?, version = version + 1
+             WHERE user_id = ? AND id = ? AND database_id = ? AND deleted_at IS NULL`,
+          )
+          .bind(timestamp, userId, targetId, targetDatabaseId),
+      );
+    }
+    return writes;
+  }
+
   return {
     async createDatabase(input: DatabaseCreate): Promise<DatabaseCreated | null> {
       const host = await hostPage(input.pageId).first<Row>();
@@ -1923,12 +2019,22 @@ export function databaseMethods(db: D1Database, userId: UserId, objects: ObjectS
             }
           }
         } else if (current.relation.targetDatabaseId === databaseId) {
+          linked.push(...(await relationMirrorStatements(databaseId, current.id, databaseId, current.id)));
           relation = { ...current.relation, twoWay: true, reversePropertyId: current.id };
         } else {
+          if (!(await visibleDatabase(current.relation.targetDatabaseId))) {
+            return null;
+          }
           if ((await propertyCount(current.relation.targetDatabaseId)) >= MAX_PROPERTIES) {
             throw new ValidationError("Property limit reached");
           }
           const reverseId = crypto.randomUUID();
+          const mirror = await relationMirrorStatements(
+            databaseId,
+            current.id,
+            current.relation.targetDatabaseId,
+            reverseId,
+          );
           relation = { ...current.relation, twoWay: true, reversePropertyId: reverseId };
           linked.push(
             insertProperty(
@@ -1945,6 +2051,7 @@ export function databaseMethods(db: D1Database, userId: UserId, objects: ObjectS
               sortKeyBetween(await tailSortKey(current.relation.targetDatabaseId), null),
             ),
             rollbackGuard(db),
+            ...mirror,
           );
         }
       }

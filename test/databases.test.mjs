@@ -1926,4 +1926,59 @@ describe("databases", { concurrency: false }, () => {
     sameLinks(leftRows.find((item) => item.id === sources[100].id).cells[link.id], [{ pageId: target.id, title: "乙" }]);
     assert.equal((await rowsOf(USER_A, right.id)).rows.length, 1);
   });
+
+  test("对方行在垃圾箱里时改成双向，恢复后仍能看到旧链接", async () => {
+    const hostA = await createPage(USER_A, { title: "暂隐甲" });
+    const hostB = await createPage(USER_A, { title: "暂隐乙" });
+    const left = await createDatabase(USER_A, hostA.id, "page");
+    const right = await createDatabase(USER_A, hostB.id, "page");
+    const link = await addProperty(USER_A, left.id, {
+      name: "对方",
+      type: "relation",
+      relation: { targetDatabaseId: right.id, twoWay: false },
+    });
+    const rowA = await addRow(USER_A, left.id, "甲");
+    const rowB = await addRow(USER_A, right.id, "乙");
+    await writeCell(USER_A, left.id, rowA.id, link.id, [rowB.id]);
+    const trashed = await send(USER_A, `/api/databases/${right.id}/rows/${rowB.id}`, { method: "DELETE" });
+    assert.equal(trashed.status, 200, trashed.text);
+    const opened = await patchProperty(USER_A, left.id, link.id, { relation: { twoWay: true } });
+    assert.equal(opened.status, 200, opened.text);
+    const mirrorId = body(opened).relation.reversePropertyId;
+    assert.deepEqual(rowByTitle(await rowsOf(USER_A, left.id), "甲").cells[link.id], []);
+    assert.equal((await rowsOf(USER_A, right.id)).rows.some((item) => item.id === rowB.id), false);
+    const restored = await send(USER_A, `/api/trash/${rowB.id}/restore`, { method: "POST" });
+    assert.equal(restored.status, 200, restored.text);
+    sameLinks(rowByTitle(await rowsOf(USER_A, left.id), "甲").cells[link.id], [{ pageId: rowB.id, title: "乙" }]);
+    sameLinks(rowByTitle(await rowsOf(USER_A, right.id), "乙").cells[mirrorId], [{ pageId: rowA.id, title: "甲" }]);
+  });
+
+  test("源行在垃圾箱里时改成双向，对方按看到的链接保存后，恢复仍留着原链接", async () => {
+    const hostA = await createPage(USER_A, { title: "暂隐源" });
+    const hostB = await createPage(USER_A, { title: "暂隐目标" });
+    const left = await createDatabase(USER_A, hostA.id, "page");
+    const right = await createDatabase(USER_A, hostB.id, "page");
+    const link = await addProperty(USER_A, left.id, {
+      name: "对方",
+      type: "relation",
+      relation: { targetDatabaseId: right.id, twoWay: false },
+    });
+    const hidden = await addRow(USER_A, left.id, "甲");
+    const visible = await addRow(USER_A, left.id, "丙");
+    const rowB = await addRow(USER_A, right.id, "乙");
+    await writeCell(USER_A, left.id, hidden.id, link.id, [rowB.id]);
+    await writeCell(USER_A, left.id, visible.id, link.id, [rowB.id]);
+    const trashed = await send(USER_A, `/api/databases/${left.id}/rows/${hidden.id}`, { method: "DELETE" });
+    assert.equal(trashed.status, 200, trashed.text);
+    const opened = await patchProperty(USER_A, left.id, link.id, { relation: { twoWay: true } });
+    assert.equal(opened.status, 200, opened.text);
+    const mirrorId = body(opened).relation.reversePropertyId;
+    sameLinks(rowByTitle(await rowsOf(USER_A, right.id), "乙").cells[mirrorId], [{ pageId: visible.id, title: "丙" }]);
+    await writeCell(USER_A, right.id, rowB.id, mirrorId, [visible.id]);
+    const restored = await send(USER_A, `/api/trash/${hidden.id}/restore`, { method: "POST" });
+    assert.equal(restored.status, 200, restored.text);
+    sameLinks(rowByTitle(await rowsOf(USER_A, left.id), "甲").cells[link.id], [{ pageId: rowB.id, title: "乙" }]);
+    sameLinks(rowByTitle(await rowsOf(USER_A, left.id), "丙").cells[link.id], [{ pageId: rowB.id, title: "乙" }]);
+    sameLinks(rowByTitle(await rowsOf(USER_A, right.id), "乙").cells[mirrorId], [{ pageId: visible.id, title: "丙" }]);
+  });
 });

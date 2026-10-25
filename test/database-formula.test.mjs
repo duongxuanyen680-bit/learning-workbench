@@ -234,6 +234,7 @@ test("键盘建立双向关联后两边都看得到标题，清空后两边都�
     await oneWay.waitFor({ state: "detached" });
     await page.getByRole("columnheader", { name: "单向", exact: true }).waitFor();
     await openLibrary(page, sideB.id);
+    await page.getByRole("columnheader", { name: "关联", exact: true }).waitFor();
     const headersAfter = (await page.getByRole("columnheader").allInnerTexts()).map((text) => text.trim());
     assert.deepEqual(headersAfter, headersBefore);
     assert.equal(headersAfter.includes("单向"), false);
