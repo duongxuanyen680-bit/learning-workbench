@@ -139,6 +139,17 @@ function cellString(row: DatabaseQueryRow, propertyId: string): string | null {
   return typeof value === "string" ? value : null;
 }
 
+function shortDateLabel(value: string | null): string {
+  if (!value) {
+    return "未定";
+  }
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!match) {
+    return value;
+  }
+  return `${Number(match[2])}月${Number(match[3])}日`;
+}
+
 function fileOf(value: PublicCell | null | undefined): { fileId: string; name: string | null } | null {
   if (!value || typeof value !== "object" || Array.isArray(value) || typeof value.fileId !== "string") {
     return null;
@@ -620,7 +631,7 @@ function DateControl({
   return (
     <>
       <button type="button" className="ghost db-hit db-date-button" aria-label={`改${label}的日期`} onClick={() => setOpen(true)}>
-        {current ? "日期" : "未定"}
+        {shortDateLabel(current)}
       </button>
       {open ? (
         <dialog

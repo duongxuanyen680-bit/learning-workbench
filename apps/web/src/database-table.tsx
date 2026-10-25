@@ -1034,10 +1034,10 @@ export function DatabaseTable({ databaseId, variant }: { databaseId: string; var
         }
       />
       {rows.length === 0 ? (
-        <p className="note">
-          还没有行
+        <div className="db-empty">
+          <p className="note">还没有行</p>
           {createButton}
-        </p>
+        </div>
       ) : null}
       {detail.type === "table" ? (
       <div

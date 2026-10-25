@@ -1193,3 +1193,140 @@ test("看板没选分组时说明怎么分列，选中状态后才出现列", as
     await page.close();
   }
 });
+
+function visibleDate(iso) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+  assert.ok(match, iso);
+  return `${Number(match[2])}月${Number(match[3])}日`;
+}
+
+async function box(locator) {
+  const value = await locator.boundingBox();
+  assert.ok(value);
+  return value;
+}
+
+function inside(inner, outer, label) {
+  assert.ok(inner.x >= outer.x - 1, `${label} left ${inner.x} ${outer.x}`);
+  assert.ok(inner.y >= outer.y - 1, `${label} top`);
+  assert.ok(inner.x + inner.width <= outer.x + outer.width + 1, `${label} right`);
+  assert.ok(inner.y + inner.height <= outer.y + outer.height + 1, `${label} bottom`);
+}
+
+test("日历按钮显示短日期，窄屏标题停在卡片里", async () => {
+  const created = await createPage("日历短日期");
+  const database = await createDatabase(created.id, "page");
+  const date = await addProperty(database.id, { name: "日期", type: "date" });
+  const row = await addRow(database.id, "乙");
+  const longTitle = "这是一条放不进窄日历格子的长标题";
+  const long = await addRow(database.id, longTitle);
+  await addRow(database.id, "后补");
+  const day = stamp(15);
+  await writeCell(database.id, row.id, date.id, day);
+  await writeCell(database.id, long.id, date.id, day);
+  await putView(database.id, {
+    filters: [],
+    sorts: [],
+    type: "calendar",
+    groupPropertyId: null,
+    coverPropertyId: null,
+    datePropertyId: date.id,
+    filter: null,
+  });
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  try {
+    await openLibrary(page, created.id);
+    const label = visibleDate(day);
+    const dated = page.getByRole("button", { name: "改乙的日期" });
+    await dated.waitFor();
+    assert.equal((await dated.innerText()).replace(/\s+/g, ""), label);
+    assert.equal((await page.getByRole("button", { name: "改后补的日期" }).innerText()).replace(/\s+/g, ""), "未定");
+    const grip = await box(page.getByRole("button", { name: "拖动乙" }));
+    const title = await box(page.getByRole("link", { name: "乙", exact: true }));
+    assert.ok(title.y < grip.y + grip.height && grip.y < title.y + title.height, "宽屏标题和拖动点同一行");
+    const wideCard = page.getByRole("region", { name: day }).locator(".db-ccard").filter({ has: page.getByRole("link", { name: "乙", exact: true }) });
+    inside(await box(dated), await box(wideCard), "宽屏日期按钮");
+
+    await page.setViewportSize({ width: 560, height: 900 });
+    const narrowCard = page.getByRole("region", { name: day }).locator(".db-ccard").filter({ hasText: longTitle });
+    const narrowTitle = narrowCard.getByRole("link", { name: longTitle, exact: true });
+    await narrowTitle.waitFor();
+    inside(await box(narrowTitle), await box(narrowCard), "窄屏标题");
+    const metrics = await narrowTitle.evaluate((node) => ({ scroll: node.scrollWidth, client: node.clientWidth }));
+    assert.ok(metrics.client >= 24, `标题宽 ${metrics.client}`);
+    assert.ok(metrics.scroll > metrics.client + 1, "长标题被省略");
+    const narrowDate = narrowCard.getByRole("button", { name: `改${longTitle}的日期` });
+    assert.equal((await narrowDate.innerText()).replace(/\s+/g, ""), label);
+    inside(await box(narrowDate), await box(narrowCard), "窄屏日期按钮");
+    const dateFits = await narrowDate.evaluate((node) => node.scrollWidth <= node.clientWidth + 1);
+    assert.equal(dateFits, true);
+    const shortCard = page.getByRole("region", { name: day }).locator(".db-ccard").filter({ has: page.getByRole("link", { name: "乙", exact: true }) });
+    const shortTitle = shortCard.getByRole("link", { name: "乙", exact: true });
+    const shortBox = await box(shortTitle);
+    const shortCardBox = await box(shortCard);
+    inside(shortBox, shortCardBox, "窄屏短标题");
+    const glyphRight = await shortTitle.evaluate((node) => {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      return range.getBoundingClientRect().right;
+    });
+    assert.ok(shortCardBox.x + shortCardBox.width - glyphRight >= 6, `短标题贴边 ${glyphRight}`);
+    const pageFits = await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1);
+    assert.equal(pageFits, true);
+
+    await page.setViewportSize({ width: 700, height: 900 });
+    const midCard = page.getByRole("region", { name: day }).locator(".db-ccard").filter({ hasText: longTitle });
+    const midTitle = midCard.getByRole("link", { name: longTitle, exact: true });
+    const midDate = midCard.getByRole("button", { name: `改${longTitle}的日期` });
+    await midTitle.waitFor();
+    inside(await box(midTitle), await box(midCard), "700 标题");
+    inside(await box(midDate), await box(midCard), "700 日期按钮");
+    const midTitleClip = await midTitle.evaluate((node) => node.scrollWidth > node.clientWidth + 1 && node.clientWidth >= 24);
+    assert.equal(midTitleClip, true);
+    const midDateFits = await midDate.evaluate((node) => {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      const ink = range.getBoundingClientRect();
+      const card = node.closest(".db-ccard").getBoundingClientRect();
+      return node.scrollWidth <= node.clientWidth + 1 && ink.right <= card.right + 1 && ink.left >= card.left - 1;
+    });
+    assert.equal(midDateFits, true);
+  } finally {
+    await page.close();
+  }
+});
+
+async function itemGap(text, button) {
+  const lead = await box(text);
+  const action = await box(button);
+  const overlapsY = lead.y < action.y + action.height && action.y < lead.y + lead.height;
+  if (overlapsY && action.x >= lead.x) {
+    return action.x - (lead.x + lead.width);
+  }
+  return action.y - (lead.y + lead.height);
+}
+
+test("没有行时，说明和新建之间留出间距", async () => {
+  const created = await createPage("空库间距");
+  await createDatabase(created.id, "page");
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  try {
+    await openLibrary(page, created.id);
+    await page.getByRole("button", { name: "看板", exact: true }).click();
+    await page.getByRole("button", { name: "看板", pressed: true }).waitFor();
+    const note = page.getByText("还没有行", { exact: true });
+    const create = page.getByRole("button", { name: "新建", exact: true });
+    await note.waitFor();
+    const wide = await itemGap(note, create);
+    assert.ok(wide >= 11.5 && wide <= 12.5, `1280 间距 ${wide}`);
+    await page.setViewportSize({ width: 560, height: 800 });
+    const narrow = await itemGap(note, create);
+    assert.ok(narrow >= 11.5 && narrow <= 12.5, `560 间距 ${narrow}`);
+    await page.getByRole("button", { name: "表格", exact: true }).click();
+    await page.getByRole("button", { name: "表格", pressed: true }).waitFor();
+    const tableGap = await itemGap(page.getByText("还没有行", { exact: true }), page.getByRole("button", { name: "新建", exact: true }));
+    assert.ok(tableGap >= 11.5 && tableGap <= 12.5, `表格间距 ${tableGap}`);
+  } finally {
+    await page.close();
+  }
+});
