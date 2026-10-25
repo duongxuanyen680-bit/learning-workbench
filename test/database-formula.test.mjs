@@ -807,3 +807,163 @@ test("设置里打开双向后，对方库能看到旧链接", async () => {
     await page.close();
   }
 });
+
+async function seenWhole(locator, viewport, label) {
+  const report = await locator.evaluate((node, view) => {
+    const rect = node.getBoundingClientRect();
+    let clip = "";
+    for (let parent = node.parentElement; parent; parent = parent.parentElement) {
+      const style = getComputedStyle(parent);
+      const scrolls = [style.overflow, style.overflowX, style.overflowY].some((mode) => mode === "auto" || mode === "scroll" || mode === "hidden" || mode === "clip");
+      if (!scrolls) {
+        continue;
+      }
+      const host = parent.getBoundingClientRect();
+      if (rect.top < host.top - 1 || rect.bottom > host.bottom + 1 || rect.left < host.left - 1 || rect.right > host.right + 1) {
+        clip = parent.getAttribute("class") || parent.tagName;
+        break;
+      }
+    }
+    const inView = rect.width > 0 && rect.height > 0 && rect.top >= -1 && rect.left >= -1 && rect.bottom <= view.height + 1 && rect.right <= view.width + 1;
+    return {
+      inView,
+      clip,
+      box: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+    };
+  }, viewport);
+  assert.equal(report.clip, "", `${label} 被裁切 ${report.clip} ${JSON.stringify(report.box)}`);
+  assert.equal(report.inView, true, `${label} 不在视口 ${JSON.stringify(report.box)}`);
+  return report.box;
+}
+
+test("填好公式后，1280 和 560 不用滚动就能同时看见标题、输入框和结果", async () => {
+  const created = await createPage("公式一眼能看见");
+  const database = await createDatabase(created.id);
+  const amount = await addProperty(database.id, { name: "题量", type: "number" });
+  const sample = await addRow(database.id, "样例");
+  await writeCell(database.id, sample.id, amount.id, -8);
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  try {
+    await openLibrary(page, created.id);
+    await page.getByRole("link", { name: "样例", exact: true }).waitFor();
+    await page.getByRole("button", { name: "新列", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "新列" });
+    await dialog.getByLabel("列名").fill("绝对值");
+    await chooseSelect(page, dialog.getByLabel("列类型"), "公式");
+    const formula = dialog.getByLabel("公式");
+    await formula.fill('abs(prop("题量"))');
+    await until(async () => (await dialog.locator(".db-result").innerText()).trim() === "8", "预览是 8");
+    await assertOnePrimary(page);
+
+    async function clusterInView(viewport) {
+      const scroll = await dialog.evaluate((node) => ({ top: node.scrollTop, left: node.scrollLeft, pageY: window.scrollY }));
+      assert.deepEqual(scroll, { top: 0, left: 0, pageY: 0 }, `先滚了才能看见 ${viewport.width}`);
+      const title = await seenWhole(dialog.getByRole("heading", { name: "新列" }), viewport, "标题");
+      const input = await seenWhole(formula, viewport, "公式输入框");
+      const result = await seenWhole(dialog.locator(".db-result"), viewport, "结果");
+      const gap = result.y - (input.y + input.height);
+      assert.ok(gap >= -1 && gap < 180, `结果离输入框 ${gap}`);
+      assert.ok(title.y + title.height <= input.y + 1, "标题应在输入框上方");
+      const order = await dialog.evaluate((node) => {
+        const resultTop = node.querySelector(".db-result").getBoundingClientRect().top;
+        const abs = [...node.querySelectorAll("button")].find((button) => button.textContent.trim() === "abs");
+        return { resultTop, absTop: abs.getBoundingClientRect().top };
+      });
+      assert.ok(order.resultTop < order.absTop, "函数列表应在结果下面");
+    }
+
+    await clusterInView({ width: 1280, height: 800 });
+    await page.setViewportSize({ width: 560, height: 800 });
+    await sideSettled(page);
+    await clusterInView({ width: 560, height: 800 });
+
+    await formula.fill('prop("没有")');
+    await until(async () => (await dialog.locator(".db-result").innerText()).trim() === "找不到这个属性", "写错时结果变成提示");
+    await dialog.getByRole("button", { name: "添加", exact: true }).evaluate((node) => node.click());
+    const alert = dialog.getByRole("alert");
+    await until(async () => (await alert.count()) === 1, "出错提示");
+    const input = await seenWhole(formula, { width: 560, height: 800 }, "出错时输入框");
+    const error = await seenWhole(alert, { width: 560, height: 800 }, "出错提示");
+    const result = await seenWhole(dialog.locator(".db-result"), { width: 560, height: 800 }, "出错时结果");
+    assert.ok(input.y + input.height <= error.y + 1 && error.y + error.height <= result.y + 1, "出错提示应夹在输入框和结果之间");
+    assert.equal((await alert.innerText()).trim(), "找不到这个属性");
+  } finally {
+    await page.close();
+  }
+});
+
+test("560 下汇总列的数字完整落在可视区域内", async () => {
+  const course = await createPage("课程关联");
+  const book = await createPage("教材库");
+  const courseDb = await createDatabase(course.id);
+  const bookDb = await createDatabase(book.id);
+  const score = await addProperty(bookDb.id, { name: "分数", type: "number" });
+  const fnRow = await addRow(bookDb.id, "函数");
+  const limitRow = await addRow(bookDb.id, "极限");
+  await writeCell(bookDb.id, fnRow.id, score.id, 12);
+  await writeCell(bookDb.id, limitRow.id, score.id, 8);
+  const link = await addProperty(courseDb.id, {
+    name: "教材",
+    type: "relation",
+    relation: { targetDatabaseId: bookDb.id, twoWay: true },
+  });
+  await addProperty(courseDb.id, {
+    name: "总分",
+    type: "rollup",
+    rollup: { relationPropertyId: link.id, targetPropertyId: score.id, fn: "sum" },
+  });
+  const monday = await addRow(courseDb.id, "周一复习");
+  await writeCell(courseDb.id, monday.id, link.id, [fnRow.id, limitRow.id]);
+  const page = await browser.newPage({ viewport: { width: 560, height: 800 } });
+  try {
+    await openLibrary(page, course.id);
+    await sideSettled(page);
+    await page.getByRole("button", { name: "教材 周一复习 函数、极限" }).waitFor();
+    const total = page.locator("[data-db-row] .db-read", { hasText: /^20$/ });
+    await total.waitFor();
+    await assertOnePrimary(page);
+    const measure = () =>
+      total.evaluate((node) => {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        const ink = range.getBoundingClientRect();
+        const scroller = node.closest(".db-scroll");
+        const host = scroller.getBoundingClientRect();
+        const hint = [...document.querySelectorAll("p")].some((item) => item.textContent.includes("左右滑动"));
+        return {
+          left: ink.left,
+          right: ink.right,
+          top: ink.top,
+          bottom: ink.bottom,
+          hostLeft: host.left,
+          hostRight: host.right,
+          viewWidth: window.innerWidth,
+          viewHeight: window.innerHeight,
+          scrollWidth: scroller.scrollWidth,
+          clientWidth: scroller.clientWidth,
+          pageOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+          hint,
+        };
+      });
+    const first = await measure();
+    assert.ok(first.pageOverflow <= 1, `页面被撑出 ${first.pageOverflow}`);
+    const inside = (box) =>
+      box.left >= box.hostLeft - 1 &&
+      box.right <= box.hostRight + 1 &&
+      box.right <= box.viewWidth + 1 &&
+      box.left >= -1 &&
+      box.top >= -1 &&
+      box.bottom <= box.viewHeight + 1 &&
+      box.right - box.left > 8;
+    let revealed = inside(first);
+    if (!revealed && first.hint && first.scrollWidth > first.clientWidth + 1) {
+      await page.locator(".db-scroll").evaluate((node) => {
+        node.scrollLeft = node.scrollWidth;
+      });
+      revealed = inside(await measure());
+    }
+    assert.equal(revealed, true, `总分被切开 ${JSON.stringify(first)}`);
+  } finally {
+    await page.close();
+  }
+});
