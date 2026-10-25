@@ -1396,7 +1396,12 @@ function evaluateProperty(
   });
 }
 
-export function evaluateFormula(source: string, lookup: (propId: string) => PublicCell | null, nowMs: number): PublicCell | null {
+export function evaluateFormula(
+  source: string,
+  lookup: (propId: string) => PublicCell | null,
+  nowMs: number,
+  datePropIds?: ReadonlySet<string>,
+): PublicCell | null {
   let ast: Ast;
   try {
     ast = parseSource(source, STORED_FORMULA_LIMIT);
@@ -1409,13 +1414,14 @@ export function evaluateFormula(source: string, lookup: (propId: string) => Publ
   const value = evalAst(ast, {
     nowMs,
     prop(id: string): Value {
-      return publicToValue(lookup(id));
+      const asDate = datePropIds ? datePropIds.has(id) : true;
+      return publicToValue(lookup(id), asDate);
     },
   });
   return publish(value);
 }
 
-function publicToValue(value: PublicCell | null): Value {
+function publicToValue(value: PublicCell | null, asDate: boolean): Value {
   if (value === null) {
     return NULL_VALUE;
   }
@@ -1426,8 +1432,13 @@ function publicToValue(value: PublicCell | null): Value {
     return bool(value);
   }
   if (typeof value === "string") {
-    const date = realDate(value);
-    return date === value ? dateValue(value) : text(value);
+    if (asDate) {
+      const date = realDate(value);
+      if (date === value) {
+        return dateValue(value);
+      }
+    }
+    return text(value);
   }
   if (Array.isArray(value)) {
     if (value.every((item) => typeof item === "string")) {

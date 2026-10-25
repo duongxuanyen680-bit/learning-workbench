@@ -1,10 +1,13 @@
 import {
+  compileFormula,
+  evaluateFormula,
   propertyWritable,
   type DatabaseDetail,
   type DatabaseProperty,
   type DatabaseQueryRow,
   type PropertyType,
   type PublicCell,
+  type RollupFn,
   type ViewConfig,
 } from "@workbench/domain";
 import { useEffect, useId, useRef, useState, type ReactNode, type UIEvent } from "react";
@@ -16,8 +19,11 @@ import {
   loadAllFiles,
   loadDatabase,
   loadDatabaseRows,
+  loadVisibleDatabases,
   saveDatabaseCell,
   saveDatabaseView,
+  updateDatabaseProperty,
+  type PropertyWrite,
   type StoredFile,
 } from "./api";
 import { RecordViews, ViewBar, applyView, mergeConfig, viewPayload } from "./database-views";
@@ -115,6 +121,9 @@ const CREATABLE_TYPES = [
   "file",
   "created_time",
   "edited_time",
+  "relation",
+  "rollup",
+  "formula",
 ] as const satisfies readonly PropertyType[];
 
 const FORMULA_ERROR_TEXT = {
@@ -125,7 +134,109 @@ const FORMULA_ERROR_TEXT = {
   syntax: "公式写错了",
 } as const;
 
+const ROLLUP_FNS = [
+  ["count", "计数"],
+  ["sum", "求和"],
+  ["average", "平均"],
+  ["min", "最小"],
+  ["max", "最大"],
+  ["percent", "百分比"],
+] as const satisfies readonly (readonly [RollupFn, string])[];
+
+const FORMULA_GROUPS = [
+  { label: "算术", note: "对数字取绝对值、四舍五入、最大最小和余数。", fns: ["abs", "round", "min", "max", "mod"] },
+  { label: "逻辑", note: "按条件选择，或者把几个是否组合起来。", fns: ["if", "and", "or", "not", "empty"] },
+  { label: "文本", note: "拼接、长度、截取、查找和大小写。", fns: ["concat", "length", "slice", "contains", "replace", "lower", "upper"] },
+  { label: "日期", note: "今天、加减日期、相隔多久。", fns: ["now", "dateAdd", "dateBetween", "formatDate", "year", "month", "day"] },
+] as const;
+
 const GROUP_LABEL = { todo: "未开始", doing: "进行中", done: "完成" } as const;
+
+const FORMULA_ERROR_SENTENCES: readonly string[] = Object.values(FORMULA_ERROR_TEXT);
+
+function formulaLiteral(name: string): string {
+  return name.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+}
+
+function formulaResultText(source: string, properties: readonly DatabaseProperty[], row: DatabaseQueryRow | null): string {
+  if (source.trim() === "") {
+    return "空";
+  }
+  const pattern = /prop\(\s*"((?:\\.|[^"\\])*)"\s*\)/g;
+  for (const match of source.matchAll(pattern)) {
+    const name = (match[1] ?? "").replace(/\\(.)/g, (_all, ch: string) => ch);
+    if (properties.filter((item) => item.name === name).length !== 1) {
+      return FORMULA_ERROR_TEXT.missing;
+    }
+  }
+  let stored = source;
+  try {
+    stored = compileFormula(source, (name) => {
+      const hits = properties.filter((item) => item.name === name);
+      return hits.length === 1 ? hits[0]!.id : null;
+    });
+  } catch {
+    return FORMULA_ERROR_TEXT.syntax;
+  }
+  let value: PublicCell | null;
+  try {
+    value = evaluateFormula(
+      stored,
+      (id) => {
+        if (!row) {
+          return null;
+        }
+        const property = properties.find((item) => item.id === id);
+        return property ? previewCell(row, property) : null;
+      },
+      Date.now(),
+      formulaDateIds(properties),
+    );
+  } catch {
+    return FORMULA_ERROR_TEXT.syntax;
+  }
+  if (value && typeof value === "object" && !Array.isArray(value) && "error" in value) {
+    return FORMULA_ERROR_TEXT[value.error];
+  }
+  if (value === null) {
+    return "空";
+  }
+  if (typeof value === "boolean") {
+    return value ? "是" : "否";
+  }
+  if (typeof value === "number" || typeof value === "string") {
+    return String(value);
+  }
+  return "空";
+}
+
+function formulaPreviewFailed(text: string): boolean {
+  return FORMULA_ERROR_SENTENCES.includes(text);
+}
+
+function formulaFailureText(error: unknown): string {
+  const message = error instanceof Error ? error.message : "";
+  if (message === "Cycle") {
+    return FORMULA_ERROR_TEXT.cycle;
+  }
+  if (message === "Invalid formula" || message === "Invalid property") {
+    return FORMULA_ERROR_TEXT.syntax;
+  }
+  return "没能保存公式";
+}
+
+function rollupTargets(properties: readonly DatabaseProperty[], fn: RollupFn): DatabaseProperty[] {
+  if (fn === "count") {
+    return [];
+  }
+  if (fn === "percent") {
+    return [...properties];
+  }
+  if (fn === "min" || fn === "max") {
+    return properties.filter((item) => item.type === "number" || item.type === "formula" || item.type === "rollup" || item.type === "date");
+  }
+  return properties.filter((item) => item.type === "number" || item.type === "formula" || item.type === "rollup");
+}
 
 const CHOICE_TYPES = new Set<PropertyType>(["select", "multi_select", "status"]);
 
@@ -207,6 +318,33 @@ function shownValue(row: DatabaseQueryRow, property: DatabaseProperty): PublicCe
   return row.cells[property.id] ?? null;
 }
 
+function previewCell(row: DatabaseQueryRow, property: DatabaseProperty): PublicCell | null {
+  const value = shownValue(row, property);
+  if (property.type === "select" || property.type === "status") {
+    return typeof value === "string" && value !== "" ? (optionOf(property, value)?.name ?? null) : null;
+  }
+  if (property.type === "multi_select" && Array.isArray(value)) {
+    return value.flatMap((id) => {
+      if (typeof id !== "string") {
+        return [];
+      }
+      const name = optionOf(property, id)?.name;
+      return name ? [name] : [];
+    });
+  }
+  return value;
+}
+
+function formulaDateIds(properties: readonly DatabaseProperty[]): Set<string> {
+  const ids = new Set<string>();
+  for (const property of properties) {
+    if (property.type === "date" || property.type === "formula" || property.type === "rollup") {
+      ids.add(property.id);
+    }
+  }
+  return ids;
+}
+
 function viewQueryKey(config: ViewConfig): string {
   return JSON.stringify({ filters: config.filters, sorts: config.sorts, filter: config.filter ?? null });
 }
@@ -247,15 +385,288 @@ function Modal({ title, onClose, children }: { title: string; onClose: () => voi
   );
 }
 
-function ColumnDialog({ onClose, onCreate }: { onClose: () => void; onCreate: (name: string, type: PropertyType, options: string) => Promise<void> }) {
+function FormulaFields({
+  source,
+  onSource,
+  properties,
+  row,
+  invalid,
+  alertId,
+}: {
+  source: string;
+  onSource: (next: string) => void;
+  properties: readonly DatabaseProperty[];
+  row: DatabaseQueryRow | null;
+  invalid: boolean;
+  alertId?: string;
+}) {
+  const box = useRef<HTMLTextAreaElement>(null);
+  const resultId = useId();
+  const preview = formulaResultText(source, properties, row);
+
+  function insert(snippet: string) {
+    const node = box.current;
+    const start = node?.selectionStart ?? source.length;
+    const end = node?.selectionEnd ?? source.length;
+    onSource(source.slice(0, start) + snippet + source.slice(end));
+    const caret = snippet.endsWith("()") ? start + snippet.length - 1 : start + snippet.length;
+    window.setTimeout(() => {
+      const area = box.current;
+      if (!area) {
+        return;
+      }
+      area.focus();
+      area.setSelectionRange(caret, caret);
+    }, 0);
+  }
+
+  return (
+    <>
+      <label className="db-field">
+        公式
+        <textarea
+          ref={box}
+          aria-label="公式"
+          aria-invalid={invalid || undefined}
+          aria-describedby={invalid && alertId ? alertId : undefined}
+          value={source}
+          onChange={(event) => onSource(event.currentTarget.value)}
+        />
+      </label>
+      {FORMULA_GROUPS.map((group) => (
+        <div key={group.label}>
+          <p className="db-label">
+            {group.label}。{group.note}
+          </p>
+          <div className="db-chips">
+            {group.fns.map((fn) => (
+              <button key={fn} type="button" className="db-chip" onClick={() => insert(`${fn}()`)}>
+                {fn}
+              </button>
+            ))}
+          </div>
+        </div>
+      ))}
+      <div>
+        <p className="db-label">属性。插入这一列现在的名字。</p>
+        <div className="db-chips">
+          {properties.map((property) => (
+            <button key={property.id} type="button" className="db-chip" onClick={() => insert(`prop("${formulaLiteral(property.name)}")`)}>
+              {property.name}
+            </button>
+          ))}
+        </div>
+      </div>
+      <p className="note">预览用的是这台电脑的今天</p>
+      <p className="db-label" id={resultId}>
+        结果
+      </p>
+      <p className="db-result" aria-live="polite" aria-labelledby={resultId}>
+        {preview}
+      </p>
+    </>
+  );
+}
+
+function RelationTargetFields({
+  databaseId,
+  targetId,
+  onTarget,
+  twoWay,
+  onTwoWay,
+}: {
+  databaseId: string;
+  targetId: string;
+  onTarget: (id: string) => void;
+  twoWay: boolean;
+  onTwoWay: (next: boolean) => void;
+}) {
+  const [databases, setDatabases] = useState<{ id: string; title: string }[]>([]);
+  const [more, setMore] = useState(false);
+  const [failed, setFailed] = useState<string | null>(null);
+  useEffect(() => {
+    let alive = true;
+    loadVisibleDatabases()
+      .then((page) => {
+        if (!alive) {
+          return;
+        }
+        setDatabases(page.databases);
+        setMore(page.nextCursor !== null);
+        const preferred = page.databases.some((item) => item.id === databaseId) ? databaseId : (page.databases[0]?.id ?? "");
+        onTarget(preferred);
+      })
+      .catch(() => {
+        if (alive) {
+          setFailed("没能读取数据库");
+        }
+      });
+    return () => {
+      alive = false;
+    };
+  }, [databaseId, onTarget]);
+  return (
+    <>
+      {failed ? <p role="alert">{failed}</p> : null}
+      <label className="db-field">
+        目标库
+        <select aria-label="目标库" value={targetId} onChange={(event) => onTarget(event.currentTarget.value)}>
+          {databases.map((item) => (
+            <option key={item.id} value={item.id}>
+              {pageLabel(item.title)}
+            </option>
+          ))}
+        </select>
+      </label>
+      {more ? <p className="note">还有更多，这里先显示 50 个</p> : null}
+      <label className="db-choice">
+        <input className="db-check" type="checkbox" checked={twoWay} onChange={(event) => onTwoWay(event.currentTarget.checked)} />
+        在对方也显示
+      </label>
+      <p className="note">勾上后，对方那一行也会连回来。</p>
+    </>
+  );
+}
+
+function RollupFields({
+  properties,
+  relationPropertyId,
+  onRelation,
+  fn,
+  onFn,
+  targetPropertyId,
+  onTarget,
+}: {
+  properties: readonly DatabaseProperty[];
+  relationPropertyId: string;
+  onRelation: (id: string) => void;
+  fn: RollupFn;
+  onFn: (fn: RollupFn) => void;
+  targetPropertyId: string;
+  onTarget: (id: string) => void;
+}) {
+  const relations = properties.filter((item) => item.type === "relation" && item.relation);
+  const relation = relations.find((item) => item.id === relationPropertyId) ?? null;
+  const targetDatabaseId = relation?.relation?.targetDatabaseId ?? null;
+  const [targetProperties, setTargetProperties] = useState<DatabaseProperty[]>([]);
+  const [loadedFor, setLoadedFor] = useState<string | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+  useEffect(() => {
+    if (!targetDatabaseId) {
+      setTargetProperties([]);
+      setLoadedFor(null);
+      return;
+    }
+    let alive = true;
+    setLoadedFor(null);
+    loadDatabase(targetDatabaseId)
+      .then((detail) => {
+        if (alive) {
+          setFailed(null);
+          setTargetProperties(detail.properties);
+          setLoadedFor(targetDatabaseId);
+        }
+      })
+      .catch(() => {
+        if (alive) {
+          setFailed("没能读取对方的列");
+        }
+      });
+    return () => {
+      alive = false;
+    };
+  }, [targetDatabaseId]);
+  const eligible = rollupTargets(loadedFor === targetDatabaseId ? targetProperties : [], fn);
+  useEffect(() => {
+    if (fn === "count" || loadedFor !== targetDatabaseId) {
+      return;
+    }
+    const next = rollupTargets(targetProperties, fn);
+    if (next.some((item) => item.id === targetPropertyId)) {
+      return;
+    }
+    onTarget(next[0]?.id ?? "");
+  }, [fn, loadedFor, onTarget, targetDatabaseId, targetProperties, targetPropertyId]);
+  return (
+    <>
+      {failed ? <p role="alert">{failed}</p> : null}
+      {relations.length === 0 ? <p className="note">先有一列关联，才能汇总。</p> : null}
+      <label className="db-field">
+        关联列
+        <select aria-label="关联列" value={relationPropertyId} onChange={(event) => onRelation(event.currentTarget.value)}>
+          {relations.map((item) => (
+            <option key={item.id} value={item.id}>
+              {item.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      {fn === "count" ? null : (
+        <label className="db-field">
+          目标属性
+          <select aria-label="目标属性" value={targetPropertyId} onChange={(event) => onTarget(event.currentTarget.value)}>
+            {eligible.map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      {fn !== "count" && eligible.length === 0 ? <p className="note">对方没有能用来计算的列。</p> : null}
+      <label className="db-field">
+        计算方式
+        <select
+          aria-label="计算方式"
+          value={fn}
+          onChange={(event) => {
+            const next = ROLLUP_FNS.find((item) => item[0] === event.currentTarget.value);
+            if (next) {
+              onFn(next[0]);
+            }
+          }}
+        >
+          {ROLLUP_FNS.map((item) => (
+            <option key={item[0]} value={item[0]}>
+              {item[1]}
+            </option>
+          ))}
+        </select>
+      </label>
+    </>
+  );
+}
+
+function ColumnDialog({
+  databaseId,
+  properties,
+  previewRow,
+  onClose,
+  onCreate,
+}: {
+  databaseId: string;
+  properties: readonly DatabaseProperty[];
+  previewRow: DatabaseQueryRow | null;
+  onClose: () => void;
+  onCreate: (input: PropertyWrite) => Promise<void>;
+}) {
   const [name, setName] = useState("");
   const [type, setType] = useState<PropertyType>("text");
   const [options, setOptions] = useState("");
+  const [targetId, setTargetId] = useState("");
+  const [twoWay, setTwoWay] = useState(true);
+  const [relationPropertyId, setRelationPropertyId] = useState(properties.find((item) => item.type === "relation")?.id ?? "");
+  const [fn, setFn] = useState<RollupFn>("count");
+  const [targetPropertyId, setTargetPropertyId] = useState("");
+  const [formula, setFormula] = useState("");
+  const [formulaInvalid, setFormulaInvalid] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const alertId = useId();
 
   async function create() {
-    if (name.trim() === "") {
+    const trimmed = name.trim();
+    if (trimmed === "") {
       setFailed("先写下列名");
       return;
     }
@@ -263,19 +674,76 @@ function ColumnDialog({ onClose, onCreate }: { onClose: () => void; onCreate: (n
       setFailed("先写下选项");
       return;
     }
+    let input: PropertyWrite;
+    if (type === "relation") {
+      if (targetId === "") {
+        setFailed("先选一个数据库");
+        return;
+      }
+      input = { name: trimmed, type, relation: { targetDatabaseId: targetId, twoWay } };
+    } else if (type === "rollup") {
+      if (relationPropertyId === "") {
+        setFailed("先有一列关联");
+        return;
+      }
+      if (fn !== "count" && targetPropertyId === "") {
+        setFailed("先选对方的一列");
+        return;
+      }
+      input = {
+        name: trimmed,
+        type,
+        rollup: { relationPropertyId, targetPropertyId: fn === "count" ? null : targetPropertyId, fn },
+      };
+    } else if (type === "formula") {
+      if (formula.trim() === "") {
+        setFailed("先写公式");
+        setFormulaInvalid(true);
+        return;
+      }
+      const preview = formulaResultText(formula, properties, previewRow);
+      if (formulaPreviewFailed(preview)) {
+        setFailed(preview);
+        setFormulaInvalid(true);
+        return;
+      }
+      input = { name: trimmed, type, formula: { source: formula } };
+    } else if (CHOICE_TYPES.has(type)) {
+      const names = options
+        .split(",")
+        .map((item) => item.trim())
+        .filter((item) => item !== "");
+      const groups = ["todo", "doing", "done"] as const;
+      input = {
+        name: trimmed,
+        type,
+        options: names.map((optionName, index) =>
+          type === "status" ? { name: optionName, group: groups[Math.min(index, groups.length - 1)] ?? "done" } : { name: optionName },
+        ),
+      };
+    } else {
+      input = { name: trimmed, type };
+    }
     setBusy(true);
     setFailed(null);
     try {
-      await onCreate(name.trim(), type, options);
-    } catch {
-      setFailed("没能新建列");
+      await onCreate(input);
+    } catch (error) {
+      setFailed(type === "formula" ? formulaFailureText(error) : "没能新建列");
+      if (type === "formula") {
+        setFormulaInvalid(true);
+      }
       setBusy(false);
     }
   }
 
   return (
     <Modal title="新列" onClose={onClose}>
-      {failed ? <p role="alert">{failed}</p> : null}
+      {failed ? (
+        <p id={alertId} role="alert">
+          {failed}
+        </p>
+      ) : null}
       <label className="db-field">
         列名
         <input aria-label="列名" value={name} onChange={(event) => setName(event.currentTarget.value)} />
@@ -289,6 +757,8 @@ function ColumnDialog({ onClose, onCreate }: { onClose: () => void; onCreate: (n
             const next = event.currentTarget.value;
             if (isPropertyTypeValue(next)) {
               setType(next);
+              setFailed(null);
+              setFormulaInvalid(false);
             }
           }}
         >
@@ -306,12 +776,323 @@ function ColumnDialog({ onClose, onCreate }: { onClose: () => void; onCreate: (n
         </label>
       ) : null}
       {type === "status" ? <p className="note">按顺序标成未开始、进行中、完成</p> : null}
+      {type === "relation" ? (
+        <RelationTargetFields databaseId={databaseId} targetId={targetId} onTarget={setTargetId} twoWay={twoWay} onTwoWay={setTwoWay} />
+      ) : null}
+      {type === "rollup" ? (
+        <RollupFields
+          properties={properties}
+          relationPropertyId={relationPropertyId}
+          onRelation={setRelationPropertyId}
+          fn={fn}
+          onFn={setFn}
+          targetPropertyId={targetPropertyId}
+          onTarget={setTargetPropertyId}
+        />
+      ) : null}
+      {type === "formula" ? (
+        <FormulaFields
+          source={formula}
+          onSource={(next) => {
+            setFormula(next);
+            const preview = formulaResultText(next, properties, previewRow);
+            if (next.trim() !== "" && !formulaPreviewFailed(preview)) {
+              setFormulaInvalid(false);
+              setFailed(null);
+            }
+          }}
+          properties={properties}
+          row={previewRow}
+          invalid={formulaInvalid}
+          alertId={alertId}
+        />
+      ) : null}
       <div className="dialog-actions">
         <button type="button" className="ghost" onClick={onClose}>
           取消
         </button>
         <button type="button" className="ghost" disabled={busy} onClick={() => void create()}>
           添加
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
+function PropertyEditDialog({
+  databaseId,
+  property,
+  properties,
+  previewRow,
+  onClose,
+  onSaved,
+}: {
+  databaseId: string;
+  property: DatabaseProperty;
+  properties: readonly DatabaseProperty[];
+  previewRow: DatabaseQueryRow | null;
+  onClose: () => void;
+  onSaved: () => Promise<void>;
+}) {
+  const [twoWay, setTwoWay] = useState(property.relation?.twoWay ?? true);
+  const [targetTitle, setTargetTitle] = useState("");
+  const [relationPropertyId, setRelationPropertyId] = useState(property.rollup?.relationPropertyId ?? "");
+  const [fn, setFn] = useState<RollupFn>(property.rollup?.fn ?? "count");
+  const [targetPropertyId, setTargetPropertyId] = useState(property.rollup?.targetPropertyId ?? "");
+  const [formula, setFormula] = useState(property.formula?.source ?? "");
+  const [formulaInvalid, setFormulaInvalid] = useState(false);
+  const [failed, setFailed] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const alertId = useId();
+  useEffect(() => {
+    const targetDatabaseId = property.relation?.targetDatabaseId;
+    if (!targetDatabaseId) {
+      return;
+    }
+    let alive = true;
+    loadVisibleDatabases()
+      .then((page) => {
+        if (!alive) {
+          return;
+        }
+        const found = page.databases.find((item) => item.id === targetDatabaseId);
+        setTargetTitle(found ? pageLabel(found.title) : "目标库");
+      })
+      .catch(() => {
+        if (alive) {
+          setTargetTitle("目标库");
+        }
+      });
+    return () => {
+      alive = false;
+    };
+  }, [property.relation?.targetDatabaseId]);
+
+  async function save() {
+    setBusy(true);
+    setFailed(null);
+    try {
+      if (property.type === "relation") {
+        await updateDatabaseProperty(databaseId, property.id, { relation: { twoWay } });
+      } else if (property.type === "rollup") {
+        if (relationPropertyId === "") {
+          setFailed("先有一列关联");
+          setBusy(false);
+          return;
+        }
+        if (fn !== "count" && targetPropertyId === "") {
+          setFailed("先选对方的一列");
+          setBusy(false);
+          return;
+        }
+        await updateDatabaseProperty(databaseId, property.id, {
+          rollup: { relationPropertyId, targetPropertyId: fn === "count" ? null : targetPropertyId, fn },
+        });
+      } else if (property.type === "formula") {
+        if (formula.trim() === "") {
+          setFailed("先写公式");
+          setFormulaInvalid(true);
+          setBusy(false);
+          return;
+        }
+        const preview = formulaResultText(formula, properties, previewRow);
+        if (formulaPreviewFailed(preview)) {
+          setFailed(preview);
+          setFormulaInvalid(true);
+          setBusy(false);
+          return;
+        }
+        await updateDatabaseProperty(databaseId, property.id, { formula: { source: formula } });
+      }
+      await onSaved();
+    } catch (error) {
+      setFailed(property.type === "formula" ? formulaFailureText(error) : "没能保存这一列");
+      if (property.type === "formula") {
+        setFormulaInvalid(true);
+      }
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal title={`编辑${property.name}`} onClose={onClose}>
+      {failed ? (
+        <p id={alertId} role="alert">
+          {failed}
+        </p>
+      ) : null}
+      {property.type === "relation" ? (
+        <>
+          <p className="note">目标库是{targetTitle === "" ? "…" : targetTitle}</p>
+          <label className="db-choice">
+            <input className="db-check" type="checkbox" checked={twoWay} onChange={(event) => setTwoWay(event.currentTarget.checked)} />
+            在对方也显示
+          </label>
+          <p className="note">勾上后，对方那一行也会连回来。</p>
+        </>
+      ) : null}
+      {property.type === "rollup" ? (
+        <RollupFields
+          properties={properties}
+          relationPropertyId={relationPropertyId}
+          onRelation={setRelationPropertyId}
+          fn={fn}
+          onFn={setFn}
+          targetPropertyId={targetPropertyId}
+          onTarget={setTargetPropertyId}
+        />
+      ) : null}
+      {property.type === "formula" ? (
+        <FormulaFields
+          source={formula}
+          onSource={(next) => {
+            setFormula(next);
+            const preview = formulaResultText(next, properties, previewRow);
+            if (next.trim() !== "" && !formulaPreviewFailed(preview)) {
+              setFormulaInvalid(false);
+              setFailed(null);
+            }
+          }}
+          properties={properties}
+          row={previewRow}
+          invalid={formulaInvalid}
+          alertId={alertId}
+        />
+      ) : null}
+      <div className="dialog-actions">
+        <button type="button" className="ghost" onClick={onClose}>
+          取消
+        </button>
+        <button type="button" className="ghost" disabled={busy} onClick={() => void save()}>
+          保存
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
+function RelationDialog({
+  property,
+  value,
+  onClose,
+  onSave,
+}: {
+  property: DatabaseProperty;
+  value: PublicCell | null;
+  onClose: () => void;
+  onSave: (ids: string[]) => Promise<void>;
+}) {
+  const targetId = property.relation?.targetDatabaseId ?? "";
+  const [items, setItems] = useState<{ id: string; title: string }[] | null>(null);
+  const [more, setMore] = useState(false);
+  const [initialOrder] = useState(() => {
+    const ids: string[] = [];
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        if (item && typeof item === "object" && "pageId" in item && typeof item.pageId === "string") {
+          ids.push(item.pageId);
+        }
+      }
+    }
+    return ids;
+  });
+  const [picked, setPicked] = useState<Set<string>>(() => new Set(initialOrder));
+  const [failed, setFailed] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (targetId === "") {
+      setFailed("没能读取行");
+      return;
+    }
+    let alive = true;
+    async function load() {
+      const collected: { id: string; title: string }[] = [];
+      let cursor: string | null = null;
+      let extra = false;
+      for (let hop = 0; hop < 6 && collected.length < 200; hop += 1) {
+        const page = await loadDatabaseRows(targetId, cursor, true);
+        for (const item of page.rows) {
+          if (collected.length >= 200) {
+            break;
+          }
+          collected.push({ id: item.id, title: pageLabel(item.title) });
+        }
+        if (!page.nextCursor || collected.length >= 200) {
+          extra = page.nextCursor !== null && collected.length >= 200;
+          break;
+        }
+        cursor = page.nextCursor;
+      }
+      if (!alive) {
+        return;
+      }
+      setItems(collected);
+      setMore(extra);
+    }
+    load().catch(() => {
+      if (alive) {
+        setFailed("没能读取行");
+      }
+    });
+    return () => {
+      alive = false;
+    };
+  }, [targetId]);
+
+  async function save() {
+    if (!items) {
+      return;
+    }
+    setBusy(true);
+    setFailed(null);
+    try {
+      const kept = initialOrder.filter((id) => picked.has(id));
+      const keptSet = new Set(kept);
+      const added = items.filter((item) => picked.has(item.id) && !keptSet.has(item.id)).map((item) => item.id);
+      await onSave([...kept, ...added]);
+    } catch {
+      setFailed("没能保存关联");
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal title={property.name} onClose={onClose}>
+      {failed ? <p role="alert">{failed}</p> : null}
+      <p className="note">勾上要连上的行。</p>
+      {items === null && !failed ? <p className="note">正在读取</p> : null}
+      {items && items.length === 0 ? <p className="note">还没有行</p> : null}
+      <div className="db-choices">
+        {items?.map((item) => (
+          <label key={item.id} className="db-choice">
+            <input
+              className="db-check"
+              type="checkbox"
+              checked={picked.has(item.id)}
+              onChange={(event) => {
+                const on = event.currentTarget.checked;
+                setPicked((current) => {
+                  const next = new Set(current);
+                  if (on) {
+                    next.add(item.id);
+                  } else {
+                    next.delete(item.id);
+                  }
+                  return next;
+                });
+              }}
+            />
+            {item.title}
+          </label>
+        ))}
+      </div>
+      {more ? <p className="note">还有更多，这里先显示 200 行</p> : null}
+      <div className="dialog-actions">
+        <button type="button" className="ghost" onClick={onClose}>
+          取消
+        </button>
+        <button type="button" className="ghost" disabled={busy || items === null} onClick={() => void save()}>
+          保存
         </button>
       </div>
     </Modal>
@@ -467,6 +1248,7 @@ function AnchorMenu({
   onDismiss,
   onEscape,
   onDelete,
+  onEdit,
 }: {
   label: string;
   top: number;
@@ -474,6 +1256,7 @@ function AnchorMenu({
   onDismiss: () => void;
   onEscape: () => void;
   onDelete: () => void;
+  onEdit?: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -528,6 +1311,11 @@ function AnchorMenu({
         onDismiss();
       }}
     >
+      {onEdit ? (
+        <button type="button" role="menuitem" onClick={onEdit}>
+          编辑
+        </button>
+      ) : null}
       <button type="button" role="menuitem" onClick={onDelete}>
         删除
       </button>
@@ -614,6 +1402,8 @@ export function DatabaseTable({ databaseId, variant }: { databaseId: string; var
     | { kind: "delete-column"; property: DatabaseProperty }
     | { kind: "choice"; row: DatabaseQueryRow; property: DatabaseProperty }
     | { kind: "file"; row: DatabaseQueryRow; property: DatabaseProperty }
+    | { kind: "edit"; property: DatabaseProperty }
+    | { kind: "relation"; row: DatabaseQueryRow; property: DatabaseProperty }
   >(null);
   const [edit, setEdit] = useState<{ rowId: string; propertyId: string } | null>(null);
   const [menu, setMenu] = useState<{ kind: "row" | "column"; id: string; label: string; top: number; left: number } | null>(null);
@@ -740,6 +1530,26 @@ export function DatabaseTable({ databaseId, variant }: { databaseId: string; var
 
   async function reload() {
     setAttempt((value) => value + 1);
+  }
+
+  async function refreshSheet() {
+    const id = databaseId;
+    const ticket = generation.current;
+    const nextDetail = await loadDatabase(id);
+    const page = await loadDatabaseRows(id, null);
+    if (ticket !== generation.current || dbRef.current !== id) {
+      return;
+    }
+    const cappedPage = capRows(page.rows, page.nextCursor);
+    moreRef.current = cappedPage.nextCursor;
+    rowsRef.current = cappedPage.rows;
+    setDetail(nextDetail);
+    setRows(cappedPage.rows);
+    setCapped(cappedPage.capped);
+    setScrollIndex(0);
+    if (scroller.current) {
+      scroller.current.scrollTop = 0;
+    }
   }
 
   function onScroll(event: UIEvent<HTMLDivElement>) {
@@ -1173,9 +1983,26 @@ export function DatabaseTable({ databaseId, variant }: { databaseId: string; var
                     </td>
                     {detail.properties.map((property) => {
                       const value = shownValue(row, property);
-                      const numeric = isNumeric(property.type);
+                      const numeric = isNumeric(property.type) || typeof value === "number";
                       const editing = edit?.rowId === row.id && edit.propertyId === property.id;
-                      if (!propertyWritable(property.type) || property.type === "relation") {
+                      if (property.type === "relation") {
+                        const shown = cellText(property, value);
+                        const visible = shown === "" ? "选择要关联的行" : shown;
+                        return (
+                          <td key={property.id}>
+                            <button
+                              type="button"
+                              id={`cell-${row.id}-${property.id}`}
+                              className="db-cell"
+                              aria-label={`${property.name} ${label} ${visible}`}
+                              onClick={() => setDialog({ kind: "relation", row, property })}
+                            >
+                              {visible}
+                            </button>
+                          </td>
+                        );
+                      }
+                      if (!propertyWritable(property.type)) {
                         return (
                           <td key={property.id} className={numeric ? "num" : undefined}>
                             <span className="db-read">{cellText(property, value)}</span>
@@ -1287,26 +2114,13 @@ export function DatabaseTable({ databaseId, variant }: { databaseId: string; var
       )}
       {dialog?.kind === "column" ? (
         <ColumnDialog
+          databaseId={databaseId}
+          properties={detail.properties}
+          previewRow={rows[0] ?? null}
           onClose={() => setDialog(null)}
-          onCreate={async (name, type, options) => {
-            const names = options
-              .split(",")
-              .map((item) => item.trim())
-              .filter((item) => item !== "");
-            const groups = ["todo", "doing", "done"] as const;
-            const created = await createDatabaseProperty(
-              databaseId,
-              CHOICE_TYPES.has(type)
-                ? {
-                    name,
-                    type,
-                    options: names.map((optionName, index) =>
-                      type === "status" ? { name: optionName, group: groups[Math.min(index, groups.length - 1)] ?? "done" } : { name: optionName },
-                    ),
-                  }
-                : { name, type },
-            );
-            setDetail({ ...detail, properties: [...detail.properties, created] });
+          onCreate={async (input) => {
+            await createDatabaseProperty(databaseId, input);
+            await refreshSheet();
             setDialog(null);
           }}
         />
@@ -1319,6 +2133,57 @@ export function DatabaseTable({ databaseId, variant }: { databaseId: string; var
           onDismiss={() => closeMenu(false)}
           onEscape={() => closeMenu(true)}
           onDelete={deleteFromMenu}
+          onEdit={
+            menu.kind === "column" &&
+            detail.properties.some((item) => item.id === menu.id && (item.type === "relation" || item.type === "rollup" || item.type === "formula"))
+              ? () => {
+                  const property = detail.properties.find((item) => item.id === menu.id);
+                  if (!property) {
+                    return;
+                  }
+                  returnFocusRef.current = `db-col-menu-${property.id}`;
+                  setMenu(null);
+                  setDialog({ kind: "edit", property });
+                }
+              : undefined
+          }
+        />
+      ) : null}
+      {dialog?.kind === "edit" ? (
+        <PropertyEditDialog
+          databaseId={databaseId}
+          property={dialog.property}
+          properties={detail.properties}
+          previewRow={rows[0] ?? null}
+          onClose={() => {
+            setDialog(null);
+            focusBack();
+          }}
+          onSaved={async () => {
+            await refreshSheet();
+            setDialog(null);
+            focusBack();
+          }}
+        />
+      ) : null}
+      {dialog?.kind === "relation" ? (
+        <RelationDialog
+          property={dialog.property}
+          value={shownValue(dialog.row, dialog.property)}
+          onClose={() => {
+            const rowId = dialog.row.id;
+            const propertyId = dialog.property.id;
+            setDialog(null);
+            window.setTimeout(() => focusCell(rowId, propertyId), 0);
+          }}
+          onSave={async (ids) => {
+            const rowId = dialog.row.id;
+            const propertyId = dialog.property.id;
+            await saveDatabaseCell(databaseId, rowId, propertyId, ids);
+            await refreshSheet();
+            setDialog(null);
+            window.setTimeout(() => focusCell(rowId, propertyId), 0);
+          }}
         />
       ) : null}
       {dialog?.kind === "delete-row" ? (

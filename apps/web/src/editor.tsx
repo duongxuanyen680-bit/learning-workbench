@@ -71,7 +71,7 @@ const INLINE_TYPES = new Set([
   "callout",
 ]);
 const PLAIN_TYPES = new Set(["codeBlock", "mathBlock"]);
-const NONE_TYPES = new Set(["divider", "databaseBlock"]);
+const NONE_TYPES = new Set(["divider", "databaseBlock", "columnList", "column"]);
 const FILE_TYPES = new Set(["imageBlock", "fileBlock", "pdfBlock"]);
 const FILE_ACCEPT: Record<FileBlockType, string> = {
   imageBlock: ".png,.jpg,.jpeg,.gif,.webp,image/png,image/jpeg,image/gif,image/webp",
@@ -340,6 +340,110 @@ const imageBlockSpec = storedFileSpec("imageBlock");
 const pdfBlockSpec = storedFileSpec("pdfBlock");
 const fileBlockSpec = storedFileSpec("fileBlock");
 
+function keepColumnKey(event: { stopPropagation: () => void }) {
+  event.stopPropagation();
+}
+
+function keepColumnPointer(event: { stopPropagation: () => void; preventDefault: () => void }) {
+  event.preventDefault();
+  event.stopPropagation();
+}
+
+type ColumnNode = { id: string; type: string; children?: readonly ColumnNode[] };
+
+function columnTotal(editor: { document: readonly ColumnNode[] }, blockId: string): number {
+  function walk(nodes: readonly ColumnNode[], parent: ColumnNode | null): number | null {
+    for (const node of nodes) {
+      if (node.id === blockId) {
+        if (!parent || parent.type !== "columnList") {
+          return 0;
+        }
+        return parent.children?.filter((child) => child.type === "column").length ?? 0;
+      }
+      const nested = walk(node.children ?? [], node);
+      if (nested !== null) {
+        return nested;
+      }
+    }
+    return null;
+  }
+  return walk(editor.document, null) ?? 0;
+}
+
+const columnListSpec = createReactBlockSpec(
+  {
+    type: "columnList",
+    content: "none",
+    propSchema: {},
+    layoutOnly: true,
+    children: { allow: ["column"], min: 2, dissolve: false },
+  },
+  {
+    renderFrame: (props) => {
+      const count = props.block.children.filter((child) => child.type === "column").length;
+      return (
+        <div className="column-list">
+          <div ref={props.slotRef} />
+          <div className="column-actions" contentEditable={false} onKeyDown={keepColumnKey} onMouseDown={keepColumnPointer} onPointerDown={keepColumnPointer}>
+            <button
+              type="button"
+              className="column-btn"
+              disabled={count >= 3}
+              onKeyDown={keepColumnKey}
+              onClick={(event) => {
+                event.stopPropagation();
+                if (count >= 3) {
+                  return;
+                }
+                props.editor.insertBlocks([{ type: "column", children: [{ type: "paragraph" }] }] as never, props.block, "last-child");
+              }}
+            >
+              加一栏
+            </button>
+          </div>
+        </div>
+      );
+    },
+  },
+)();
+
+const columnSpec = createReactBlockSpec(
+  {
+    type: "column",
+    content: "none",
+    propSchema: {},
+    layoutOnly: true,
+    placeable: "namedOnly",
+    children: { allow: "blocks", exclude: ["columnList"] },
+  },
+  {
+    renderFrame: (props) => {
+      const count = columnTotal(props.editor, props.block.id);
+      return (
+        <div className="column" data-column="">
+          <div ref={props.slotRef} />
+          {count > 2 ? (
+            <button
+              type="button"
+              className="column-btn"
+              contentEditable={false}
+              onKeyDown={keepColumnKey}
+              onMouseDown={keepColumnPointer}
+              onPointerDown={keepColumnPointer}
+              onClick={(event) => {
+                event.stopPropagation();
+                props.editor.removeBlocks([props.block]);
+              }}
+            >
+              去掉这一栏
+            </button>
+          ) : null}
+        </div>
+      );
+    },
+  },
+)();
+
 const databaseBlockSpec = createReactBlockSpec(
   {
     type: "databaseBlock",
@@ -387,6 +491,8 @@ const schema = BlockNoteSchema.create({
     pdfBlock: pdfBlockSpec,
     fileBlock: fileBlockSpec,
     databaseBlock: databaseBlockSpec,
+    columnList: columnListSpec,
+    column: columnSpec,
   },
   inlineContentSpecs: {
     ...defaultInlineContentSpecs,
@@ -592,6 +698,9 @@ function canonicalInline(content: unknown): unknown {
 }
 
 function storedProps(type: string, props: Record<string, unknown>): Record<string, unknown> {
+  if (type === "columnList" || type === "column") {
+    return {};
+  }
   if (type === "databaseBlock") {
     return { databaseId: typeof props.databaseId === "string" ? props.databaseId : "" };
   }
@@ -681,6 +790,9 @@ function contentShapeOk(block: ServerBlock): boolean {
   }
   if (block.type === "databaseBlock") {
     return block.content == null && Object.keys(block.props).length === 1 && typeof block.props.databaseId === "string" && block.props.databaseId.length > 0;
+  }
+  if (block.type === "columnList" || block.type === "column") {
+    return block.content == null && Object.keys(block.props).length === 0;
   }
   if (NONE_TYPES.has(block.type)) {
     return block.content == null;
@@ -1026,6 +1138,20 @@ function slashItems(
       aliases: ["database", "数据库"],
       subtext: "内联数据库",
       onItemClick: () => onDatabase(),
+    },
+    {
+      title: "分栏",
+      aliases: ["columns", "分栏", "两栏"],
+      subtext: "两栏并排",
+      onItemClick: () => {
+        insertOrUpdateBlockForSlashMenu(editor, {
+          type: "columnList",
+          children: [
+            { type: "column", children: [{ type: "paragraph" }] },
+            { type: "column", children: [{ type: "paragraph" }] },
+          ],
+        } as never);
+      },
     },
   ];
   return filterSuggestionItems([...defaults, ...extras], query);
@@ -1472,6 +1598,10 @@ function EditorSession({ pageId, blocks }: { pageId: string; blocks: ServerBlock
       }
       if (error instanceof BlockSaveError && error.message === "Block is larger than 32KB") {
         setAlert(TOO_BIG);
+        return;
+      }
+      if (error instanceof BlockSaveError && error.message === "Column layout is not allowed") {
+        setAlert("分栏要有两栏或三栏，栏里不能再放分栏");
         return;
       }
       const pending = change.upserts.find((item) => item.type === "databaseBlock" && item.baseVersion === null && typeof item.props.databaseId === "string" && item.props.databaseId);

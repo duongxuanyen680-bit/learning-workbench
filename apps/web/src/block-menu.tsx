@@ -730,8 +730,8 @@ export function BlockDragHandle() {
   if (!block) {
     return null;
   }
-  const canColor = !NO_COLOR.has(block.type) && block.type !== "databaseBlock" && !block.type.endsWith("Block");
-  const canConvert = canColor || block.type === "callout" || block.type === "mathBlock" || block.type === "divider";
+  const canColor = !NO_COLOR.has(block.type) && block.type !== "databaseBlock" && block.type !== "columnList" && block.type !== "column" && !block.type.endsWith("Block");
+  const canConvert = (canColor || block.type === "callout" || block.type === "mathBlock" || block.type === "divider") && block.type !== "columnList" && block.type !== "column";
   const plain = blockPlain(block);
   const counted = measureText(plain);
   const when = meta.times.get(block.id);

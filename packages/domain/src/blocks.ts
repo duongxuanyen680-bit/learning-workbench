@@ -19,6 +19,8 @@ export const BLOCK_TYPES = [
   "fileBlock",
   "pdfBlock",
   "databaseBlock",
+  "columnList",
+  "column",
 ] as const;
 
 export type BlockType = (typeof BLOCK_TYPES)[number];
@@ -65,6 +67,7 @@ export type PageBlock = {
 export type BlockSnapshot = {
   id: string;
   parentBlockId: string | null;
+  type: string;
   version: number;
   deleted?: boolean;
 };
@@ -204,6 +207,13 @@ function parseUpsert(value: unknown): BlockUpsert {
     props = { databaseId: parseRowId(rawProps.databaseId) };
     content = null;
   }
+  if (body.type === "columnList" || body.type === "column") {
+    if (body.content !== null || Object.keys(rawProps).length !== 0) {
+      throw new ValidationError("Column layout is not allowed");
+    }
+    props = {};
+    content = null;
+  }
   if (!("baseVersion" in body)) {
     throw new ValidationError("Invalid baseVersion");
   }
@@ -305,6 +315,45 @@ function refuseCycle(nodes: ReadonlyMap<string, string | null>): void {
   }
 }
 
+function assertColumnTree(next: ReadonlyMap<string, string | null>, typeOf: ReadonlyMap<string, string>): void {
+  const children = new Map<string, string[]>();
+  for (const [id, parent] of next) {
+    if (parent === null) {
+      continue;
+    }
+    const list = children.get(parent);
+    if (list) {
+      list.push(id);
+    } else {
+      children.set(parent, [id]);
+    }
+  }
+  for (const [id, parent] of next) {
+    const type = typeOf.get(id);
+    if (type !== "column" && type !== "columnList") {
+      continue;
+    }
+    if (type === "column" && (parent === null || typeOf.get(parent) !== "columnList")) {
+      throw new ValidationError("Column layout is not allowed");
+    }
+    if (type === "columnList") {
+      const kids = children.get(id) ?? [];
+      if (kids.length < 2 || kids.length > 3 || kids.some((kid) => typeOf.get(kid) !== "column")) {
+        throw new ValidationError("Column layout is not allowed");
+      }
+    }
+    let cursor = parent;
+    const seen = new Set<string>();
+    while (cursor !== null && !seen.has(cursor)) {
+      seen.add(cursor);
+      if (type === "columnList" && typeOf.get(cursor) === "column") {
+        throw new ValidationError("Column layout is not allowed");
+      }
+      cursor = next.get(cursor) ?? null;
+    }
+  }
+}
+
 export function planBlockDiff(
   existing: readonly BlockSnapshot[],
   foreignIds: ReadonlySet<string>,
@@ -370,6 +419,19 @@ export function planBlockDiff(
     }
   }
   refuseCycle(next);
+  const typeOf = new Map<string, string>();
+  for (const row of existing) {
+    if (!row.deleted) {
+      typeOf.set(row.id, row.type);
+    }
+  }
+  for (const item of upserts) {
+    typeOf.set(item.id, item.type);
+  }
+  for (const item of diff.deletes) {
+    typeOf.delete(item.id);
+  }
+  assertColumnTree(next, typeOf);
   const deleted = new Set(diff.deletes.map((item) => item.id));
   return {
     upserts,

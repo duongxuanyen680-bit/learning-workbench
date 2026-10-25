@@ -1093,10 +1093,22 @@ dialog h2 {
 
 
 .db-table td {
+  position: relative;
   padding: 0;
-  border-bottom: 1px solid var(--line);
+  border-bottom: 0;
   background: var(--page);
   vertical-align: middle;
+}
+
+.db-table tr[data-db-row] td::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 1px;
+  background: var(--line);
+  pointer-events: none;
 }
 
 .db-table tr[data-db-row] {
@@ -1118,8 +1130,8 @@ dialog h2 {
 .db-table tr[data-db-row] input[type="date"] {
   display: flex;
   align-items: center;
-  height: calc(40px - 1px);
-  max-height: calc(40px - 1px);
+  height: 40px;
+  max-height: 40px;
   min-height: 0;
   line-height: 22px;
   overflow: hidden;
@@ -1288,6 +1300,7 @@ dialog h2 {
 
 .db-field input,
 .db-field select,
+.db-field textarea,
 .db-rule select,
 .db-rule input {
   box-sizing: border-box;
@@ -1298,6 +1311,24 @@ dialog h2 {
   background: var(--page);
   color: var(--text);
   font: 15px/1.4 var(--sans);
+}
+
+.db-field textarea {
+  min-height: 80px;
+  padding: 8px 10px;
+  resize: vertical;
+}
+
+.db-field textarea[aria-invalid="true"] {
+  border-color: var(--text);
+}
+
+.db-result {
+  min-height: 40px;
+  margin: 0 0 12px;
+  color: var(--text);
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
 }
 
 .db-rules {
@@ -1372,7 +1403,10 @@ dialog h2 {
   .db-table input[type="text"],
   .db-table input[type="date"],
   .db-choice,
-  .db-menu button {
+  .db-menu button,
+  .db-field input,
+  .db-field select,
+  .db-result {
     min-height: 44px;
   }
 
@@ -1409,9 +1443,9 @@ dialog h2 {
   .db-table tr[data-db-row] .db-check-hit,
   .db-table tr[data-db-row] input[type="text"],
   .db-table tr[data-db-row] input[type="date"] {
-    height: calc(44px - 1px);
-    max-height: calc(44px - 1px);
-    min-height: 0;
+    height: 44px;
+    max-height: 44px;
+    min-height: 44px;
     line-height: 22px;
   }
 
@@ -1470,6 +1504,12 @@ dialog h2 {
 }
 
 .db-chip:hover { background: var(--hover); }
+
+@media (max-width: 560px) {
+  .db-chip {
+    min-height: 44px;
+  }
+}
 
 .db-pop {
   position: fixed;

@@ -617,6 +617,7 @@ export function forUser(db: D1Database, userId: UserId, objects: ObjectStore, no
       const existing = stored.results.map((row) => ({
         id: asText(row.id),
         parentBlockId: row.parent_block_id === null ? null : asText(row.parent_block_id),
+        type: asText(row.type),
         version: asInt(row.version),
         deleted: row.deleted_at !== null && row.deleted_at !== undefined,
       }));

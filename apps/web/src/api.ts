@@ -11,6 +11,7 @@ import {
   type Placement,
   type PropertyType,
   type PublicCell,
+  type RollupFn,
   type PublicOption,
   type FilterGroup,
   type TrashBlock,
@@ -1003,16 +1004,63 @@ export async function saveDatabaseView(id: string, config: ViewConfig): Promise<
   return saved;
 }
 
-export async function createDatabaseProperty(id: string, input: { name: string; type: PropertyType; options?: { name: string; group?: "todo" | "doing" | "done" }[] }): Promise<DatabaseProperty> {
+export type PropertyWrite = {
+  name: string;
+  type: PropertyType;
+  options?: { name: string; group?: "todo" | "doing" | "done" }[];
+  relation?: { targetDatabaseId: string; twoWay: boolean };
+  rollup?: { relationPropertyId: string; targetPropertyId: string | null; fn: RollupFn };
+  formula?: { source: string };
+};
+
+export async function createDatabaseProperty(id: string, input: PropertyWrite): Promise<DatabaseProperty> {
   const response = await fetch(`/api/databases/${encodeURIComponent(id)}/properties`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify(input.options ? input : { name: input.name, type: input.type }),
+    body: JSON.stringify(input),
   });
   if (response.status !== 201) {
     throw new Error((await readErrorMessage(response)) || "property");
   }
   return parseProperty(await response.json());
+}
+
+export async function updateDatabaseProperty(
+  id: string,
+  propertyId: string,
+  patch: {
+    relation?: { twoWay: boolean };
+    rollup?: { relationPropertyId: string; targetPropertyId: string | null; fn: RollupFn };
+    formula?: { source: string };
+  },
+): Promise<DatabaseProperty> {
+  const response = await fetch(`/api/databases/${encodeURIComponent(id)}/properties/${encodeURIComponent(propertyId)}`, {
+    method: "PATCH",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(patch),
+  });
+  if (!response.ok) {
+    throw new Error((await readErrorMessage(response)) || "property");
+  }
+  return parseProperty(await response.json());
+}
+
+export async function loadVisibleDatabases(): Promise<{ databases: { id: string; pageId: string; title: string }[]; nextCursor: string | null }> {
+  const response = await fetch("/api/databases?pageSize=50");
+  const body = plainRecord(await databaseJson(response));
+  if (!Array.isArray(body.databases)) {
+    throw new Error("databases");
+  }
+  return {
+    databases: body.databases.map((item) => {
+      const record = plainRecord(item);
+      if (typeof record.id !== "string" || typeof record.pageId !== "string" || typeof record.title !== "string") {
+        throw new Error("databases");
+      }
+      return { id: record.id, pageId: record.pageId, title: record.title };
+    }),
+    nextCursor: typeof body.nextCursor === "string" ? body.nextCursor : null,
+  };
 }
 
 export async function deleteDatabaseProperty(id: string, propertyId: string): Promise<void> {
