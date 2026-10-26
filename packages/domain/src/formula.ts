@@ -492,6 +492,11 @@ function asText(value: Value): Value | null {
 }
 
 const DATE_PARTS = /^(\d{4})-(\d{2})-(\d{2})/;
+const TAIPEI_OFFSET_MS = 8 * 60 * 60 * 1000;
+
+export function calendarDay(ms: number): string {
+  return new Date(ms + TAIPEI_OFFSET_MS).toISOString().slice(0, 10);
+}
 
 function realDate(value: string): string | null {
   const match = DATE_PARTS.exec(value);
@@ -787,7 +792,7 @@ function evalCall(ast: Extract<Ast, { k: "call" }>, ctx: EvalCtx): Value {
     return ctx.prop(key.v);
   }
   if (ast.name === "now") {
-    return dateValue(new Date(ctx.nowMs).toISOString().slice(0, 10));
+    return dateValue(calendarDay(ctx.nowMs));
   }
   if (ast.name === "abs" || ast.name === "round") {
     const value = asNumber(args[0]!);

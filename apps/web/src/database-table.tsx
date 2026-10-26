@@ -450,7 +450,7 @@ function FormulaFields({
           {alert}
         </p>
       ) : null}
-      <p className="note">预览用的是这台电脑的今天</p>
+      <p className="note">今天按台北时间</p>
       <p className="db-label" id={resultId}>
         结果
       </p>
@@ -1430,6 +1430,8 @@ export function DatabaseTable({ databaseId, variant }: { databaseId: string; var
   >(null);
   const [edit, setEdit] = useState<{ rowId: string; propertyId: string } | null>(null);
   const [menu, setMenu] = useState<{ kind: "row" | "column"; id: string; label: string; top: number; left: number } | null>(null);
+  const [columnsOverflow, setColumnsOverflow] = useState(false);
+  const scrollHintId = useId();
   const returnFocusRef = useRef<string | null>(null);
   const moreRef = useRef<string | null>(null);
   const booted = useRef(false);
@@ -1650,6 +1652,26 @@ export function DatabaseTable({ databaseId, variant }: { databaseId: string; var
       scrollerEl?.removeEventListener("scroll", place, true);
     };
   }, [menu?.id, menu?.kind, scrollIndex, detail?.type]);
+
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el || phase !== "ready" || detail?.type !== "table") {
+      setColumnsOverflow(false);
+      return;
+    }
+    const update = () => {
+      const next = el.scrollWidth > el.clientWidth + 1;
+      setColumnsOverflow((current) => (current === next ? current : next));
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(el);
+    const table = el.querySelector("table");
+    if (table) {
+      observer.observe(table);
+    }
+    return () => observer.disconnect();
+  }, [phase, detail, rows.length]);
 
   function closeMenu(restore: boolean) {
     const current = menu;
@@ -1915,11 +1937,18 @@ export function DatabaseTable({ databaseId, variant }: { databaseId: string; var
         </div>
       ) : null}
       {detail.type === "table" ? (
+      <>
+      {columnsOverflow ? (
+        <p className="db-label" id={scrollHintId}>
+          左右滑动查看其余列
+        </p>
+      ) : null}
       <div
         ref={scroller}
         className="db-scroll"
         role="region"
         aria-label="表格"
+        aria-describedby={columnsOverflow ? scrollHintId : undefined}
         tabIndex={0}
         data-row-count={rows.length}
         onScroll={onScroll}
@@ -1939,6 +1968,9 @@ export function DatabaseTable({ databaseId, variant }: { databaseId: string; var
             event.preventDefault();
           } else if (event.key === "End") {
             el.scrollTop = el.scrollHeight;
+            event.preventDefault();
+          } else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+            el.scrollLeft += event.key === "ArrowRight" ? 80 : -80;
             event.preventDefault();
           }
         }}
@@ -2124,6 +2156,7 @@ export function DatabaseTable({ databaseId, variant }: { databaseId: string; var
             </tbody>
           </table>
         </div>
+      </>
       ) : (
         <RecordViews
           detail={detail}
