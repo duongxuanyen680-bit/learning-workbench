@@ -333,6 +333,11 @@ describe("formula", { concurrency: false }, () => {
     assert.equal(await readFormula(), 1);
   });
 
+  test("now 在 16:30Z 按台北时间是下一天", async () => {
+    const ms = Date.UTC(2026, 0, 15, 16, 30, 0);
+    await expectFormula("now()", "2026-01-16", clock(ms));
+  });
+
   test("dateAdd 按天进位，月末夹到最后一天，空和坏单位分开", async () => {
     await expectFormula('dateAdd("2026-01-15", 3, "day")', "2026-01-18");
     await expectFormula('dateAdd("2026-01-31", 1, "month")', "2026-02-28");

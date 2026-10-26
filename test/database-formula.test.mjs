@@ -2,10 +2,12 @@ import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { after, before, test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { launchBrowser } from "../scripts/browser.mjs";
 import { startLocalWorker } from "../scripts/local-worker.mjs";
 
 const shotDir = "/workspace/workbench-plan/step7-ui-shots";
+const rootShot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../qa");
 
 let server;
 let browser;
@@ -139,6 +141,7 @@ before(async () => {
   server = await startLocalWorker();
   browser = await launchBrowser();
   await mkdir(shotDir, { recursive: true });
+  await mkdir(rootShot, { recursive: true });
 });
 
 after(async () => {
@@ -345,7 +348,7 @@ test("公式点函数后预览出数字，写错时不盖掉旧公式，刷新�
     await chooseSelect(page, dialog.getByLabel("列类型"), "公式");
     await until(async () => (await dialog.locator(".db-result").innerText()).trim() === "空", "没有行时预览是空");
     await until(async () => (await dialog.getByText("算术。对数字取绝对值、四舍五入、最大最小和余数。", { exact: true }).count()) === 1, "算术说明");
-    await until(async () => (await dialog.getByText("预览用的是这台电脑的今天", { exact: true }).count()) === 1, "今天说明");
+    await until(async () => (await dialog.getByText("今天按台北时间", { exact: true }).count()) === 1, "今天说明");
     const formula = dialog.getByLabel("公式");
     await formula.focus();
     await page.keyboard.type("1+1");
@@ -963,6 +966,69 @@ test("560 下汇总列的数字完整落在可视区域内", async () => {
       revealed = inside(await measure());
     }
     assert.equal(revealed, true, `总分被切开 ${JSON.stringify(first)}`);
+  } finally {
+    await page.close();
+  }
+});
+
+test("公式今天的预览和读行都按台北 16:30Z 落到 2026-01-16", async () => {
+  const taipeiEdge = Date.UTC(2026, 0, 15, 16, 30, 0);
+  const created = await createPage("台北今天");
+  const database = await createDatabase(created.id);
+  const row = await addRow(database.id, "今天这一行");
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  await page.addInitScript((ms) => {
+    Date.now = () => ms;
+  }, taipeiEdge);
+  try {
+    await openLibrary(page, created.id);
+    await page.getByRole("button", { name: "新列", exact: true }).waitFor();
+    await page.getByRole("button", { name: "新列", exact: true }).focus();
+    await page.keyboard.press("Enter");
+    const dialog = page.getByRole("dialog", { name: "新列" });
+    await dialog.getByLabel("列名").waitFor();
+    await assertOnePrimary(page);
+    await page.keyboard.type("今天");
+    await page.keyboard.press("Tab");
+    await chooseSelect(page, dialog.getByLabel("列类型"), "公式");
+    const formula = dialog.getByLabel("公式");
+    await formula.focus();
+    await page.keyboard.type("now()");
+    await until(async () => (await dialog.locator(".db-result").innerText()).trim() === "2026-01-16", "预览是台北下一天");
+    await until(async () => (await dialog.getByText("今天按台北时间", { exact: true }).count()) === 1, "台北说明");
+    await dialog.getByText("今天按台北时间", { exact: true }).scrollIntoViewIfNeeded();
+    await page.screenshot({ path: path.join(rootShot, "formula-today-1280.png") });
+    await page.setViewportSize({ width: 560, height: 800 });
+    await sideSettled(page);
+    const add = dialog.getByRole("button", { name: "添加", exact: true });
+    await add.scrollIntoViewIfNeeded();
+    const box = await add.boundingBox();
+    const view = page.viewportSize();
+    assert.ok(box && view, "添加按钮没有盒子");
+    assert.ok(box.y >= 0 && box.y + box.height <= view.height + 1, `添加按钮出屏 ${box.y}`);
+    assert.ok(box.x >= 0 && box.x + box.width <= view.width + 1, `添加按钮出宽 ${box.x}`);
+    assert.ok(box.height >= 24, `添加按钮点不到 ${box.height}`);
+    await dialog.getByText("今天按台北时间", { exact: true }).scrollIntoViewIfNeeded();
+    await page.screenshot({ path: path.join(rootShot, "formula-today-560.png") });
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.emulateMedia({ colorScheme: "dark" });
+    await dialog.getByText("今天按台北时间", { exact: true }).scrollIntoViewIfNeeded();
+    await page.screenshot({ path: path.join(rootShot, "formula-today-dark.png") });
+    await page.emulateMedia({ colorScheme: "light" });
+    await add.focus();
+    await page.keyboard.press("Enter");
+    await dialog.waitFor({ state: "detached" });
+    await page.getByRole("columnheader", { name: "今天", exact: true }).waitFor();
+    const detail = await api(`/api/databases/${database.id}`);
+    assert.equal(detail.status, 200, detail.text);
+    const property = detail.body.properties.find((item) => item.name === "今天");
+    assert.ok(property);
+    const listed = await api(`/api/databases/${database.id}/rows`, {
+      headers: { "x-workbench-test-now": String(taipeiEdge) },
+    });
+    assert.equal(listed.status, 200, listed.text);
+    const saved = listed.body.rows.find((item) => item.id === row.id);
+    assert.equal(saved.cells[property.id], "2026-01-16");
   } finally {
     await page.close();
   }
