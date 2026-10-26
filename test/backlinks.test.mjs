@@ -146,10 +146,10 @@ describe("backlinks", { concurrency: false }, () => {
     const firstId = nid("mention-");
     const secondId = nid("mention-");
     const once = await putBlocks(USER_A, source.id, [block({ id: firstId, sortKey: "a0", content: mention(target.id) })]);
-    assert.deepEqual(await backlinks(USER_A, target.id), [{ pageId: source.id, title: "来源甲" }]);
+    assert.deepEqual(await backlinks(USER_A, target.id), [{ pageId: source.id, title: "来源甲", snippet: "" }]);
 
     await putBlocks(USER_A, source.id, [block({ id: secondId, sortKey: "a1", content: mention(target.id) })]);
-    assert.deepEqual(await backlinks(USER_A, target.id), [{ pageId: source.id, title: "来源甲" }]);
+    assert.deepEqual(await backlinks(USER_A, target.id), [{ pageId: source.id, title: "来源甲", snippet: "" }]);
 
     const first = once.find((item) => item.id === firstId);
     await putBlocks(
@@ -174,14 +174,14 @@ describe("backlinks", { concurrency: false }, () => {
         content: { rows: [[{ type: "pageMention", props: { pageId: target.id } }]] },
       }),
     ]);
-    assert.deepEqual(await backlinks(USER_A, target.id), [{ pageId: source.id, title: "表格来源" }]);
+    assert.deepEqual(await backlinks(USER_A, target.id), [{ pageId: source.id, title: "表格来源", snippet: "" }]);
   });
 
   test("来源页进垃圾箱后消失，恢复后标题回来，彻底删除后仍是 200", async () => {
     const source = await createPage(USER_A, "会进垃圾箱的甲");
     const target = await createPage(USER_A, "看着链接的乙");
     await putBlocks(USER_A, source.id, [block({ id: nid("trash-page-"), content: mention(target.id) })]);
-    assert.deepEqual(await backlinks(USER_A, target.id), [{ pageId: source.id, title: "会进垃圾箱的甲" }]);
+    assert.deepEqual(await backlinks(USER_A, target.id), [{ pageId: source.id, title: "会进垃圾箱的甲", snippet: "" }]);
 
     const trashed = await send(USER_A, `/api/pages/${source.id}`, { method: "DELETE" });
     assert.equal(trashed.status, 200, trashed.text);
@@ -189,7 +189,7 @@ describe("backlinks", { concurrency: false }, () => {
 
     const restored = await send(USER_A, `/api/trash/${source.id}/restore`, { method: "POST" });
     assert.equal(restored.status, 200, restored.text);
-    assert.deepEqual(await backlinks(USER_A, target.id), [{ pageId: source.id, title: "会进垃圾箱的甲" }]);
+    assert.deepEqual(await backlinks(USER_A, target.id), [{ pageId: source.id, title: "会进垃圾箱的甲", snippet: "" }]);
 
     const again = await send(USER_A, `/api/pages/${source.id}`, { method: "DELETE" });
     assert.equal(again.status, 200, again.text);
@@ -206,14 +206,14 @@ describe("backlinks", { concurrency: false }, () => {
     const target = await createPage(USER_A, "块目标乙");
     const blockId = nid("trash-block-");
     const written = await putBlocks(USER_A, source.id, [block({ id: blockId, content: mention(target.id) })]);
-    assert.deepEqual(await backlinks(USER_A, target.id), [{ pageId: source.id, title: "块来源甲" }]);
+    assert.deepEqual(await backlinks(USER_A, target.id), [{ pageId: source.id, title: "块来源甲", snippet: "" }]);
 
     await putBlocks(USER_A, source.id, [], [{ id: blockId, baseVersion: written[0].version }]);
     assert.deepEqual(await backlinks(USER_A, target.id), []);
 
     const restored = await send(USER_A, `/api/trash/blocks/${blockId}/restore`, { method: "POST" });
     assert.equal(restored.status, 200, restored.text);
-    assert.deepEqual(await backlinks(USER_A, target.id), [{ pageId: source.id, title: "块来源甲" }]);
+    assert.deepEqual(await backlinks(USER_A, target.id), [{ pageId: source.id, title: "块来源甲", snippet: "" }]);
   });
 
   test("别人读取反向链接是 404，正文没有标题", async () => {
@@ -224,7 +224,7 @@ describe("backlinks", { concurrency: false }, () => {
     assertError(hidden, 404, "NOT_FOUND");
     assert.equal(hidden.text.includes("甲的来源标题"), false);
     assert.equal(hidden.text.includes("甲的目标标题"), false);
-    assert.deepEqual(await backlinks(USER_A, target.id), [{ pageId: source.id, title: "甲的来源标题" }]);
+    assert.deepEqual(await backlinks(USER_A, target.id), [{ pageId: source.id, title: "甲的来源标题", snippet: "" }]);
   });
 
   test("关联列里的页不会变成反向链接", async () => {

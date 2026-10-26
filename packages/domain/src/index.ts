@@ -189,6 +189,7 @@ export {
   MAX_FORMULA_NODES,
   MAX_FORMULA_SOURCE,
   MAX_FORMULA_STRING,
+  calendarDay,
   compileFormula,
   displayFormula,
   evaluateFormula,
@@ -270,6 +271,7 @@ export type TemplateCreated = TemplateSummary & {
 export type Backlink = {
   pageId: string;
   title: string;
+  snippet: string;
 };
 
 export type SnapshotSource = "auto" | "manual";
@@ -285,6 +287,8 @@ export type SnapshotSaved = SnapshotHead & {
 };
 
 export type SnapshotDetail = SnapshotHead & {
+  title: string | null;
+  icon: string | null;
   blocks: PageBlock[];
   nextCursor: string | null;
 };
@@ -569,8 +573,9 @@ export type UserData = {
   restoreTrashBlock(id: string): Promise<TrashBlock | null>;
   purgeTrashBlock(id: string): Promise<boolean>;
   getPage(id: string): Promise<LivePage | null>;
-  createPage(input: PageCreate): Promise<LivePage | null>;
+  createPage(input: PageCreate, createKey?: string | null): Promise<LivePage | null>;
   createTemplate(input: TemplateCreate): Promise<TemplateCreated | null>;
+  savePageAsTemplate(pageId: string, createKey: string | null): Promise<TemplateCreated | null>;
   listTemplates(filter: { kind: "page" } | { databaseId: string }, query?: ListQuery): Promise<CursorPage<TemplateSummary>>;
   listBacklinks(pageId: string, query?: ListQuery): Promise<CursorPage<Backlink> | null>;
   listSnapshots(pageId: string, query?: ListQuery): Promise<CursorPage<SnapshotHead> | null>;

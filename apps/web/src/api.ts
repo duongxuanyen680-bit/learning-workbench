@@ -131,6 +131,17 @@ function readString(record: Record<string, unknown>, key: string): string {
   return value;
 }
 
+function readNullableString(record: Record<string, unknown>, key: string): string | null {
+  const value = record[key];
+  if (value === null) {
+    return null;
+  }
+  if (typeof value !== "string") {
+    throw new Error(key);
+  }
+  return value;
+}
+
 function readLivePage(value: unknown): LivePage {
   if (typeof value !== "object" || value === null) {
     throw new Error("page");
@@ -309,7 +320,7 @@ export async function loadPage(id: string): Promise<LivePage | null> {
   return readLivePage(await response.json());
 }
 
-export async function createPage(parentId: string | null, templateId?: string): Promise<LivePage> {
+export async function createPage(parentId: string | null, templateId?: string, idempotencyKey?: string): Promise<LivePage> {
   const payload: { title: string; icon: null; parentId: string | null; templateId?: string } = {
     title: "",
     icon: null,
@@ -318,7 +329,15 @@ export async function createPage(parentId: string | null, templateId?: string): 
   if (templateId !== undefined) {
     payload.templateId = templateId;
   }
-  const response = await sendPage("/api/pages", "POST", payload);
+  const headers = new Headers({ "content-type": "application/json" });
+  if (templateId !== undefined && idempotencyKey !== undefined) {
+    headers.set("Idempotency-Key", idempotencyKey);
+  }
+  const response = await fetch("/api/pages", {
+    method: "POST",
+    headers,
+    body: JSON.stringify(payload),
+  });
   if (!response.ok) {
     throw new Error("create");
   }
@@ -1140,7 +1159,7 @@ export type TemplateSummary = {
 
 export type TemplateCreated = TemplateSummary & { pageId: string };
 
-export type Backlink = { pageId: string; title: string };
+export type Backlink = { pageId: string; title: string; snippet: string };
 
 export type SnapshotHead = {
   id: string;
@@ -1151,6 +1170,8 @@ export type SnapshotHead = {
 export type SnapshotSaved = SnapshotHead & { saved: boolean };
 
 export type SnapshotDetail = SnapshotHead & {
+  title: string | null;
+  icon: string | null;
   blocks: ServerBlock[];
   nextCursor: string | null;
 };
@@ -1197,6 +1218,23 @@ export async function createTemplate(input: {
   return { ...summary, pageId: readString(record, "pageId") };
 }
 
+export async function savePageAsTemplate(pageId: string, idempotencyKey?: string): Promise<TemplateCreated> {
+  const headers = new Headers({ "content-type": "application/json" });
+  if (idempotencyKey !== undefined) {
+    headers.set("Idempotency-Key", idempotencyKey);
+  }
+  const response = await fetch(`/api/pages/${encodeURIComponent(pageId)}/template`, {
+    method: "POST",
+    headers,
+    body: "{}",
+  });
+  if (response.status !== 201) {
+    throw new Error((await readErrorMessage(response)) || "template");
+  }
+  const record = plainRecord(await response.json());
+  return { ...readTemplateSummary(record), pageId: readString(record, "pageId") };
+}
+
 export async function listTemplates(filter: { kind: "page" } | { databaseId: string }): Promise<TemplateSummary[]> {
   const url = new URL("/api/templates", window.location.origin);
   if ("kind" in filter) {
@@ -1220,7 +1258,7 @@ export async function listBacklinks(pageId: string): Promise<Backlink[]> {
   }
   return body.backlinks.map((item) => {
     const record = plainRecord(item);
-    return { pageId: readString(record, "pageId"), title: readString(record, "title") };
+    return { pageId: readString(record, "pageId"), title: readString(record, "title"), snippet: readString(record, "snippet") };
   });
 }
 
@@ -1253,6 +1291,8 @@ export async function loadSnapshot(pageId: string, snapshotId: string): Promise<
   }
   return {
     ...readSnapshotHead(body),
+    title: readNullableString(body, "title"),
+    icon: readNullableString(body, "icon"),
     blocks: body.blocks.map(readServerBlock),
     nextCursor: readCursor(body.nextCursor),
   };

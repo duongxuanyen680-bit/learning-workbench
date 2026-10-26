@@ -349,8 +349,7 @@ describe("templates", { concurrency: false }, () => {
     assert.notEqual(copied[0].id, sentenceId);
   });
 
-  test("含数据库块的模板套用是 400 且不新建页面", async () => {
-    const before = await pageTitles(USER_A);
+  test("含数据库块的模板套用会复制库且原模板还在", async () => {
     const created = await send(USER_A, "/api/templates", {
       method: "POST",
       body: JSON.stringify({ kind: "page", title: "带库的模板", databaseId: null }),
@@ -376,12 +375,19 @@ describe("templates", { concurrency: false }, () => {
       method: "POST",
       body: JSON.stringify({ title: "不该建成的页", templateId: template.id }),
     });
-    assertError(applied, 400, "VALIDATION_ERROR");
+    assert.equal(applied.status, 201, applied.text);
+    const page = body(applied);
     const after = await pageTitles(USER_A);
-    assert.equal(after.length, before.length);
-    assert.equal(after.some((page) => page.title === "不该建成的页"), false);
+    assert.equal(after.some((item) => item.id === page.id && item.title === "不该建成的页"), true);
+    const copy = await allBlocks(USER_A, page.id);
+    assert.equal(copy.length, 1);
+    assert.notEqual(copy[0].props.databaseId, database.id);
+    assert.deepEqual(body(await send(USER_A, `/api/databases/${copy[0].props.databaseId}/rows`)).rows, []);
     const templates = body(await send(USER_A, "/api/templates?kind=page")).templates;
     assert.equal(templates.filter((item) => item.title === "不该建成的页").length, 0);
+    assert.equal(templates.some((item) => item.id === template.id), true);
+    const templateBlocks = await allBlocks(USER_A, template.pageId);
+    assert.equal(templateBlocks[0].props.databaseId, database.id);
   });
 
   test("超过 200 块套用是 400，新页不出现", async () => {
@@ -677,7 +683,7 @@ describe("templates", { concurrency: false }, () => {
     const original = body(await send(USER_A, `/api/databases/${database.id}`));
     assert.equal(original.filters[0].propertyId, note.id);
     assert.equal(original.properties.find((item) => item.name === "外联").relation.twoWay, true);
-    const originalRows = body(await send(USER_A, `/api/databases/${database.id}/rows`));
+    const originalRows = body(await send(USER_A, `/api/databases/${database.id}/rows?unfiltered=1`));
     assert.equal(originalRows.rows.some((item) => item.title === "不该跟过去"), true);
     const templateBlocks = await allBlocks(USER_A, template.pageId);
     assert.deepEqual(
@@ -747,7 +753,9 @@ describe("templates", { concurrency: false }, () => {
     const hostBlocks = await allBlocks(USER_A, host.id);
     assert.equal(hostBlocks[0].props.databaseId, hostDatabase.id);
     assert.equal(
-      body(await send(USER_A, `/api/databases/${hostDatabase.id}/rows`)).rows.some((item) => item.title === "不该跟过去"),
+      body(await send(USER_A, `/api/databases/${hostDatabase.id}/rows?unfiltered=1`)).rows.some(
+        (item) => item.title === "不该跟过去",
+      ),
       true,
     );
     const catalog = body(await send(USER_A, "/api/databases?pageSize=50"));

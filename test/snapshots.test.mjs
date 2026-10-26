@@ -516,11 +516,12 @@ describe("snapshots", { concurrency: false }, () => {
     assert.equal(livePage.icon, "星");
     const live = await allBlocks(USER_A, page.id);
     assert.equal(live[0].content, "正文甲");
-    const archived = (await snapshotList(USER_A, page.id)).find((item) => item.source === "auto");
-    assert.ok(archived);
-    const archivedPreview = body(await send(USER_A, `/api/pages/${page.id}/snapshots/${archived.id}`));
-    assert.equal(archivedPreview.title, "新标题");
-    assert.equal(archivedPreview.icon, "月");
+    const listed = await snapshotList(USER_A, page.id);
+    assert.equal(listed.some((item) => item.source === "auto"), false);
+    assert.equal(listed.length, 2);
+    const still = body(await send(USER_A, `/api/pages/${page.id}/snapshots/${second.id}`));
+    assert.equal(still.title, "新标题");
+    assert.equal(still.icon, "月");
   });
 
   test("没有标题的旧快照恢复时不动标题和图标", async () => {
@@ -553,6 +554,11 @@ describe("snapshots", { concurrency: false }, () => {
     const preview = body(await send(USER_A, `/api/pages/${page.id}/snapshots/${saved.id}`));
     assert.equal(preview.title, null);
     assert.equal(preview.icon, null);
+    const archived = (await snapshotList(USER_A, page.id)).find((item) => item.source === "auto");
+    assert.ok(archived);
+    const archivedPreview = body(await send(USER_A, `/api/pages/${page.id}/snapshots/${archived.id}`));
+    assert.equal(archivedPreview.title, "现在的标题");
+    assert.equal(archivedPreview.icon, "乙");
   });
 
   test("恢复时多出来的内联数据库不会留下库和行", async () => {

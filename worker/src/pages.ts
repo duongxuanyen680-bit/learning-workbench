@@ -1,5 +1,6 @@
 import {
   parseFavoritePlace,
+  parseIdempotencyKey,
   parsePageCreate,
   parsePageMove,
   parsePagePatch,
@@ -54,7 +55,11 @@ export async function routePages(request: Request, url: URL, data: UserData): Pr
     return Response.json({ pages: page.items, nextCursor: page.nextCursor });
   }
   if (request.method === "POST" && path === "/api/pages") {
-    const created = await data.createPage(parsePageCreate(await readJson(request)));
+    const input = parsePageCreate(await readJson(request));
+    const created = await data.createPage(
+      input,
+      input.templateId === null ? null : parseIdempotencyKey(request.headers.get("Idempotency-Key")),
+    );
     if (!created) {
       return missing();
     }
@@ -125,6 +130,8 @@ export async function routePages(request: Request, url: URL, data: UserData): Pr
       id: stored.id,
       createdAt: stored.createdAt,
       source: stored.source,
+      title: stored.title,
+      icon: stored.icon,
       blocks: stored.blocks,
       nextCursor: stored.nextCursor,
     });
@@ -141,6 +148,15 @@ export async function routePages(request: Request, url: URL, data: UserData): Pr
       const saved = await data.createSnapshot(pageId, parseSnapshotSource(await readJson(request)));
       return saved ? Response.json(saved) : missing();
     }
+  }
+
+  const asTemplate = path.match(/^\/api\/pages\/([^/]+)\/template$/);
+  if (asTemplate && request.method === "POST") {
+    const created = await data.savePageAsTemplate(
+      parsePathId(asTemplate[1] ?? ""),
+      parseIdempotencyKey(request.headers.get("Idempotency-Key")),
+    );
+    return created ? Response.json(created, { status: 201 }) : missing();
   }
 
   const backlinks = path.match(/^\/api\/pages\/([^/]+)\/backlinks$/);
