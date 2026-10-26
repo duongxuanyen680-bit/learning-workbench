@@ -1039,6 +1039,283 @@ async function shootStep7() {
   }
 }
 
+async function settleNarrow(page) {
+  const deadline = Date.now() + 10000;
+  while (Date.now() < deadline) {
+    const hidden = await page.locator("nav.side").evaluate((node) => getComputedStyle(node).visibility === "hidden");
+    if (hidden) {
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  }
+  throw new Error("窄屏侧栏收起");
+}
+
+async function patchJson(origin, pathname, body) {
+  const response = await fetch(`${origin}${pathname}`, {
+    method: "PATCH",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) {
+    throw new Error(await response.text());
+  }
+  return response.json();
+}
+
+async function shootStep8() {
+  execFileSync("npm", ["run", "build", "-w", "@workbench/web"], {
+    cwd: root,
+    stdio: "inherit",
+    env: { ...process.env, CI: "1" },
+  });
+  const server = await startLocalWorker();
+  const browser = await launchBrowser();
+  const qaDir = path.join(root, "qa");
+  const shotsDir = "/workspace/workbench-plan/step8-shots";
+  const legacyDir = "/workspace/workbench-wt/step8-ui/step8-shots";
+  await mkdir(qaDir, { recursive: true });
+  await mkdir(shotsDir, { recursive: true });
+  const wide = { width: 1280, height: 800 };
+  const narrow = { width: 560, height: 800 };
+  const origin = server.origin;
+  try {
+    const scrollPage = await seedPage(origin, "宽表", null);
+    const scrollDb = await postJson(origin, "/api/databases", { pageId: scrollPage.id, placement: "page" }, 201);
+    for (const name of ["甲", "乙", "丙", "丁"]) {
+      await postJson(origin, `/api/databases/${scrollDb.id}/properties`, { name, type: "text" }, 201);
+    }
+    await postJson(origin, `/api/databases/${scrollDb.id}/rows`, { title: "一行" }, 201);
+
+    const todayPage = await seedPage(origin, "台北今天", null);
+    const todayDb = await postJson(origin, "/api/databases", { pageId: todayPage.id, placement: "page" }, 201);
+    await postJson(origin, `/api/databases/${todayDb.id}/rows`, { title: "今天这一行" }, 201);
+
+    const source = await seedPage(origin, "来源两行", null);
+    const target = await seedPage(origin, "目标两行", null);
+    await putBlocks(origin, source.id, [
+      {
+        id: "two-line",
+        parentBlockId: null,
+        sortKey: "a0",
+        type: "paragraph",
+        props: {},
+        content: [
+          { type: "text", text: "第一行引用\n第二行引用\n第三行隐藏", styles: {} },
+          { type: "pageMention", props: { pageId: target.id } },
+        ],
+        baseVersion: null,
+      },
+    ]);
+
+    const history = await seedPage(origin, "旧标题历史", null);
+    await patchJson(origin, `/api/pages/${history.id}`, { icon: "star" });
+    const seeded = await putBlocks(origin, history.id, [
+      {
+        id: "hist-body",
+        parentBlockId: null,
+        sortKey: "a0",
+        type: "paragraph",
+        props: {},
+        content: [{ type: "text", text: "旧句子历史", styles: {} }],
+        baseVersion: null,
+      },
+    ]);
+    await postJson(origin, `/api/pages/${history.id}/snapshots`, { source: "manual" });
+    await patchJson(origin, `/api/pages/${history.id}`, { title: "新标题历史", icon: "note" });
+    const live = seeded.blocks[0];
+    await putBlocks(origin, history.id, [
+      {
+        id: live.id,
+        parentBlockId: null,
+        sortKey: live.sortKey,
+        type: "paragraph",
+        props: {},
+        content: [{ type: "text", text: "新句子历史", styles: {} }],
+        baseVersion: live.version,
+      },
+    ]);
+
+    const templateSource = await seedPage(origin, "周报模板", null);
+    await postJson(origin, `/api/pages/${templateSource.id}/template`, {}, 201);
+    await postJson(origin, "/api/templates", { kind: "page", title: "", databaseId: null }, 201);
+
+    const scrollContext = await browser.newContext({ viewport: narrow, colorScheme: "light", reducedMotion: "reduce" });
+    const scroll = await scrollContext.newPage();
+    await openLibrary(scroll, origin, scrollPage.id);
+    await scroll.locator(".db-scroll").waitFor();
+    await settleNarrow(scroll);
+    await scroll.getByText("左右滑动查看其余列", { exact: true }).waitFor();
+    await scroll.screenshot({ path: path.join(qaDir, "scroll-560.png") });
+    await scroll.setViewportSize(wide);
+    await waitForText(async () => (await scroll.getByText("左右滑动查看其余列", { exact: true }).count()) === 0, "1280 不提示");
+    await scroll.screenshot({ path: path.join(qaDir, "scroll-1280.png") });
+    await scroll.setViewportSize(narrow);
+    await scroll.emulateMedia({ colorScheme: "dark" });
+    await settleNarrow(scroll);
+    await scroll.getByText("左右滑动查看其余列", { exact: true }).waitFor();
+    await scroll.screenshot({ path: path.join(qaDir, "scroll-dark.png") });
+    await scrollContext.close();
+
+    const formulaContext = await browser.newContext({ viewport: wide, colorScheme: "light", reducedMotion: "reduce" });
+    await formulaContext.addInitScript(() => {
+      const fixed = Date.UTC(2026, 0, 15, 16, 30, 0);
+      Date.now = () => fixed;
+    });
+    const formula = await formulaContext.newPage();
+    await openLibrary(formula, origin, todayPage.id);
+    await formula.getByRole("button", { name: "新列", exact: true }).click();
+    const column = formula.getByRole("dialog", { name: "新列" });
+    await column.getByLabel("列名").fill("今天");
+    await chooseLabeled(formula, column.getByLabel("列类型"), "公式");
+    await column.getByLabel("公式").fill("now()");
+    await waitForText(async () => (await column.locator(".db-result").innerText()).trim() === "2026-01-16", "台北今天预览");
+    const taipeiNote = column.getByText("今天按台北时间", { exact: true });
+    await taipeiNote.waitFor();
+    await taipeiNote.scrollIntoViewIfNeeded();
+    await formula.screenshot({ path: path.join(qaDir, "formula-today-1280.png") });
+    await formula.setViewportSize(narrow);
+    await settleNarrow(formula);
+    await taipeiNote.scrollIntoViewIfNeeded();
+    await formula.screenshot({ path: path.join(qaDir, "formula-today-560.png") });
+    await formula.setViewportSize(wide);
+    await formula.emulateMedia({ colorScheme: "dark" });
+    await taipeiNote.scrollIntoViewIfNeeded();
+    await formula.screenshot({ path: path.join(qaDir, "formula-today-dark.png") });
+    await formulaContext.close();
+
+    const linkContext = await browser.newContext({ viewport: wide, colorScheme: "light", reducedMotion: "reduce" });
+    const links = await linkContext.newPage();
+    await openLibrary(links, origin, target.id);
+    const backlinks = links.getByRole("region", { name: "反向链接" });
+    await backlinks.getByRole("link", { name: "来源两行", exact: true }).waitFor();
+    const snippet = (await backlinks.locator(".backlink-snippet").innerText()).replace(/\s+/g, "");
+    if (!snippet.includes("第一行引用") || !snippet.includes("第二行引用") || snippet.includes("第三行隐藏")) {
+      throw new Error(`引用片段 ${snippet}`);
+    }
+    await backlinks.scrollIntoViewIfNeeded();
+    await links.screenshot({ path: path.join(qaDir, "backlinks-1280.png") });
+    await links.emulateMedia({ colorScheme: "dark" });
+    await links.screenshot({ path: path.join(qaDir, "backlinks-dark.png") });
+    await links.emulateMedia({ colorScheme: "light" });
+    await links.setViewportSize(narrow);
+    await settleNarrow(links);
+    await backlinks.scrollIntoViewIfNeeded();
+    await links.screenshot({ path: path.join(qaDir, "backlinks-560.png") });
+    await linkContext.close();
+
+    const historyContext = await browser.newContext({ viewport: wide, colorScheme: "light", reducedMotion: "reduce" });
+    const historyPage = await historyContext.newPage();
+    await openLibrary(historyPage, origin, history.id);
+    await historyPage.locator("main .bn-editor").waitFor();
+    const title = historyPage.locator("main").getByRole("textbox", { name: "页面标题", exact: true });
+    await title.focus();
+    await historyPage.keyboard.press("Tab");
+    await historyPage.keyboard.press("Enter");
+    const dialog = historyPage.getByRole("dialog", { name: "历史" });
+    await dialog.waitFor();
+    await dialog.getByRole("button", { name: "预览", exact: true }).click();
+    await dialog.getByText("旧句子历史", { exact: true }).waitFor();
+    await dialog.getByText("旧标题历史", { exact: true }).waitFor();
+    await dialog.getByText("星标", { exact: true }).waitFor();
+    await historyPage.screenshot({ path: path.join(qaDir, "snapshot-1280.png") });
+    await historyPage.emulateMedia({ colorScheme: "dark" });
+    await historyPage.screenshot({ path: path.join(qaDir, "snapshot-dark.png") });
+    await historyPage.emulateMedia({ colorScheme: "light" });
+    await historyPage.setViewportSize(narrow);
+    await settleNarrow(historyPage);
+    await dialog.getByRole("button", { name: "保存版本", exact: true }).scrollIntoViewIfNeeded();
+    await historyPage.screenshot({ path: path.join(qaDir, "snapshot-560.png") });
+    await historyPage.setViewportSize(wide);
+    await dialog.getByRole("button", { name: "恢复这一版", exact: true }).click();
+    const confirm = historyPage.getByRole("dialog", { name: "恢复这一版" });
+    await confirm.waitFor();
+    await confirm.getByText("旧标题历史", { exact: true }).waitFor();
+    await confirm.getByText("星标", { exact: true }).waitFor();
+    await historyPage.screenshot({ path: path.join(qaDir, "snapshot-restore-confirm-1280.png") });
+    await historyContext.close();
+
+    const templateContext = await browser.newContext({ viewport: wide, colorScheme: "light", reducedMotion: "reduce" });
+    const templates = await templateContext.newPage();
+    await templates.goto(`${origin}/#/library`, { waitUntil: "networkidle" });
+    await templates.getByRole("heading", { level: 1, name: "资料", exact: true }).waitFor();
+    await templates.getByRole("button", { name: "从模板新建", exact: true }).click();
+    const menu = templates.getByRole("menu", { name: "从模板新建" });
+    const caption = menu.locator(".menu-caption");
+    await caption.waitFor();
+    const captionStyle = await caption.evaluate((element) => {
+      const probe = document.createElement("span");
+      probe.style.color = "var(--muted)";
+      document.body.append(probe);
+      const muted = getComputedStyle(probe).color;
+      probe.remove();
+      const style = getComputedStyle(element);
+      return { size: style.fontSize, color: style.color, muted };
+    });
+    if (captionStyle.size !== "12px" || captionStyle.color !== captionStyle.muted || (await caption.innerText()) !== "从模板新建") {
+      throw new Error(`模板小标题 ${JSON.stringify(captionStyle)}`);
+    }
+    await menu.getByRole("menuitem", { name: "周报模板", exact: true }).waitFor();
+    await menu.getByRole("menuitem", { name: "无标题模板", exact: true }).waitFor();
+    if ((await menu.getByRole("menuitem", { name: "无标题", exact: true }).count()) !== 0) {
+      throw new Error("空标题模板仍显示无标题");
+    }
+    await templates.screenshot({ path: path.join(qaDir, "template-1280.png") });
+    await templates.emulateMedia({ colorScheme: "dark" });
+    await templates.screenshot({ path: path.join(qaDir, "template-dark.png") });
+    await templates.emulateMedia({ colorScheme: "light" });
+    await templates.setViewportSize(narrow);
+    await settleNarrow(templates);
+    await templates.screenshot({ path: path.join(qaDir, "template-560.png") });
+    await templateContext.close();
+
+    for (const name of ["scroll", "formula-today", "backlinks", "snapshot", "template"]) {
+      await compareShot(browser, qaDir, name);
+    }
+
+    const legacy = [
+      "backlinks-1280.png",
+      "backlinks-560.png",
+      "backlinks-dark.png",
+      "snapshot-1280.png",
+      "snapshot-560.png",
+      "snapshot-dark.png",
+      "snapshot-restore-confirm-1280.png",
+      "template-1280.png",
+      "template-560.png",
+      "template-dark.png",
+    ];
+    for (const name of legacy) {
+      await copyFile(path.join(legacyDir, name), path.join(shotsDir, name));
+    }
+    const generated = [
+      ...["scroll", "formula-today", "backlinks", "snapshot", "template"].flatMap((name) => [
+        `${name}-1280.png`,
+        `${name}-dark.png`,
+        `${name}-560.png`,
+        `compare-${name}.png`,
+      ]),
+      "snapshot-restore-confirm-1280.png",
+    ];
+    for (const name of generated) {
+      await copyFile(path.join(qaDir, name), path.join(shotsDir, name));
+    }
+    const repoShots = path.join(root, "step8-shots");
+    await mkdir(repoShots, { recursive: true });
+    for (const name of legacy) {
+      await copyFile(path.join(qaDir, name), path.join(repoShots, name));
+    }
+  } finally {
+    await browser.close();
+    await server.stop();
+  }
+}
+
+if (process.argv.includes("--step8")) {
+  await shootStep8();
+  process.exit(0);
+}
+
 if (process.argv.includes("--step7")) {
   await shootStep7();
   process.exit(0);
