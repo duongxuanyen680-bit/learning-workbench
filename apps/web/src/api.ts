@@ -387,6 +387,32 @@ export async function createPage(parentId: string | null, templateId?: string, i
   return created;
 }
 
+export async function loadPageMarkdown(id: string): Promise<string> {
+  const response = await fetch(`/api/pages/${encodeURIComponent(id)}/markdown`);
+  if (!response.ok) {
+    throw new Error((await readErrorMessage(response)) || "markdown");
+  }
+  return response.text();
+}
+
+export async function importPageMarkdown(markdown: string, parentId: string | null, idempotencyKey?: string): Promise<LivePage> {
+  const headers = new Headers({ "content-type": "application/json" });
+  if (idempotencyKey !== undefined) {
+    headers.set("Idempotency-Key", idempotencyKey);
+  }
+  const response = await fetch("/api/pages/import", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ markdown, parentId }),
+  });
+  if (response.status !== 201) {
+    throw new Error((await readErrorMessage(response)) || "import");
+  }
+  const created = readLivePage(await response.json());
+  notifyPagesChanged();
+  return created;
+}
+
 export async function renamePage(id: string, title: string): Promise<LivePage> {
   const response = await sendPage(`/api/pages/${encodeURIComponent(id)}`, "PATCH", { title });
   if (!response.ok) {
@@ -1165,6 +1191,39 @@ export async function createDatabaseRow(id: string, title: string, idempotencyKe
     throw new Error((await readErrorMessage(response)) || "row");
   }
   return readLivePage(await response.json());
+}
+
+export async function loadDatabaseCsv(id: string): Promise<{ csv: string; note: string }> {
+  const response = await fetch(`/api/databases/${encodeURIComponent(id)}/csv`);
+  if (!response.ok) {
+    throw new Error((await readErrorMessage(response)) || "csv");
+  }
+  const encoded = response.headers.get("x-workbench-export-note") ?? "";
+  return { csv: await response.text(), note: decodeURIComponent(encoded) };
+}
+
+export async function importDatabaseCsv(id: string, csv: string, idempotencyKey: string): Promise<string[]> {
+  const response = await fetch(`/api/databases/${encodeURIComponent(id)}/csv`, {
+    method: "POST",
+    headers: {
+      "content-type": "text/csv; charset=utf-8",
+      "Idempotency-Key": idempotencyKey,
+    },
+    body: csv,
+  });
+  if (response.status !== 201) {
+    throw new Error((await readErrorMessage(response)) || "csv");
+  }
+  const payload: unknown = await response.json();
+  if (typeof payload !== "object" || payload === null || !("rowIds" in payload) || !Array.isArray(payload.rowIds)) {
+    throw new Error("csv");
+  }
+  return payload.rowIds.map((item) => {
+    if (typeof item !== "string") {
+      throw new Error("csv");
+    }
+    return item;
+  });
 }
 
 export async function deleteDatabaseRow(id: string, pageId: string): Promise<void> {

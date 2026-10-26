@@ -1,4 +1,6 @@
 import {
+  MAX_IMPORT_TEXT_BYTES,
+  ValidationError,
   parseCellRequest,
   parseDatabaseCreate,
   parseIdempotencyKey,
@@ -7,7 +9,7 @@ import {
   parseRowCreate,
   type UserData,
 } from "@workbench/domain";
-import { jsonError, pageSizeOf, parsePathId, readJson } from "./http";
+import { jsonError, pageSizeOf, parsePathId, readBoundedText, readJson } from "./http";
 
 function missing(): Response {
   return jsonError(404, "NOT_FOUND", "Not found");
@@ -100,6 +102,36 @@ export async function routeDatabases(request: Request, url: URL, data: UserData)
         row.templateId,
       );
       return created ? Response.json(created, { status: 201 }) : missing();
+    }
+  }
+
+  const csv = path.match(/^\/api\/databases\/([^/]+)\/csv$/);
+  if (csv) {
+    const databaseId = parsePathId(csv[1] ?? "");
+    if (request.method === "GET") {
+      const stored = await data.databaseCsv(databaseId);
+      if (!stored) {
+        return missing();
+      }
+      return new Response(stored.csv, {
+        headers: {
+          "content-type": "text/csv; charset=utf-8",
+          "x-workbench-export-note": encodeURIComponent(stored.note),
+        },
+      });
+    }
+    if (request.method === "POST") {
+      const contentType = request.headers.get("content-type") ?? "";
+      if (!contentType.toLowerCase().startsWith("text/csv")) {
+        throw new ValidationError("Content-Type must be text/csv");
+      }
+      const key = parseIdempotencyKey(request.headers.get("Idempotency-Key"));
+      if (key === null) {
+        throw new ValidationError("Idempotency key is required");
+      }
+      const text = await readBoundedText(request, MAX_IMPORT_TEXT_BYTES);
+      const stored = await data.importDatabaseCsv(databaseId, text, key);
+      return stored ? Response.json({ rowIds: stored.rowIds }, { status: 201 }) : missing();
     }
   }
 

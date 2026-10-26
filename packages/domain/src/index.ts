@@ -95,6 +95,23 @@ export {
   parseSearchQuery,
   searchSnippet,
 } from "./files";
+export {
+  CSV_EXPORT_NOTE,
+  MAX_CSV_COLUMNS,
+  MAX_CSV_ROWS,
+  MAX_IMPORT_TEXT_BYTES,
+  csvColumnNames,
+  databaseToCsv,
+  planCsvImport,
+} from "./csv";
+export type { CsvPlannedCell, CsvPlannedRow } from "./csv";
+export {
+  MAX_MARKDOWN_REQUEST_BYTES,
+  markdownToPage,
+  pageToMarkdown,
+  parseMarkdownImport,
+} from "./markdown";
+export type { MarkdownDraft, MarkdownSourceBlock } from "./markdown";
 export type {
   BlockDelete,
   BlockDiff,
@@ -573,6 +590,8 @@ export type UserData = {
   restoreTrashBlock(id: string): Promise<TrashBlock | null>;
   purgeTrashBlock(id: string): Promise<boolean>;
   getPage(id: string): Promise<LivePage | null>;
+  pageMarkdown(pageId: string): Promise<{ markdown: string; filename: string } | null>;
+  importMarkdown(markdown: string, parentId: string | null, createKey: string | null): Promise<LivePage | null>;
   createPage(input: PageCreate, createKey?: string | null): Promise<LivePage | null>;
   createTemplate(input: TemplateCreate, createKey?: string | null): Promise<TemplateCreated | null>;
   savePageAsTemplate(pageId: string, createKey: string | null): Promise<TemplateCreated | null>;
@@ -607,6 +626,8 @@ export type UserData = {
   trashDatabaseRow(databaseId: string, pageId: string): Promise<boolean>;
   setDatabaseCell(databaseId: string, pageId: string, input: CellRequest): Promise<DatabaseQueryRow | null>;
   queryDatabase(databaseId: string, query?: ListQuery): Promise<CursorPage<DatabaseQueryRow> | null>;
+  databaseCsv(databaseId: string): Promise<{ csv: string; note: string } | null>;
+  importDatabaseCsv(databaseId: string, csv: string, createKey: string): Promise<{ rowIds: string[] } | null>;
   reserveFile(input: FileCreate): Promise<FileUploadSlot | null>;
   fileSlot(id: string): Promise<FileSlot | null>;
   markFileReady(id: string, contentType: string): Promise<FileMeta | null>;
