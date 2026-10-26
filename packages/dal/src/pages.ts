@@ -13,6 +13,7 @@ import {
   displayFormula,
   encodeCell,
   extractBlockText,
+  mentionPageIds,
   formulaHasCycle,
   formulaPropIds,
   indexText,
@@ -29,6 +30,7 @@ import {
   toPublicRow,
   viewJson,
   viewWithoutProperty,
+  type Backlink,
   type CellRequest,
   type CursorPage,
   type DatabaseCreate,
@@ -46,6 +48,7 @@ import {
   type LoadedRow,
   type ObjectStore,
   type OptionDraft,
+  type PageBlock,
   type PageCreate,
   type PageDatabaseLink,
   type PageMove,
@@ -53,6 +56,13 @@ import {
   type PropertyCreate,
   type PropertyPatch,
   type PublicOption,
+  type SnapshotDetail,
+  type SnapshotHead,
+  type SnapshotSaved,
+  type SnapshotSource,
+  type TemplateCreate,
+  type TemplateCreated,
+  type TemplateSummary,
   type TrashBlock,
   type TrashPage,
   type UserId,
@@ -175,6 +185,198 @@ function pageForCreateKey(row: Row | null, title: string): LivePage {
     throw new ValidationError("Idempotency key was reused with a different title");
   }
   return livePage(row);
+}
+
+const MAX_COPIED_BLOCKS = 200;
+const MAX_SNAPSHOTS = 30;
+
+type StoredBlock = {
+  id: string;
+  parentBlockId: string | null;
+  sortKey: string;
+  type: string;
+  contentJson: string;
+};
+
+function storedBlock(row: Row): StoredBlock {
+  return {
+    id: asText(row.id),
+    parentBlockId: row.parent_block_id === null || row.parent_block_id === undefined ? null : asText(row.parent_block_id),
+    sortKey: asText(row.sort_key),
+    type: asText(row.type),
+    contentJson: asText(row.content_json),
+  };
+}
+
+async function liveBlocks(db: D1Database, userId: UserId, pageId: string): Promise<StoredBlock[]> {
+  const result = await db
+    .prepare(
+      `SELECT id, parent_block_id, sort_key, type, content_json
+       FROM blocks
+       WHERE user_id = ? AND page_id = ? AND deleted_at IS NULL
+       ORDER BY COALESCE(parent_block_id, ''), sort_key, id`,
+    )
+    .bind(userId, pageId)
+    .all<Row>();
+  return result.results.map(storedBlock);
+}
+
+function linkedDatabaseId(block: StoredBlock): string | null {
+  if (block.type !== "databaseBlock") {
+    return null;
+  }
+  try {
+    const stored = readBlockContent(JSON.parse(block.contentJson));
+    return typeof stored.props.databaseId === "string" ? stored.props.databaseId : null;
+  } catch {
+    return null;
+  }
+}
+
+function assertTemplateBlocks(blocks: readonly StoredBlock[]): void {
+  if (blocks.some((block) => block.type === "databaseBlock")) {
+    throw new ValidationError("Database block is not allowed");
+  }
+  if (blocks.length > MAX_COPIED_BLOCKS) {
+    throw new ValidationError("Too many blocks");
+  }
+}
+
+function rewriteMentions(value: unknown, fromId: string, toId: string): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => rewriteMentions(item, fromId, toId));
+  }
+  if (typeof value !== "object" || value === null) {
+    return value;
+  }
+  const record = value as Record<string, unknown>;
+  const next: Record<string, unknown> = {};
+  for (const [key, child] of Object.entries(record)) {
+    next[key] = rewriteMentions(child, fromId, toId);
+  }
+  if (next.type === "pageMention" && typeof next.props === "object" && next.props !== null && !Array.isArray(next.props)) {
+    const props = { ...(next.props as Record<string, unknown>) };
+    if (props.pageId === fromId) {
+      props.pageId = toId;
+    }
+    next.props = props;
+  }
+  return next;
+}
+
+function rewrittenContent(contentJson: string, fromId: string, toId: string): string {
+  try {
+    return JSON.stringify(rewriteMentions(JSON.parse(contentJson), fromId, toId));
+  } catch {
+    return contentJson;
+  }
+}
+
+function copyBlocks(blocks: readonly StoredBlock[], templatePageId: string, pageId: string): StoredBlock[] {
+  const ids = new Map(blocks.map((block) => [block.id, crypto.randomUUID()]));
+  return blocks.map((block) => ({
+    id: ids.get(block.id) ?? crypto.randomUUID(),
+    parentBlockId: block.parentBlockId === null ? null : (ids.get(block.parentBlockId) ?? null),
+    sortKey: block.sortKey,
+    type: block.type,
+    contentJson: rewrittenContent(block.contentJson, templatePageId, pageId),
+  }));
+}
+
+export function replaceBlockLinkStatements(
+  db: D1Database,
+  userId: UserId,
+  pageId: string,
+  blockId: string,
+  contentJson: string,
+): D1PreparedStatement[] {
+  let parsed: unknown = null;
+  try {
+    parsed = JSON.parse(contentJson);
+  } catch {
+    parsed = null;
+  }
+  const statements: D1PreparedStatement[] = [
+    db.prepare("DELETE FROM page_links WHERE user_id = ? AND source_block_id = ?").bind(userId, blockId),
+  ];
+  for (const targetId of mentionPageIds(parsed)) {
+    statements.push(
+      db
+        .prepare(
+          `INSERT INTO page_links (user_id, source_page_id, source_block_id, target_page_id)
+           SELECT ?, ?, ?, ?
+           WHERE EXISTS (
+             SELECT 1 FROM pages WHERE user_id = ? AND id = ? AND deleted_at IS NULL
+           )`,
+        )
+        .bind(userId, pageId, blockId, targetId, userId, pageId),
+    );
+  }
+  return statements;
+}
+
+function copiedBlockStatements(db: D1Database, userId: UserId, pageId: string, blocks: readonly StoredBlock[], timestamp: number): D1PreparedStatement[] {
+  const statements: D1PreparedStatement[] = [];
+  for (const block of blocks) {
+    statements.push(
+      db
+        .prepare(
+          `INSERT INTO blocks (
+             user_id, id, page_id, parent_block_id, sort_key, position, type, content_json, updated_at, version
+           )
+           SELECT ?, ?, ?, ?, ?, 0, ?, ?, ?, 1
+           WHERE EXISTS (
+             SELECT 1 FROM pages WHERE user_id = ? AND id = ? AND deleted_at IS NULL
+           )`,
+        )
+        .bind(userId, block.id, pageId, block.parentBlockId, block.sortKey, block.type, block.contentJson, timestamp, userId, pageId),
+      ...replaceBlockLinkStatements(db, userId, pageId, block.id, block.contentJson),
+    );
+  }
+  return statements;
+}
+
+function blockPlainText(contentJson: string): string {
+  try {
+    return extractBlockText(readBlockContent(JSON.parse(contentJson)).content);
+  } catch {
+    return "";
+  }
+}
+
+async function sha256Hex(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  let hex = "";
+  for (const byte of new Uint8Array(digest)) {
+    hex += byte.toString(16).padStart(2, "0");
+  }
+  return hex;
+}
+
+function hashPayload(blocks: readonly StoredBlock[]): string {
+  return JSON.stringify(
+    blocks.map((block) => ({
+      id: block.id,
+      parentBlockId: block.parentBlockId,
+      sortKey: block.sortKey,
+      type: block.type,
+      contentJson: block.contentJson,
+    })),
+  );
+}
+
+function snapshotBlock(row: Row, createdAt: string): PageBlock {
+  const stored = readBlockContent(JSON.parse(asText(row.content_json)));
+  return {
+    id: asText(row.block_id),
+    parentBlockId: row.parent_block_id === null || row.parent_block_id === undefined ? null : asText(row.parent_block_id),
+    sortKey: asText(row.sort_key),
+    type: asText(row.type),
+    props: stored.props,
+    content: stored.content,
+    version: 1,
+    updatedAt: createdAt,
+  };
 }
 
 function trashPage(row: Row): TrashPage {
@@ -478,6 +680,22 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
          WHERE user_id = ? AND page_id IN ${doomedIds}`,
       ).bind(userId, token),
       db.prepare(
+        `DELETE FROM page_links
+         WHERE user_id = ? AND (
+           source_page_id IN ${doomedIds} OR target_page_id IN ${doomedIds}
+         )`,
+      ).bind(userId, token, token),
+      db.prepare(
+        `DELETE FROM page_snapshot_blocks
+         WHERE user_id = ? AND snapshot_id IN (
+           SELECT id FROM page_snapshots WHERE user_id = ? AND page_id IN ${doomedIds}
+         )`,
+      ).bind(userId, userId, token),
+      db.prepare(
+        `DELETE FROM page_snapshots
+         WHERE user_id = ? AND page_id IN ${doomedIds}`,
+      ).bind(userId, token),
+      db.prepare(
         `DELETE FROM blocks
          WHERE user_id = ? AND page_id IN ${doomedIds}`,
       ).bind(userId, token),
@@ -528,6 +746,14 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
     await db.batch([
       db
         .prepare(
+          `DELETE FROM page_links
+           WHERE user_id = ? AND source_block_id IN (
+             SELECT id FROM blocks WHERE user_id = ? AND (id IN (${marks}) OR trashed_root IN (${marks}))
+           )`,
+        )
+        .bind(userId, userId, ...ids, ...ids),
+      db
+        .prepare(
           `DELETE FROM search_docs
            WHERE user_id = ? AND kind = 'block' AND doc_id IN (
              SELECT id FROM blocks WHERE user_id = ? AND (id IN (${marks}) OR trashed_root IN (${marks}))
@@ -560,6 +786,502 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
     await purgeExpiredBlocks(cutoff);
   }
 
+  function snapshotHead(row: Row): SnapshotHead {
+    const source = asText(row.source);
+    if (source !== "auto" && source !== "manual") {
+      throw new Error("Unexpected snapshot source");
+    }
+    return {
+      id: asText(row.id),
+      createdAt: new Date(asInt(row.created_at)).toISOString(),
+      source,
+    };
+  }
+
+  function parseStampCursor(cursor: string): { stamp: number; id: string } {
+    const [stamp, id, extra] = cursor.split("\n");
+    if (stamp === undefined || id === undefined || extra !== undefined || !/^[0-9]+$/.test(stamp)) {
+      throw validation("Invalid cursor");
+    }
+    return { stamp: Number(stamp), id: asId(id) };
+  }
+
+  async function createTemplate(input: TemplateCreate): Promise<TemplateCreated | null> {
+    const timestamp = now();
+    if (input.kind === "page") {
+      const id = crypto.randomUUID();
+      const upper = await siblingKey(id, null, null);
+      const sortKey = sortKeyBetween(upper, null);
+      const inserted = await db
+        .prepare(
+          `INSERT INTO pages (
+             user_id, id, parent_id, position, title, icon, is_favorite, sort_key, created_at, updated_at, version, is_template
+           )
+           VALUES (?, ?, NULL, 0, ?, NULL, 0, ?, ?, ?, 1, 1)
+           RETURNING ${LIVE_COLUMNS}`,
+        )
+        .bind(userId, id, input.title, sortKey, timestamp, timestamp)
+        .all<Row>();
+      const row = inserted.results[0];
+      if (!row) {
+        return null;
+      }
+      const page = livePage(row);
+      await searchUpsert(db, userId, "page", page.id, page.id, page.title).run();
+      return { id: page.id, title: page.title, kind: "page", databaseId: null, pageId: page.id };
+    }
+    if (input.databaseId === null) {
+      return null;
+    }
+    const databaseId = asId(input.databaseId);
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const host = await db
+        .prepare(
+          `SELECT owned.page_id AS page_id
+           FROM databases AS owned
+           JOIN pages AS host
+             ON host.user_id = owned.user_id
+            AND host.id = owned.page_id
+            AND host.deleted_at IS NULL
+           WHERE owned.user_id = ? AND owned.id = ? AND owned.placement IN ('page', 'inline')`,
+        )
+        .bind(userId, databaseId)
+        .first<Row>();
+      if (!host) {
+        return null;
+      }
+      const pageId = asText(host.page_id);
+      const id = crypto.randomUUID();
+      const upper = await db
+        .prepare(
+          `SELECT sort_key AS key
+           FROM pages
+           WHERE user_id = ? AND deleted_at IS NULL AND id != ? AND parent_id = ?
+           ORDER BY sort_key DESC
+           LIMIT 1`,
+        )
+        .bind(userId, id, pageId)
+        .first<Row>();
+      const sortKey = sortKeyBetween(upper ? asText(upper.key) : null, null);
+      const inserted = await db
+        .prepare(
+          `INSERT INTO pages (
+             user_id, id, parent_id, position, title, icon, is_favorite, sort_key,
+             created_at, updated_at, version, database_id, create_key, is_template
+           )
+           SELECT ?, ?, ?, 0, ?, NULL, 0, ?, ?, ?, 1, ?, NULL, 1
+           WHERE EXISTS (
+             SELECT 1 FROM databases AS owned
+             JOIN pages AS host
+               ON host.user_id = owned.user_id
+              AND host.id = owned.page_id
+              AND host.deleted_at IS NULL
+             WHERE owned.user_id = ? AND owned.id = ? AND owned.placement IN ('page', 'inline')
+           )
+           AND NOT EXISTS (
+             SELECT 1 FROM pages
+             WHERE user_id = ? AND deleted_at IS NULL AND parent_id = ? AND sort_key = ?
+           )
+           RETURNING ${LIVE_COLUMNS}`,
+        )
+        .bind(
+          userId,
+          id,
+          pageId,
+          input.title,
+          sortKey,
+          timestamp,
+          timestamp,
+          databaseId,
+          userId,
+          databaseId,
+          userId,
+          pageId,
+          sortKey,
+        )
+        .all<Row>();
+      const row = inserted.results[0];
+      if (!row) {
+        continue;
+      }
+      const page = livePage(row);
+      await searchUpsert(db, userId, "page", page.id, page.id, page.title).run();
+      return { id: page.id, title: page.title, kind: "database", databaseId, pageId: page.id };
+    }
+    throw new ConflictError("Template was not created");
+  }
+
+  async function listTemplates(
+    filter: { kind: "page" } | { databaseId: string },
+    query?: ListQuery,
+  ): Promise<CursorPage<TemplateSummary>> {
+    const page = resolvePage(query);
+    const after = page.cursor === null ? "" : asId(page.cursor);
+    const result =
+      "kind" in filter
+        ? await db
+            .prepare(
+              `SELECT id, title
+               FROM pages
+               WHERE user_id = ? AND deleted_at IS NULL AND is_template = 1 AND database_id IS NULL AND id > ?
+               ORDER BY id ASC
+               LIMIT ?`,
+            )
+            .bind(userId, after, page.pageSize + 1)
+            .all<Row>()
+        : await db
+            .prepare(
+              `SELECT id, title, database_id
+               FROM pages
+               WHERE user_id = ? AND deleted_at IS NULL AND is_template = 1 AND database_id = ? AND id > ?
+               ORDER BY id ASC
+               LIMIT ?`,
+            )
+            .bind(userId, asId(filter.databaseId), after, page.pageSize + 1)
+            .all<Row>();
+    const taken = takenRows(result.results, page.pageSize);
+    const last = taken.kept[taken.kept.length - 1];
+    return {
+      items: taken.kept.map((row) => ({
+        id: asText(row.id),
+        title: asText(row.title),
+        kind: "kind" in filter ? "page" : "database",
+        databaseId: "kind" in filter ? null : asText(row.database_id),
+      })),
+      nextCursor: taken.hasMore && last !== undefined ? encodeCursor(asText(last.id)) : null,
+    };
+  }
+
+  async function listBacklinks(pageId: string, query?: ListQuery): Promise<CursorPage<Backlink> | null> {
+    if (!(await getPage(pageId))) {
+      return null;
+    }
+    const page = resolvePage(query);
+    const start = page.cursor === null ? null : parseStampCursor(page.cursor);
+    const result = await db
+      .prepare(
+        `SELECT source.id AS page_id, source.title AS title, source.updated_at AS updated_at
+         FROM page_links AS link
+         JOIN pages AS source
+           ON source.user_id = link.user_id
+          AND source.id = link.source_page_id
+          AND source.deleted_at IS NULL
+         JOIN blocks AS block
+           ON block.user_id = link.user_id
+          AND block.id = link.source_block_id
+          AND block.page_id = source.id
+          AND block.deleted_at IS NULL
+         WHERE link.user_id = ?
+           AND link.target_page_id = ?
+           AND link.source_page_id != link.target_page_id
+           AND (
+             ? IS NULL
+             OR source.updated_at < ?
+             OR (source.updated_at = ? AND source.id < ?)
+           )
+         GROUP BY source.id, source.title, source.updated_at
+         ORDER BY source.updated_at DESC, source.id DESC
+         LIMIT ?`,
+      )
+      .bind(
+        userId,
+        pageId,
+        start === null ? null : 0,
+        start?.stamp ?? 0,
+        start?.stamp ?? 0,
+        start?.id ?? "",
+        page.pageSize + 1,
+      )
+      .all<Row>();
+    const taken = takenRows(result.results, page.pageSize);
+    const last = taken.kept[taken.kept.length - 1];
+    return {
+      items: taken.kept.map((row) => ({ pageId: asText(row.page_id), title: asText(row.title) })),
+      nextCursor:
+        taken.hasMore && last !== undefined ? encodeCursor(`${asInt(last.updated_at)}\n${asText(last.page_id)}`) : null,
+    };
+  }
+
+  async function listSnapshots(pageId: string, query?: ListQuery): Promise<CursorPage<SnapshotHead> | null> {
+    if (!(await getPage(pageId))) {
+      return null;
+    }
+    const page = resolvePage(query);
+    const start = page.cursor === null ? null : parseStampCursor(page.cursor);
+    const result = await db
+      .prepare(
+        `SELECT id, created_at, source
+         FROM page_snapshots
+         WHERE user_id = ? AND page_id = ?
+           AND (? IS NULL OR created_at < ? OR (created_at = ? AND id < ?))
+         ORDER BY created_at DESC, id DESC
+         LIMIT ?`,
+      )
+      .bind(
+        userId,
+        pageId,
+        start === null ? null : 0,
+        start?.stamp ?? 0,
+        start?.stamp ?? 0,
+        start?.id ?? "",
+        page.pageSize + 1,
+      )
+      .all<Row>();
+    const taken = takenRows(result.results, page.pageSize);
+    const last = taken.kept[taken.kept.length - 1];
+    return {
+      items: taken.kept.map(snapshotHead),
+      nextCursor:
+        taken.hasMore && last !== undefined ? encodeCursor(`${asInt(last.created_at)}\n${asText(last.id)}`) : null,
+    };
+  }
+
+  async function createSnapshot(pageId: string, source: SnapshotSource, protectId: string | null = null): Promise<SnapshotSaved | null> {
+    const page = await getPage(pageId);
+    if (!page) {
+      return null;
+    }
+    const blocks = await liveBlocks(db, userId, pageId);
+    if (blocks.length > MAX_COPIED_BLOCKS) {
+      throw new ValidationError("Too many blocks");
+    }
+    const hash = await sha256Hex(hashPayload(blocks));
+    const existing = await db
+      .prepare(
+        `SELECT id, created_at, source
+         FROM page_snapshots
+         WHERE user_id = ? AND page_id = ? AND content_hash = ?
+         ORDER BY created_at DESC, id DESC
+         LIMIT 1`,
+      )
+      .bind(userId, pageId, hash)
+      .first<Row>();
+    if (existing) {
+      return { ...snapshotHead(existing), saved: false };
+    }
+    const countRow = await db
+      .prepare("SELECT COUNT(*) AS n FROM page_snapshots WHERE user_id = ? AND page_id = ?")
+      .bind(userId, pageId)
+      .first<Row>();
+    const count = countRow ? asInt(countRow.n) : 0;
+    const extra = count + 1 - MAX_SNAPSHOTS;
+    let victims: string[] = [];
+    if (extra > 0) {
+      const listed = await db
+        .prepare(
+          `SELECT id
+           FROM page_snapshots
+           WHERE user_id = ? AND page_id = ? AND id != ?
+           ORDER BY created_at ASC, id ASC
+           LIMIT ?`,
+        )
+        .bind(userId, pageId, protectId ?? "", extra)
+        .all<Row>();
+      victims = listed.results.map((row) => asText(row.id));
+    }
+    const id = crypto.randomUUID();
+    const timestamp = now();
+    const statements: D1PreparedStatement[] = [
+      db
+        .prepare(
+          `INSERT INTO page_snapshots (user_id, id, page_id, created_at, source, content_hash)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(userId, id, pageId, timestamp, source, hash),
+    ];
+    for (const block of blocks) {
+      statements.push(
+        db
+          .prepare(
+            `INSERT INTO page_snapshot_blocks (
+               user_id, snapshot_id, block_id, parent_block_id, sort_key, type, content_json
+             )
+             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .bind(userId, id, block.id, block.parentBlockId, block.sortKey, block.type, block.contentJson),
+      );
+    }
+    if (victims.length > 0) {
+      const marks = victims.map(() => "?").join(", ");
+      statements.push(
+        db.prepare(`DELETE FROM page_snapshot_blocks WHERE user_id = ? AND snapshot_id IN (${marks})`).bind(userId, ...victims),
+        db
+          .prepare(`DELETE FROM page_snapshots WHERE user_id = ? AND page_id = ? AND id IN (${marks})`)
+          .bind(userId, pageId, ...victims),
+      );
+    }
+    await db.batch(statements);
+    return { id, createdAt: new Date(timestamp).toISOString(), source, saved: true };
+  }
+
+  async function getSnapshot(pageId: string, snapshotId: string, query?: ListQuery): Promise<SnapshotDetail | null> {
+    if (!(await getPage(pageId))) {
+      return null;
+    }
+    const header = await db
+      .prepare(
+        `SELECT id, created_at, source
+         FROM page_snapshots
+         WHERE user_id = ? AND id = ? AND page_id = ?`,
+      )
+      .bind(userId, snapshotId, pageId)
+      .first<Row>();
+    if (!header) {
+      return null;
+    }
+    const page = resolvePage(query);
+    const start = page.cursor === null ? { parentId: "", sortKey: "", id: "" } : parseTreeCursor(page.cursor);
+    const result = await db
+      .prepare(
+        `SELECT block_id, parent_block_id, sort_key, type, content_json
+         FROM page_snapshot_blocks
+         WHERE user_id = ? AND snapshot_id = ?
+           AND (
+             COALESCE(parent_block_id, '') > ?
+             OR (
+               COALESCE(parent_block_id, '') = ?
+               AND (sort_key > ? OR (sort_key = ? AND block_id > ?))
+             )
+           )
+         ORDER BY COALESCE(parent_block_id, ''), sort_key, block_id
+         LIMIT ?`,
+      )
+      .bind(
+        userId,
+        snapshotId,
+        start.parentId,
+        start.parentId,
+        start.sortKey,
+        start.sortKey,
+        start.id,
+        page.pageSize + 1,
+      )
+      .all<Row>();
+    const taken = takenRows(result.results, page.pageSize);
+    const head = snapshotHead(header);
+    const last = taken.kept[taken.kept.length - 1];
+    return {
+      ...head,
+      blocks: taken.kept.map((row) => snapshotBlock(row, head.createdAt)),
+      nextCursor:
+        taken.hasMore && last !== undefined
+          ? treeCursor(
+              last.parent_block_id === null || last.parent_block_id === undefined ? null : asText(last.parent_block_id),
+              asText(last.sort_key),
+              asText(last.block_id),
+            )
+          : null,
+    };
+  }
+
+  async function restoreSnapshot(pageId: string, snapshotId: string): Promise<boolean> {
+    if (!(await getPage(pageId))) {
+      return false;
+    }
+    const header = await db
+      .prepare("SELECT id FROM page_snapshots WHERE user_id = ? AND id = ? AND page_id = ?")
+      .bind(userId, snapshotId, pageId)
+      .first<Row>();
+    if (!header) {
+      return false;
+    }
+    const stored = await db
+      .prepare(
+        `SELECT block_id, parent_block_id, sort_key, type, content_json
+         FROM page_snapshot_blocks
+         WHERE user_id = ? AND snapshot_id = ?`,
+      )
+      .bind(userId, snapshotId)
+      .all<Row>();
+    const snapBlocks = stored.results.map((row) =>
+      storedBlock({
+        id: row.block_id,
+        parent_block_id: row.parent_block_id,
+        sort_key: row.sort_key,
+        type: row.type,
+        content_json: row.content_json,
+      }),
+    );
+    const live = await liveBlocks(db, userId, pageId);
+    const liveById = new Map(live.map((block) => [block.id, block]));
+    for (const block of snapBlocks) {
+      if (block.type !== "databaseBlock") {
+        continue;
+      }
+      const current = liveById.get(block.id);
+      const wanted = linkedDatabaseId(block);
+      if (!current || current.type !== "databaseBlock" || linkedDatabaseId(current) !== wanted || wanted === null) {
+        throw new ConflictError("Database block does not match");
+      }
+    }
+    const latest = await db
+      .prepare(
+        `SELECT content_hash
+         FROM page_snapshots
+         WHERE user_id = ? AND page_id = ?
+         ORDER BY created_at DESC, id DESC
+         LIMIT 1`,
+      )
+      .bind(userId, pageId)
+      .first<Row>();
+    const currentHash = await sha256Hex(hashPayload(live));
+    if (!latest || asText(latest.content_hash) !== currentHash) {
+      // Keep the snapshot being restored when the auto-save has to drop the oldest row.
+      await createSnapshot(pageId, "auto", snapshotId);
+    }
+    const present = await db
+      .prepare("SELECT id FROM blocks WHERE user_id = ? AND page_id = ?")
+      .bind(userId, pageId)
+      .all<Row>();
+    const have = new Set(present.results.map((row) => asText(row.id)));
+    const snapIds = new Set(snapBlocks.map((block) => block.id));
+    const timestamp = now();
+    const statements: D1PreparedStatement[] = [];
+    for (const block of snapBlocks) {
+      if (have.has(block.id)) {
+        statements.push(
+          db
+            .prepare(
+              `UPDATE blocks
+               SET parent_block_id = ?, sort_key = ?, position = 0, type = ?, content_json = ?,
+                   updated_at = ?, version = version + 1, deleted_at = NULL, trashed_root = NULL
+               WHERE user_id = ? AND page_id = ? AND id = ?`,
+            )
+            .bind(block.parentBlockId, block.sortKey, block.type, block.contentJson, timestamp, userId, pageId, block.id),
+        );
+      } else {
+        statements.push(
+          db
+            .prepare(
+              `INSERT INTO blocks (
+                 user_id, id, page_id, parent_block_id, sort_key, position, type, content_json, updated_at, version
+               )
+               VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, 1)`,
+            )
+            .bind(userId, block.id, pageId, block.parentBlockId, block.sortKey, block.type, block.contentJson, timestamp),
+        );
+      }
+      statements.push(
+        searchUpsert(db, userId, "block", block.id, pageId, blockPlainText(block.contentJson)),
+        ...replaceBlockLinkStatements(db, userId, pageId, block.id, block.contentJson),
+      );
+    }
+    for (const block of live) {
+      if (snapIds.has(block.id)) {
+        continue;
+      }
+      statements.push(
+        db.prepare("DELETE FROM search_docs WHERE user_id = ? AND kind = 'block' AND doc_id = ?").bind(userId, block.id),
+        db.prepare("DELETE FROM page_links WHERE user_id = ? AND source_block_id = ?").bind(userId, block.id),
+        db.prepare("DELETE FROM blocks WHERE user_id = ? AND page_id = ? AND id = ?").bind(userId, pageId, block.id),
+      );
+    }
+    if (statements.length > 0) {
+      await db.batch(statements);
+    }
+    return true;
+  }
+
   return {
     async listPageTree(query?: ListQuery): Promise<CursorPage<LivePage>> {
       const page = resolvePage(query);
@@ -570,7 +1292,7 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
         .prepare(
           `SELECT ${LIVE_COLUMNS}, sort_key
            FROM pages
-           WHERE user_id = ? AND deleted_at IS NULL AND database_id IS NULL
+           WHERE user_id = ? AND deleted_at IS NULL AND database_id IS NULL AND is_template = 0
              AND (
                COALESCE(parent_id, '') > ?
                OR (COALESCE(parent_id, '') = ? AND (sort_key > ? OR (sort_key = ? AND id > ?)))
@@ -598,7 +1320,7 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
         .prepare(
           `SELECT ${LIVE_COLUMNS}, favorite_sort_key
            FROM pages
-           WHERE user_id = ? AND deleted_at IS NULL AND is_favorite = 1
+           WHERE user_id = ? AND deleted_at IS NULL AND is_favorite = 1 AND is_template = 0
              AND favorite_sort_key IS NOT NULL
              AND (favorite_sort_key > ? OR (favorite_sort_key = ? AND id > ?))
            ORDER BY favorite_sort_key, id
@@ -773,6 +1495,14 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
       await db.batch([
         db
           .prepare(
+            `DELETE FROM page_links
+             WHERE user_id = ? AND source_block_id IN (
+               SELECT id FROM blocks WHERE user_id = ? AND (id = ? OR trashed_root = ?)
+             )`,
+          )
+          .bind(userId, userId, id, id),
+        db
+          .prepare(
             `DELETE FROM search_docs
              WHERE user_id = ? AND kind = 'block' AND doc_id IN (
                SELECT id FROM blocks WHERE user_id = ? AND (id = ? OR trashed_root = ?)
@@ -793,11 +1523,28 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
 
     async createPage(input: PageCreate): Promise<LivePage | null> {
       const id = crypto.randomUUID();
+      let copied: StoredBlock[] = [];
+      if (input.templateId !== null) {
+        const template = await db
+          .prepare(
+            `SELECT id
+             FROM pages
+             WHERE user_id = ? AND id = ? AND deleted_at IS NULL AND is_template = 1 AND database_id IS NULL`,
+          )
+          .bind(userId, input.templateId)
+          .first<Row>();
+        if (!template) {
+          return null;
+        }
+        const blocks = await liveBlocks(db, userId, input.templateId);
+        assertTemplateBlocks(blocks);
+        copied = copyBlocks(blocks, input.templateId, id);
+      }
       // shortcut: two creates under one parent can read the same tail key; id breaks ties, upgrade when two clients insert under one parent at once.
       const upper = await siblingKey(id, input.parentId, null);
       const sortKey = sortKeyBetween(upper, null);
       const timestamp = now();
-      const inserted = await db
+      const insertPage = db
         .prepare(
           `INSERT INTO pages (
              user_id, id, parent_id, position, title, icon, is_favorite, sort_key, created_at, updated_at, version
@@ -820,14 +1567,23 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
           input.parentId,
           userId,
           input.parentId,
-        )
-        .all<Row>();
-      const row = inserted.results[0];
+        );
+      let row: Row | undefined;
+      if (input.templateId === null) {
+        const inserted = await insertPage.all<Row>();
+        row = inserted.results[0];
+      } else {
+        const inserted = await db.batch<Row>([insertPage, ...copiedBlockStatements(db, userId, id, copied, timestamp)]);
+        row = inserted[0]?.results[0];
+      }
       if (!row) {
         return null;
       }
       const page = livePage(row);
       await searchUpsert(db, userId, "page", page.id, page.id, page.title).run();
+      for (const block of copied) {
+        await searchUpsert(db, userId, "block", block.id, page.id, blockPlainText(block.contentJson)).run();
+      }
       return page;
     },
 
@@ -1103,6 +1859,13 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
       return deleteWhere("trashed_root = ?", [id]);
     },
 
+    createTemplate,
+    listTemplates,
+    listBacklinks,
+    listSnapshots,
+    createSnapshot,
+    getSnapshot,
+    restoreSnapshot,
     purgeExpired,
   };
 }
@@ -1534,14 +2297,15 @@ export function databaseMethods(db: D1Database, userId: UserId, objects: ObjectS
     };
   }
 
-  async function loadRows(databaseId: string, properties: readonly DatabaseProperty[]): Promise<LoadedRow[]> {
+  async function loadRows(databaseId: string, properties: readonly DatabaseProperty[], alsoId = ""): Promise<LoadedRow[]> {
     const pagesResult = await db
       .prepare(
         `SELECT id, title, sort_key, created_at, updated_at
          FROM pages
-         WHERE user_id = ? AND database_id = ? AND deleted_at IS NULL`,
+         WHERE user_id = ? AND database_id = ? AND deleted_at IS NULL
+           AND (is_template = 0 OR id = ?)`,
       )
-      .bind(userId, databaseId)
+      .bind(userId, databaseId, alsoId)
       .all<Row>();
     const cellResult = await db
       .prepare(
@@ -1550,9 +2314,10 @@ export function databaseMethods(db: D1Database, userId: UserId, objects: ObjectS
          WHERE user_id = ? AND page_id IN (
            SELECT id FROM pages
            WHERE user_id = ? AND database_id = ? AND deleted_at IS NULL
+             AND (is_template = 0 OR id = ?)
          )`,
       )
-      .bind(userId, userId, databaseId)
+      .bind(userId, userId, databaseId, alsoId)
       .all<Row>();
     const names = new Map<string, string | null>();
     const fileResult = await db
@@ -1629,7 +2394,7 @@ export function databaseMethods(db: D1Database, userId: UserId, objects: ObjectS
   }
 
   async function oneRow(databaseId: string, pageId: string, properties: readonly DatabaseProperty[]): Promise<DatabaseQueryRow | null> {
-    const loaded = await loadRows(databaseId, properties);
+    const loaded = await loadRows(databaseId, properties, pageId);
     const row = loaded.find((item) => item.id === pageId);
     if (!row) {
       return null;
@@ -2224,10 +2989,37 @@ export function databaseMethods(db: D1Database, userId: UserId, objects: ObjectS
       return true;
     },
 
-    async createDatabaseRow(databaseId: string, title: string, createKey: string | null): Promise<LivePage | null> {
+    async createDatabaseRow(
+      databaseId: string,
+      title: string,
+      createKey: string | null,
+      templateId: string | null = null,
+    ): Promise<LivePage | null> {
       const database = await visibleDatabase(databaseId);
       if (!database) {
         return null;
+      }
+      if (createKey !== null) {
+        const claimed = await liveCreateKeyRow(db, userId, databaseId, createKey);
+        if (claimed) {
+          return pageForCreateKey(claimed, title);
+        }
+      }
+      let templateBlocks: StoredBlock[] | null = null;
+      if (templateId !== null) {
+        const template = await db
+          .prepare(
+            `SELECT id
+             FROM pages
+             WHERE user_id = ? AND id = ? AND database_id = ? AND deleted_at IS NULL AND is_template = 1`,
+          )
+          .bind(userId, templateId, databaseId)
+          .first<Row>();
+        if (!template) {
+          return null;
+        }
+        templateBlocks = await liveBlocks(db, userId, templateId);
+        assertTemplateBlocks(templateBlocks);
       }
       for (let attempt = 0; attempt < 5; attempt += 1) {
         const id = crypto.randomUUID();
@@ -2245,7 +3037,7 @@ export function databaseMethods(db: D1Database, userId: UserId, objects: ObjectS
         const sortKey = sortKeyBetween(upper ? asText(upper.key) : null, null);
         const timestamp = now();
         try {
-          const inserted = await db
+          const insertRow = db
             .prepare(
               `INSERT INTO pages (
                  user_id, id, parent_id, position, title, icon, is_favorite, sort_key,
@@ -2281,9 +3073,35 @@ export function databaseMethods(db: D1Database, userId: UserId, objects: ObjectS
               userId,
               database.pageId,
               sortKey,
-            )
-            .all<Row>();
-          const row = inserted.results[0];
+            );
+          let row: Row | undefined;
+          if (templateBlocks === null || templateId === null) {
+            const inserted = await insertRow.all<Row>();
+            row = inserted.results[0];
+          } else {
+            const copied = copyBlocks(templateBlocks, templateId, id);
+            const inserted = await db.batch<Row>([
+              insertRow,
+              db
+                .prepare(
+                  `INSERT INTO page_properties (user_id, page_id, property_id, value_json)
+                   SELECT ?, ?, property_id, value_json
+                   FROM page_properties
+                   WHERE user_id = ? AND page_id = ?
+                     AND EXISTS (
+                       SELECT 1 FROM pages WHERE user_id = ? AND id = ? AND deleted_at IS NULL
+                     )`,
+                )
+                .bind(userId, id, userId, templateId, userId, id),
+              ...copiedBlockStatements(db, userId, id, copied, timestamp),
+            ]);
+            row = inserted[0]?.results[0];
+            if (row) {
+              for (const block of copied) {
+                await searchUpsert(db, userId, "block", block.id, id, blockPlainText(block.contentJson)).run();
+              }
+            }
+          }
           if (row) {
             return livePage(row);
           }

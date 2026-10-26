@@ -40,7 +40,7 @@ import {
   type UserData,
   type UserId,
 } from "@workbench/domain";
-import { databaseMethods, pageMethods, purgeExpiredPages, restoreRowStatements, searchUpsert, trashRowsForBlock } from "./pages";
+import { databaseMethods, pageMethods, purgeExpiredPages, replaceBlockLinkStatements, restoreRowStatements, searchUpsert, trashRowsForBlock } from "./pages";
 
 export { purgeExpiredPages };
 
@@ -246,16 +246,16 @@ const LIVE_SEARCH = `(
   (d.kind = 'file' AND (
     d.page_id IS NULL OR EXISTS (
       SELECT 1 FROM pages AS live
-      WHERE live.user_id = d.user_id AND live.id = d.page_id AND live.deleted_at IS NULL
+      WHERE live.user_id = d.user_id AND live.id = d.page_id AND live.deleted_at IS NULL AND live.is_template = 0
     )
   ))
   OR (d.kind = 'page' AND EXISTS (
     SELECT 1 FROM pages AS live
-    WHERE live.user_id = d.user_id AND live.id = d.doc_id AND live.deleted_at IS NULL
+    WHERE live.user_id = d.user_id AND live.id = d.doc_id AND live.deleted_at IS NULL AND live.is_template = 0
   ))
   OR (d.kind = 'block' AND EXISTS (
     SELECT 1 FROM pages AS live
-    WHERE live.user_id = d.user_id AND live.id = d.page_id AND live.deleted_at IS NULL
+    WHERE live.user_id = d.user_id AND live.id = d.page_id AND live.deleted_at IS NULL AND live.is_template = 0
   ) AND EXISTS (
     SELECT 1 FROM blocks AS live_block
     WHERE live_block.user_id = d.user_id AND live_block.id = d.doc_id AND live_block.deleted_at IS NULL
@@ -696,6 +696,7 @@ export function forUser(db: D1Database, userId: UserId, objects: ObjectStore, no
               ),
             rollback(),
             searchUpsert(db, userId, "block", item.id, id, extractBlockText(item.content)),
+            ...replaceBlockLinkStatements(db, userId, id, item.id, item.contentJson),
           );
           continue;
         }
@@ -723,6 +724,7 @@ export function forUser(db: D1Database, userId: UserId, objects: ObjectStore, no
               ),
             rollback(),
             searchUpsert(db, userId, "block", item.id, id, extractBlockText(item.content)),
+            ...replaceBlockLinkStatements(db, userId, id, item.id, item.contentJson),
           );
           continue;
         }
@@ -747,6 +749,7 @@ export function forUser(db: D1Database, userId: UserId, objects: ObjectStore, no
             ),
           rollback(),
           searchUpsert(db, userId, "block", item.id, id, extractBlockText(item.content)),
+          ...replaceBlockLinkStatements(db, userId, id, item.id, item.contentJson),
         );
       }
       await db.batch(statements);

@@ -3,6 +3,10 @@ import {
   parsePageCreate,
   parsePageMove,
   parsePagePatch,
+  parseRowId,
+  parseSnapshotSource,
+  parseTemplateCreate,
+  ValidationError,
   type UserData,
 } from "@workbench/domain";
 import { jsonError, pageSizeOf, parsePathId, readJson, readJsonOrEmpty } from "./http";
@@ -18,8 +22,33 @@ function missing(): Response {
   return jsonError(404, "NOT_FOUND", "Not found");
 }
 
+function templateFilter(url: URL): { kind: "page" } | { databaseId: string } {
+  const kind = url.searchParams.get("kind");
+  const databaseId = url.searchParams.get("databaseId");
+  const hasKind = kind !== null && kind !== "";
+  const hasDatabase = databaseId !== null && databaseId !== "";
+  if (hasKind === hasDatabase) {
+    throw new ValidationError("Invalid template query");
+  }
+  if (hasKind) {
+    if (kind !== "page") {
+      throw new ValidationError("Invalid template query");
+    }
+    return { kind: "page" };
+  }
+  return { databaseId: parseRowId(databaseId) };
+}
+
 export async function routePages(request: Request, url: URL, data: UserData): Promise<Response | null> {
   const path = url.pathname;
+  if (request.method === "POST" && path === "/api/templates") {
+    const created = await data.createTemplate(parseTemplateCreate(await readJson(request)));
+    return created ? Response.json(created, { status: 201 }) : missing();
+  }
+  if (request.method === "GET" && path === "/api/templates") {
+    const page = await data.listTemplates(templateFilter(url), listQuery(url));
+    return Response.json({ templates: page.items, nextCursor: page.nextCursor });
+  }
   if (request.method === "GET" && path === "/api/pages") {
     const page = await data.listPageTree(listQuery(url));
     return Response.json({ pages: page.items, nextCursor: page.nextCursor });
@@ -78,6 +107,46 @@ export async function routePages(request: Request, url: URL, data: UserData): Pr
       const page = await data.unfavoritePage(id);
       return page ? Response.json(page) : missing();
     }
+  }
+
+  const restoreSnapshot = path.match(/^\/api\/pages\/([^/]+)\/snapshots\/([^/]+)\/restore$/);
+  if (restoreSnapshot && request.method === "POST") {
+    const restored = await data.restoreSnapshot(parsePathId(restoreSnapshot[1] ?? ""), parsePathId(restoreSnapshot[2] ?? ""));
+    return restored ? Response.json({ restored: true }) : missing();
+  }
+
+  const snapshot = path.match(/^\/api\/pages\/([^/]+)\/snapshots\/([^/]+)$/);
+  if (snapshot && request.method === "GET") {
+    const stored = await data.getSnapshot(parsePathId(snapshot[1] ?? ""), parsePathId(snapshot[2] ?? ""), listQuery(url));
+    if (!stored) {
+      return missing();
+    }
+    return Response.json({
+      id: stored.id,
+      createdAt: stored.createdAt,
+      source: stored.source,
+      blocks: stored.blocks,
+      nextCursor: stored.nextCursor,
+    });
+  }
+
+  const snapshots = path.match(/^\/api\/pages\/([^/]+)\/snapshots$/);
+  if (snapshots) {
+    const pageId = parsePathId(snapshots[1] ?? "");
+    if (request.method === "GET") {
+      const page = await data.listSnapshots(pageId, listQuery(url));
+      return page ? Response.json({ snapshots: page.items, nextCursor: page.nextCursor }) : missing();
+    }
+    if (request.method === "POST") {
+      const saved = await data.createSnapshot(pageId, parseSnapshotSource(await readJson(request)));
+      return saved ? Response.json(saved) : missing();
+    }
+  }
+
+  const backlinks = path.match(/^\/api\/pages\/([^/]+)\/backlinks$/);
+  if (backlinks && request.method === "GET") {
+    const page = await data.listBacklinks(parsePathId(backlinks[1] ?? ""), listQuery(url));
+    return page ? Response.json({ backlinks: page.items, nextCursor: page.nextCursor }) : missing();
   }
 
   const page = path.match(/^\/api\/pages\/([^/]+)$/);

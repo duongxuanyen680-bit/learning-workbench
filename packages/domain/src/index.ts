@@ -35,6 +35,7 @@ export {
   BLOCK_TYPES,
   MAX_BLOCK_DIFF_BYTES,
   MAX_BLOCK_OPS,
+  mentionPageIds,
   parseBlockDiff,
   planBlockDiff,
   readBlockContent,
@@ -51,6 +52,7 @@ export {
   parseDatabaseCreate,
   parsePropertyCreate,
   parsePropertyPatch,
+  parseRowCreate,
   parseRowTitle,
   filterOperators,
   isPropertyType,
@@ -127,6 +129,7 @@ export type {
   RollupFn,
   PageDatabaseLink,
   PublicCell,
+  RowCreate,
   PublicOption,
   ViewConfig,
   ViewFilter,
@@ -242,6 +245,48 @@ export type PageCreate = {
   title: string;
   icon: string | null;
   parentId: string | null;
+  templateId: string | null;
+};
+
+export type TemplateKind = "page" | "database";
+
+export type TemplateCreate = {
+  kind: TemplateKind;
+  title: string;
+  databaseId: string | null;
+};
+
+export type TemplateSummary = {
+  id: string;
+  title: string;
+  kind: TemplateKind;
+  databaseId: string | null;
+};
+
+export type TemplateCreated = TemplateSummary & {
+  pageId: string;
+};
+
+export type Backlink = {
+  pageId: string;
+  title: string;
+};
+
+export type SnapshotSource = "auto" | "manual";
+
+export type SnapshotHead = {
+  id: string;
+  createdAt: string;
+  source: SnapshotSource;
+};
+
+export type SnapshotSaved = SnapshotHead & {
+  saved: boolean;
+};
+
+export type SnapshotDetail = SnapshotHead & {
+  blocks: PageBlock[];
+  nextCursor: string | null;
 };
 
 export type PagePatch = {
@@ -269,7 +314,43 @@ export function parsePageCreate(value: unknown): PageCreate {
   const title = parsePageTitle(body.title);
   const icon = "icon" in body ? parsePageIcon(body.icon) : null;
   const parentId = !("parentId" in body) || body.parentId === null ? null : parseRowId(body.parentId);
-  return { title, icon, parentId };
+  let templateId: string | null = null;
+  if ("templateId" in body && body.templateId !== null && body.templateId !== undefined) {
+    templateId = parseRowId(body.templateId);
+  }
+  return { title, icon, parentId, templateId };
+}
+
+export function parseTemplateCreate(value: unknown): TemplateCreate {
+  const body = readRecord(value);
+  if (body.kind !== "page" && body.kind !== "database") {
+    throw new ValidationError("Invalid template");
+  }
+  if (!("title" in body)) {
+    throw new ValidationError("Title is required");
+  }
+  const title = parsePageTitle(body.title);
+  if (!("databaseId" in body)) {
+    throw new ValidationError("Invalid template");
+  }
+  if (body.kind === "page") {
+    if (body.databaseId !== null) {
+      throw new ValidationError("Invalid template");
+    }
+    return { kind: "page", title, databaseId: null };
+  }
+  if (typeof body.databaseId !== "string") {
+    throw new ValidationError("Invalid template");
+  }
+  return { kind: "database", title, databaseId: parseRowId(body.databaseId) };
+}
+
+export function parseSnapshotSource(value: unknown): SnapshotSource {
+  const body = readRecord(value);
+  if (body.source !== "auto" && body.source !== "manual") {
+    throw new ValidationError("Invalid snapshot");
+  }
+  return body.source;
 }
 
 export function parsePagePatch(value: unknown): PagePatch {
@@ -489,6 +570,13 @@ export type UserData = {
   purgeTrashBlock(id: string): Promise<boolean>;
   getPage(id: string): Promise<LivePage | null>;
   createPage(input: PageCreate): Promise<LivePage | null>;
+  createTemplate(input: TemplateCreate): Promise<TemplateCreated | null>;
+  listTemplates(filter: { kind: "page" } | { databaseId: string }, query?: ListQuery): Promise<CursorPage<TemplateSummary>>;
+  listBacklinks(pageId: string, query?: ListQuery): Promise<CursorPage<Backlink> | null>;
+  listSnapshots(pageId: string, query?: ListQuery): Promise<CursorPage<SnapshotHead> | null>;
+  createSnapshot(pageId: string, source: SnapshotSource): Promise<SnapshotSaved | null>;
+  getSnapshot(pageId: string, snapshotId: string, query?: ListQuery): Promise<SnapshotDetail | null>;
+  restoreSnapshot(pageId: string, snapshotId: string): Promise<boolean>;
   updatePage(id: string, patch: PagePatch): Promise<LivePage | null>;
   movePage(id: string, move: PageMove): Promise<LivePage | null>;
   favoritePage(id: string, beforeId: string | null): Promise<LivePage | null>;
@@ -510,7 +598,7 @@ export type UserData = {
   createDatabaseProperty(databaseId: string, input: PropertyCreate): Promise<DatabaseProperty | null>;
   updateDatabaseProperty(databaseId: string, propertyId: string, patch: PropertyPatch): Promise<DatabaseProperty | null>;
   deleteDatabaseProperty(databaseId: string, propertyId: string): Promise<boolean>;
-  createDatabaseRow(databaseId: string, title: string, createKey: string | null): Promise<LivePage | null>;
+  createDatabaseRow(databaseId: string, title: string, createKey: string | null, templateId: string | null): Promise<LivePage | null>;
   trashDatabaseRow(databaseId: string, pageId: string): Promise<boolean>;
   setDatabaseCell(databaseId: string, pageId: string, input: CellRequest): Promise<DatabaseQueryRow | null>;
   queryDatabase(databaseId: string, query?: ListQuery): Promise<CursorPage<DatabaseQueryRow> | null>;

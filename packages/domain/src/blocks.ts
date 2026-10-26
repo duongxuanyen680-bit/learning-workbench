@@ -265,6 +265,35 @@ export function parseBlockDiff(value: unknown): BlockDiff {
   return { upserts, deletes };
 }
 
+export function mentionPageIds(value: unknown): string[] {
+  const found: string[] = [];
+  const seen = new Set<string>();
+  const visit = (node: unknown): void => {
+    if (Array.isArray(node)) {
+      for (const item of node) {
+        visit(item);
+      }
+      return;
+    }
+    if (typeof node !== "object" || node === null) {
+      return;
+    }
+    const record = node as Record<string, unknown>;
+    if (record.type === "pageMention" && typeof record.props === "object" && record.props !== null && !Array.isArray(record.props)) {
+      const pageId = (record.props as Record<string, unknown>).pageId;
+      if (typeof pageId === "string" && pageId !== "" && !seen.has(pageId)) {
+        seen.add(pageId);
+        found.push(pageId);
+      }
+    }
+    for (const child of Object.values(record)) {
+      visit(child);
+    }
+  };
+  visit(value);
+  return found;
+}
+
 export function readBlockContent(value: unknown): { props: Record<string, unknown>; content: unknown } {
   const body = plainObject(value);
   if (body && "content" in body) {

@@ -4,7 +4,7 @@ import {
   parseIdempotencyKey,
   parsePropertyCreate,
   parsePropertyPatch,
-  parseRowTitle,
+  parseRowCreate,
   type UserData,
 } from "@workbench/domain";
 import { jsonError, pageSizeOf, parsePathId, readJson } from "./http";
@@ -92,10 +92,12 @@ export async function routeDatabases(request: Request, url: URL, data: UserData)
       return page ? Response.json({ rows: page.items, nextCursor: page.nextCursor }) : missing();
     }
     if (request.method === "POST") {
+      const row = parseRowCreate(await readJson(request));
       const created = await data.createDatabaseRow(
         databaseId,
-        parseRowTitle(await readJson(request)),
+        row.title,
         parseIdempotencyKey(request.headers.get("Idempotency-Key")),
+        row.templateId,
       );
       return created ? Response.json(created, { status: 201 }) : missing();
     }

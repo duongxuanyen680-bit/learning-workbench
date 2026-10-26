@@ -309,8 +309,16 @@ export async function loadPage(id: string): Promise<LivePage | null> {
   return readLivePage(await response.json());
 }
 
-export async function createPage(parentId: string | null): Promise<LivePage> {
-  const response = await sendPage("/api/pages", "POST", { title: "", icon: null, parentId });
+export async function createPage(parentId: string | null, templateId?: string): Promise<LivePage> {
+  const payload: { title: string; icon: null; parentId: string | null; templateId?: string } = {
+    title: "",
+    icon: null,
+    parentId,
+  };
+  if (templateId !== undefined) {
+    payload.templateId = templateId;
+  }
+  const response = await sendPage("/api/pages", "POST", payload);
   if (!response.ok) {
     throw new Error("create");
   }
@@ -1070,15 +1078,19 @@ export async function deleteDatabaseProperty(id: string, propertyId: string): Pr
   }
 }
 
-export async function createDatabaseRow(id: string, title: string, idempotencyKey?: string): Promise<LivePage> {
+export async function createDatabaseRow(id: string, title: string, idempotencyKey?: string, templateId?: string): Promise<LivePage> {
   const headers = new Headers({ "content-type": "application/json" });
   if (idempotencyKey !== undefined) {
     headers.set("Idempotency-Key", idempotencyKey);
   }
+  const payload: { title: string; templateId?: string } = { title };
+  if (templateId !== undefined) {
+    payload.templateId = templateId;
+  }
   const response = await fetch(`/api/databases/${encodeURIComponent(id)}/rows`, {
     method: "POST",
     headers,
-    body: JSON.stringify({ title }),
+    body: JSON.stringify(payload),
   });
   if (response.status !== 201) {
     throw new Error((await readErrorMessage(response)) || "row");
@@ -1117,6 +1129,140 @@ export async function loadDatabaseRows(id: string, cursor: string | null, unfilt
     throw new Error("rows");
   }
   return { rows: body.rows.map(parseQueryRow), nextCursor: readCursor(body.nextCursor) };
+}
+
+export type TemplateSummary = {
+  id: string;
+  title: string;
+  kind: "page" | "database";
+  databaseId: string | null;
+};
+
+export type TemplateCreated = TemplateSummary & { pageId: string };
+
+export type Backlink = { pageId: string; title: string };
+
+export type SnapshotHead = {
+  id: string;
+  createdAt: string;
+  source: "auto" | "manual";
+};
+
+export type SnapshotSaved = SnapshotHead & { saved: boolean };
+
+export type SnapshotDetail = SnapshotHead & {
+  blocks: ServerBlock[];
+  nextCursor: string | null;
+};
+
+function readTemplateSummary(value: unknown): TemplateSummary {
+  const record = plainRecord(value);
+  if (record.kind !== "page" && record.kind !== "database") {
+    throw new Error("template");
+  }
+  if (record.databaseId !== null && typeof record.databaseId !== "string") {
+    throw new Error("template");
+  }
+  return {
+    id: readString(record, "id"),
+    title: readString(record, "title"),
+    kind: record.kind,
+    databaseId: record.databaseId,
+  };
+}
+
+function readSnapshotHead(value: unknown): SnapshotHead {
+  const record = plainRecord(value);
+  if (record.source !== "auto" && record.source !== "manual") {
+    throw new Error("snapshot");
+  }
+  return {
+    id: readString(record, "id"),
+    createdAt: readString(record, "createdAt"),
+    source: record.source,
+  };
+}
+
+export async function createTemplate(input: {
+  kind: "page" | "database";
+  title: string;
+  databaseId: string | null;
+}): Promise<TemplateCreated> {
+  const response = await sendPage("/api/templates", "POST", input);
+  if (response.status !== 201) {
+    throw new Error("template");
+  }
+  const record = plainRecord(await response.json());
+  const summary = readTemplateSummary(record);
+  return { ...summary, pageId: readString(record, "pageId") };
+}
+
+export async function listTemplates(filter: { kind: "page" } | { databaseId: string }): Promise<TemplateSummary[]> {
+  const url = new URL("/api/templates", window.location.origin);
+  if ("kind" in filter) {
+    url.searchParams.set("kind", "page");
+  } else {
+    url.searchParams.set("databaseId", filter.databaseId);
+  }
+  const response = await fetch(`${url.pathname}${url.search}`);
+  const body = plainRecord(await databaseJson(response));
+  if (!Array.isArray(body.templates)) {
+    throw new Error("templates");
+  }
+  return body.templates.map(readTemplateSummary);
+}
+
+export async function listBacklinks(pageId: string): Promise<Backlink[]> {
+  const response = await fetch(`/api/pages/${encodeURIComponent(pageId)}/backlinks`);
+  const body = plainRecord(await databaseJson(response));
+  if (!Array.isArray(body.backlinks)) {
+    throw new Error("backlinks");
+  }
+  return body.backlinks.map((item) => {
+    const record = plainRecord(item);
+    return { pageId: readString(record, "pageId"), title: readString(record, "title") };
+  });
+}
+
+export async function listSnapshots(pageId: string): Promise<SnapshotHead[]> {
+  const response = await fetch(`/api/pages/${encodeURIComponent(pageId)}/snapshots`);
+  const body = plainRecord(await databaseJson(response));
+  if (!Array.isArray(body.snapshots)) {
+    throw new Error("snapshots");
+  }
+  return body.snapshots.map(readSnapshotHead);
+}
+
+export async function createSnapshot(pageId: string, source: "auto" | "manual"): Promise<SnapshotSaved> {
+  const response = await sendPage(`/api/pages/${encodeURIComponent(pageId)}/snapshots`, "POST", { source });
+  if (!response.ok) {
+    throw new Error("snapshot");
+  }
+  const record = plainRecord(await response.json());
+  if (typeof record.saved !== "boolean") {
+    throw new Error("snapshot");
+  }
+  return { ...readSnapshotHead(record), saved: record.saved };
+}
+
+export async function loadSnapshot(pageId: string, snapshotId: string): Promise<SnapshotDetail> {
+  const response = await fetch(`/api/pages/${encodeURIComponent(pageId)}/snapshots/${encodeURIComponent(snapshotId)}`);
+  const body = plainRecord(await databaseJson(response));
+  if (!Array.isArray(body.blocks)) {
+    throw new Error("snapshot");
+  }
+  return {
+    ...readSnapshotHead(body),
+    blocks: body.blocks.map(readServerBlock),
+    nextCursor: readCursor(body.nextCursor),
+  };
+}
+
+export async function restoreSnapshot(pageId: string, snapshotId: string): Promise<void> {
+  const response = await sendPage(`/api/pages/${encodeURIComponent(pageId)}/snapshots/${encodeURIComponent(snapshotId)}/restore`, "POST", {});
+  if (!response.ok) {
+    throw new Error("restore");
+  }
 }
 
 

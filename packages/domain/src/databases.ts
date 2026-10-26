@@ -447,12 +447,26 @@ export function parseDatabaseCreate(value: unknown): DatabaseCreate {
   return { pageId: parseRowId(body.pageId), placement: body.placement };
 }
 
+export type RowCreate = {
+  title: string;
+  templateId: string | null;
+};
+
 export function parseRowTitle(value: unknown): string {
   const body = plain(value);
   if (!body || !("title" in body)) {
     invalid("Title is required");
   }
   return parsePageTitle(body.title);
+}
+
+export function parseRowCreate(value: unknown): RowCreate {
+  const title = parseRowTitle(value);
+  const body = plain(value);
+  if (!body || !("templateId" in body) || body.templateId === null || body.templateId === undefined) {
+    return { title, templateId: null };
+  }
+  return { title, templateId: parseRowId(body.templateId) };
 }
 
 function parseDrafts(type: PropertyType, value: unknown, creating: boolean): OptionDraft[] {
