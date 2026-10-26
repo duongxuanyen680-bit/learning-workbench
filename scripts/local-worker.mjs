@@ -40,6 +40,7 @@ export async function startLocalWorker() {
   }
   return {
     origin: `http://${worker.address}:${worker.port}`,
+    persistDir,
     async stop() {
       await worker.stop();
       await rm(persistDir, { recursive: true, force: true });
