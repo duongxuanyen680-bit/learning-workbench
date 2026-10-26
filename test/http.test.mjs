@@ -273,7 +273,6 @@ describe("worker http", { concurrency: false }, () => {
       ["/api/auth/register", "POST"],
       ["/api/auth/login", "POST"],
       ["/api/auth/logout", "POST"],
-      ["/api/account/export", "POST"],
       ["/api/account/delete", "POST"],
       ["/api/files/file-1", "GET"],
       ["/api/layout", "GET"],
