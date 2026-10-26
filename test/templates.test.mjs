@@ -446,4 +446,364 @@ describe("templates", { concurrency: false }, () => {
     assert.equal(mine.some((item) => item.content === "秘密模板句子"), true);
     assert.equal(mine.some((item) => item.content === "乙写入"), false);
   });
+
+  test("把现有页面存成模板，原页不动，重复的幂等键不复制第二次", async () => {
+    const source = await createPage(USER_A, { title: "要存成模板的页", icon: "旗" });
+    const database = body(
+      await send(USER_A, "/api/databases", {
+        method: "POST",
+        body: JSON.stringify({ pageId: source.id, placement: "inline" }),
+      }),
+    );
+    const textId = nid("save-text-");
+    const databaseBlockId = nid("save-db-");
+    const stored = await putBlocks(USER_A, source.id, [
+      block({ id: textId, sortKey: "a0", content: "原文留在原页" }),
+      block({
+        id: databaseBlockId,
+        sortKey: "a1",
+        type: "databaseBlock",
+        props: { databaseId: database.id },
+        content: null,
+      }),
+    ]);
+    assert.equal(stored.status, 200, stored.text);
+    const before = await allBlocks(USER_A, source.id);
+
+    const headers = { "Idempotency-Key": "save-page-once" };
+    const first = await send(USER_A, `/api/pages/${source.id}/template`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({}),
+    });
+    assert.equal(first.status, 201, first.text);
+    const template = body(first);
+    assert.equal(template.kind, "page");
+    assert.equal(template.title, "要存成模板的页");
+    assert.equal(template.databaseId, null);
+    assert.equal(template.pageId, template.id);
+    assert.notEqual(template.id, source.id);
+    const templatePage = body(await send(USER_A, `/api/pages/${template.pageId}`));
+    assert.equal(templatePage.icon, "旗");
+    assert.equal((await pageTitles(USER_A)).some((page) => page.id === template.id), false);
+
+    const second = await send(USER_A, `/api/pages/${source.id}/template`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({}),
+    });
+    assert.equal(second.status, 201, second.text);
+    assert.equal(body(second).id, template.id);
+    const listed = body(await send(USER_A, "/api/templates?kind=page")).templates;
+    assert.equal(listed.filter((item) => item.id === template.id).length, 1);
+
+    const other = await createPage(USER_A, { title: "另一页不能复用这个键" });
+    const reused = await send(USER_A, `/api/pages/${other.id}/template`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({}),
+    });
+    assertError(reused, 400, "VALIDATION_ERROR", "Idempotency key was reused with a different page");
+
+    const stranger = await send(USER_B, `/api/pages/${source.id}/template`, {
+      method: "POST",
+      headers: { "Idempotency-Key": "save-page-stranger" },
+      body: JSON.stringify({}),
+    });
+    assertError(stranger, 404, "NOT_FOUND");
+    assert.equal(stranger.text.includes("要存成模板的页"), false);
+    assert.equal(stranger.text.includes("原文留在原页"), false);
+
+    const sourceAfter = await allBlocks(USER_A, source.id);
+    assert.deepEqual(
+      sourceAfter.map((item) => item.id),
+      before.map((item) => item.id),
+    );
+    assert.equal(sourceAfter.find((item) => item.type === "databaseBlock").props.databaseId, database.id);
+    assert.equal(sourceAfter.find((item) => item.id === textId).content, "原文留在原页");
+
+    const huge = await createPage(USER_A, { title: "太大不能存成模板" });
+    const blocks = [];
+    for (let index = 0; index < 201; index += 1) {
+      blocks.push(block({ id: nid("save-huge-"), sortKey: sortKey(index), content: `存${index}` }));
+    }
+    for (let start = 0; start < blocks.length; start += 50) {
+      const written = await putBlocks(USER_A, huge.id, blocks.slice(start, start + 50));
+      assert.equal(written.status, 200, written.text);
+    }
+    const tooBig = await send(USER_A, `/api/pages/${huge.id}/template`, {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+    assertError(tooBig, 400, "VALIDATION_ERROR", "Too many blocks");
+    const templates = body(await send(USER_A, "/api/templates?kind=page")).templates;
+    assert.equal(templates.some((item) => item.title === "太大不能存成模板"), false);
+    assert.equal((await allBlocks(USER_A, huge.id)).length, 201);
+  });
+
+  test("套用和存成模板时内联数据库只复制结构和视图", async () => {
+    const outsideHost = await createPage(USER_A, { title: "库外关联页" });
+    const outside = body(
+      await send(USER_A, "/api/databases", {
+        method: "POST",
+        body: JSON.stringify({ pageId: outsideHost.id, placement: "page" }),
+      }),
+    );
+    const created = await send(USER_A, "/api/templates", {
+      method: "POST",
+      body: JSON.stringify({ kind: "page", title: "带结构的模板", databaseId: null }),
+    });
+    assert.equal(created.status, 201, created.text);
+    const template = body(created);
+    const database = body(
+      await send(USER_A, "/api/databases", {
+        method: "POST",
+        body: JSON.stringify({ pageId: template.pageId, placement: "inline" }),
+      }),
+    );
+    const spare = body(
+      await send(USER_A, "/api/databases", {
+        method: "POST",
+        body: JSON.stringify({ pageId: template.pageId, placement: "inline" }),
+      }),
+    );
+    const note = body(
+      await send(USER_A, `/api/databases/${database.id}/properties`, {
+        method: "POST",
+        body: JSON.stringify({ name: "备注", type: "text" }),
+      }),
+    );
+    const amount = body(
+      await send(USER_A, `/api/databases/${database.id}/properties`, {
+        method: "POST",
+        body: JSON.stringify({ name: "数量", type: "number" }),
+      }),
+    );
+    const beforeOutside = body(await send(USER_A, `/api/databases/${outside.id}`)).properties.length;
+    const relation = body(
+      await send(USER_A, `/api/databases/${database.id}/properties`, {
+        method: "POST",
+        body: JSON.stringify({
+          name: "外联",
+          type: "relation",
+          relation: { targetDatabaseId: outside.id, twoWay: true },
+        }),
+      }),
+    );
+    assert.equal(relation.relation.twoWay, true);
+    const outsideProperties = body(await send(USER_A, `/api/databases/${outside.id}`)).properties.length;
+    assert.equal(outsideProperties, beforeOutside + 1);
+    const viewed = await send(USER_A, `/api/databases/${database.id}/view`, {
+      method: "PUT",
+      body: JSON.stringify({
+        filters: [{ propertyId: note.id, operator: "equals", value: "红" }],
+        sorts: [{ propertyId: amount.id, direction: "asc" }],
+        type: "board",
+      }),
+    });
+    assert.equal(viewed.status, 200, viewed.text);
+    const row = await send(USER_A, `/api/databases/${database.id}/rows`, {
+      method: "POST",
+      body: JSON.stringify({ title: "不该跟过去" }),
+    });
+    assert.equal(row.status, 201, row.text);
+    const seeded = await putBlocks(USER_A, template.pageId, [
+      block({
+        id: nid("struct-db-"),
+        sortKey: "a0",
+        type: "databaseBlock",
+        props: { databaseId: database.id },
+        content: null,
+      }),
+      block({
+        id: nid("struct-spare-"),
+        sortKey: "a1",
+        type: "databaseBlock",
+        props: { databaseId: spare.id },
+        content: null,
+      }),
+    ]);
+    assert.equal(seeded.status, 200, seeded.text);
+
+    const headers = { "Idempotency-Key": "apply-inline-once" };
+    const applied = await send(USER_A, "/api/pages", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ title: "套用带库的页", templateId: template.id }),
+    });
+    assert.equal(applied.status, 201, applied.text);
+    const page = body(applied);
+    const again = await send(USER_A, "/api/pages", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ title: "套用带库的页", templateId: template.id }),
+    });
+    assert.equal(again.status, 201, again.text);
+    assert.equal(body(again).id, page.id);
+    assert.equal((await pageTitles(USER_A)).filter((item) => item.title === "套用带库的页").length, 1);
+
+    const copyBlocks = await allBlocks(USER_A, page.id);
+    assert.equal(copyBlocks.length, 2);
+    const copiedIds = copyBlocks.map((item) => item.props.databaseId);
+    assert.equal(copiedIds.includes(database.id), false);
+    assert.equal(copiedIds.includes(spare.id), false);
+    const copiedDatabaseId = copyBlocks.find((item) => item.sortKey === "a0").props.databaseId;
+    const copiedSpareId = copyBlocks.find((item) => item.sortKey === "a1").props.databaseId;
+    assert.notEqual(copiedDatabaseId, copiedSpareId);
+    const copied = body(await send(USER_A, `/api/databases/${copiedDatabaseId}`));
+    const copiedNote = copied.properties.find((item) => item.name === "备注");
+    const copiedAmount = copied.properties.find((item) => item.name === "数量");
+    const copiedRelation = copied.properties.find((item) => item.name === "外联");
+    assert.ok(copiedNote);
+    assert.ok(copiedAmount);
+    assert.ok(copiedRelation);
+    assert.notEqual(copiedNote.id, note.id);
+    assert.notEqual(copiedAmount.id, amount.id);
+    assert.equal(copied.filters[0].propertyId, copiedNote.id);
+    assert.equal(copied.filters[0].operator, "equals");
+    assert.equal(copied.filters[0].value, "红");
+    assert.equal(copied.sorts[0].propertyId, copiedAmount.id);
+    assert.equal(copied.sorts[0].direction, "asc");
+    assert.equal(copied.type, "board");
+    assert.equal(copiedRelation.relation.targetDatabaseId, outside.id);
+    assert.equal(copiedRelation.relation.twoWay, false);
+    assert.equal(copiedRelation.relation.reversePropertyId, null);
+    assert.equal(body(await send(USER_A, `/api/databases/${outside.id}`)).properties.length, outsideProperties);
+    const copiedRows = body(await send(USER_A, `/api/databases/${copiedDatabaseId}/rows`));
+    assert.deepEqual(copiedRows.rows, []);
+    assert.equal(JSON.stringify(copiedRows).includes("不该跟过去"), false);
+    assert.deepEqual(body(await send(USER_A, `/api/databases/${copiedSpareId}/rows`)).rows, []);
+
+    const original = body(await send(USER_A, `/api/databases/${database.id}`));
+    assert.equal(original.filters[0].propertyId, note.id);
+    assert.equal(original.properties.find((item) => item.name === "外联").relation.twoWay, true);
+    const originalRows = body(await send(USER_A, `/api/databases/${database.id}/rows`));
+    assert.equal(originalRows.rows.some((item) => item.title === "不该跟过去"), true);
+    const templateBlocks = await allBlocks(USER_A, template.pageId);
+    assert.deepEqual(
+      templateBlocks.map((item) => item.props.databaseId).sort(),
+      [database.id, spare.id].sort(),
+    );
+
+    const host = await createPage(USER_A, { title: "要整页存成模板" });
+    const hostDatabase = body(
+      await send(USER_A, "/api/databases", {
+        method: "POST",
+        body: JSON.stringify({ pageId: host.id, placement: "inline" }),
+      }),
+    );
+    const hostNote = body(
+      await send(USER_A, `/api/databases/${hostDatabase.id}/properties`, {
+        method: "POST",
+        body: JSON.stringify({ name: "备注", type: "text" }),
+      }),
+    );
+    await send(USER_A, `/api/databases/${hostDatabase.id}/properties`, {
+      method: "POST",
+      body: JSON.stringify({ name: "数量", type: "number" }),
+    });
+    const hostView = await send(USER_A, `/api/databases/${hostDatabase.id}/view`, {
+      method: "PUT",
+      body: JSON.stringify({
+        filters: [{ propertyId: hostNote.id, operator: "equals", value: "红" }],
+        sorts: [{ propertyId: hostNote.id, direction: "asc" }],
+        type: "board",
+      }),
+    });
+    assert.equal(hostView.status, 200, hostView.text);
+    const hostRow = await send(USER_A, `/api/databases/${hostDatabase.id}/rows`, {
+      method: "POST",
+      body: JSON.stringify({ title: "不该跟过去" }),
+    });
+    assert.equal(hostRow.status, 201, hostRow.text);
+    const hostStored = await putBlocks(USER_A, host.id, [
+      block({
+        id: nid("host-db-"),
+        type: "databaseBlock",
+        props: { databaseId: hostDatabase.id },
+        content: null,
+      }),
+    ]);
+    assert.equal(hostStored.status, 200, hostStored.text);
+    const saved = await send(USER_A, `/api/pages/${host.id}/template`, {
+      method: "POST",
+      headers: { "Idempotency-Key": "save-inline-once" },
+      body: JSON.stringify({}),
+    });
+    assert.equal(saved.status, 201, saved.text);
+    const savedTemplate = body(saved);
+    const savedBlocks = await allBlocks(USER_A, savedTemplate.pageId);
+    assert.equal(savedBlocks.length, 1);
+    const savedDatabaseId = savedBlocks[0].props.databaseId;
+    assert.notEqual(savedDatabaseId, hostDatabase.id);
+    const savedDetail = body(await send(USER_A, `/api/databases/${savedDatabaseId}`));
+    const savedNote = savedDetail.properties.find((item) => item.name === "备注");
+    assert.ok(savedNote);
+    assert.notEqual(savedNote.id, hostNote.id);
+    assert.equal(savedDetail.filters[0].propertyId, savedNote.id);
+    assert.equal(savedDetail.sorts[0].propertyId, savedNote.id);
+    assert.equal(savedDetail.type, "board");
+    assert.deepEqual(body(await send(USER_A, `/api/databases/${savedDatabaseId}/rows`)).rows, []);
+    const hostBlocks = await allBlocks(USER_A, host.id);
+    assert.equal(hostBlocks[0].props.databaseId, hostDatabase.id);
+    assert.equal(
+      body(await send(USER_A, `/api/databases/${hostDatabase.id}/rows`)).rows.some((item) => item.title === "不该跟过去"),
+      true,
+    );
+    const catalog = body(await send(USER_A, "/api/databases?pageSize=50"));
+    assert.equal(catalog.databases.some((item) => item.id === savedDatabaseId), false);
+    assert.equal(catalog.databases.some((item) => item.id === hostDatabase.id), true);
+    assert.equal(catalog.databases.some((item) => item.id === database.id), false);
+  });
+
+  test("垃圾箱和数据库清单不出现模板页和模板里的库", async () => {
+    const normal = await createPage(USER_A, { title: "会进垃圾箱的普通页" });
+    const host = await createPage(USER_A, { title: "普通库宿主" });
+    const normalDatabase = body(
+      await send(USER_A, "/api/databases", {
+        method: "POST",
+        body: JSON.stringify({ pageId: host.id, placement: "inline" }),
+      }),
+    );
+    const live = body(
+      await send(USER_A, "/api/templates", {
+        method: "POST",
+        body: JSON.stringify({ kind: "page", title: "模板库宿主", databaseId: null }),
+      }),
+    );
+    const templateDatabase = body(
+      await send(USER_A, "/api/databases", {
+        method: "POST",
+        body: JSON.stringify({ pageId: live.pageId, placement: "inline" }),
+      }),
+    );
+    const blockId = nid("tpl-trash-block-");
+    const stored = await putBlocks(USER_A, live.pageId, [block({ id: blockId, content: "模板里丢掉的句子" })]);
+    assert.equal(stored.status, 200, stored.text);
+    const version = body(stored).blocks.find((item) => item.id === blockId).version;
+    const dropped = await putBlocks(USER_A, live.pageId, [], [{ id: blockId, baseVersion: version }]);
+    assert.equal(dropped.status, 200, dropped.text);
+    const hidden = body(
+      await send(USER_A, "/api/templates", {
+        method: "POST",
+        body: JSON.stringify({ kind: "page", title: "不进垃圾箱的模板", databaseId: null }),
+      }),
+    );
+    const removed = await send(USER_A, `/api/pages/${hidden.pageId}`, { method: "DELETE" });
+    assert.equal(removed.status, 200, removed.text);
+    const trashed = await send(USER_A, `/api/pages/${normal.id}`, { method: "DELETE" });
+    assert.equal(trashed.status, 200, trashed.text);
+
+    const trash = body(await send(USER_A, "/api/trash?pageSize=50"));
+    assert.equal(trash.pages.some((item) => item.id === hidden.pageId || item.title === "不进垃圾箱的模板"), false);
+    assert.equal(trash.pages.some((item) => item.id === normal.id), true);
+    assert.equal(trash.blocks.some((item) => item.id === blockId), false);
+    assert.equal(JSON.stringify(trash).includes("模板里丢掉的句子"), false);
+    assert.equal(JSON.stringify(trash).includes("不进垃圾箱的模板"), false);
+
+    const catalog = body(await send(USER_A, "/api/databases?pageSize=50"));
+    assert.equal(catalog.databases.some((item) => item.id === templateDatabase.id), false);
+    assert.equal(catalog.databases.some((item) => item.id === normalDatabase.id), true);
+    assert.equal(catalog.databases.some((item) => item.title === "模板库宿主"), false);
+  });
 });

@@ -272,4 +272,67 @@ describe("backlinks", { concurrency: false }, () => {
     const raw = await send(USER_A, `/api/pages/${target.id}/backlinks`);
     assert.equal(raw.text.includes("关联来源页"), false);
   });
+
+  test("反向链接带引用原文，超长加省略号，模板页不出现", async () => {
+    const target = await createPage(USER_A, "被引用的页");
+    const source = await createPage(USER_A, "写了引用的页");
+    await putBlocks(USER_A, source.id, [
+      block({
+        id: nid("line-"),
+        sortKey: "a0",
+        content: [
+          { type: "text", text: "第一行\n第二行\n第三行隐藏", styles: { bold: true } },
+          { type: "pageMention", props: { pageId: target.id } },
+        ],
+      }),
+    ]);
+    const lines = await backlinks(USER_A, target.id);
+    assert.deepEqual(lines, [{ pageId: source.id, title: "写了引用的页", snippet: "第一行\n第二行" }]);
+
+    const longSource = await createPage(USER_A, "写了长引用的页");
+    await putBlocks(USER_A, longSource.id, [
+      block({
+        id: nid("long-"),
+        content: [
+          { type: "text", text: "可见", styles: { bold: true } },
+          { type: "text", text: "字".repeat(160), styles: { italic: true } },
+          { type: "pageMention", props: { pageId: target.id } },
+        ],
+      }),
+    ]);
+    const clipped = await backlinks(USER_A, target.id);
+    const long = clipped.find((item) => item.pageId === longSource.id);
+    assert.ok(long);
+    assert.equal(long.title, "写了长引用的页");
+    assert.equal(long.snippet, `可见${"字".repeat(157)}…`);
+    assert.equal(long.snippet.length, 160);
+    const raw = await send(USER_A, `/api/pages/${target.id}/backlinks`);
+    assert.equal(raw.text.includes("bold"), false);
+    assert.equal(raw.text.includes("italic"), false);
+    assert.equal(raw.text.includes("第三行隐藏"), false);
+
+    const template = body(
+      await send(USER_A, "/api/templates", {
+        method: "POST",
+        body: JSON.stringify({ kind: "page", title: "隐藏模板标题", databaseId: null }),
+      }),
+    );
+    const seeded = await putBlocks(USER_A, template.pageId, [
+      block({
+        id: nid("hidden-mention-"),
+        content: [
+          { type: "text", text: "模板里这句话不该出现" },
+          { type: "pageMention", props: { pageId: target.id } },
+        ],
+      }),
+    ]);
+    assert.equal(seeded.length, 1);
+    const visible = await backlinks(USER_A, target.id);
+    assert.equal(visible.some((item) => item.pageId === template.pageId || item.title === "隐藏模板标题"), false);
+    const after = await send(USER_A, `/api/pages/${target.id}/backlinks`);
+    assert.equal(after.status, 200, after.text);
+    assert.equal(after.text.includes("隐藏模板标题"), false);
+    assert.equal(after.text.includes("模板里这句话不该出现"), false);
+    assert.equal(visible.some((item) => item.pageId === source.id), true);
+  });
 });
