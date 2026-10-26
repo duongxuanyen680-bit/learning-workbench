@@ -278,6 +278,7 @@ test("历史对话框能预览和恢复标题、图标、正文，没变化时�
     assert.equal(await title.inputValue(), "旧标题历史");
     assert.equal(await page.locator("main .title-row svg[data-icon='star']").count(), 1);
     const again = await openHistory(page);
+    await until(async () => (await again.getByRole("listitem").count()) >= 1, "历史名单");
     const before = await again.getByRole("listitem").count();
     await activate(again.getByRole("button", { name: "保存版本", exact: true }));
     await until(() => again.getByRole("status").filter({ hasText: "没有新的改动" }).isVisible(), "没有新的改动");
@@ -348,7 +349,7 @@ test("编辑器打开后把时间拨过十分钟，改过才多一份自动版�
     await page.keyboard.press("Escape");
     await advance(page, TEN_MINUTES + 50);
     const same = await openHistory(page);
-    assert.equal(await same.getByText("自动", { exact: true }).count(), 1);
+    await until(async () => (await same.getByText("自动", { exact: true }).count()) === 1, "仍是一份自动");
     await page.keyboard.press("Escape");
     await page.locator("main .bn-editor").click();
     await page.keyboard.press("End");

@@ -31,6 +31,7 @@ import {
 import {
   createDatabase,
   createPage,
+  createTemplate,
   favoritePage,
   loadAllFavorites,
   loadAllPages,
@@ -38,6 +39,7 @@ import {
   loadPage,
   loadPageBlocks,
   loadPageDatabaseLink,
+  listTemplates,
   movePage,
   purgePage,
   purgeTrashBlock,
@@ -47,10 +49,12 @@ import {
   restoreTrashBlock,
   trashPage,
   updatePage,
+  type TemplateSummary,
 } from "./api";
 import { PageBlockMenu, PageMark, PagePicker } from "./block-menu";
 import { DatabaseTable } from "./database-table";
 import { PageEditor } from "./editor";
+import { HistoryButton } from "./history";
 import { libraryPageId } from "./nav";
 import {
   INDENT,
@@ -109,7 +113,7 @@ type PageStore = {
   favorites: LivePage[];
   index: PageIndex;
   refresh: () => Promise<void>;
-  create: (parentId: string | null, focusTitle?: boolean) => Promise<LivePage>;
+  create: (parentId: string | null, focusTitle?: boolean, templateId?: string, idempotencyKey?: string) => Promise<LivePage>;
   rename: (id: string, title: string) => Promise<void>;
   move: (id: string, parentId: string | null, beforeId: string | null) => Promise<"ok" | "cycle">;
   setFavorite: (id: string, favorite: boolean) => Promise<void>;
@@ -268,8 +272,8 @@ export function PageProvider({ children }: { children: ReactNode }) {
       favorites,
       index,
       refresh,
-      async create(parentId, focusTitle) {
-        const created = await createPage(parentId);
+      async create(parentId, focusTitle, templateId, idempotencyKey) {
+        const created = await createPage(parentId, templateId, idempotencyKey);
         if (focusTitle) {
           pendingTitle.current = created.id;
         }
@@ -857,6 +861,13 @@ function LibraryList() {
   const [folded, setFolded] = useState<Set<string> | null>(null);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [templateOpen, setTemplateOpen] = useState(false);
+  const [templateAlert, setTemplateAlert] = useState<string | null>(null);
+  const [templates, setTemplates] = useState<TemplateSummary[] | null>(null);
+  const [templateFailed, setTemplateFailed] = useState(false);
+  const templateRef = useRef<HTMLDivElement>(null);
+  const arrowRef = useRef<HTMLButtonElement>(null);
+  const returnArrowFocus = useRef(false);
   const now = Date.now();
 
   useEffect(() => {
@@ -875,6 +886,57 @@ function LibraryList() {
   const foldedSet = folded ?? new Set<string>();
   const tableRows = filter === "favorites" ? store.favorites.map((page) => ({ page, depth: 0 })) : tableVisible(store.index, foldedSet);
 
+  useEffect(() => {
+    if (!templateOpen) {
+      return;
+    }
+    let alive = true;
+    setTemplateFailed(false);
+    setTemplates(null);
+    listTemplates({ kind: "page" }).then(
+      (items) => {
+        if (alive) {
+          setTemplates(items);
+        }
+      },
+      () => {
+        if (alive) {
+          setTemplateFailed(true);
+        }
+      },
+    );
+    function onPointer(event: PointerEvent) {
+      if (!templateRef.current?.contains(event.target as Node)) {
+        setTemplateOpen(false);
+      }
+    }
+    function onKey(event: KeyboardEvent) {
+      if (event.key !== "Escape") {
+        return;
+      }
+      returnArrowFocus.current = true;
+      setTemplateOpen(false);
+    }
+    document.addEventListener("pointerdown", onPointer);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      alive = false;
+      document.removeEventListener("pointerdown", onPointer);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [templateOpen]);
+
+  useEffect(() => {
+    if (!templateOpen) {
+      if (returnArrowFocus.current) {
+        returnArrowFocus.current = false;
+        arrowRef.current?.focus();
+      }
+      return;
+    }
+    templateRef.current?.querySelector<HTMLButtonElement>("[role=menuitem]")?.focus();
+  }, [templateOpen, templates]);
+
   async function onCreate() {
     if (busy) {
       return;
@@ -891,13 +953,94 @@ function LibraryList() {
     }
   }
 
+  async function applyTemplate(templateId: string) {
+    if (busy) {
+      return;
+    }
+    setBusy(true);
+    setTemplateAlert(null);
+    try {
+      const created = await store.create(null, true, templateId, crypto.randomUUID());
+      setTemplateOpen(false);
+      window.location.hash = pageHref(created.id);
+    } catch {
+      setTemplateAlert("没建成");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function blankTemplate() {
+    if (busy) {
+      return;
+    }
+    setBusy(true);
+    setTemplateAlert(null);
+    try {
+      const created = await createTemplate({ kind: "page", title: "", databaseId: null });
+      setTemplateOpen(false);
+      window.location.hash = pageHref(created.pageId);
+    } catch {
+      setTemplateAlert("没能新建模板");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function onTemplateKey(event: ReactKeyboardEvent<HTMLDivElement>) {
+    const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("[role=menuitem]"));
+    const at = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      items[(at + 1) % items.length]?.focus();
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      items[(at - 1 + items.length) % items.length]?.focus();
+    }
+  }
+
   return (
     <div className="sheet library-sheet">
       <div className="library-head">
         <h1>资料</h1>
-        <button type="button" className="primary" disabled={busy} onClick={() => void onCreate()}>
-          新建页面
-        </button>
+        <div className="library-create" ref={templateRef}>
+          <button type="button" className="primary" disabled={busy} onClick={() => void onCreate()}>
+            新建页面
+          </button>
+          <button
+            ref={arrowRef}
+            type="button"
+            className="template-arrow"
+            aria-label="从模板新建"
+            aria-haspopup="menu"
+            aria-expanded={templateOpen}
+            disabled={busy}
+            onClick={() => {
+              setTemplateAlert(null);
+              setTemplateOpen((value) => !value);
+            }}
+          >
+            <span className="twist open">
+              <Chevron />
+            </span>
+          </button>
+          {templateOpen ? (
+            <div className="template-menu" role="menu" aria-label="从模板新建" onKeyDown={onTemplateKey}>
+              {templates === null && !templateFailed ? <p className="note" role="status">正在读取</p> : null}
+              {templateFailed ? <p role="alert">没能读取模板</p> : null}
+              {templates !== null && templates.length === 0 ? <p className="note">还没有模板</p> : null}
+              {templateAlert ? <p role="alert">{templateAlert}</p> : null}
+              {templates?.map((item) => (
+                <button key={item.id} type="button" role="menuitem" disabled={busy} onClick={() => void applyTemplate(item.id)}>
+                  {pageLabel(item.title)}
+                </button>
+              ))}
+              <button type="button" role="menuitem" disabled={busy} onClick={() => void blankTemplate()}>
+                新建空白模板
+              </button>
+            </div>
+          ) : null}
+        </div>
       </div>
       <div className="pills" role="group" aria-label="筛选">
         <button type="button" aria-pressed={filter === "all"} onClick={() => setFilter("all")}>
@@ -1100,6 +1243,8 @@ function PageDetail({ id }: { id: string }) {
   const [previewId, setPreviewId] = useState<string | null>(null);
   const [moving, setMoving] = useState<LivePage | null>(null);
   const [menuError, setMenuError] = useState<string | null>(null);
+  const [epoch, setEpoch] = useState(0);
+  const [templateNote, setTemplateNote] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const pageRef = useRef(page);
   pageRef.current = page;
@@ -1140,6 +1285,29 @@ function PageDetail({ id }: { id: string }) {
     setDraft(page?.title ?? "");
     setFailed(false);
   }, [page?.id, page?.title]);
+
+  useEffect(() => {
+    if (store.status !== "ready" || store.index.byId.has(id)) {
+      setTemplateNote(false);
+      return;
+    }
+    let alive = true;
+    listTemplates({ kind: "page" }).then(
+      (items) => {
+        if (alive) {
+          setTemplateNote(items.some((item) => item.id === id));
+        }
+      },
+      () => {
+        if (alive) {
+          setTemplateNote(false);
+        }
+      },
+    );
+    return () => {
+      alive = false;
+    };
+  }, [id, store.status, store.index]);
 
   useEffect(() => {
     if (page && store.takeTitleFocus(page.id)) {
@@ -1442,7 +1610,15 @@ function PageDetail({ id }: { id: string }) {
             }
           }}
         />
+        <HistoryButton
+          pageId={page.id}
+          onRestored={async () => {
+            await store.refresh();
+            setEpoch((value) => value + 1);
+          }}
+        />
       </div>
+      {templateNote ? <p className="note template-note">这是模板，资料列表里不会出现</p> : null}
       <PageChildren
         parent={page}
         index={store.index}
@@ -1468,7 +1644,7 @@ function PageDetail({ id }: { id: string }) {
           }).catch(() => setMenuError("没能保存标题"));
         }}
       />
-      <PageSurface key={page.id} page={page} pages={pages} />
+      <PageSurface key={`${page.id}:${epoch}`} page={page} pages={pages} />
       {previewId ? (
         <aside className="side-preview" aria-label="侧边预览">
           <button type="button" className="ghost db-hit" onClick={() => setPreviewId(null)}>

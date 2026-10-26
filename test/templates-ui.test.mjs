@@ -152,7 +152,7 @@ test("单击新建仍是空白页，箭头菜单可以键盘新建空白模板",
     await page.locator("main .bn-editor").waitFor();
     const templates = await api("/api/templates?kind=page");
     assert.equal(templates.status, 200, templates.text);
-    assert.equal(templates.body.templates.some((item) => item.pageId === blankId), false);
+    assert.equal(templates.body.templates.some((item) => item.id === blankId), false);
     await activate(page.locator("main nav").getByRole("link", { name: "资料", exact: true }));
     await until(() => page.getByRole("heading", { level: 1, name: "资料", exact: true }).isVisible(), "回到资料");
     await create.focus();
@@ -175,7 +175,7 @@ test("单击新建仍是空白页，箭头菜单可以键盘新建空白模板",
     assert.notEqual(templateId, "");
     assert.equal(await page.locator(`nav a[href="#/library/${templateId}"]`).count(), 0);
     const listed = await api("/api/templates?kind=page");
-    assert.equal(listed.body.templates.some((item) => item.pageId === templateId), true);
+    assert.equal(listed.body.templates.some((item) => item.id === templateId), true);
   } finally {
     await page.close();
   }

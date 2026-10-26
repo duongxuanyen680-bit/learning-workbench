@@ -5,7 +5,7 @@ import { sortKeyBetween, type LivePage } from "@workbench/domain";
 import { closeHistory, undoDepth } from "prosemirror-history";
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { loadPageBlocks, putBlockDiff } from "./api";
+import { loadPageBlocks, putBlockDiff, savePageAsTemplate } from "./api";
 import { deletedClock, pageLabel } from "./page-tree";
 
 export const EditorPageContext = createContext<{ pageId: string; times: ReadonlyMap<string, string> }>({
@@ -75,6 +75,13 @@ const ICONS = [
   ["star", "星标"],
   ["note", "笔记"],
 ] as const;
+
+export function iconLabel(name: string | null): string {
+  if (name === null || name === "") {
+    return "没有图标";
+  }
+  return ICONS.find(([id]) => id === name)?.[1] ?? "没有图标";
+}
 
 const PLAIN = new Set(["codeBlock", "mathBlock"]);
 const NONE = new Set(["divider"]);
@@ -946,7 +953,7 @@ export function PageBlockMenu({
 }) {
   const [open, setOpen] = useState(false);
   const buttonRef = useRef<HTMLButtonElement>(null);
-  const [status, setStatus] = useState<string | null>(null);
+  const [status, setStatus] = useState<{ role: "status" | "alert"; text: string } | null>(null);
   const foot = usePageFoot(page, open);
   useEffect(() => {
     if (!status) {
@@ -974,7 +981,18 @@ export function PageBlockMenu({
       label: "拷贝链接",
       icon: "link",
       run: () => {
-        void writeLink(libraryHash(page.id)).then(() => setStatus("已拷贝链接"));
+        void writeLink(libraryHash(page.id)).then(() => setStatus({ role: "status", text: "已拷贝链接" }));
+      },
+    },
+    {
+      id: "template",
+      label: "存成模板",
+      icon: "bookmark",
+      run: () => {
+        void savePageAsTemplate(page.id, crypto.randomUUID()).then(
+          () => setStatus({ role: "status", text: "已存成模板" }),
+          () => setStatus({ role: "alert", text: "没能存成模板" }),
+        );
       },
     },
     { id: "duplicate", label: "创建副本", hint: "Ctrl+D", icon: "copy", run: onDuplicate },
@@ -1014,7 +1032,7 @@ export function PageBlockMenu({
         />
       ) : null}
     </div>
-    {status ? <p className="page-menu-status" role="status">{status}</p> : null}
+    {status ? <p className="page-menu-status" role={status.role}>{status.text}</p> : null}
     </>
   );
 }

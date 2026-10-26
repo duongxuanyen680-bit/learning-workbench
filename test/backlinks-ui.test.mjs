@@ -154,7 +154,8 @@ test("键盘写入提及后，目标页底部出现来源和引用，删掉提�
     const preview = page.getByRole("complementary", { name: "侧边预览" });
     await preview.locator(".bn-editor").waitFor();
     const previewPanel = panelIn(preview);
-    await page.locator("main .bn-editor").click();
+    const bodyEditor = page.locator("main .page-editor").first().locator(".bn-editor");
+    await bodyEditor.click();
     await page.keyboard.type("见到乙 ");
     await page.keyboard.type("@目标乙ui");
     const menu = page.locator(".bn-suggestion-menu");
@@ -164,7 +165,7 @@ test("键盘写入提及后，目标页底部出现来源和引用，删掉提�
     await until(() => previewPanel.getByRole("link", { name: "来源甲ui", exact: true }).isVisible(), "预览里出现来源");
     assert.equal((await previewPanel.innerText()).includes("见到乙"), true);
     await stayed(page);
-    await page.locator("main .bn-editor").click();
+    await bodyEditor.click();
     await page.keyboard.press("Control+A");
     await page.keyboard.press("Control+A");
     await page.keyboard.press("Backspace");

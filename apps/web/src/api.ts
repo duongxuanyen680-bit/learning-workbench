@@ -301,6 +301,17 @@ export async function loadAllTrash(): Promise<{ pages: TrashPage[]; blocks: Tras
   return { pages, blocks };
 }
 
+const PAGES_EVENT = "workbench-pages";
+
+export function notifyPagesChanged(): void {
+  window.dispatchEvent(new Event(PAGES_EVENT));
+}
+
+export function onPagesChanged(listener: () => void): () => void {
+  window.addEventListener(PAGES_EVENT, listener);
+  return () => window.removeEventListener(PAGES_EVENT, listener);
+}
+
 async function sendPage(path: string, method: string, body?: unknown): Promise<Response> {
   return fetch(path, {
     method,
@@ -341,7 +352,9 @@ export async function createPage(parentId: string | null, templateId?: string, i
   if (!response.ok) {
     throw new Error("create");
   }
-  return readLivePage(await response.json());
+  const created = readLivePage(await response.json());
+  notifyPagesChanged();
+  return created;
 }
 
 export async function renamePage(id: string, title: string): Promise<LivePage> {
@@ -384,6 +397,7 @@ export async function trashPage(id: string): Promise<void> {
   if (!response.ok) {
     throw new Error("trash");
   }
+  notifyPagesChanged();
 }
 
 export async function restorePage(id: string): Promise<void> {
@@ -391,6 +405,7 @@ export async function restorePage(id: string): Promise<void> {
   if (!response.ok) {
     throw new Error("restore");
   }
+  notifyPagesChanged();
 }
 
 export async function purgePage(id: string): Promise<void> {
@@ -398,6 +413,7 @@ export async function purgePage(id: string): Promise<void> {
   if (!response.ok) {
     throw new Error("purge");
   }
+  notifyPagesChanged();
 }
 
 export async function restoreTrashBlock(id: string): Promise<void> {
@@ -405,6 +421,7 @@ export async function restoreTrashBlock(id: string): Promise<void> {
   if (!response.ok) {
     throw new Error("restore");
   }
+  notifyPagesChanged();
 }
 
 export async function purgeTrashBlock(id: string): Promise<void> {
@@ -412,6 +429,7 @@ export async function purgeTrashBlock(id: string): Promise<void> {
   if (!response.ok) {
     throw new Error("purge");
   }
+  notifyPagesChanged();
 }
 
 export type StoredFile = {
@@ -720,7 +738,9 @@ export async function putBlockDiff(
   if (typeof body !== "object" || body === null || !("blocks" in body) || !Array.isArray(body.blocks)) {
     throw new Error("blocks");
   }
-  return body.blocks.map(readServerBlock);
+  const written = body.blocks.map(readServerBlock);
+  notifyPagesChanged();
+  return written;
 }
 
 function plainRecord(value: unknown): Record<string, unknown> {
@@ -1280,11 +1300,17 @@ export async function createSnapshot(pageId: string, source: "auto" | "manual"):
   if (typeof record.saved !== "boolean") {
     throw new Error("snapshot");
   }
-  return { ...readSnapshotHead(record), saved: record.saved };
+  const saved = { ...readSnapshotHead(record), saved: record.saved };
+  notifyPagesChanged();
+  return saved;
 }
 
-export async function loadSnapshot(pageId: string, snapshotId: string): Promise<SnapshotDetail> {
-  const response = await fetch(`/api/pages/${encodeURIComponent(pageId)}/snapshots/${encodeURIComponent(snapshotId)}`);
+export async function loadSnapshot(pageId: string, snapshotId: string, cursor?: string | null): Promise<SnapshotDetail> {
+  const url = new URL(`/api/pages/${encodeURIComponent(pageId)}/snapshots/${encodeURIComponent(snapshotId)}`, window.location.origin);
+  if (cursor) {
+    url.searchParams.set("cursor", cursor);
+  }
+  const response = await fetch(`${url.pathname}${url.search}`);
   const body = plainRecord(await databaseJson(response));
   if (!Array.isArray(body.blocks)) {
     throw new Error("snapshot");
@@ -1303,6 +1329,7 @@ export async function restoreSnapshot(pageId: string, snapshotId: string): Promi
   if (!response.ok) {
     throw new Error("restore");
   }
+  notifyPagesChanged();
 }
 
 

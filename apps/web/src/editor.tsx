@@ -40,7 +40,8 @@ import katex from "katex";
 import { redoDepth, undoDepth } from "prosemirror-history";
 import { Plugin, PluginKey, TextSelection } from "prosemirror-state";
 import { Component, createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type ReactNode } from "react";
-import { BlockSaveError, createDatabase, loadPageBlocks, putBlockDiff, type ServerBlock } from "./api";
+import { BlockSaveError, createDatabase, createSnapshot, loadPageBlocks, putBlockDiff, type ServerBlock } from "./api";
+import { Backlinks } from "./backlinks";
 import { bindEditorSession, BlockDragHandle, duplicateBlock, EditorPageContext, moveBlockTo, PagePicker, sessionOf } from "./block-menu";
 import { DatabaseTable } from "./database-table";
 import { StoredFileBlock } from "./file-block";
@@ -1486,6 +1487,32 @@ function EditorSession({ pageId, blocks }: { pageId: string; blocks: ServerBlock
   }, [blocks, editor]);
 
   useEffect(() => {
+    // shortcut: poll Date.now so a test can move the clock; a snapshot still waits 10 minutes
+    let stopped = false;
+    let flying = false;
+    let last = Date.now();
+    const clock = window.setInterval(() => {
+      if (stopped || Date.now() - last < 10 * 60 * 1000) {
+        return;
+      }
+      last = Date.now();
+      if (flying) {
+        return;
+      }
+      flying = true;
+      void createSnapshot(pageId, "auto")
+        .catch(() => undefined)
+        .finally(() => {
+          flying = false;
+        });
+    }, 200);
+    return () => {
+      stopped = true;
+      window.clearInterval(clock);
+    };
+  }, [pageId]);
+
+  useEffect(() => {
     const mark = (event: Event) => {
       const target = event.target;
       const element = target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
@@ -1671,6 +1698,7 @@ function EditorSession({ pageId, blocks }: { pageId: string; blocks: ServerBlock
       >
         <EditorMenus editor={editor} onAttach={onAttach} onDatabase={() => void addInlineDatabase()} />
       </BlockNoteView>
+      <Backlinks pageId={pageId} />
       {moveId ? (
         <PagePicker
           title="移动到"

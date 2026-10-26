@@ -215,6 +215,25 @@ export function editedLabel(updatedAt: string, now: number): string {
   return `${Math.floor(delta / week)} 周前`;
 }
 
+export function taipeiMinute(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) {
+    return "";
+  }
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Asia/Taipei",
+    hourCycle: "h23",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).formatToParts(date);
+  const pick = (type: Intl.DateTimeFormatPartTypes) => parts.find((part) => part.type === type)?.value ?? "";
+  const hour = pick("hour") === "24" ? "00" : pick("hour");
+  return `${pick("year")}-${pick("month")}-${pick("day")} ${hour}:${pick("minute")}`;
+}
+
 export function deletedClock(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) {
