@@ -188,7 +188,8 @@ function pageForCreateKey(row: Row | null, title: string): LivePage {
   return livePage(row);
 }
 
-const MAX_COPIED_BLOCKS = 200;
+// shortcut: 500 is a guess that still fits one local D1 batch, raise it when a real page needs more and that batch still succeeds
+const MAX_COPIED_BLOCKS = 500;
 const MAX_SNAPSHOTS = 30;
 
 type StoredBlock = {

@@ -1323,13 +1323,20 @@ export async function listBacklinks(pageId: string): Promise<Backlink[]> {
   });
 }
 
-export async function listSnapshots(pageId: string): Promise<SnapshotHead[]> {
-  const response = await fetch(`/api/pages/${encodeURIComponent(pageId)}/snapshots`);
+export async function listSnapshots(
+  pageId: string,
+  cursor?: string | null,
+): Promise<{ snapshots: SnapshotHead[]; nextCursor: string | null }> {
+  const url = new URL(`/api/pages/${encodeURIComponent(pageId)}/snapshots`, window.location.origin);
+  if (cursor) {
+    url.searchParams.set("cursor", cursor);
+  }
+  const response = await fetch(`${url.pathname}${url.search}`);
   const body = plainRecord(await databaseJson(response));
   if (!Array.isArray(body.snapshots)) {
     throw new Error("snapshots");
   }
-  return body.snapshots.map(readSnapshotHead);
+  return { snapshots: body.snapshots.map(readSnapshotHead), nextCursor: readCursor(body.nextCursor) };
 }
 
 export async function createSnapshot(pageId: string, source: "auto" | "manual"): Promise<SnapshotSaved> {

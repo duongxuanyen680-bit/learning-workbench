@@ -119,6 +119,7 @@ function HistoryDialog({
   beforeRestore?: () => Promise<void>;
 }) {
   const [rows, setRows] = useState<SnapshotHead[] | null>(null);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [notice, setNotice] = useState<string | null>(null);
@@ -126,17 +127,21 @@ function HistoryDialog({
   const [preview, setPreview] = useState<SnapshotDetail | null>(null);
   const [confirm, setConfirm] = useState<SnapshotDetail | null>(null);
   const [busy, setBusy] = useState(false);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const moreLock = useRef(false);
   const seq = useRef(0);
 
   useEffect(() => {
     let alive = true;
     setFailed(false);
+    setNextCursor(null);
     const load = () => {
       const ticket = ++seq.current;
       listSnapshots(pageId).then(
         (next) => {
           if (alive && ticket === seq.current) {
-            setRows(next);
+            setRows(next.snapshots);
+            setNextCursor(next.nextCursor);
             setFailed(false);
           }
         },
@@ -168,11 +173,31 @@ function HistoryDialog({
         setNotice("没有新的改动");
       }
       const next = await listSnapshots(pageId);
-      setRows(next);
+      setRows(next.snapshots);
+      setNextCursor(next.nextCursor);
     } catch {
       setProblem("没能保存版本");
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function older() {
+    if (moreLock.current || nextCursor === null) {
+      return;
+    }
+    moreLock.current = true;
+    setLoadingOlder(true);
+    setProblem(null);
+    try {
+      const next = await listSnapshots(pageId, nextCursor);
+      setRows((current) => (current === null ? next.snapshots : [...current, ...next.snapshots]));
+      setNextCursor(next.nextCursor);
+    } catch {
+      setProblem("没能读取更早的版本");
+    } finally {
+      moreLock.current = false;
+      setLoadingOlder(false);
     }
   }
 
@@ -207,7 +232,9 @@ function HistoryDialog({
       await restoreSnapshot(pageId, detail.id);
       await onRestored();
       setConfirm(null);
-      setRows(await listSnapshots(pageId));
+      const next = await listSnapshots(pageId);
+      setRows(next.snapshots);
+      setNextCursor(next.nextCursor);
     } catch {
       setProblem("没能恢复");
     } finally {
@@ -249,6 +276,13 @@ function HistoryDialog({
             </li>
           ))}
         </ul>
+      ) : null}
+      {nextCursor ? (
+        <div className="dialog-actions history-actions history-more">
+          <button type="button" className="ghost hit" disabled={busy || loadingOlder} onClick={() => void older()}>
+            更早的版本
+          </button>
+        </div>
       ) : null}
       {preview ? <VersionPreview detail={preview} /> : null}
       {confirm ? (

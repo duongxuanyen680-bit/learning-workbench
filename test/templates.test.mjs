@@ -109,7 +109,7 @@ async function putBlocks(user, pageId, upserts, deletes = []) {
 async function allBlocks(user, pageId) {
   const items = [];
   let cursor = null;
-  for (let hop = 0; hop < 8; hop += 1) {
+  for (let hop = 0; hop < 12; hop += 1) {
     const url = new URL(`http://127.0.0.1/api/pages/${pageId}/blocks`);
     url.searchParams.set("pageSize", "50");
     if (cursor) {
@@ -124,7 +124,7 @@ async function allBlocks(user, pageId) {
     }
     cursor = page.nextCursor;
   }
-  return items;
+  throw new Error("blocks still paged");
 }
 
 function rewriteSelf(value, selfId) {
@@ -390,7 +390,7 @@ describe("templates", { concurrency: false }, () => {
     assert.equal(templateBlocks[0].props.databaseId, database.id);
   });
 
-  test("超过 200 块套用是 400，新页不出现", async () => {
+  test("超过 500 块套用是 400，新页不出现", async () => {
     const before = await pageTitles(USER_A);
     const created = await send(USER_A, "/api/templates", {
       method: "POST",
@@ -399,7 +399,7 @@ describe("templates", { concurrency: false }, () => {
     assert.equal(created.status, 201, created.text);
     const template = body(created);
     const blocks = [];
-    for (let index = 0; index < 201; index += 1) {
+    for (let index = 0; index < 501; index += 1) {
       blocks.push(block({ id: nid("wide-"), sortKey: sortKey(index), content: `块${index}` }));
     }
     for (let start = 0; start < blocks.length; start += 50) {
@@ -415,7 +415,7 @@ describe("templates", { concurrency: false }, () => {
     assert.equal(after.length, before.length);
     assert.equal(after.some((page) => page.title === "太大的新页"), false);
     const kept = await allBlocks(USER_A, template.pageId);
-    assert.equal(kept.length, 201);
+    assert.equal(kept.length, 501);
     assert.equal(kept.some((item) => item.content === "块0"), true);
   });
 
@@ -530,7 +530,7 @@ describe("templates", { concurrency: false }, () => {
 
     const huge = await createPage(USER_A, { title: "太大不能存成模板" });
     const blocks = [];
-    for (let index = 0; index < 201; index += 1) {
+    for (let index = 0; index < 501; index += 1) {
       blocks.push(block({ id: nid("save-huge-"), sortKey: sortKey(index), content: `存${index}` }));
     }
     for (let start = 0; start < blocks.length; start += 50) {
@@ -544,7 +544,7 @@ describe("templates", { concurrency: false }, () => {
     assertError(tooBig, 400, "VALIDATION_ERROR", "Too many blocks");
     const templates = body(await send(USER_A, "/api/templates?kind=page")).templates;
     assert.equal(templates.some((item) => item.title === "太大不能存成模板"), false);
-    assert.equal((await allBlocks(USER_A, huge.id)).length, 201);
+    assert.equal((await allBlocks(USER_A, huge.id)).length, 501);
   });
 
   test("套用和存成模板时内联数据库只复制结构和视图", async () => {

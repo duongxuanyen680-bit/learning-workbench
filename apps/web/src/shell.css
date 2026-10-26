@@ -2264,6 +2264,19 @@ dialog h2 {
 
 .history-actions { margin-top: 0; justify-content: flex-start; }
 
+.db-dialog:has(.history-list) {
+  display: flex;
+  flex-direction: column;
+}
+
+.db-dialog:has(.history-list) .history-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+
+.history-more { margin-top: 12px; }
+
 .history-list {
   margin: 12px 0 0;
   padding: 0;
