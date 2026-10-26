@@ -195,6 +195,27 @@ async function snapshotBlocks(user, pageId, snapshotId) {
   return body(result).blocks;
 }
 
+async function pagedBlocks(user, pathname) {
+  const items = [];
+  let cursor = null;
+  for (let hop = 0; hop < 20; hop += 1) {
+    const url = new URL(`http://127.0.0.1${pathname}`);
+    url.searchParams.set("pageSize", "50");
+    if (cursor) {
+      url.searchParams.set("cursor", cursor);
+    }
+    const result = await send(user, `${url.pathname}${url.search}`);
+    assert.equal(result.status, 200, result.text);
+    const page = body(result);
+    items.push(...page.blocks);
+    if (page.nextCursor === null) {
+      return items;
+    }
+    cursor = page.nextCursor;
+  }
+  throw new Error(`still paged ${pathname}`);
+}
+
 describe("snapshots", { concurrency: false }, () => {
   before(async () => {
     previousDir = process.cwd();
@@ -372,27 +393,124 @@ describe("snapshots", { concurrency: false }, () => {
     assert.deepEqual(await snapshotList(USER_A, page.id), beforeList);
   });
 
-  test("超过 200 块不能存快照，已有正文不动", async () => {
-    const page = await createPage(USER_A, "太大不能存");
+  test("201 个短段落能存快照，改过后能恢复，恢复前写上自动备份", async () => {
+    const page = await createPage(USER_A, "长文能恢复");
     const blocks = [];
     for (let index = 0; index < 201; index += 1) {
-      blocks.push(block({ id: nid("huge-"), sortKey: sortKey(index), content: `大块${index}` }));
+      blocks.push(block({ id: nid("long-"), sortKey: sortKey(index), content: `段${index}` }));
     }
     for (let start = 0; start < blocks.length; start += 50) {
       await putBlocks(USER_A, page.id, blocks.slice(start, start + 50));
     }
+    const saveStarted = Date.now();
+    const saved = await send(USER_A, `/api/pages/${page.id}/snapshots`, {
+      method: "POST",
+      headers: clock(1_100_000),
+      body: JSON.stringify({ source: "manual" }),
+    });
+    const saveMs = Date.now() - saveStarted;
+    assert.equal(saved.status, 200, saved.text);
+    assert.ok(saveMs < 2000, `快照 ${saveMs}ms`);
+    const stored = body(saved);
+    assert.equal(stored.saved, true);
+    const beforeEdit = await pagedBlocks(USER_A, `/api/pages/${page.id}/blocks`);
+    assert.equal(beforeEdit.length, 201);
+    const first = beforeEdit[0];
+    await putBlocks(
+      USER_A,
+      page.id,
+      [block({ id: first.id, sortKey: first.sortKey, content: "改过的第一段", baseVersion: first.version })],
+      [],
+      clock(1_101_000),
+    );
+    const edited = await pagedBlocks(USER_A, `/api/pages/${page.id}/blocks`);
+    assert.equal(edited[0].content, "改过的第一段");
+    const restoreStarted = Date.now();
+    const restored = await send(USER_A, `/api/pages/${page.id}/snapshots/${stored.id}/restore`, {
+      method: "POST",
+      headers: clock(1_102_000),
+    });
+    const restoreMs = Date.now() - restoreStarted;
+    assert.equal(restored.status, 200, restored.text);
+    assert.ok(restoreMs < 2000, `恢复 ${restoreMs}ms`);
+    const live = await pagedBlocks(USER_A, `/api/pages/${page.id}/blocks`);
+    const preview = await pagedBlocks(USER_A, `/api/pages/${page.id}/snapshots/${stored.id}`);
+    assert.equal(live.length, 201);
+    assert.deepEqual(visible(live), visible(preview));
+    const listed = await snapshotList(USER_A, page.id);
+    const backup = listed.find((item) => item.source === "auto");
+    assert.ok(backup);
+    assert.notEqual(backup.id, stored.id);
+    const backupBlocks = await pagedBlocks(USER_A, `/api/pages/${page.id}/snapshots/${backup.id}`);
+    assert.equal(backupBlocks.length, 201);
+    assert.equal(backupBlocks[0].content, "改过的第一段");
+    assert.equal(backupBlocks[200].content, "段200");
+  });
+
+  test("501 块仍不能存快照，正文不动", async () => {
+    const page = await createPage(USER_A, "五百零一");
+    const blocks = [];
+    for (let index = 0; index < 501; index += 1) {
+      blocks.push(block({ id: nid("over-"), sortKey: sortKey(index), content: `超${index}` }));
+    }
+    for (let start = 0; start < blocks.length; start += 50) {
+      await putBlocks(USER_A, page.id, blocks.slice(start, start + 50));
+    }
+    const before = await pagedBlocks(USER_A, `/api/pages/${page.id}/blocks`);
     const saved = await send(USER_A, `/api/pages/${page.id}/snapshots`, {
       method: "POST",
       body: JSON.stringify({ source: "manual" }),
     });
     assertError(saved, 400, "VALIDATION_ERROR", "Too many blocks");
-    const kept = await allBlocks(USER_A, page.id);
-    assert.equal(kept.length, 201);
-    assert.equal(kept.some((item) => item.content === "大块0"), true);
+    const kept = await pagedBlocks(USER_A, `/api/pages/${page.id}/blocks`);
+    assert.equal(kept.length, 501);
+    assert.deepEqual(visible(kept), visible(before));
     const listed = await send(USER_A, `/api/pages/${page.id}/snapshots`);
-    if (listed.status === 200) {
-      assert.deepEqual(body(listed).snapshots, []);
+    assert.equal(listed.status, 200, listed.text);
+    assert.deepEqual(body(listed).snapshots, []);
+  });
+
+  test("同一台北日 30 份再加更早 25 天时，下一页能看到最老的日备份", async () => {
+    const page = await createPage(USER_A, "日备份翻页");
+    const blockId = nid("day-");
+    let version = null;
+    let oldestId = "";
+    async function snap(text, stamp) {
+      const written = await putBlocks(
+        USER_A,
+        page.id,
+        [block({ id: blockId, content: text, baseVersion: version })],
+        [],
+        clock(stamp),
+      );
+      version = written[0].version;
+      const saved = await saveSnapshot(USER_A, page.id, "manual", stamp);
+      assert.equal(saved.saved, true, text);
+      return saved.id;
     }
+    for (let day = 0; day < 25; day += 1) {
+      const id = await snap(`更早${day}`, Date.UTC(2026, 9, 1 + day, 4, 0, 0));
+      if (day === 0) {
+        oldestId = id;
+      }
+    }
+    for (let index = 0; index < 30; index += 1) {
+      await snap(`同日${index}`, Date.UTC(2026, 9, 26, 4, 0, index));
+    }
+    const first = await send(USER_A, `/api/pages/${page.id}/snapshots`);
+    assert.equal(first.status, 200, first.text);
+    const firstBody = body(first);
+    assert.equal(firstBody.snapshots.length, 50);
+    assert.equal(typeof firstBody.nextCursor, "string");
+    assert.equal(firstBody.snapshots.some((item) => item.id === oldestId), false);
+    const second = await send(USER_A, `/api/pages/${page.id}/snapshots?cursor=${encodeURIComponent(firstBody.nextCursor)}`);
+    assert.equal(second.status, 200, second.text);
+    const secondBody = body(second);
+    assert.equal(secondBody.snapshots.some((item) => item.id === oldestId), true);
+    assert.equal(secondBody.nextCursor, null);
+    const stranger = await send(USER_B, `/api/pages/${page.id}/snapshots`);
+    assertError(stranger, 404, "NOT_FOUND");
+    assert.equal(stranger.text.includes("日备份翻页"), false);
   });
 
   test("别人写入、读取和恢复快照是 404", async () => {

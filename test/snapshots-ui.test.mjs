@@ -3,8 +3,11 @@ import { execFileSync } from "node:child_process";
 import { mkdir, readdir } from "node:fs/promises";
 import path from "node:path";
 import { after, before, test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { launchBrowser } from "../scripts/browser.mjs";
 import { startLocalWorker } from "../scripts/local-worker.mjs";
+
+const moreShotDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../qa");
 
 const shotDir = "/workspace/workbench-wt/step8-ui/step8-shots";
 const TEN_MINUTES = 10 * 60 * 1000;
@@ -491,6 +494,67 @@ test("标题失焦的改名晚于恢复时，恢复后的标题还在", async ()
     releasePatch();
     await page.unroute(restorePath).catch(() => {});
     await page.unroute(pagePath).catch(() => {});
+    await page.close();
+  }
+});
+
+test("历史对话框点更早的版本能看到最老那天的日备份", async () => {
+  const created = await createPage("日备份翻页");
+  let version = null;
+  const blockId = "older-day";
+  async function snap(text, stamp) {
+    const current = version === null ? null : version;
+    const written = await putBlocks(created.id, [paragraph(blockId, "a0", text, current)]);
+    const match = written.find((item) => item.id === blockId);
+    assert.ok(match);
+    version = match.version;
+    const saved = await api(`/api/pages/${created.id}/snapshots`, {
+      method: "POST",
+      headers: { "x-workbench-test-now": String(stamp) },
+      body: JSON.stringify({ source: "manual" }),
+    });
+    assert.equal(saved.status, 200, saved.text);
+    assert.equal(saved.body.saved, true, text);
+  }
+  for (let day = 0; day < 25; day += 1) {
+    await snap(`更早${day}`, Date.UTC(2026, 9, 1 + day, 4, 0, 0));
+  }
+  for (let index = 0; index < 30; index += 1) {
+    await snap(`同日${index}`, Date.UTC(2026, 9, 26, 4, 0, index));
+  }
+  await mkdir(moreShotDir, { recursive: true });
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  try {
+    await openPage(page, created.id);
+    const dialog = await openHistory(page);
+    const more = dialog.getByRole("button", { name: "更早的版本", exact: true });
+    await more.waitFor({ timeout: 10000 });
+    const moreClass = (await more.getAttribute("class")) ?? "";
+    assert.equal(moreClass.includes("primary"), false);
+    assert.equal(moreClass.includes("ghost"), true);
+    assert.equal(await page.locator(".primary").count(), 0);
+    assert.equal(await dialog.getByText("2026-10-01 12:00", { exact: true }).count(), 0);
+    await more.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: path.join(moreShotDir, "history-more-1280.png") });
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.screenshot({ path: path.join(moreShotDir, "history-more-dark.png") });
+    await page.emulateMedia({ colorScheme: "light" });
+    await page.setViewportSize({ width: 560, height: 800 });
+    await sideSettled(page);
+    await noHorizontalScroll(page);
+    await more.scrollIntoViewIfNeeded();
+    const box = await more.boundingBox();
+    const view = page.viewportSize();
+    assert.ok(box && view);
+    assert.ok(box.x >= -1 && box.x + box.width <= view.width + 1);
+    assert.ok(box.y >= -1 && box.y + box.height <= view.height + 1);
+    await page.screenshot({ path: path.join(moreShotDir, "history-more-560.png") });
+    const started = Date.now();
+    await activate(more);
+    await until(() => dialog.getByText("2026-10-01 12:00", { exact: true }).isVisible(), "最老的日备份", 2000);
+    assert.ok(Date.now() - started < 2000);
+    await noHorizontalScroll(page);
+  } finally {
     await page.close();
   }
 });
