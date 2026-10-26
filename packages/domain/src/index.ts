@@ -574,7 +574,7 @@ export type UserData = {
   purgeTrashBlock(id: string): Promise<boolean>;
   getPage(id: string): Promise<LivePage | null>;
   createPage(input: PageCreate, createKey?: string | null): Promise<LivePage | null>;
-  createTemplate(input: TemplateCreate): Promise<TemplateCreated | null>;
+  createTemplate(input: TemplateCreate, createKey?: string | null): Promise<TemplateCreated | null>;
   savePageAsTemplate(pageId: string, createKey: string | null): Promise<TemplateCreated | null>;
   listTemplates(filter: { kind: "page" } | { databaseId: string }, query?: ListQuery): Promise<CursorPage<TemplateSummary>>;
   listBacklinks(pageId: string, query?: ListQuery): Promise<CursorPage<Backlink> | null>;

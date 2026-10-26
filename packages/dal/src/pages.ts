@@ -1016,23 +1016,42 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
     return { stamp: Number(stamp), id: asId(id) };
   }
 
-  async function createTemplate(input: TemplateCreate): Promise<TemplateCreated | null> {
+  async function createTemplate(input: TemplateCreate, createKey: string | null = null): Promise<TemplateCreated | null> {
     const timestamp = now();
     if (input.kind === "page") {
+      if (createKey !== null) {
+        const replay = await replayPlainPage(createKey, input.title, null, true);
+        if (replay) {
+          return { id: replay.id, title: replay.title, kind: "page", databaseId: null, pageId: replay.id };
+        }
+      }
       const id = crypto.randomUUID();
       const upper = await siblingKey(id, null, null);
       const sortKey = sortKeyBetween(upper, null);
-      const inserted = await db
-        .prepare(
-          `INSERT INTO pages (
-             user_id, id, parent_id, position, title, icon, is_favorite, sort_key, created_at, updated_at, version, is_template
-           )
-           VALUES (?, ?, NULL, 0, ?, NULL, 0, ?, ?, ?, 1, 1)
-           RETURNING ${LIVE_COLUMNS}`,
-        )
-        .bind(userId, id, input.title, sortKey, timestamp, timestamp)
-        .all<Row>();
-      const row = inserted.results[0];
+      let row: Row | undefined;
+      try {
+        const inserted = await db
+          .prepare(
+            `INSERT INTO pages (
+               user_id, id, parent_id, position, title, icon, is_favorite, sort_key,
+               created_at, updated_at, version, is_template, create_key, origin_page_id
+             )
+             VALUES (?, ?, NULL, 0, ?, NULL, 0, ?, ?, ?, 1, 1, ?, NULL)
+             RETURNING ${LIVE_COLUMNS}`,
+          )
+          .bind(userId, id, input.title, sortKey, timestamp, timestamp, createKey)
+          .all<Row>();
+        row = inserted.results[0];
+      } catch (error) {
+        if (createKey === null || !isCreateKeyConflict(error)) {
+          throw error;
+        }
+        const replay = await replayPlainPage(createKey, input.title, null, true);
+        if (!replay) {
+          throw new ConflictError("Create key is in progress");
+        }
+        return { id: replay.id, title: replay.title, kind: "page", databaseId: null, pageId: replay.id };
+      }
       if (!row) {
         return null;
       }
@@ -1788,7 +1807,7 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
   async function replayPlainPage(
     createKey: string,
     title: string,
-    originPageId: string,
+    originPageId: string | null,
     isTemplate: boolean,
   ): Promise<LivePage | null> {
     const row = await db

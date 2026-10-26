@@ -5,7 +5,7 @@ import { sortKeyBetween, type LivePage } from "@workbench/domain";
 import { closeHistory, undoDepth } from "prosemirror-history";
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { loadPageBlocks, putBlockDiff, savePageAsTemplate } from "./api";
+import { claimIntent, loadPageBlocks, putBlockDiff, savePageAsTemplate, settleIntent } from "./api";
 import { deletedClock, pageLabel } from "./page-tree";
 
 export const EditorPageContext = createContext<{ pageId: string; times: ReadonlyMap<string, string> }>({
@@ -989,9 +989,20 @@ export function PageBlockMenu({
       label: "存成模板",
       icon: "bookmark",
       run: () => {
-        void savePageAsTemplate(page.id, crypto.randomUUID()).then(
-          () => setStatus({ role: "status", text: "已存成模板" }),
-          () => setStatus({ role: "alert", text: "没能存成模板" }),
+        const intentId = `save-template:${page.id}`;
+        const key = claimIntent(intentId);
+        if (key === null) {
+          return;
+        }
+        void savePageAsTemplate(page.id, key).then(
+          () => {
+            settleIntent(intentId, true);
+            setStatus({ role: "status", text: "已存成模板" });
+          },
+          () => {
+            settleIntent(intentId, false);
+            setStatus({ role: "alert", text: "没能存成模板" });
+          },
         );
       },
     },

@@ -79,7 +79,15 @@ function VersionPreview({ detail }: { detail: SnapshotDetail }) {
   );
 }
 
-export function HistoryButton({ pageId, onRestored }: { pageId: string; onRestored: () => Promise<void> }) {
+export function HistoryButton({
+  pageId,
+  onRestored,
+  beforeRestore,
+}: {
+  pageId: string;
+  onRestored: () => Promise<void>;
+  beforeRestore?: () => Promise<void>;
+}) {
   const [open, setOpen] = useState(false);
   const buttonRef = useRef<HTMLButtonElement>(null);
   const wasOpen = useRef(false);
@@ -94,7 +102,7 @@ export function HistoryButton({ pageId, onRestored }: { pageId: string; onRestor
       <button ref={buttonRef} type="button" className="ghost" onClick={() => setOpen(true)}>
         历史
       </button>
-      {open ? createPortal(<HistoryDialog pageId={pageId} onClose={() => setOpen(false)} onRestored={onRestored} />, document.body) : null}
+      {open ? createPortal(<HistoryDialog pageId={pageId} onClose={() => setOpen(false)} onRestored={onRestored} beforeRestore={beforeRestore} />, document.body) : null}
     </>
   );
 }
@@ -103,10 +111,12 @@ function HistoryDialog({
   pageId,
   onClose,
   onRestored,
+  beforeRestore,
 }: {
   pageId: string;
   onClose: () => void;
   onRestored: () => Promise<void>;
+  beforeRestore?: () => Promise<void>;
 }) {
   const [rows, setRows] = useState<SnapshotHead[] | null>(null);
   const [failed, setFailed] = useState(false);
@@ -191,6 +201,9 @@ function HistoryDialog({
     setBusy(true);
     setProblem(null);
     try {
+      if (beforeRestore) {
+        await beforeRestore();
+      }
       await restoreSnapshot(pageId, detail.id);
       await onRestored();
       setConfirm(null);

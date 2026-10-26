@@ -351,7 +351,8 @@ test("模板菜单里的空标题叫做无标题模板", async () => {
   try {
     await openLibrary(page);
     const menu = await openTemplateMenu(page);
-    await menu.getByRole("menuitem", { name: "无标题模板", exact: true }).waitFor({ timeout: 3000 });
+    const untitled = menu.getByRole("menuitem", { name: "无标题模板", exact: true });
+    await until(async () => (await untitled.count()) >= 1, "无标题模板");
     assert.equal(await menu.getByRole("menuitem", { name: "无标题", exact: true }).count(), 0);
   } finally {
     await page.close();

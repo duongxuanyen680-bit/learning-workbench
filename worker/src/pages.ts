@@ -43,7 +43,10 @@ function templateFilter(url: URL): { kind: "page" } | { databaseId: string } {
 export async function routePages(request: Request, url: URL, data: UserData): Promise<Response | null> {
   const path = url.pathname;
   if (request.method === "POST" && path === "/api/templates") {
-    const created = await data.createTemplate(parseTemplateCreate(await readJson(request)));
+    const created = await data.createTemplate(
+      parseTemplateCreate(await readJson(request)),
+      parseIdempotencyKey(request.headers.get("Idempotency-Key")),
+    );
     return created ? Response.json(created, { status: 201 }) : missing();
   }
   if (request.method === "GET" && path === "/api/templates") {

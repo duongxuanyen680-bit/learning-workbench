@@ -29,6 +29,7 @@ import {
   type RefObject,
 } from "react";
 import {
+  claimIntent,
   createDatabase,
   createPage,
   createTemplate,
@@ -46,6 +47,7 @@ import {
   putBlockDiff,
   renamePage,
   restorePage,
+  settleIntent,
   restoreTrashBlock,
   trashPage,
   updatePage,
@@ -855,6 +857,10 @@ function TreeBranch(props: {
   );
 }
 
+function templateMenuLabel(title: string): string {
+  return title === "" ? "无标题模板" : title;
+}
+
 function LibraryList() {
   const store = usePages();
   const [filter, setFilter] = useState<"all" | "favorites">("all");
@@ -957,13 +963,20 @@ function LibraryList() {
     if (busy) {
       return;
     }
+    const intentId = `apply:${templateId}`;
+    const key = claimIntent(intentId);
+    if (key === null) {
+      return;
+    }
     setBusy(true);
     setTemplateAlert(null);
     try {
-      const created = await store.create(null, true, templateId, crypto.randomUUID());
+      const created = await store.create(null, true, templateId, key);
+      settleIntent(intentId, true);
       setTemplateOpen(false);
       window.location.hash = pageHref(created.id);
     } catch {
+      settleIntent(intentId, false);
       setTemplateAlert("没建成");
     } finally {
       setBusy(false);
@@ -974,13 +987,20 @@ function LibraryList() {
     if (busy) {
       return;
     }
+    const intentId = "blank-template";
+    const key = claimIntent(intentId);
+    if (key === null) {
+      return;
+    }
     setBusy(true);
     setTemplateAlert(null);
     try {
-      const created = await createTemplate({ kind: "page", title: "", databaseId: null });
+      const created = await createTemplate({ kind: "page", title: "", databaseId: null }, key);
+      settleIntent(intentId, true);
       setTemplateOpen(false);
       window.location.hash = pageHref(created.pageId);
     } catch {
+      settleIntent(intentId, false);
       setTemplateAlert("没能新建模板");
     } finally {
       setBusy(false);
@@ -1026,13 +1046,14 @@ function LibraryList() {
           </button>
           {templateOpen ? (
             <div className="template-menu" role="menu" aria-label="从模板新建" onKeyDown={onTemplateKey}>
+              <p className="menu-caption">从模板新建</p>
               {templates === null && !templateFailed ? <p className="note" role="status">正在读取</p> : null}
               {templateFailed ? <p role="alert">没能读取模板</p> : null}
               {templates !== null && templates.length === 0 ? <p className="note">还没有模板</p> : null}
               {templateAlert ? <p role="alert">{templateAlert}</p> : null}
               {templates?.map((item) => (
                 <button key={item.id} type="button" role="menuitem" disabled={busy} onClick={() => void applyTemplate(item.id)}>
-                  {pageLabel(item.title)}
+                  {templateMenuLabel(item.title)}
                 </button>
               ))}
               <button type="button" role="menuitem" disabled={busy} onClick={() => void blankTemplate()}>
@@ -1247,6 +1268,7 @@ function PageDetail({ id }: { id: string }) {
   const [templateNote, setTemplateNote] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const pageRef = useRef(page);
+  const titleWrites = useRef<Promise<void>>(Promise.resolve());
   pageRef.current = page;
   const ancestors = page ? ancestorPages(store.index, page.id) : [];
   const pages = useMemo(() => [...store.index.byId.values()], [store.index]);
@@ -1315,6 +1337,17 @@ function PageDetail({ id }: { id: string }) {
       inputRef.current?.select();
     }
   }, [page, store]);
+
+  function enqueueTitle(next: string) {
+    const run = titleWrites.current.then(
+      () => commit(next),
+      () => commit(next),
+    );
+    titleWrites.current = run.then(
+      () => undefined,
+      () => undefined,
+    );
+  }
 
   async function commit(next: string) {
     const current = pageRef.current;
@@ -1601,7 +1634,7 @@ function PageDetail({ id }: { id: string }) {
           placeholder={pageLabel("")}
           onChange={(event) => setDraft(event.currentTarget.value)}
           onBlur={() => {
-            void commit(draft);
+            enqueueTitle(draft);
           }}
           onKeyDown={(event) => {
             if (event.key === "Enter") {
@@ -1612,6 +1645,7 @@ function PageDetail({ id }: { id: string }) {
         />
         <HistoryButton
           pageId={page.id}
+          beforeRestore={() => titleWrites.current}
           onRestored={async () => {
             await store.refresh();
             setEpoch((value) => value + 1);

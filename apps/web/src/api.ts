@@ -312,6 +312,36 @@ export function onPagesChanged(listener: () => void): () => void {
   return () => window.removeEventListener(PAGES_EVENT, listener);
 }
 
+type OpenIntent = { key: string; inflight: boolean };
+
+const intents = new Map<string, OpenIntent>();
+
+export function claimIntent(id: string): string | null {
+  const existing = intents.get(id);
+  if (existing) {
+    if (existing.inflight) {
+      return null;
+    }
+    existing.inflight = true;
+    return existing.key;
+  }
+  const key = crypto.randomUUID();
+  intents.set(id, { key, inflight: true });
+  return key;
+}
+
+export function settleIntent(id: string, done: boolean): void {
+  const existing = intents.get(id);
+  if (!existing) {
+    return;
+  }
+  if (done) {
+    intents.delete(id);
+    return;
+  }
+  existing.inflight = false;
+}
+
 async function sendPage(path: string, method: string, body?: unknown): Promise<Response> {
   return fetch(path, {
     method,
@@ -1224,12 +1254,23 @@ function readSnapshotHead(value: unknown): SnapshotHead {
   };
 }
 
-export async function createTemplate(input: {
-  kind: "page" | "database";
-  title: string;
-  databaseId: string | null;
-}): Promise<TemplateCreated> {
-  const response = await sendPage("/api/templates", "POST", input);
+export async function createTemplate(
+  input: {
+    kind: "page" | "database";
+    title: string;
+    databaseId: string | null;
+  },
+  idempotencyKey?: string,
+): Promise<TemplateCreated> {
+  const headers = new Headers({ "content-type": "application/json" });
+  if (idempotencyKey !== undefined) {
+    headers.set("Idempotency-Key", idempotencyKey);
+  }
+  const response = await fetch("/api/templates", {
+    method: "POST",
+    headers,
+    body: JSON.stringify(input),
+  });
   if (response.status !== 201) {
     throw new Error("template");
   }
