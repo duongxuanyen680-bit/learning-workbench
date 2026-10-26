@@ -242,7 +242,8 @@ describe("导入导出界面", { concurrency: false }, () => {
       await until(async () => (await dialog.getByRole("status").innerText()).trim() === "已建成新页面", "已建成新页面");
       await dialog.getByRole("link", { name: "打开页面", exact: true }).click();
       await page.locator("main .bn-editor").waitFor();
-      await page.getByText("alert(1)", { exact: false }).waitFor();
+      await page.getByText("<script>alert(1)</script>", { exact: true }).waitFor();
+      await page.getByText("<img src=x onerror=alert(1)>", { exact: true }).waitFor();
       const after = await nodeCounts(page);
       assert.equal(after.scripts, before.scripts);
       assert.equal(after.images, before.images);

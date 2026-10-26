@@ -1084,11 +1084,38 @@ function blockTreeHasDatabase(value: unknown, databaseId: string): boolean {
   return false;
 }
 
+function stripSlashQuery(content: unknown): unknown[] | null {
+  if (!Array.isArray(content)) {
+    return null;
+  }
+  const next = content.map((item) => {
+    if (typeof item === "object" && item !== null) {
+      return { ...(item as Record<string, unknown>) };
+    }
+    return item;
+  });
+  for (let index = next.length - 1; index >= 0; index -= 1) {
+    const item = next[index] as { type?: string; text?: string };
+    if (item?.type === "text" && typeof item.text === "string") {
+      const at = item.text.lastIndexOf("/");
+      if (at >= 0) {
+        item.text = item.text.slice(0, at);
+      }
+      break;
+    }
+  }
+  return next.filter((item) => {
+    const text = item as { type?: string; text?: string };
+    return !(text?.type === "text" && text.text === "");
+  });
+}
+
 function slashItems(
   editor: BlockNoteEditor<any, any, any>,
   query: string,
   onAttach: (blockType: FileBlockType) => void,
   onDatabase: () => void,
+  onTemplate?: (blockId: string) => void,
 ) {
   const defaults = getDefaultSlashMenuItems(editor).filter((item) => SLASH_KEYS.has(String(item.key)));
   const extras = [
@@ -1155,6 +1182,21 @@ function slashItems(
       },
     },
   ];
+  if (onTemplate) {
+    extras.push({
+      title: "模板",
+      aliases: ["template", "模板"],
+      subtext: "插入模板",
+      onItemClick: () => {
+        const block = editor.getTextCursorPosition().block;
+        const content = stripSlashQuery(block.content);
+        if (content) {
+          editor.updateBlock(block.id, { content } as never);
+        }
+        onTemplate(block.id);
+      },
+    });
+  }
   return filterSuggestionItems([...defaults, ...extras], query);
 }
 
@@ -1181,10 +1223,12 @@ function EditorMenus({
   editor,
   onAttach,
   onDatabase,
+  onTemplate,
 }: {
   editor: BlockNoteEditor<any, any, any>;
   onAttach: (blockType: FileBlockType) => void;
   onDatabase: () => void;
+  onTemplate?: (blockId: string) => void;
 }) {
   const pages = useContext(PageListContext);
   return (
@@ -1202,7 +1246,7 @@ function EditorMenus({
           </FormattingToolbar>
         )}
       />
-      <SuggestionMenuController triggerCharacter="/" getItems={async (query) => slashItems(editor, query, onAttach, onDatabase)} />
+      <SuggestionMenuController triggerCharacter="/" getItems={async (query) => slashItems(editor, query, onAttach, onDatabase, onTemplate)} />
       <SuggestionMenuController triggerCharacter="@" getItems={async (query) => mentionItems(editor, pages, query)} />
       <SideMenuController sideMenu={EditorSideMenu} />
     </>
@@ -1239,7 +1283,15 @@ function paragraphIsSlashSlot(block: { type: string; content: unknown }): boolea
   return text === "/" || (text !== undefined && text.trim() === "");
 }
 
-function EditorSession({ pageId, blocks }: { pageId: string; blocks: ServerBlock[] }) {
+function EditorSession({
+  pageId,
+  blocks,
+  onTemplate,
+}: {
+  pageId: string;
+  blocks: ServerBlock[];
+  onTemplate?: (blockId: string) => void;
+}) {
   const initial = toInitial(blocks);
   const editor = useCreateBlockNote(
     {
@@ -1696,7 +1748,7 @@ function EditorSession({ pageId, blocks }: { pageId: string; blocks: ServerBlock
         attributionTooltip={false}
         onChange={poke}
       >
-        <EditorMenus editor={editor} onAttach={onAttach} onDatabase={() => void addInlineDatabase()} />
+        <EditorMenus editor={editor} onAttach={onAttach} onDatabase={() => void addInlineDatabase()} onTemplate={onTemplate} />
       </BlockNoteView>
       <Backlinks pageId={pageId} />
       {moveId ? (
@@ -1739,7 +1791,15 @@ function useEditorStyles(): boolean {
   return ready;
 }
 
-export function PageEditor({ pageId, pages }: { pageId: string; pages: readonly LivePage[] }) {
+export function PageEditor({
+  pageId,
+  pages,
+  onTemplate,
+}: {
+  pageId: string;
+  pages: readonly LivePage[];
+  onTemplate?: (blockId: string) => void;
+}) {
   const cssReady = useEditorStyles();
   const [state, setState] = useState<{ kind: "loading" | "error" | "bad" | "ready"; blocks: ServerBlock[] }>({
     kind: "loading",
@@ -1779,7 +1839,7 @@ export function PageEditor({ pageId, pages }: { pageId: string; pages: readonly 
   return (
     <PageListContext.Provider value={pages}>
       <EditorGuard key={pageId}>
-        <EditorSession pageId={pageId} blocks={state.blocks} />
+        <EditorSession pageId={pageId} blocks={state.blocks} onTemplate={onTemplate} />
       </EditorGuard>
     </PageListContext.Provider>
   );

@@ -285,6 +285,11 @@ export type TemplateCreated = TemplateSummary & {
   pageId: string;
 };
 
+export type InsertTemplate = {
+  templateId: string;
+  afterBlockId: string | null;
+};
+
 export type Backlink = {
   pageId: string;
   title: string;
@@ -340,6 +345,17 @@ export function parsePageCreate(value: unknown): PageCreate {
     templateId = parseRowId(body.templateId);
   }
   return { title, icon, parentId, templateId };
+}
+
+export function parseInsertTemplate(value: unknown): InsertTemplate {
+  const body = readRecord(value);
+  if (!("templateId" in body) || !("afterBlockId" in body)) {
+    throw new ValidationError("Invalid insert");
+  }
+  return {
+    templateId: parseRowId(body.templateId),
+    afterBlockId: body.afterBlockId === null ? null : parseRowId(body.afterBlockId),
+  };
 }
 
 export function parseTemplateCreate(value: unknown): TemplateCreate {
@@ -595,6 +611,7 @@ export type UserData = {
   createPage(input: PageCreate, createKey?: string | null): Promise<LivePage | null>;
   createTemplate(input: TemplateCreate, createKey?: string | null): Promise<TemplateCreated | null>;
   savePageAsTemplate(pageId: string, createKey: string | null): Promise<TemplateCreated | null>;
+  insertTemplate(pageId: string, templateId: string, afterBlockId: string | null, createKey: string): Promise<{ blockIds: string[] } | null>;
   listTemplates(filter: { kind: "page" } | { databaseId: string }, query?: ListQuery): Promise<CursorPage<TemplateSummary>>;
   listBacklinks(pageId: string, query?: ListQuery): Promise<CursorPage<Backlink> | null>;
   listSnapshots(pageId: string, query?: ListQuery): Promise<CursorPage<SnapshotHead> | null>;

@@ -387,6 +387,30 @@ export async function createPage(parentId: string | null, templateId?: string, i
   return created;
 }
 
+export function downloadName(title: string, extension: string, fallback: string): string {
+  let cleaned = "";
+  for (const char of title) {
+    const code = char.codePointAt(0) ?? 0;
+    if (code !== 0x0d && code !== 0x0a && code !== 0x22 && code !== 0x2f && code !== 0x5c) {
+      cleaned += char;
+    }
+  }
+  const base = cleaned.trim();
+  return `${base === "" ? fallback : base}.${extension}`;
+}
+
+export function downloadText(name: string, text: string, type: string): void {
+  const blob = new Blob([text], { type });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = name;
+  document.body.append(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 export async function loadPageMarkdown(id: string): Promise<string> {
   const response = await fetch(`/api/pages/${encodeURIComponent(id)}/markdown`);
   if (!response.ok) {
@@ -1336,6 +1360,35 @@ export async function createTemplate(
   const record = plainRecord(await response.json());
   const summary = readTemplateSummary(record);
   return { ...summary, pageId: readString(record, "pageId") };
+}
+
+export async function insertPageTemplate(
+  pageId: string,
+  templateId: string,
+  afterBlockId: string | null,
+  idempotencyKey: string,
+): Promise<string[]> {
+  const response = await fetch(`/api/pages/${encodeURIComponent(pageId)}/insert-template`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "Idempotency-Key": idempotencyKey,
+    },
+    body: JSON.stringify({ templateId, afterBlockId }),
+  });
+  if (response.status !== 201) {
+    throw new Error((await readErrorMessage(response)) || "insert");
+  }
+  const record = plainRecord(await response.json());
+  if (!Array.isArray(record.blockIds)) {
+    throw new Error("insert");
+  }
+  return record.blockIds.map((item) => {
+    if (typeof item !== "string") {
+      throw new Error("insert");
+    }
+    return item;
+  });
 }
 
 export async function savePageAsTemplate(pageId: string, idempotencyKey?: string): Promise<TemplateCreated> {

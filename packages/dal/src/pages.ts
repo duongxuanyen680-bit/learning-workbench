@@ -177,6 +177,50 @@ function isCreateKeyConflict(error: unknown): boolean {
   return /create_key|pages_row_create_key/i.test(message);
 }
 
+function isPageInsertConflict(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /page_inserts/i.test(message) && /create_key/i.test(message);
+}
+
+function byStoredOrder(left: StoredBlock, right: StoredBlock): number {
+  if (left.sortKey < right.sortKey) {
+    return -1;
+  }
+  if (left.sortKey > right.sortKey) {
+    return 1;
+  }
+  if (left.id < right.id) {
+    return -1;
+  }
+  if (left.id > right.id) {
+    return 1;
+  }
+  return 0;
+}
+
+function placeCopiedRoots(copied: StoredBlock[], pageBlocks: readonly StoredBlock[], afterBlockId: string | null): void {
+  const anchor = afterBlockId === null ? null : (pageBlocks.find((block) => block.id === afterBlockId) ?? null);
+  const parentId = anchor?.parentBlockId ?? null;
+  const siblings = pageBlocks.filter((block) => block.parentBlockId === parentId).sort(byStoredOrder);
+  const roots = copied.filter((block) => block.parentBlockId === null).sort(byStoredOrder);
+  let prev: string | null;
+  let upper: string | null;
+  if (anchor === null) {
+    prev = siblings.length === 0 ? null : siblings[siblings.length - 1]!.sortKey;
+    upper = null;
+  } else {
+    const index = siblings.findIndex((block) => block.id === anchor.id);
+    prev = anchor.sortKey;
+    upper = index >= 0 && index + 1 < siblings.length ? siblings[index + 1]!.sortKey : null;
+  }
+  for (const root of roots) {
+    const key = sortKeyBetween(prev, upper);
+    root.parentBlockId = parentId;
+    root.sortKey = key;
+    prev = key;
+  }
+}
+
 function liveCreateKeyRow(db: D1Database, userId: UserId, databaseId: string, createKey: string) {
   return db
     .prepare(
@@ -1906,6 +1950,139 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
     return { id: created.id, title: created.title, kind: "page", databaseId: null, pageId: created.id };
   }
 
+  async function readInsert(createKey: string): Promise<{ pageId: string; blockIds: string[] } | null> {
+    const row = await db
+      .prepare(`SELECT page_id, block_ids_json FROM page_inserts WHERE user_id = ? AND create_key = ?`)
+      .bind(userId, createKey)
+      .first<Row>();
+    if (!row) {
+      return null;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(asText(row.block_ids_json));
+    } catch {
+      throw new ConflictError("Inserted blocks are gone");
+    }
+    if (!Array.isArray(parsed) || parsed.some((item) => typeof item !== "string")) {
+      throw new ConflictError("Inserted blocks are gone");
+    }
+    return { pageId: asText(row.page_id), blockIds: parsed as string[] };
+  }
+
+  async function replayInsert(createKey: string, pageId: string): Promise<{ blockIds: string[] } | null> {
+    const stored = await readInsert(createKey);
+    if (!stored) {
+      return null;
+    }
+    if (stored.pageId !== pageId) {
+      throw new ValidationError("Idempotency key was reused with a different page");
+    }
+    if (stored.blockIds.length === 0) {
+      return { blockIds: [] };
+    }
+    const marks = stored.blockIds.map(() => "?").join(", ");
+    const live = await db
+      .prepare(
+        `SELECT id
+         FROM blocks
+         WHERE user_id = ? AND page_id = ? AND deleted_at IS NULL AND id IN (${marks})`,
+      )
+      .bind(userId, pageId, ...stored.blockIds)
+      .all<Row>();
+    const found = new Set(live.results.map((item) => asText(item.id)));
+    if (stored.blockIds.some((id) => !found.has(id))) {
+      throw new ConflictError("Inserted blocks are gone");
+    }
+    return { blockIds: stored.blockIds };
+  }
+
+  async function insertTemplate(
+    pageId: string,
+    templateId: string,
+    afterBlockId: string | null,
+    createKey: string,
+  ): Promise<{ blockIds: string[] } | null> {
+    const page = await getPage(pageId);
+    if (!page) {
+      return null;
+    }
+    const replay = await replayInsert(createKey, pageId);
+    if (replay) {
+      return replay;
+    }
+    const template = await db
+      .prepare(
+        `SELECT is_template, database_id
+         FROM pages
+         WHERE user_id = ? AND id = ? AND deleted_at IS NULL`,
+      )
+      .bind(userId, templateId)
+      .first<Row>();
+    if (!template) {
+      return null;
+    }
+    const flagged = template.is_template;
+    const isTemplate = flagged === null || flagged === undefined ? false : asInt(flagged) === 1;
+    if (!isTemplate || (template.database_id !== null && template.database_id !== undefined)) {
+      throw new ValidationError("Page template is required");
+    }
+    const pageBlocks = await liveBlocks(db, userId, pageId);
+    const templateBlocks = await liveBlocks(db, userId, templateId);
+    if (pageBlocks.length + templateBlocks.length > MAX_COPIED_BLOCKS) {
+      throw new ValidationError("Too many blocks");
+    }
+    if (afterBlockId !== null && !pageBlocks.some((block) => block.id === afterBlockId)) {
+      throw new ValidationError("Block was not found");
+    }
+    const shot = await createSnapshot(pageId, "manual");
+    if (!shot) {
+      return null;
+    }
+    const copied = await copyInlineDatabases(templateId, pageId, copyBlocks(templateBlocks, templateId, pageId));
+    placeCopiedRoots(copied.blocks, pageBlocks, afterBlockId);
+    const blockIds = copied.blocks.map((block) => block.id);
+    const timestamp = now();
+    const statements: D1PreparedStatement[] = [
+      ...copied.statements,
+      ...copiedBlockStatements(db, userId, pageId, copied.blocks, timestamp),
+      db
+        .prepare(
+          `INSERT INTO page_inserts (user_id, page_id, create_key, block_ids_json)
+           VALUES (?, ?, ?, ?)`,
+        )
+        .bind(userId, pageId, createKey, JSON.stringify(blockIds)),
+      db
+        .prepare(
+          `UPDATE pages
+           SET updated_at = ?, version = version + 1
+           WHERE user_id = ? AND id = ? AND deleted_at IS NULL`,
+        )
+        .bind(timestamp, userId, pageId),
+      db.prepare(
+        `INSERT INTO blocks (user_id, id, page_id, position, type, content_json)
+         SELECT NULL, NULL, NULL, NULL, NULL, NULL
+         WHERE changes() = 0`,
+      ),
+    ];
+    for (const block of copied.blocks) {
+      statements.push(searchUpsert(db, userId, "block", block.id, pageId, blockPlainText(block.contentJson)));
+    }
+    try {
+      await db.batch(statements);
+    } catch (error) {
+      if (!isPageInsertConflict(error)) {
+        throw error;
+      }
+      const again = await replayInsert(createKey, pageId);
+      if (!again) {
+        throw new ConflictError("Inserted blocks are gone");
+      }
+      return again;
+    }
+    return { blockIds };
+  }
+
   return {
     async listPageTree(query?: ListQuery): Promise<CursorPage<LivePage>> {
       const page = resolvePage(query);
@@ -2509,6 +2686,7 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
 
     createTemplate,
     savePageAsTemplate,
+    insertTemplate,
     listTemplates,
     listBacklinks,
     listSnapshots,

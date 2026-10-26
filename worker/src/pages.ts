@@ -3,6 +3,7 @@ import {
   fileDisposition,
   parseFavoritePlace,
   parseIdempotencyKey,
+  parseInsertTemplate,
   parseMarkdownImport,
   parsePageCreate,
   parsePageMove,
@@ -193,6 +194,22 @@ export async function routePages(request: Request, url: URL, data: UserData): Pr
   if (backlinks && request.method === "GET") {
     const page = await data.listBacklinks(parsePathId(backlinks[1] ?? ""), listQuery(url));
     return page ? Response.json({ backlinks: page.items, nextCursor: page.nextCursor }) : missing();
+  }
+
+  const insertTemplate = path.match(/^\/api\/pages\/([^/]+)\/insert-template$/);
+  if (insertTemplate && request.method === "POST") {
+    const key = parseIdempotencyKey(request.headers.get("Idempotency-Key"));
+    if (key === null) {
+      throw new ValidationError("Idempotency key is required");
+    }
+    const input = parseInsertTemplate(await readJson(request));
+    const inserted = await data.insertTemplate(
+      parsePathId(insertTemplate[1] ?? ""),
+      input.templateId,
+      input.afterBlockId,
+      key,
+    );
+    return inserted ? Response.json({ blockIds: inserted.blockIds }, { status: 201 }) : missing();
   }
 
   const markdown = path.match(/^\/api\/pages\/([^/]+)\/markdown$/);

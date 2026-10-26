@@ -34,6 +34,7 @@ import {
   createPage,
   createTemplate,
   favoritePage,
+  importPageMarkdown,
   loadAllFavorites,
   loadAllPages,
   loadAllTrash,
@@ -53,8 +54,8 @@ import {
   updatePage,
   type TemplateSummary,
 } from "./api";
-import { PageBlockMenu, PageMark, PagePicker } from "./block-menu";
-import { DatabaseTable } from "./database-table";
+import { PageBlockMenu, PageMark, PagePicker, TemplateInsertMenu } from "./block-menu";
+import { DatabaseTable, Modal } from "./database-table";
 import { PageEditor } from "./editor";
 import { HistoryButton } from "./history";
 import { libraryPageId } from "./nav";
@@ -861,6 +862,72 @@ function templateMenuLabel(title: string): string {
   return title === "" ? "无标题模板" : title;
 }
 
+function MarkdownImportDialog({ onClose }: { onClose: () => void }) {
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [paste, setPaste] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [created, setCreated] = useState<LivePage | null>(null);
+  const [source, setSource] = useState("");
+
+  async function submit() {
+    if (busy || created) {
+      return;
+    }
+    const intentId = "import-markdown";
+    const key = claimIntent(intentId);
+    if (key === null) {
+      return;
+    }
+    setBusy(true);
+    setFailed(false);
+    try {
+      const picked = fileRef.current?.files?.[0];
+      const text = picked ? await picked.text() : paste;
+      const page = await importPageMarkdown(text, null, key);
+      settleIntent(intentId, true);
+      setSource(text);
+      setCreated(page);
+    } catch {
+      settleIntent(intentId, false);
+      setFailed(true);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal title="导入 Markdown" onClose={onClose}>
+      {created ? (
+        <>
+          <p role="status">已建成新页面</p>
+          <p className="note">{source}</p>
+          <p>
+            <a href={pageHref(created.id)}>打开页面</a>
+          </p>
+        </>
+      ) : (
+        <>
+          <label className="db-field">
+            Markdown 文件
+            <input ref={fileRef} type="file" accept=".md,text/markdown,text/plain" />
+          </label>
+          <label className="db-field">
+            粘贴 Markdown
+            <textarea value={paste} onChange={(event) => setPaste(event.currentTarget.value)} />
+          </label>
+          {failed ? <p role="alert">没能导入</p> : null}
+          <div className="dialog-actions">
+            <button type="button" className="ghost hit" disabled={busy} onClick={() => void submit()}>
+              导入
+            </button>
+          </div>
+        </>
+      )}
+    </Modal>
+  );
+}
+
 function LibraryList() {
   const store = usePages();
   const [filter, setFilter] = useState<"all" | "favorites">("all");
@@ -871,6 +938,7 @@ function LibraryList() {
   const [templateAlert, setTemplateAlert] = useState<string | null>(null);
   const [templates, setTemplates] = useState<TemplateSummary[] | null>(null);
   const [templateFailed, setTemplateFailed] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
   const templateRef = useRef<HTMLDivElement>(null);
   const arrowRef = useRef<HTMLButtonElement>(null);
   const returnArrowFocus = useRef(false);
@@ -1063,6 +1131,10 @@ function LibraryList() {
           ) : null}
         </div>
       </div>
+      <button type="button" className="ghost hit" onClick={() => setImportOpen(true)}>
+        导入 Markdown
+      </button>
+      {importOpen ? <MarkdownImportDialog onClose={() => setImportOpen(false)} /> : null}
       <div className="pills" role="group" aria-label="筛选">
         <button type="button" aria-pressed={filter === "all"} onClick={() => setFilter("all")}>
           全部
@@ -1160,7 +1232,15 @@ function tableVisible(index: PageIndex, folded: ReadonlySet<string>): { page: Li
   return rows;
 }
 
-function PageSurface({ page, pages }: { page: LivePage; pages: LivePage[] }) {
+function PageSurface({
+  page,
+  pages,
+  onTemplate,
+}: {
+  page: LivePage;
+  pages: LivePage[];
+  onTemplate?: (blockId: string) => void;
+}) {
   const [link, setLink] = useState<PageDatabaseLink | null | undefined>(undefined);
   const [blockCount, setBlockCount] = useState<number | null>(null);
   const [failed, setFailed] = useState(false);
@@ -1232,12 +1312,12 @@ function PageSurface({ page, pages }: { page: LivePage; pages: LivePage[] }) {
         <p className="note">
           <a href={pageHref(link.hostPageId)}>返回表格</a>
         </p>
-        <PageEditor pageId={page.id} pages={pages} />
+        <PageEditor pageId={page.id} pages={pages} onTemplate={onTemplate} />
       </>
     );
   }
   if (link?.role === "inline") {
-    return <PageEditor pageId={page.id} pages={pages} />;
+    return <PageEditor pageId={page.id} pages={pages} onTemplate={onTemplate} />;
   }
   return (
     <>
@@ -1249,7 +1329,7 @@ function PageSurface({ page, pages }: { page: LivePage; pages: LivePage[] }) {
           </button>
         </p>
       ) : null}
-      <PageEditor pageId={page.id} pages={pages} />
+      <PageEditor pageId={page.id} pages={pages} onTemplate={onTemplate} />
     </>
   );
 }
@@ -1266,10 +1346,20 @@ function PageDetail({ id }: { id: string }) {
   const [menuError, setMenuError] = useState<string | null>(null);
   const [epoch, setEpoch] = useState(0);
   const [templateNote, setTemplateNote] = useState(false);
+  const [slashAt, setSlashAt] = useState<string | null>(null);
+  const [insertStatus, setInsertStatus] = useState<{ role: "status" | "alert"; text: string } | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const pageRef = useRef(page);
   const titleWrites = useRef<Promise<void>>(Promise.resolve());
   pageRef.current = page;
+  useEffect(() => {
+    if (!insertStatus) {
+      return;
+    }
+    const timer = window.setTimeout(() => setInsertStatus(null), 8000);
+    return () => window.clearTimeout(timer);
+  }, [insertStatus]);
+
   const ancestors = page ? ancestorPages(store.index, page.id) : [];
   const pages = useMemo(() => [...store.index.byId.values()], [store.index]);
 
@@ -1625,7 +1715,27 @@ function PageDetail({ id }: { id: string }) {
           }}
           onMove={() => setMoving(page)}
           onPreview={() => setPreviewId(page.id)}
+          onInserted={() => setEpoch((value) => value + 1)}
         />
+        {slashAt !== null ? (
+          <TemplateInsertMenu
+            pageId={page.id}
+            afterBlockId={slashAt}
+            onClose={() => setSlashAt(null)}
+            onResult={(result) => {
+              setInsertStatus(result);
+              setSlashAt(null);
+              if (result.role === "status") {
+                setEpoch((value) => value + 1);
+              }
+            }}
+          />
+        ) : null}
+        {insertStatus ? (
+          <p className="page-menu-status" role={insertStatus.role}>
+            {insertStatus.text}
+          </p>
+        ) : null}
         <input
           ref={inputRef}
           className="title-input"
@@ -1678,7 +1788,7 @@ function PageDetail({ id }: { id: string }) {
           }).catch(() => setMenuError("没能保存标题"));
         }}
       />
-      <PageSurface key={`${page.id}:${epoch}`} page={page} pages={pages} />
+      <PageSurface key={`${page.id}:${epoch}`} page={page} pages={pages} onTemplate={setSlashAt} />
       {previewId ? (
         <aside className="side-preview" aria-label="侧边预览">
           <button type="button" className="ghost db-hit" onClick={() => setPreviewId(null)}>

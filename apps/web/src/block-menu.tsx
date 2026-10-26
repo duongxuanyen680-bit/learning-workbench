@@ -3,9 +3,21 @@ import { SideMenuExtension } from "@blocknote/core/extensions";
 import { useBlockNoteEditor, useExtension, useExtensionState } from "@blocknote/react";
 import { sortKeyBetween, type LivePage } from "@workbench/domain";
 import { closeHistory, undoDepth } from "prosemirror-history";
-import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { claimIntent, loadPageBlocks, putBlockDiff, savePageAsTemplate, settleIntent } from "./api";
+import {
+  claimIntent,
+  downloadName,
+  downloadText,
+  insertPageTemplate,
+  listTemplates,
+  loadPageBlocks,
+  loadPageMarkdown,
+  putBlockDiff,
+  savePageAsTemplate,
+  settleIntent,
+  type TemplateSummary,
+} from "./api";
 import { deletedClock, pageLabel } from "./page-tree";
 
 export const EditorPageContext = createContext<{ pageId: string; times: ReadonlyMap<string, string> }>({
@@ -928,6 +940,114 @@ export function PagePicker({
   );
 }
 
+export function TemplateInsertMenu({
+  pageId,
+  afterBlockId,
+  onClose,
+  onResult,
+}: {
+  pageId: string;
+  afterBlockId: string | null;
+  onClose: () => void;
+  onResult: (result: { role: "status" | "alert"; text: string }) => void;
+}) {
+  const [templates, setTemplates] = useState<TemplateSummary[] | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const gate = useRef(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    let alive = true;
+    listTemplates({ kind: "page" }).then(
+      (items) => {
+        if (alive) {
+          setTemplates(items);
+        }
+      },
+      () => {
+        if (alive) {
+          setFailed(true);
+        }
+      },
+    );
+    return () => {
+      alive = false;
+    };
+  }, []);
+  useEffect(() => {
+    menuRef.current?.querySelector<HTMLButtonElement>("[role=menuitem]")?.focus();
+  }, [templates]);
+  useEffect(() => {
+    function onKey(event: KeyboardEvent) {
+      if (event.key !== "Escape") {
+        return;
+      }
+      event.preventDefault();
+      onClose();
+    }
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [onClose]);
+  function onMenuKey(event: ReactKeyboardEvent<HTMLDivElement>) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      onClose();
+      return;
+    }
+    const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("[role=menuitem]:not([disabled])"));
+    const at = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      items[(at + 1) % items.length]?.focus();
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      items[(at - 1 + items.length) % items.length]?.focus();
+    }
+  }
+  function choose(templateId: string) {
+    if (gate.current || busy) {
+      return;
+    }
+    const intentId = `insert-template:${pageId}:${templateId}`;
+    const key = claimIntent(intentId);
+    if (key === null) {
+      return;
+    }
+    gate.current = true;
+    setBusy(true);
+    void insertPageTemplate(pageId, templateId, afterBlockId, key).then(
+      () => {
+        settleIntent(intentId, true);
+        onResult({
+          role: "status",
+          text: afterBlockId === null ? "已插入模板，加在页面末尾" : "已插入模板",
+        });
+        onClose();
+      },
+      () => {
+        settleIntent(intentId, false);
+        gate.current = false;
+        setBusy(false);
+        onResult({ role: "alert", text: "没能插入模板" });
+      },
+    );
+  }
+  return (
+    <div ref={menuRef} className="template-menu" role="menu" aria-label="插入模板" onKeyDown={onMenuKey}>
+      <p className="menu-caption">插入模板</p>
+      {templates === null && !failed ? <p className="note" role="status">正在读取</p> : null}
+      {failed ? <p role="alert">没能读取模板</p> : null}
+      {templates !== null && templates.length === 0 ? <p className="note">还没有模板</p> : null}
+      {templates?.map((item) => (
+        <button key={item.id} type="button" role="menuitem" disabled={busy} onClick={() => choose(item.id)}>
+          {item.title === "" ? "无标题模板" : item.title}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 export function PageBlockMenu({
   label,
   page,
@@ -939,6 +1059,7 @@ export function PageBlockMenu({
   onDuplicate,
   onMove,
   onPreview,
+  onInserted,
 }: {
   label: string;
   page: LivePage;
@@ -950,8 +1071,10 @@ export function PageBlockMenu({
   onDuplicate: () => void;
   onMove: () => void;
   onPreview: () => void;
+  onInserted?: () => void;
 }) {
   const [open, setOpen] = useState(false);
+  const [insertOpen, setInsertOpen] = useState(false);
   const buttonRef = useRef<HTMLButtonElement>(null);
   const [status, setStatus] = useState<{ role: "status" | "alert"; text: string } | null>(null);
   const foot = usePageFoot(page, open);
@@ -959,7 +1082,7 @@ export function PageBlockMenu({
     if (!status) {
       return;
     }
-    const timer = window.setTimeout(() => setStatus(null), 2500);
+    const timer = window.setTimeout(() => setStatus(null), status.text.startsWith("已插入模板") ? 8000 : 2500);
     return () => window.clearTimeout(timer);
   }, [status]);
   const items: Item[] = [
@@ -1006,6 +1129,28 @@ export function PageBlockMenu({
         );
       },
     },
+    {
+      id: "export-md",
+      label: "导出 Markdown",
+      icon: "note",
+      run: () => {
+        void loadPageMarkdown(page.id).then(
+          (markdown) => {
+            downloadText(downloadName(page.title, "md", "页面"), markdown, "text/markdown;charset=utf-8");
+          },
+          () => setStatus({ role: "alert", text: "没能导出" }),
+        );
+      },
+    },
+    {
+      id: "insert-template",
+      label: "插入模板",
+      icon: "bookmark",
+      run: () => {
+        setOpen(false);
+        setInsertOpen(true);
+      },
+    },
     { id: "duplicate", label: "创建副本", hint: "Ctrl+D", icon: "copy", run: onDuplicate },
     { id: "move", label: "移动到", hint: "Ctrl+Shift+P", icon: "move", run: onMove },
     { id: "trash", label: "移至垃圾箱", icon: "trash", run: onTrash },
@@ -1043,6 +1188,19 @@ export function PageBlockMenu({
         />
       ) : null}
     </div>
+    {insertOpen ? (
+      <TemplateInsertMenu
+        pageId={page.id}
+        afterBlockId={null}
+        onClose={() => setInsertOpen(false)}
+        onResult={(result) => {
+          setStatus(result);
+          if (result.role === "status") {
+            onInserted?.();
+          }
+        }}
+      />
+    ) : null}
     {status ? <p className="page-menu-status" role={status.role}>{status.text}</p> : null}
     </>
   );

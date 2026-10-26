@@ -12,16 +12,21 @@ import {
 } from "@workbench/domain";
 import { useEffect, useId, useRef, useState, type ReactNode, type UIEvent } from "react";
 import {
+  claimIntent,
   createDatabaseProperty,
   createDatabaseRow,
   deleteDatabaseProperty,
   deleteDatabaseRow,
+  downloadText,
+  importDatabaseCsv,
   loadAllFiles,
   loadDatabase,
+  loadDatabaseCsv,
   loadDatabaseRows,
   loadVisibleDatabases,
   saveDatabaseCell,
   saveDatabaseView,
+  settleIntent,
   updateDatabaseProperty,
   type PropertyWrite,
   type StoredFile,
@@ -1407,6 +1412,64 @@ function CellEditor({
   );
 }
 
+function CsvImportDialog({
+  databaseId,
+  onClose,
+  onImported,
+}: {
+  databaseId: string;
+  onClose: () => void;
+  onImported: () => Promise<void>;
+}) {
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [paste, setPaste] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+
+  async function submit() {
+    if (busy) {
+      return;
+    }
+    const intentId = `import-csv:${databaseId}`;
+    const key = claimIntent(intentId);
+    if (key === null) {
+      return;
+    }
+    setBusy(true);
+    setFailed(false);
+    try {
+      const picked = fileRef.current?.files?.[0];
+      const text = picked ? await picked.text() : paste;
+      await importDatabaseCsv(databaseId, text, key);
+      settleIntent(intentId, true);
+      await onImported();
+    } catch {
+      settleIntent(intentId, false);
+      setFailed(true);
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal title="导入 CSV" onClose={onClose}>
+      <label className="db-field">
+        CSV 文件
+        <input ref={fileRef} type="file" accept=".csv,text/csv,text/plain" />
+      </label>
+      <label className="db-field">
+        粘贴 CSV
+        <textarea value={paste} onChange={(event) => setPaste(event.currentTarget.value)} />
+      </label>
+      {failed ? <p role="alert">没能导入</p> : null}
+      <div className="dialog-actions">
+        <button type="button" className="ghost hit" disabled={busy} onClick={() => void submit()}>
+          导入
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
 export function DatabaseTable({ databaseId, variant }: { databaseId: string; variant: "page" | "inline" }) {
   const [phase, setPhase] = useState<Phase>("loading");
   const [attempt, setAttempt] = useState(0);
@@ -1416,6 +1479,8 @@ export function DatabaseTable({ databaseId, variant }: { databaseId: string; var
   const [scrollIndex, setScrollIndex] = useState(0);
   const [rowPx, setRowPx] = useState(40);
   const [notice, setNotice] = useState<string | null>(null);
+  const [csvOpen, setCsvOpen] = useState(false);
+  const [imported, setImported] = useState<string | null>(null);
   const [rowBusy, setRowBusy] = useState(false);
   const rowGate = useRef(false);
   const [dialog, setDialog] = useState<
@@ -1467,6 +1532,8 @@ export function DatabaseTable({ databaseId, variant }: { databaseId: string; var
     rowsRef.current = [];
     setPhase("loading");
     setNotice(null);
+    setImported(null);
+    setCsvOpen(false);
     setEdit(null);
     setDialog(null);
     setMenu(null);
@@ -1905,7 +1972,24 @@ export function DatabaseTable({ databaseId, variant }: { databaseId: string; var
       onPointerDown={(event) => event.stopPropagation()}
       onMouseDown={(event) => event.stopPropagation()}
     >
+      {imported ? <p role="status">{imported}</p> : null}
       {notice ? <p role="alert">{notice}</p> : null}
+      {csvOpen ? (
+        <CsvImportDialog
+          databaseId={databaseId}
+          onClose={() => setCsvOpen(false)}
+          onImported={async () => {
+            const page = await loadDatabaseRows(databaseId, null);
+            const cappedPage = capRows(page.rows, page.nextCursor);
+            moreRef.current = cappedPage.nextCursor;
+            rowsRef.current = cappedPage.rows;
+            setRows(cappedPage.rows);
+            setCapped(cappedPage.capped);
+            setCsvOpen(false);
+            setImported("已追加到这个库");
+          }}
+        />
+      ) : null}
       {capped ? <p role="status">还有更多，这里先显示 2000 行</p> : null}
       <FilterControls
         detail={detail}
@@ -1923,6 +2007,21 @@ export function DatabaseTable({ databaseId, variant }: { databaseId: string; var
         }
         trailing={
           <>
+            <button
+              type="button"
+              className="ghost"
+              onClick={() => {
+                void loadDatabaseCsv(databaseId).then(
+                  (stored) => downloadText("数据库.csv", stored.csv, "text/csv;charset=utf-8"),
+                  () => setNotice("没能导出"),
+                );
+              }}
+            >
+              导出 CSV
+            </button>
+            <button type="button" className="ghost" onClick={() => setCsvOpen(true)}>
+              导入 CSV
+            </button>
             <button type="button" className="ghost" onClick={() => setDialog({ kind: "column" })}>
               新列
             </button>
