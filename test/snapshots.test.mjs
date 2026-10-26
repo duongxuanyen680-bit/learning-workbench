@@ -645,4 +645,68 @@ describe("snapshots", { concurrency: false }, () => {
     assert.equal(postMs <= 2000, true, `snapshot post ${postMs}ms`);
     assert.equal(getMs <= 2000, true, `snapshot preview ${getMs}ms`);
   });
+
+  test("不同内容同时保存时，刚写入的两份都能读到", async () => {
+    const page = await createPage(USER_A, "并发修剪");
+    const leftId = nid("race-l-");
+    const rightId = nid("race-r-");
+    const seeded = await putBlocks(
+      USER_A,
+      page.id,
+      [block({ id: leftId, content: "左0" }), block({ id: rightId, sortKey: "a1", content: "右0" })],
+      [],
+      clock(2_000_000),
+    );
+    let leftVersion = seeded.find((item) => item.id === leftId).version;
+    let rightVersion = seeded.find((item) => item.id === rightId).version;
+    for (let index = 1; index <= 30; index += 1) {
+      const written = await putBlocks(
+        USER_A,
+        page.id,
+        [block({ id: leftId, content: `左${index}`, baseVersion: leftVersion })],
+        [],
+        clock(2_100_000 + index),
+      );
+      leftVersion = written.find((item) => item.id === leftId).version;
+      const saved = await saveSnapshot(USER_A, page.id, "manual", 2_200_000 + index);
+      assert.equal(saved.saved, true);
+    }
+    let sawTwo = false;
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      const stamp = 2_400_000 + attempt * 10_000;
+      const leftWritten = await putBlocks(
+        USER_A,
+        page.id,
+        [block({ id: leftId, content: `左并发${attempt}`, baseVersion: leftVersion })],
+        [],
+        clock(stamp),
+      );
+      leftVersion = leftWritten.find((item) => item.id === leftId).version;
+      const pending = saveSnapshot(USER_A, page.id, "manual", stamp + 1);
+      const rightWritten = await putBlocks(
+        USER_A,
+        page.id,
+        [block({ id: rightId, content: `右并发${attempt}`, baseVersion: rightVersion })],
+        [],
+        clock(stamp + 2),
+      );
+      rightVersion = rightWritten.find((item) => item.id === rightId).version;
+      const savedRight = await saveSnapshot(USER_A, page.id, "manual", stamp + 3);
+      const savedLeft = await pending;
+      const listed = await snapshotList(USER_A, page.id);
+      for (const saved of [savedLeft, savedRight]) {
+        if (!saved.saved) {
+          continue;
+        }
+        assert.equal(listed.some((item) => item.id === saved.id), true, saved.id);
+        const got = await send(USER_A, `/api/pages/${page.id}/snapshots/${saved.id}`);
+        assert.equal(got.status, 200, `${saved.id} ${got.text}`);
+      }
+      if (savedLeft.saved && savedRight.saved && savedLeft.id !== savedRight.id) {
+        sawTwo = true;
+        break;
+      }
+    }
+    assert.equal(sawTwo, true);
+  });
 });

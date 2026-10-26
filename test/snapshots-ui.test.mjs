@@ -415,3 +415,82 @@ test("自动版本的请求在飞时跳过下一次，卸掉编辑器后不再�
     await page.close();
   }
 });
+
+test("标题失焦的改名晚于恢复时，恢复后的标题还在", async () => {
+  const created = await createPage("快照标题");
+  await putBlocks(created.id, [paragraph("race-body", "a0", "快照正文")]);
+  const saved = await api(`/api/pages/${created.id}/snapshots`, {
+    method: "POST",
+    body: JSON.stringify({ source: "manual" }),
+  });
+  assert.equal(saved.status, 200, saved.text);
+  assert.equal(saved.body.saved, true);
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  let releasePatch = () => {};
+  const patchGate = new Promise((resolve) => {
+    releasePatch = resolve;
+  });
+  let patchBody = "";
+  let patchArrived = false;
+  let patchDone = false;
+  let restoreArrived = false;
+  let restoreDone = false;
+  const pagePath = new RegExp(`/api/pages/${created.id}$`);
+  const restorePath = new RegExp(`/api/pages/${created.id}/snapshots/[^/]+/restore$`);
+  await page.route(restorePath, async (route) => {
+    restoreArrived = true;
+    await route.continue();
+    restoreDone = true;
+  });
+  await page.route(pagePath, async (route) => {
+    const request = route.request();
+    if (request.method() !== "PATCH") {
+      await route.continue();
+      return;
+    }
+    patchBody = request.postData() ?? "";
+    patchArrived = true;
+    await patchGate;
+    await route.continue();
+    patchDone = true;
+  });
+  try {
+    await openPage(page, created.id);
+    const title = page.locator("main").getByRole("textbox", { name: "页面标题", exact: true });
+    await until(() => title.inputValue().then((value) => value === "快照标题"), "原标题");
+    await title.fill("手改标题");
+    await title.press("Tab");
+    await until(() => patchArrived, "改名请求已发出");
+    assert.equal(patchBody.includes("手改标题"), true);
+    const history = page.getByRole("button", { name: "历史", exact: true });
+    assert.equal(await history.evaluate((element) => element === document.activeElement), true);
+    await page.keyboard.press("Enter");
+    const dialog = page.getByRole("dialog", { name: "历史" });
+    await dialog.waitFor();
+    await activate(dialog.getByRole("button", { name: "恢复这一版", exact: true }));
+    const confirm = page.getByRole("dialog", { name: "恢复这一版" });
+    await confirm.waitFor();
+    const restoreButton = confirm.getByRole("button", { name: "恢复", exact: true });
+    await activate(restoreButton);
+    await until(async () => restoreArrived || (await restoreButton.isDisabled()), "恢复已开始或在等改名");
+    if (restoreArrived) {
+      await until(() => restoreDone, "恢复先写完");
+    }
+    releasePatch();
+    await until(() => patchDone, "改名写完");
+    if (!restoreArrived) {
+      await until(() => restoreArrived, "改名之后才恢复");
+    }
+    await until(() => restoreDone, "恢复写完");
+    await until(async () => (await page.getByRole("dialog", { name: "恢复这一版" }).count()) === 0, "确认框关闭");
+    const loaded = await api(`/api/pages/${created.id}`);
+    assert.equal(loaded.status, 200, loaded.text);
+    assert.equal(loaded.body.title, "快照标题");
+    await until(() => title.inputValue().then((value) => value === "快照标题"), "界面标题是快照标题");
+  } finally {
+    releasePatch();
+    await page.unroute(restorePath).catch(() => {});
+    await page.unroute(pagePath).catch(() => {});
+    await page.close();
+  }
+});

@@ -167,7 +167,31 @@ test("单击新建仍是空白页，箭头菜单可以键盘新建空白模板",
     assert.equal(await page.locator(".primary").count(), 1);
     assert.equal((await page.locator(".primary").innerText()).trim(), "新建页面");
     const menu = await openTemplateMenu(page);
-    await menu.getByText("还没有模板", { exact: true }).waitFor();
+    const empty = menu.getByText("还没有模板", { exact: true });
+    await empty.waitFor();
+    const emptyTone = await empty.evaluate((element) => {
+      const probe = document.createElement("span");
+      probe.style.color = "var(--muted)";
+      document.body.appendChild(probe);
+      const expected = getComputedStyle(probe).color;
+      probe.remove();
+      return { color: getComputedStyle(element).color, expected };
+    });
+    assert.equal(emptyTone.color, emptyTone.expected);
+    const caption = menu.getByText("从模板新建", { exact: true });
+    await caption.waitFor({ timeout: 3000 });
+    const captionStyle = await caption.evaluate((element) => {
+      const probe = document.createElement("span");
+      probe.style.color = "var(--muted)";
+      document.body.appendChild(probe);
+      const expected = getComputedStyle(probe).color;
+      probe.remove();
+      const style = getComputedStyle(element);
+      return { tag: element.tagName, size: style.fontSize, color: style.color, expected };
+    });
+    assert.equal(captionStyle.tag, "P");
+    assert.equal(captionStyle.size, "12px");
+    assert.equal(captionStyle.color, captionStyle.expected);
     await page.keyboard.press("ArrowDown");
     await page.keyboard.press("Enter");
     await until(() => page.getByText("这是模板，资料列表里不会出现", { exact: true }).isVisible(), "空白模板");
@@ -313,6 +337,199 @@ test("套用模板失败时说明没建成，页面名单不变", async () => {
     assert.equal(await page.getByText("不该留下的半页", { exact: true }).count(), 0);
   } finally {
     await page.unroute(/\/api\/pages$/).catch(() => {});
+    await page.close();
+  }
+});
+
+test("模板菜单里的空标题叫做无标题模板", async () => {
+  const blank = await api("/api/templates", {
+    method: "POST",
+    body: JSON.stringify({ kind: "page", title: "", databaseId: null }),
+  });
+  assert.equal(blank.status, 201, blank.text);
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  try {
+    await openLibrary(page);
+    const menu = await openTemplateMenu(page);
+    await menu.getByRole("menuitem", { name: "无标题模板", exact: true }).waitFor({ timeout: 3000 });
+    assert.equal(await menu.getByRole("menuitem", { name: "无标题", exact: true }).count(), 0);
+  } finally {
+    await page.close();
+  }
+});
+
+test("套用模板响应丢失后再点仍是同一页", async () => {
+  const source = await createPage("幂等套用");
+  await putBlocks(source.id, [
+    {
+      id: "idem-sentence",
+      parentBlockId: null,
+      sortKey: "a0",
+      type: "paragraph",
+      props: {},
+      content: [{ type: "text", text: "幂等正文", styles: {} }],
+      baseVersion: null,
+    },
+  ]);
+  const saved = await api(`/api/pages/${source.id}/template`, {
+    method: "POST",
+    headers: { "Idempotency-Key": "apply-seed-once" },
+    body: "{}",
+  });
+  assert.equal(saved.status, 201, saved.text);
+  const before = await pageIds();
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  const keys = [];
+  let lost = false;
+  await page.route(/\/api\/pages$/, async (route) => {
+    const request = route.request();
+    if (request.method() !== "POST" || !(request.postData() ?? "").includes("templateId")) {
+      await route.continue();
+      return;
+    }
+    keys.push(await request.headerValue("idempotency-key"));
+    if (!lost) {
+      lost = true;
+      await route.fetch();
+      await route.fulfill({
+        status: 500,
+        contentType: "application/json",
+        body: JSON.stringify({ error: { code: "INTERNAL", message: "lost" } }),
+      });
+      return;
+    }
+    await route.continue();
+  });
+  try {
+    await openLibrary(page);
+    await openTemplateMenu(page);
+    await activate(page.getByRole("menuitem", { name: "幂等套用", exact: true }));
+    await page.getByRole("alert").filter({ hasText: "没建成" }).waitFor();
+    await activate(page.getByRole("menuitem", { name: "幂等套用", exact: true }));
+    await until(async () => {
+      const id = await hashId(page);
+      return id !== "" && !before.includes(id);
+    }, "套用后的页");
+    const created = (await pageIds()).filter((id) => !before.includes(id));
+    assert.equal(created.length, 1);
+    assert.equal(keys.length, 2);
+    assert.equal(typeof keys[0], "string");
+    assert.notEqual(keys[0], "");
+    assert.equal(keys[0], keys[1]);
+    await page.getByText("幂等正文", { exact: true }).waitFor();
+  } finally {
+    await page.unroute(/\/api\/pages$/).catch(() => {});
+    await page.close();
+  }
+});
+
+test("空白模板响应丢失后再点仍是同一个模板", async () => {
+  const before = await api("/api/templates?kind=page");
+  assert.equal(before.status, 200, before.text);
+  const beforeIds = before.body.templates.map((item) => item.id);
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  const keys = [];
+  let lost = false;
+  await page.route(/\/api\/templates$/, async (route) => {
+    const request = route.request();
+    const payload = request.postData() ?? "";
+    if (request.method() !== "POST" || !payload.includes('"title":""')) {
+      await route.continue();
+      return;
+    }
+    keys.push(await request.headerValue("idempotency-key"));
+    if (!lost) {
+      lost = true;
+      await route.fetch();
+      await route.fulfill({
+        status: 500,
+        contentType: "application/json",
+        body: JSON.stringify({ error: { code: "INTERNAL", message: "lost" } }),
+      });
+      return;
+    }
+    await route.continue();
+  });
+  try {
+    await openLibrary(page);
+    await openTemplateMenu(page);
+    await activate(page.getByRole("menuitem", { name: "新建空白模板", exact: true }));
+    await page.getByRole("alert").filter({ hasText: "没能新建模板" }).waitFor();
+    await activate(page.getByRole("menuitem", { name: "新建空白模板", exact: true }));
+    await until(() => page.getByText("这是模板，资料列表里不会出现", { exact: true }).isVisible(), "空白模板");
+    const after = await api("/api/templates?kind=page");
+    const created = after.body.templates.filter((item) => !beforeIds.includes(item.id) && item.title === "");
+    assert.equal(created.length, 1);
+    assert.equal(keys.length, 2);
+    assert.equal(typeof keys[0], "string");
+    assert.notEqual(keys[0], "");
+    assert.equal(keys[0], keys[1]);
+  } finally {
+    await page.unroute(/\/api\/templates$/).catch(() => {});
+    await page.close();
+  }
+});
+
+test("存成模板连点只建一个模板", async () => {
+  const source = await createPage("连点存成模板");
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  await page.addInitScript(() => {
+    const original = window.fetch.bind(window);
+    window.__templatePosts = 0;
+    window.fetch = (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (String(url).includes("/template")) {
+        window.__templatePosts += 1;
+      }
+      return original(input, init);
+    };
+  });
+  const keys = [];
+  const pending = [];
+  const templatePath = new RegExp(`/api/pages/${source.id}/template$`);
+  await page.route(templatePath, async (route) => {
+    if (route.request().method() !== "POST") {
+      await route.continue();
+      return;
+    }
+    keys.push(await route.request().headerValue("idempotency-key"));
+    pending.push(route);
+  });
+  try {
+    await openPage(page, source.id);
+    await page.locator("main").getByRole("textbox", { name: "页面标题", exact: true }).focus();
+    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press("Enter");
+    await page.getByRole("menu", { name: "块操作" }).waitFor();
+    let label = "";
+    for (let step = 0; step < 20; step += 1) {
+      label = await page.evaluate(() => document.activeElement?.textContent ?? "");
+      if (label.includes("存成模板")) {
+        break;
+      }
+      await page.keyboard.press("ArrowDown");
+    }
+    assert.equal(label.includes("存成模板"), true, label);
+    const posts = await page.evaluate(() => {
+      const item = document.activeElement;
+      item.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      item.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      return window.__templatePosts;
+    });
+    assert.equal(posts, 1);
+    await until(() => pending.length >= 1, "存成模板请求");
+    assert.equal(keys.length, 1);
+    assert.equal(typeof keys[0], "string");
+    assert.notEqual(keys[0], "");
+    await pending[0].continue();
+    await until(() => page.getByText("已存成模板", { exact: true }).isVisible(), "已存成模板");
+    const listed = await api("/api/templates?kind=page");
+    assert.equal(listed.body.templates.filter((item) => item.title === "连点存成模板").length, 1);
+  } finally {
+    for (const route of pending.splice(0)) {
+      await route.continue().catch(() => {});
+    }
+    await page.unroute(templatePath).catch(() => {});
     await page.close();
   }
 });
