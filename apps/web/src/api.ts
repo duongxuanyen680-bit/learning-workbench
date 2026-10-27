@@ -400,7 +400,10 @@ export function downloadName(title: string, extension: string, fallback: string)
 }
 
 export function downloadText(name: string, text: string, type: string): void {
-  const blob = new Blob([text], { type });
+  downloadBlob(name, new Blob([text], { type }));
+}
+
+function downloadBlob(name: string, blob: Blob): void {
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
   anchor.href = url;
@@ -409,6 +412,23 @@ export function downloadText(name: string, text: string, type: string): void {
   anchor.click();
   anchor.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export async function exportWorkspace(includeFiles: boolean): Promise<"ok" | "too-large"> {
+  const response = await fetch("/api/account/export", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ includeFiles }),
+  });
+  if (!response.ok) {
+    const message = await readErrorMessage(response);
+    if (response.status === 400 && message === "Export is too large") {
+      return "too-large";
+    }
+    throw new Error(message || "export");
+  }
+  downloadBlob("workbench.zip", await response.blob());
+  return "ok";
 }
 
 export async function loadPageMarkdown(id: string): Promise<string> {

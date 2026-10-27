@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
@@ -8,6 +9,9 @@ import { startLocalWorker } from "../scripts/local-worker.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const shotDir = path.join(root, "qa");
+const workerDir = path.join(root, "worker");
+const wranglerBin = path.join(root, "node_modules", ".bin", "wrangler");
+const LIMIT_BYTES = 20 * 1024 * 1024;
 
 let server;
 let browser;
@@ -120,22 +124,44 @@ describe("工作区导出界面", { concurrency: false }, () => {
     }
   });
 
-  test("工作区太大时能看见说明和只导出文字", { timeout: 180000 }, async () => {
-    const listed = await api("/api/pages?pageSize=50");
-    assert.equal(listed.status, 200, listed.text);
-    let have = listed.body.pages.length;
-    let cursor = listed.body.nextCursor;
-    while (cursor) {
-      const next = await api(`/api/pages?pageSize=50&cursor=${encodeURIComponent(cursor)}`);
-      assert.equal(next.status, 200, next.text);
-      have += next.body.pages.length;
-      cursor = next.body.nextCursor;
-    }
-    const missing = 200 - have;
-    assert.equal(missing > 0, true, String(have));
-    for (let index = 0; index < missing; index += 1) {
-      await createPage(`超限页${index}`);
-    }
+  test("工作区太大时能看见说明和只导出文字", async () => {
+    const created = await createPage("阅读摘录");
+    const payload = Buffer.from("x");
+    const reserved = await api("/api/files", {
+      method: "POST",
+      body: JSON.stringify({
+        name: "notes.txt",
+        contentType: "text/plain",
+        byteCount: payload.byteLength,
+        pageId: created.id,
+      }),
+    });
+    assert.equal(reserved.status, 201, reserved.text);
+    const uploadPath = reserved.body.uploadPath;
+    const fileId = reserved.body.id;
+    assert.equal(typeof uploadPath, "string");
+    assert.equal(typeof fileId, "string");
+    assert.equal(/^[A-Za-z0-9_-]{1,80}$/.test(fileId), true);
+    const put = await fetch(`${server.origin}${uploadPath}`, { method: "PUT", body: payload });
+    assert.equal(put.status, 200, await put.text());
+    await server.pause();
+    execFileSync(
+      wranglerBin,
+      [
+        "d1",
+        "execute",
+        "workbench",
+        "--local",
+        "--persist-to",
+        server.persistDir,
+        "--command",
+        `UPDATE files SET byte_count = ${LIMIT_BYTES + 1} WHERE user_id = 'usr_default' AND id = '${fileId}'`,
+        "-c",
+        "wrangler.jsonc",
+      ],
+      { cwd: workerDir, env: { ...process.env, CI: "1", WRANGLER_SEND_METRICS: "false" }, stdio: "pipe" },
+    );
+    await server.resume();
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
     try {
       await openLibrary(page);

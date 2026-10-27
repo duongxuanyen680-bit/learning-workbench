@@ -18,32 +18,55 @@ export async function startLocalWorker() {
     { cwd: workerDir, env, stdio: "pipe" },
   );
   const previous = process.cwd();
-  process.chdir(workerDir);
-  let worker;
-  try {
-    worker = await unstable_dev("src/test-main.ts", {
-      config: "wrangler.jsonc",
-      local: true,
-      persistTo: persistDir,
-      ip: "127.0.0.1",
-      port: 0,
-      inspectorPort: 0,
-      logLevel: "error",
-      experimental: {
-        disableExperimentalWarning: true,
-        testMode: true,
-        disableDevRegistry: true,
-      },
-    });
-  } finally {
-    process.chdir(previous);
+  let worker = null;
+
+  async function launch() {
+    process.chdir(workerDir);
+    try {
+      return await unstable_dev("src/test-main.ts", {
+        config: "wrangler.jsonc",
+        local: true,
+        persistTo: persistDir,
+        ip: "127.0.0.1",
+        port: 0,
+        inspectorPort: 0,
+        logLevel: "error",
+        experimental: {
+          disableExperimentalWarning: true,
+          testMode: true,
+          disableDevRegistry: true,
+        },
+      });
+    } finally {
+      process.chdir(previous);
+    }
   }
-  return {
+
+  worker = await launch();
+  const server = {
     origin: `http://${worker.address}:${worker.port}`,
     persistDir,
-    async stop() {
+    async pause() {
+      if (!worker) {
+        return;
+      }
       await worker.stop();
+      worker = null;
+    },
+    async resume() {
+      if (worker) {
+        await worker.stop();
+      }
+      worker = await launch();
+      server.origin = `http://${worker.address}:${worker.port}`;
+    },
+    async stop() {
+      if (worker) {
+        await worker.stop();
+        worker = null;
+      }
       await rm(persistDir, { recursive: true, force: true });
     },
   };
+  return server;
 }

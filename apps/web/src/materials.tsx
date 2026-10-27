@@ -33,6 +33,7 @@ import {
   createDatabase,
   createPage,
   createTemplate,
+  exportWorkspace,
   favoritePage,
   importPageMarkdown,
   loadAllFavorites,
@@ -939,6 +940,8 @@ function LibraryList() {
   const [templates, setTemplates] = useState<TemplateSummary[] | null>(null);
   const [templateFailed, setTemplateFailed] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [exportProblem, setExportProblem] = useState<"too-large" | "failed" | null>(null);
   const templateRef = useRef<HTMLDivElement>(null);
   const arrowRef = useRef<HTMLButtonElement>(null);
   const returnArrowFocus = useRef(false);
@@ -1075,6 +1078,24 @@ function LibraryList() {
     }
   }
 
+  async function onExport(includeFiles: boolean) {
+    if (exporting) {
+      return;
+    }
+    setExporting(true);
+    if (includeFiles) {
+      setExportProblem(null);
+    }
+    try {
+      const result = await exportWorkspace(includeFiles);
+      setExportProblem(result === "too-large" ? "too-large" : null);
+    } catch {
+      setExportProblem("failed");
+    } finally {
+      setExporting(false);
+    }
+  }
+
   function onTemplateKey(event: ReactKeyboardEvent<HTMLDivElement>) {
     const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("[role=menuitem]"));
     const at = items.indexOf(document.activeElement as HTMLButtonElement);
@@ -1134,6 +1155,19 @@ function LibraryList() {
       <button type="button" className="ghost hit" onClick={() => setImportOpen(true)}>
         导入 Markdown
       </button>
+      <button type="button" className="ghost hit" disabled={exporting} onClick={() => void onExport(true)}>
+        导出工作区
+      </button>
+      {exporting ? <p role="status">正在打包</p> : null}
+      {exportProblem === "too-large" ? (
+        <>
+          <p role="alert">工作区太大，没能打包</p>
+          <button type="button" className="ghost hit" disabled={exporting} onClick={() => void onExport(false)}>
+            只导出文字
+          </button>
+        </>
+      ) : null}
+      {exportProblem === "failed" ? <p role="alert">没能导出工作区</p> : null}
       {importOpen ? <MarkdownImportDialog onClose={() => setImportOpen(false)} /> : null}
       <div className="pills" role="group" aria-label="筛选">
         <button type="button" aria-pressed={filter === "all"} onClick={() => setFilter("all")}>

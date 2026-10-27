@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { unstable_dev } from "wrangler";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -21,6 +22,8 @@ const RAW_NAME = `../secret/${"n".repeat(90)}.txt`;
 let persistDir;
 let worker;
 let previousDir;
+let zipReader;
+let zipReaderDir;
 
 function body(result) {
   return JSON.parse(result.text);
@@ -152,6 +155,22 @@ function expectedSafe(name) {
   return out.length > 0 ? out : "_";
 }
 
+async function loadZipReader() {
+  if (zipReader) {
+    return zipReader;
+  }
+  const ts = createRequire(import.meta.url)("typescript");
+  const source = await readFile(path.join(root, "packages/domain/src/zip.ts"), "utf8");
+  const compiled = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  zipReaderDir = await mkdtemp(path.join(tmpdir(), "workbench-zip-read-"));
+  const file = path.join(zipReaderDir, "zip.mjs");
+  await writeFile(file, compiled);
+  zipReader = await import(pathToFileURL(file).href);
+  return zipReader;
+}
+
 async function readEntries(result) {
   assert.equal(result.status, 200, result.text);
   assert.equal(result.headers.get("content-type"), "application/zip");
@@ -159,7 +178,7 @@ async function readEntries(result) {
   assert.equal(disposition.includes("workbench.zip"), true);
   assert.equal(disposition.includes("\r"), false);
   assert.equal(disposition.includes("\n"), false);
-  const { readZipEntries } = await import("@workbench/domain");
+  const { readZipEntries } = await loadZipReader();
   const entries = readZipEntries(result.bytes);
   const map = new Map();
   for (const entry of entries) {
@@ -198,6 +217,9 @@ describe("workspace zip export", { concurrency: false }, () => {
     }
     if (persistDir) {
       await rm(persistDir, { recursive: true, force: true });
+    }
+    if (zipReaderDir) {
+      await rm(zipReaderDir, { recursive: true, force: true });
     }
     if (previousDir) {
       process.chdir(previousDir);

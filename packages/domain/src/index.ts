@@ -104,6 +104,7 @@ export {
   databaseToCsv,
   planCsvImport,
 } from "./csv";
+export { readZipEntries, storeZip, zipSafeSegment } from "./zip";
 export type { CsvPlannedCell, CsvPlannedRow } from "./csv";
 export {
   MAX_MARKDOWN_REQUEST_BYTES,
@@ -434,6 +435,20 @@ export function parseAccent(value: unknown): AccentHex {
   return value as AccentHex;
 }
 
+export function parseWorkspaceExport(value: unknown): boolean {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new ValidationError("Export request must be an object");
+  }
+  const body = value as { includeFiles?: unknown };
+  if (!("includeFiles" in body)) {
+    return true;
+  }
+  if (typeof body.includeFiles !== "boolean") {
+    throw new ValidationError("includeFiles must be a boolean");
+  }
+  return body.includeFiles;
+}
+
 export type AccentPreference = {
   accent: AccentHex | null;
 };
@@ -591,6 +606,10 @@ export type DatabaseViewRow = {
   config: unknown;
 };
 
+export type WorkspaceExportPart =
+  | { name: string; text: string }
+  | { name: string; r2Key: string };
+
 export type UserData = {
   moduleState(moduleId: ModuleId): Promise<ModuleStatus>;
   enable(moduleId: ModuleId, version: number): Promise<ModuleStatus>;
@@ -644,6 +663,7 @@ export type UserData = {
   setDatabaseCell(databaseId: string, pageId: string, input: CellRequest): Promise<DatabaseQueryRow | null>;
   queryDatabase(databaseId: string, query?: ListQuery): Promise<CursorPage<DatabaseQueryRow> | null>;
   databaseCsv(databaseId: string): Promise<{ csv: string; note: string } | null>;
+  exportWorkspace(includeFiles: boolean): Promise<WorkspaceExportPart[]>;
   importDatabaseCsv(databaseId: string, csv: string, createKey: string): Promise<{ rowIds: string[] } | null>;
   reserveFile(input: FileCreate): Promise<FileUploadSlot | null>;
   fileSlot(id: string): Promise<FileSlot | null>;

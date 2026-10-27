@@ -2,6 +2,8 @@ import {
   ModuleDisabledError,
   ValidationError,
   parseAccent,
+  parseWorkspaceExport,
+  storeZip,
   type ObjectStore,
   type UserData,
   type UserId,
@@ -17,7 +19,6 @@ const PLANNED = [
   /^\/api\/auth\/register$/,
   /^\/api\/auth\/login$/,
   /^\/api\/auth\/logout$/,
-  /^\/api\/account\/export$/,
   /^\/api\/account\/delete$/,
   /^\/api\/layout$/,
 ];
@@ -41,6 +42,32 @@ export async function handle(
   try {
     if (PLANNED.some((pattern) => pattern.test(path))) {
       return jsonError(404, "NOT_FOUND", "Not found");
+    }
+    if (request.method === "POST" && path === "/api/account/export") {
+      const includeFiles = parseWorkspaceExport(await readJson(request));
+      const parts = await data.exportWorkspace(includeFiles);
+      const entries: { name: string; data: Uint8Array }[] = [];
+      const encoder = new TextEncoder();
+      for (const part of parts) {
+        if ("text" in part) {
+          entries.push({ name: part.name, data: encoder.encode(part.text) });
+          continue;
+        }
+        const stored = await objects.get(part.r2Key);
+        if (!stored) {
+          throw new Error("Export entry missing");
+        }
+        entries.push({
+          name: part.name,
+          data: new Uint8Array(await new Response(stored.body as ReadableStream).arrayBuffer()),
+        });
+      }
+      return new Response(storeZip(entries), {
+        headers: {
+          "content-type": "application/zip",
+          "content-disposition": 'attachment; filename="workbench.zip"',
+        },
+      });
     }
     if (!path.startsWith("/api/")) {
       return assets.fetch(request);
