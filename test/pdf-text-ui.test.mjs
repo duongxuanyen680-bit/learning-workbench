@@ -388,16 +388,17 @@ describe("pdf text ui", { concurrency: false }, () => {
           return false;
         }
         if (!fileId) {
-          const blocks = await getBlocks(created.id);
-          const block = blocks.find((item) => item.type === "pdfBlock" && item.props?.name === "二十页.pdf");
-          if (!block) {
+          const listed = await api("/api/files?pageSize=50");
+          const files = listed.body?.files;
+          const found = Array.isArray(files) ? files.find((item) => item?.name === "二十页.pdf" && typeof item.id === "string") : null;
+          if (!found) {
             return false;
           }
-          fileId = block.props.fileId;
+          fileId = found.id;
         }
         const state = await textState(fileId);
         return state.status === 200 && state.body?.state === "done";
-      }, `二十页抽完且字还在，已用 ${Date.now() - started}ms`, Math.max(1, deadline - Date.now()));
+      }, "二十页抽完且字还在", Math.max(1, deadline - Date.now()));
       const elapsed = Date.now() - started;
       t.diagnostic(`20-page drop through post ${elapsed}ms`);
       assert.equal(elapsed < 5000, true);

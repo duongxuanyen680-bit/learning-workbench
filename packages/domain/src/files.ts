@@ -382,3 +382,66 @@ export function searchSnippet(text: string, needle: string): string {
 export function indexText(text: string): string {
   return text;
 }
+
+export const MAX_FILE_TEXT_BYTES = 1_000_000;
+export const MAX_FILE_TEXT_CODE_POINTS = 100_000;
+
+export type FileTextState = "pending" | "done" | "scanned" | "failed" | "none";
+
+export type FileTextCommand =
+  | { kind: "failed" }
+  | { kind: "scanned" }
+  | { kind: "text"; text: string };
+
+function mediaType(contentType: string | null): string {
+  if (contentType === null) {
+    return "";
+  }
+  return contentType.split(";")[0]?.trim().toLowerCase() ?? "";
+}
+
+function decodeUtf8(bytes: Uint8Array): string {
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    throw new ValidationError("Text body is invalid");
+  }
+}
+
+function failedCommand(value: unknown): boolean {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const record = value as Record<string, unknown>;
+  const keys = Object.keys(record);
+  return keys.length === 1 && keys[0] === "failed" && record.failed === true;
+}
+
+export function parseFileTextPost(contentType: string | null, bytes: Uint8Array): FileTextCommand {
+  const media = mediaType(contentType);
+  if (media === "application/json") {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(decodeUtf8(bytes));
+    } catch (error) {
+      if (error instanceof ValidationError) {
+        throw error;
+      }
+      throw new ValidationError("Text body is invalid");
+    }
+    if (!failedCommand(parsed)) {
+      throw new ValidationError("Text body is invalid");
+    }
+    return { kind: "failed" };
+  }
+  if (media !== "" && media !== "text/plain") {
+    throw new ValidationError("Text body is invalid");
+  }
+  const decoded = decodeUtf8(bytes);
+  const chars = Array.from(decoded);
+  const text = chars.length > MAX_FILE_TEXT_CODE_POINTS ? chars.slice(0, MAX_FILE_TEXT_CODE_POINTS).join("") : decoded;
+  if (text.trim() === "") {
+    return { kind: "scanned" };
+  }
+  return { kind: "text", text };
+}

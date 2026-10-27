@@ -839,7 +839,7 @@ function deleteSearchForPages(db: D1Database, userId: UserId, pageIds: readonly 
   }
   const marks = pageIds.map(() => "?").join(", ");
   return db
-    .prepare(`DELETE FROM search_docs WHERE user_id = ? AND page_id IN (${marks})`)
+    .prepare(`DELETE FROM search_docs WHERE user_id = ? AND page_id IN (${marks}) AND kind <> 'file'`)
     .bind(userId, ...pageIds);
 }
 
@@ -869,6 +869,23 @@ async function rebuildSearch(db: D1Database, userId: UserId, pageIds: readonly s
     )
     .bind(userId, ...pageIds)
     .all<Row>();
+  const keptText = new Map<string, string>();
+  if (fileRows.results.length > 0) {
+    const fileIds = fileRows.results.map((file) => asText(file.id));
+    const idMarks = fileIds.map(() => "?").join(", ");
+    const prior = await db
+      .prepare(
+        `SELECT d.doc_id AS doc_id, d.text AS text
+         FROM search_docs d
+         JOIN file_text t ON t.user_id = d.user_id AND t.file_id = d.doc_id
+         WHERE d.user_id = ? AND d.kind = 'file' AND t.state = 'done' AND d.doc_id IN (${idMarks})`,
+      )
+      .bind(userId, ...fileIds)
+      .all<Row>();
+    for (const row of prior.results) {
+      keptText.set(asText(row.doc_id), asText(row.text));
+    }
+  }
   const statements: D1PreparedStatement[] = [
     db.prepare(`DELETE FROM search_docs WHERE user_id = ? AND page_id IN (${marks})`).bind(userId, ...pageIds),
   ];
@@ -887,8 +904,9 @@ async function rebuildSearch(db: D1Database, userId: UserId, pageIds: readonly s
   }
   for (const file of fileRows.results) {
     const name = asText(file.name);
-    if (name !== "") {
-      statements.push(searchUpsert(db, userId, "file", asText(file.id), asText(file.page_id), name));
+    const indexed = keptText.get(asText(file.id)) ?? name;
+    if (indexed !== "") {
+      statements.push(searchUpsert(db, userId, "file", asText(file.id), asText(file.page_id), indexed));
     }
   }
   await db.batch(statements);

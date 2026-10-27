@@ -96,6 +96,42 @@ export async function readBoundedText(request: Request, limit: number): Promise<
   return new TextDecoder().decode(bytes);
 }
 
+export async function readBoundedBytes(request: Request, limit: number): Promise<Uint8Array> {
+  const declared = request.headers.get("content-length");
+  if (declared !== null && /^[0-9]+$/.test(declared) && Number(declared) > limit) {
+    throw new ValidationError("Text is too large");
+  }
+  if (!request.body) {
+    return new Uint8Array();
+  }
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let received = 0;
+  for (;;) {
+    const next = await reader.read();
+    if (next.done) {
+      break;
+    }
+    const value = next.value;
+    if (!value) {
+      continue;
+    }
+    received += value.byteLength;
+    if (received > limit) {
+      await reader.cancel();
+      throw new ValidationError("Text is too large");
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(received);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return bytes;
+}
+
 export async function readJson(request: Request): Promise<unknown> {
   const text = await readText(request);
   try {

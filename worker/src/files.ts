@@ -1,17 +1,19 @@
 import {
   ConflictError,
+  MAX_FILE_TEXT_BYTES,
   ValidationError,
   fileDisposition,
   fileObjectKey,
   isTextFileType,
   matchStoredType,
   parseFileCreate,
+  parseFileTextPost,
   parseSearchQuery,
   type ObjectStore,
   type UserData,
   type UserId,
 } from "@workbench/domain";
-import { jsonError, pageSizeOf, parsePathId, readJson } from "./http";
+import { jsonError, pageSizeOf, parsePathId, readBoundedBytes, readJson } from "./http";
 
 // shortcut: 只给本地模拟用，真要部署前换成 Worker secret
 const UPLOAD_SECRET = "workbench-local-upload-secret";
@@ -365,6 +367,28 @@ export async function routeFiles(
     }
     if (request.method === "PUT") {
       return putContent(request, url, userId, data, objects, fileId);
+    }
+    return missing();
+  }
+
+  const text = path.match(/^\/api\/files\/([^/]+)\/text$/);
+  if (text) {
+    const id = parsePathId(text[1] ?? "");
+    if (request.method === "GET") {
+      const state = await data.getFileTextState(id);
+      return state === null ? missing() : Response.json({ state });
+    }
+    if (request.method === "POST") {
+      const bytes = await readBoundedBytes(request, MAX_FILE_TEXT_BYTES);
+      const command = parseFileTextPost(request.headers.get("content-type"), bytes);
+      const saved = await data.saveFileText(id, command);
+      if (saved === "missing") {
+        return missing();
+      }
+      if (saved === "not-pdf") {
+        throw new ValidationError("File is not a PDF");
+      }
+      return Response.json({ state: saved });
     }
     return missing();
   }

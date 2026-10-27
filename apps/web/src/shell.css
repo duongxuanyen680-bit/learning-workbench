@@ -937,6 +937,11 @@ dialog h2 {
   margin: 0;
 }
 
+.pdf-text-note {
+  font-size: 12px;
+  color: var(--muted);
+}
+
 .file-block p a.hit {
   display: inline-flex;
   align-items: center;

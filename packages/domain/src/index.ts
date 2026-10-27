@@ -11,7 +11,7 @@ import type {
   PropertyPatch,
   ViewConfig,
 } from "./databases";
-import type { FileCreate, FileMeta, FileUploadSlot, ObjectStore, SearchHit, SearchQuery } from "./files";
+import type { FileCreate, FileMeta, FileTextCommand, FileTextState, FileUploadSlot, ObjectStore, SearchHit, SearchQuery } from "./files";
 
 declare const userIdBrand: unique symbol;
 declare const moduleIdBrand: unique symbol;
@@ -74,6 +74,8 @@ export {
 export {
   MAX_FILE_BYTES,
   MAX_FILE_NAME_LENGTH,
+  MAX_FILE_TEXT_BYTES,
+  MAX_FILE_TEXT_CODE_POINTS,
   MAX_LIKE_CODE_POINTS,
   MAX_SEARCH_QUERY,
   MAX_SEARCH_RESULTS,
@@ -92,6 +94,7 @@ export {
   parseFileByteCount,
   parseFileCreate,
   parseFileName,
+  parseFileTextPost,
   parseSearchQuery,
   searchSnippet,
 } from "./files";
@@ -159,6 +162,8 @@ export type {
   FileDisposition,
   FileGroup,
   FileMeta,
+  FileTextCommand,
+  FileTextState,
   FileUploadSlot,
   ObjectBody,
   ObjectStore,
@@ -692,6 +697,8 @@ export type UserData = {
   getFile(id: string): Promise<FileMeta | null>;
   listFiles(query?: ListQuery): Promise<CursorPage<FileMeta>>;
   removeFile(id: string): Promise<boolean>;
+  getFileTextState(id: string): Promise<FileTextState | null>;
+  saveFileText(id: string, command: FileTextCommand): Promise<Exclude<FileTextState, "none" | "pending"> | "missing" | "not-pdf">;
   expirePendingFile(id: string): Promise<boolean>;
   search(query: SearchQuery): Promise<SearchHit[]>;
   workspaceFiles(): Promise<WorkspaceFile[]>;

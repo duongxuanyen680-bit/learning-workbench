@@ -1,6 +1,7 @@
 import { MAX_FILE_BYTES } from "@workbench/domain";
 import { useCallback, useRef, useState } from "react";
 import { ReserveError, fileContentPath, reserveFile } from "./api";
+import { indexPdfBytes } from "./pdf-text";
 
 export const TYPE_REJECT = "不支持这种文件。PDF、图片、Office、Markdown 和 txt 可以上传。";
 export const SIZE_REJECT = "这个文件超过 100MB，没有上传。";
@@ -289,6 +290,9 @@ export function useUploadQueue(pageId: string | null, onReady: (file: ReadyUploa
             setJobs((current) => current.map((job) => (job.id === localId ? { ...job, progress } : job)));
           });
           setJobs((current) => current.filter((job) => job.id !== localId));
+          if (saved.blockType === "pdfBlock") {
+            void file.arrayBuffer().then((bytes) => indexPdfBytes(saved.id, bytes));
+          }
           onReadyRef.current(saved, replaceId);
         } catch (error) {
           const message = error instanceof Error && error.message ? error.message : NETWORK_REJECT;

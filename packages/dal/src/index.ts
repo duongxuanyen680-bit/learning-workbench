@@ -18,6 +18,8 @@ import {
   type FileCreate,
   type FileMeta,
   type FileSlot,
+  type FileTextCommand,
+  type FileTextState,
   type FileUploadSlot,
   type ObjectStore,
   type SearchHit,
@@ -826,6 +828,14 @@ export function forUser(db: D1Database, userId: UserId, objects: ObjectStore, no
       return removeFile(db, userId, objects, id);
     },
 
+    getFileTextState(id: string): Promise<FileTextState | null> {
+      return getFileTextState(db, userId, id);
+    },
+
+    saveFileText(id: string, command: FileTextCommand) {
+      return saveFileText(db, userId, now, id, command);
+    },
+
     expirePendingFile(id: string): Promise<boolean> {
       return expirePendingFile(db, userId, objects, id);
     },
@@ -1083,10 +1093,93 @@ async function markFileReady(
           .bind(userId, file.pageId)
           .first<Row>(),
       );
+  const statements = [];
   if (live && file.name !== "") {
-    await searchUpsert(db, userId, "file", file.id, file.pageId, file.name).run();
+    statements.push(searchUpsert(db, userId, "file", file.id, file.pageId, file.name));
+  }
+  if (file.contentType === "application/pdf") {
+    statements.push(
+      db
+        .prepare(
+          `INSERT OR IGNORE INTO file_text (user_id, file_id, state, char_count, updated_at)
+           VALUES (?, ?, 'pending', 0, ?)`,
+        )
+        .bind(userId, file.id, timestamp),
+    );
+  }
+  if (statements.length > 0) {
+    await db.batch(statements);
   }
   return file;
+}
+
+async function getFileTextState(db: D1Database, userId: UserId, id: string): Promise<FileTextState | null> {
+  const row = await loadFile(db, userId, id);
+  if (!row) {
+    return null;
+  }
+  const file = fileMeta(row);
+  if (file.status !== "ready") {
+    return null;
+  }
+  if (file.contentType !== "application/pdf") {
+    return "none";
+  }
+  const text = await db
+    .prepare("SELECT state FROM file_text WHERE user_id = ? AND file_id = ?")
+    .bind(userId, id)
+    .first<Row>();
+  if (!text) {
+    return "none";
+  }
+  const state = asText(text.state);
+  if (state === "pending" || state === "done" || state === "scanned" || state === "failed") {
+    return state;
+  }
+  return "none";
+}
+
+async function saveFileText(
+  db: D1Database,
+  userId: UserId,
+  now: () => number,
+  id: string,
+  command: FileTextCommand,
+): Promise<Exclude<FileTextState, "none" | "pending"> | "missing" | "not-pdf"> {
+  const row = await loadFile(db, userId, id);
+  if (!row) {
+    return "missing";
+  }
+  const file = fileMeta(row);
+  if (file.status !== "ready") {
+    return "missing";
+  }
+  if (file.contentType !== "application/pdf") {
+    return "not-pdf";
+  }
+  const state = command.kind === "text" ? "done" : command.kind;
+  const body = command.kind === "text" ? command.text : "";
+  const charCount = command.kind === "text" ? Array.from(body).length : 0;
+  const searchText = state === "done" ? (file.name === "" ? body : `${file.name}\n${body}`) : file.name;
+  const statements = [
+    db
+      .prepare(
+        `INSERT INTO file_text (user_id, file_id, state, char_count, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (user_id, file_id) DO UPDATE SET
+           state = excluded.state,
+           char_count = excluded.char_count,
+           updated_at = excluded.updated_at`,
+      )
+      .bind(userId, id, state, charCount, now()),
+  ];
+  if (searchText === "") {
+    statements.push(db.prepare("DELETE FROM search_docs WHERE user_id = ? AND kind = 'file' AND doc_id = ?").bind(userId, id));
+  } else {
+    statements.push(searchUpsert(db, userId, "file", file.id, file.pageId, searchText));
+  }
+  await db.batch(statements);
+  return state;
 }
 
 async function getFile(db: D1Database, userId: UserId, id: string): Promise<FileMeta | null> {
@@ -1136,6 +1229,7 @@ async function removeFile(db: D1Database, userId: UserId, objects: ObjectStore, 
   }
   await db.batch([
     db.prepare("DELETE FROM search_docs WHERE user_id = ? AND kind = 'file' AND doc_id = ?").bind(userId, id),
+    db.prepare("DELETE FROM file_text WHERE user_id = ? AND file_id = ?").bind(userId, id),
     db.prepare("DELETE FROM files WHERE user_id = ? AND id = ?").bind(userId, id),
   ]);
   await objects.delete(asText(row.r2_key));
