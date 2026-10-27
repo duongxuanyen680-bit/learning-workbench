@@ -80,7 +80,7 @@
 
 现象：整段 64961 毫秒。`page.goto` 打开 `#/library/<id>` 等 `load` 超过 60000 毫秒。栈在 `openLibrary` 第 141 行。200 张卡片的拖拽断言没有执行。下一条「方向键把卡片送到屏幕外的列和日期时，值会跟着变」959 毫秒通过，Worker 没有退出。
 
-根因：文档 `load` 没完成。`worker/wrangler.jsonc` 里 `assets.run_worker_first` 为 true，HTML 和脚本都先经过 Worker。这次失败停在进页，不是看板列的数据。没有在产品代码里找到会让这一页的 `load` 永久挂起的路径。
+根因：当时只看到文档 `load` 没完成。10.2a 后来抓到同一种超时里，挂住的是初始样式表，而且请求在进用户 Worker 之前就停了。10.1 这次没有请求级日志，不能改写成已经证明是同一张样式表。`worker/wrangler.jsonc` 里 `assets.run_worker_first` 为 true。这次失败停在进页，不是看板列的数据。
 
 修法：未修，原因是断言没跑到，不能靠加长 `page.goto` 的等待当成修好。10.1 的全量若再失败一次，就停在这条上查。
 
@@ -94,13 +94,19 @@
 
 单独复跑：同一条连续两次都过，6843 毫秒和 8250 毫秒。日历断言执行完了。
 
-根因：文档 `load` 没完成。两次端口不同，是两个本地 Worker。日志里没有 Worker 崩溃。`scripts/patch-dev-stop.cjs` 已把 `WORKBENCH_DEV_WATCH` 默认成 0，不是 9.5 的文件监听重载。`assets.run_worker_first` 仍为 true，HTML 和脚本先经过 Worker。复习路由不在这条页面的打开路径上，单独复跑也过，所以不是月历预算的断言，也不是 10.2a 的排程。和 10.1 基线同一条 `openLibrary` 的 `load` 超时是同一类：长全量里这一次文档请求没有应答完。
+第三次：插桩全量，日志 `/tmp/step10.2a/full-instr.log`，退出码 1。441 项，439 过，2 败。这条 `duration_ms` 64848。端口 `127.0.0.1:42563`。浏览器只挂着一张请求，`/tmp/step10.2a/browser-req.log` 写的是 `PENDING 59968ms stylesheet http://127.0.0.1:42563/assets/index-BxHWBVk5.css`。失败时间戳 1793126394468。
 
-修法：未修。不加长 `page.goto` 的等待。
+用户 Worker 的 `fetch` 入口时间：`GET /` 在 1793126334468 到 1793126334470 返回 200。脚本 `GET /assets/index-t3HbAG5S.js` 在 1793126334481 到 1793126334482 返回 200。这 1 毫秒是函数返回，不是浏览器收完 body。之后大约 60 秒没有别的用户 Worker 请求。浏览器超时 35 毫秒之后，1793126394503 到 1793126394505，样式表才进入用户 Worker 并返回 200。Wrangler 入口日志是 `GET /assets/index-BxHWBVk5.css 200 OK (60028ms)`。这个数是 `node_modules/miniflare/dist/src/workers/core/entry.worker.js` 里 `maybeLogRequest` 的 `Date.now() - startTime`，从入口 `fetch` 开始，到 `await service.fetch` 返回为止。用户脚本只占最后 2 毫秒。
+
+根因：还没有钉死。能确定的是，`load` 等的是初始样式表 `/assets/index-BxHWBVk5.css`。HTML 和脚本在用户 Worker 里当时已经返回。样式表请求在 Wrangler 入口和用户脚本之间停了约 60 秒，客户端一放弃才被送进用户脚本。两次历史失败的端口不同，不是同一个 Worker 进程，日志里没有崩溃。`WORKBENCH_DEV_WATCH` 默认是 0。复习路由不在 `GET /` 上。下面这些都试过，不能每次复现这 60 秒。拿着脚本 body 不读再要样式表，样式表 107 毫秒返回，六个同时拿着也不挡。同一条 HTTP/1.1 连接在脚本响应头之后再写样式表，入口记 3 毫秒。直接对 Worker 做 8 次打开，以及 20 次串行加 8 次并行，都在 400 毫秒内等到 `load`。页面里同时 `fetch` 脚本和样式表，10 次都在 15 到 19 毫秒。初始 CSS 没有字体地址。没有 service worker。Node 拿到的样式表有 `content-length: 33177`、没有 `content-encoding`。Chrome 拿到的文档是 `content-encoding: gzip`、没有 `content-length`。入口 `ensureAcceptableEncoding` 会给 `text/css` 标上 gzip 或 br。这只说明两条客户端看到的头不一样，重叠请求并没有因此挂住。
+
+修法：未修。没有每次都失败的复现，所以没有加长 `page.goto`，没有改 `waitUntil`，没有加重试，没有改产品代码。
+
+10.1 那条 `openLibrary` 超时，以及下面的 `snapshots-ui.test.mjs:192`，表面都是 `page.goto` 等 `load`。这次插桩全量里历史对话框那条通过。那两次没有浏览器挂起列表，也没有入口 60028 毫秒这种记录。不能写成已经证明是同一张样式表，也不能写成已经证明是另一件事。
 
 同一次全量里各失败一次、之后没有再出现的，先记下，不另改：
 
-测试名：`test/database-formula.test.mjs:334`「公式点函数后预览出数字，写错时不盖掉旧公式，刷新后格子和预览一致」。2026-10-28 00:18:30 台北，`/tmp/step10.2a/full-2.log`。整段 31200 毫秒。`getByRole('dialog', { name: '新列' }).getByLabel('列类型')` 的 `focus` 超过 30000 毫秒。下一次全量 `/tmp/step10.2a/full-a.log` 441/441，没有再出现。
+测试名：`test/database-formula.test.mjs:334`「公式点函数后预览出数字，写错时不盖掉旧公式，刷新后格子和预览一致」。2026-10-28 00:18:30 台北，`/tmp/step10.2a/full-2.log`。整段 31200 毫秒。`getByRole('dialog', { name: '新列' }).getByLabel('列类型')` 的 `focus` 超过 30000 毫秒。下一次全量 `/tmp/step10.2a/full-a.log` 441/441，没有再出现。插桩全量 `/tmp/step10.2a/full-instr.log` 又失败一次，整段 31241 毫秒，同样是列类型 `focus` 超时。这轮不改它。
 
 测试名：`test/database-table.test.mjs:200`「筛选和排序保存后，刷新菜单条件和行顺序还在」。2026-10-28 00:48:55 台北。日志 `/tmp/step10.2a/full-b.log` 写完。整段 475688 毫秒。排序按钮已经找到，`click` 等稳定超过 30000 毫秒。下一条 964 毫秒通过。没有第二次。
 
