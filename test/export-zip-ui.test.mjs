@@ -175,6 +175,34 @@ describe("工作区导出界面", { concurrency: false }, () => {
       assert.equal(((await textOnly.getAttribute("class")) ?? "").includes("primary"), false);
       assert.equal(await page.locator(".primary").count(), 1);
       assert.equal((await page.locator(".primary").innerText()).trim(), "新建页面");
+      const textOnlyStyle = await textOnly.evaluate((element) => {
+        const style = getComputedStyle(element);
+        const probe = document.createElement("div");
+        probe.style.background = "var(--hover)";
+        probe.style.border = "1px solid var(--line)";
+        probe.style.position = "absolute";
+        probe.style.left = "-9999px";
+        document.body.appendChild(probe);
+        const expected = getComputedStyle(probe);
+        const result = {
+          backgroundColor: style.backgroundColor,
+          expectedBackground: expected.backgroundColor,
+          borderTopWidth: style.borderTopWidth,
+          borderTopColor: style.borderTopColor,
+          expectedBorderColor: expected.borderTopColor,
+          borderRadius: style.borderTopLeftRadius,
+          minHeight: Number.parseFloat(style.minHeight),
+          fontSize: style.fontSize,
+        };
+        probe.remove();
+        return result;
+      });
+      assert.equal(textOnlyStyle.backgroundColor, textOnlyStyle.expectedBackground);
+      assert.equal(textOnlyStyle.borderTopWidth, "1px");
+      assert.equal(textOnlyStyle.borderTopColor, textOnlyStyle.expectedBorderColor);
+      assert.equal(textOnlyStyle.borderRadius, "8px");
+      assert.equal(textOnlyStyle.minHeight >= 40, true);
+      assert.equal(textOnlyStyle.fontSize, "15px");
       await page.screenshot({ path: path.join(shotDir, "zip-too-big-1280.png") });
       await page.setViewportSize({ width: 560, height: 800 });
       await sideSettled(page);

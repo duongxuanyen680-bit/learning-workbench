@@ -192,6 +192,14 @@ describe("插入模板界面", { concurrency: false }, () => {
       assert.ok(box);
       assert.equal(box.x >= -1 && box.y >= -1 && box.x + box.width <= 561 && box.y + box.height <= 801, true);
       await item.click({ trial: true });
+      const statusBox = await page.locator("main").getByRole("status").filter({ hasText: "已插入模板" }).boundingBox();
+      const sentenceBox = await page.getByText("页首原句", { exact: true }).boundingBox();
+      assert.ok(statusBox && sentenceBox);
+      assert.equal(
+        sentenceBox.y >= statusBox.y + statusBox.height + 8,
+        true,
+        `模板提示和页首原句只隔了 ${sentenceBox.y - (statusBox.y + statusBox.height)}`,
+      );
       await page.screenshot({ path: path.join(shotDir, "insert-template-560.png") });
       await page.keyboard.press("Escape");
       await page.setViewportSize({ width: 1280, height: 800 });
