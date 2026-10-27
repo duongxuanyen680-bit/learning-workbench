@@ -432,6 +432,10 @@ function FormulaFields({
       if (!area) {
         return;
       }
+      // The chip click focuses this area on the next turn. If a keystroke already selected text, keep that selection.
+      if (document.activeElement === area && area.selectionStart !== area.selectionEnd) {
+        return;
+      }
       area.focus();
       area.setSelectionRange(caret, caret);
     }, 0);
