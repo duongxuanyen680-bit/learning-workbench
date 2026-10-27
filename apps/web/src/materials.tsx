@@ -1162,7 +1162,7 @@ function LibraryList() {
       {exportProblem === "too-large" ? (
         <>
           <p role="alert">工作区太大，没能打包</p>
-          <button type="button" className="ghost hit" disabled={exporting} onClick={() => void onExport(false)}>
+          <button type="button" className="ghost hit db-secondary" disabled={exporting} onClick={() => void onExport(false)}>
             只导出文字
           </button>
         </>

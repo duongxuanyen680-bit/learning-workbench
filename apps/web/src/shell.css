@@ -1591,6 +1591,7 @@ dialog h2 {
 
 .title-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
@@ -1639,11 +1640,11 @@ dialog h2 {
 .page-handle:hover { background: var(--hover); color: var(--text); }
 
 .page-menu-status {
-  position: absolute;
+  position: static;
   z-index: 3;
-  top: calc(100% + 4px);
-  left: 0;
-  margin: 0;
+  order: 1;
+  flex: 1 0 100%;
+  margin: 0 0 12px;
   color: var(--muted);
   font-size: 12px;
   white-space: nowrap;
