@@ -431,9 +431,18 @@ test("公式点函数后预览出数字，写错时不盖掉旧公式，刷新�
     const cycleBox = cycle.getByLabel("公式");
     await cycleBox.focus();
     await page.keyboard.press("Control+a");
-    await cycle.getByRole("button", { name: "另一", exact: true }).focus();
-    await page.keyboard.press("Enter");
-    await cycle.getByRole("button", { name: "保存", exact: true }).focus();
+    // 芯片在下一轮才把光标放回公式框。同一轮里先把焦点放到保存。
+    await page.evaluate(() => {
+      const dialog = document.querySelector("dialog[open]");
+      const buttons = [...dialog.querySelectorAll("button")];
+      const chip = buttons.find((button) => button.textContent.trim() === "另一");
+      const save = buttons.find((button) => button.textContent.trim() === "保存");
+      if (!chip || !save) {
+        throw new Error("chip or save missing");
+      }
+      chip.click();
+      save.focus();
+    });
     await page.keyboard.press("Enter");
     await until(async () => (await cycle.getByRole("alert").innerText()).trim() === "循环引用", "循环引用");
     assert.equal(await cycleBox.getAttribute("aria-invalid"), "true");
