@@ -90,6 +90,7 @@ async function uploadReady(origin, name, type, bytes) {
   if (!put.ok) {
     throw new Error(await put.text());
   }
+  return slot;
 }
 
 async function dropFiles(page, selector, files) {
@@ -431,9 +432,9 @@ async function paintOf(page) {
   });
 }
 
-async function compareShot(browser, qaDir, name) {
+async function compareShot(browser, qaDir, name, sourceName = name) {
   const ref = await readFile("/workspace/workbench-plan/ref/notion-ref.png");
-  const shot = await readFile(path.join(qaDir, `${name}-1280.png`));
+  const shot = await readFile(path.join(qaDir, `${sourceName}-1280.png`));
   const compare = await browser.newContext({ viewport: { width: 2400, height: 900 }, colorScheme: "light" });
   const comparePage = await compare.newPage();
   await comparePage.setContent(`<!doctype html>
@@ -1309,6 +1310,172 @@ async function shootStep8() {
     await browser.close();
     await server.stop();
   }
+}
+
+async function shootStep9() {
+  execFileSync("npm", ["run", "build", "-w", "@workbench/web"], {
+    cwd: root,
+    stdio: "inherit",
+    env: { ...process.env, CI: "1" },
+  });
+  const server = await startLocalWorker();
+  const browser = await launchBrowser();
+  const qaDir = path.join(root, "qa");
+  const shotsDir = "/workspace/workbench-plan/step9-shots";
+  await mkdir(qaDir, { recursive: true });
+  await mkdir(shotsDir, { recursive: true });
+  const wide = { width: 1280, height: 800 };
+  try {
+    await seedPage(server.origin, "课堂笔记", null);
+    const zipContext = await browser.newContext({ viewport: wide, colorScheme: "light", reducedMotion: "reduce" });
+    const zipPage = await zipContext.newPage();
+    await zipPage.goto(`${server.origin}/#/library`, { waitUntil: "networkidle" });
+    await zipPage.getByRole("heading", { level: 1, name: "资料", exact: true }).waitFor();
+    await zipPage.getByRole("button", { name: "导出工作区", exact: true }).waitFor();
+    await zipPage.screenshot({ path: path.join(qaDir, "zip-1280.png") });
+    await zipContext.close();
+
+    const csvHost = await seedPage(server.origin, "往返表", null);
+    const database = await postJson(server.origin, "/api/databases", { pageId: csvHost.id, placement: "page" }, 201);
+    await postJson(server.origin, `/api/databases/${database.id}/rows`, { title: "旧行" }, 201);
+    const csvContext = await browser.newContext({ viewport: wide, colorScheme: "light", reducedMotion: "reduce" });
+    const csvPage = await csvContext.newPage();
+    await csvPage.goto(`${server.origin}/#/library/${encodeURIComponent(csvHost.id)}`, { waitUntil: "networkidle" });
+    await csvPage.getByRole("link", { name: "旧行", exact: true }).waitFor();
+    await csvPage.getByRole("button", { name: "导入 CSV", exact: true }).waitFor();
+    await csvPage.screenshot({ path: path.join(qaDir, "csv-1280.png") });
+    await csvContext.close();
+
+    const importContext = await browser.newContext({ viewport: wide, colorScheme: "light", reducedMotion: "reduce" });
+    const importPage = await importContext.newPage();
+    await importPage.goto(`${server.origin}/#/library`, { waitUntil: "networkidle" });
+    await importPage.getByRole("button", { name: "导入 Markdown", exact: true }).click();
+    const importDialog = importPage.getByRole("dialog", { name: "导入 Markdown" });
+    await importDialog.waitFor();
+    await importDialog.getByLabel("粘贴 Markdown").fill("# 导出页\n\n原来的句子\n");
+    await importDialog.getByRole("button", { name: "导入", exact: true }).click();
+    await importDialog.getByText("已建成新页面", { exact: true }).waitFor();
+    await importDialog.getByText("原来的句子").waitFor();
+    await importPage.screenshot({ path: path.join(qaDir, "import-md-1280.png") });
+    await importContext.close();
+
+    const template = await postJson(server.origin, "/api/templates", { kind: "page", title: "周报插入", databaseId: null }, 201);
+    await putBlocks(server.origin, template.pageId, [
+      {
+        id: "menu-insert-sentence",
+        parentBlockId: null,
+        sortKey: "a0",
+        type: "paragraph",
+        props: {},
+        content: [{ type: "text", text: "插进来的句子", styles: {} }],
+        baseVersion: null,
+      },
+    ]);
+    const target = await seedPage(server.origin, "被插入的页", null);
+    await putBlocks(server.origin, target.id, [
+      {
+        id: "menu-insert-head",
+        parentBlockId: null,
+        sortKey: "a0",
+        type: "paragraph",
+        props: {},
+        content: [{ type: "text", text: "页首原句", styles: {} }],
+        baseVersion: null,
+      },
+    ]);
+    const insertContext = await browser.newContext({ viewport: wide, colorScheme: "light", reducedMotion: "reduce" });
+    const insertPage = await insertContext.newPage();
+    await insertPage.goto(`${server.origin}/#/library/${encodeURIComponent(target.id)}`, { waitUntil: "networkidle" });
+    await insertPage.getByText("页首原句", { exact: true }).waitFor();
+    await insertPage.locator("main").getByRole("textbox", { name: "页面标题", exact: true }).focus();
+    await insertPage.keyboard.press("Shift+Tab");
+    await insertPage.keyboard.press("Enter");
+    await insertPage.getByLabel("搜索操作").fill("插入");
+    await insertPage.getByRole("menuitem", { name: "插入模板", exact: true }).click();
+    const insertMenu = insertPage.getByRole("menu", { name: "插入模板" });
+    await insertMenu.waitFor();
+    await insertMenu.getByRole("menuitem", { name: "周报插入", exact: true }).click();
+    await insertPage.getByText("已插入模板，加在页面末尾", { exact: true }).waitFor();
+    await insertPage.getByText("插进来的句子", { exact: true }).waitFor();
+    await insertPage.locator("main").getByRole("textbox", { name: "页面标题", exact: true }).focus();
+    await insertPage.keyboard.press("Shift+Tab");
+    await insertPage.keyboard.press("Enter");
+    await insertPage.getByLabel("搜索操作").fill("插入");
+    await insertPage.getByRole("menuitem", { name: "插入模板", exact: true }).click();
+    await insertMenu.getByRole("menuitem", { name: "周报插入", exact: true }).waitFor();
+    await insertPage.screenshot({ path: path.join(qaDir, "insert-template-1280.png") });
+    await insertContext.close();
+
+    const pdf = await uploadReady(server.origin, "青石.pdf", "application/pdf", onePagePdf());
+    const posted = await fetch(`${server.origin}/api/files/${pdf.id}/text`, {
+      method: "POST",
+      headers: { "content-type": "text/plain" },
+      body: "青石记录",
+    });
+    if (!posted.ok) {
+      throw new Error(await posted.text());
+    }
+    const pdfContext = await browser.newContext({ viewport: wide, colorScheme: "light", reducedMotion: "reduce" });
+    const pdfPage = await pdfContext.newPage();
+    await pdfPage.goto(`${server.origin}/#/library`, { waitUntil: "networkidle" });
+    await pdfPage.keyboard.press("Control+k");
+    const search = pdfPage.getByRole("dialog", { name: "搜索" });
+    await search.waitFor();
+    await search.getByLabel("搜索").fill("青石记录");
+    await search.getByRole("option", { name: /青石记录/ }).waitFor();
+    await pdfPage.screenshot({ path: path.join(qaDir, "pdf-search-1280.png") });
+    await pdfContext.close();
+
+    await compareShot(browser, qaDir, "history-more");
+    await compareShot(browser, qaDir, "import-md");
+    await compareShot(browser, qaDir, "csv");
+    await compareShot(browser, qaDir, "insert-template");
+    await compareShot(browser, qaDir, "zip");
+    await compareShot(browser, qaDir, "pdf", "pdf-search");
+
+    const names = [
+      "csv-1280.png",
+      "csv-560.png",
+      "csv-dark.png",
+      "export-md-1280.png",
+      "history-more-1280.png",
+      "history-more-560.png",
+      "history-more-dark.png",
+      "import-md-1280.png",
+      "import-md-560.png",
+      "import-md-dark.png",
+      "insert-template-1280.png",
+      "insert-template-560.png",
+      "insert-template-dark.png",
+      "pdf-failed-1280.png",
+      "pdf-pending-1280.png",
+      "pdf-scanned-1280.png",
+      "pdf-search-1280.png",
+      "pdf-search-560.png",
+      "pdf-search-dark.png",
+      "zip-1280.png",
+      "zip-560.png",
+      "zip-dark.png",
+      "zip-too-big-1280.png",
+      "compare-history-more.png",
+      "compare-import-md.png",
+      "compare-csv.png",
+      "compare-insert-template.png",
+      "compare-zip.png",
+      "compare-pdf.png",
+    ];
+    for (const name of names) {
+      await copyFile(path.join(qaDir, name), path.join(shotsDir, name));
+    }
+  } finally {
+    await browser.close();
+    await server.stop();
+  }
+}
+
+if (process.argv.includes("--step9")) {
+  await shootStep9();
+  process.exit(0);
 }
 
 if (process.argv.includes("--step8")) {
