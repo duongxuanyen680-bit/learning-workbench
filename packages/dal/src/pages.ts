@@ -226,6 +226,11 @@ function isPageInsertConflict(error: unknown): boolean {
   return /page_inserts/i.test(message) && /create_key/i.test(message);
 }
 
+function isCsvImportConflict(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /csv_imports/i.test(message) && /unique/i.test(message);
+}
+
 function byStoredOrder(left: StoredBlock, right: StoredBlock): number {
   if (left.sortKey < right.sortKey) {
     return -1;
@@ -953,6 +958,7 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
   }
 
   async function deleteWhere(predicate: string, binds: unknown[]): Promise<boolean> {
+    const deletedAt = now();
     const cte = `
       WITH RECURSIVE seed(id) AS (
         SELECT id FROM pages WHERE user_id = ? AND ${predicate}
@@ -1004,6 +1010,12 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
          )`,
       ).bind(userId, userId, token),
       db.prepare(
+        `DELETE FROM csv_imports
+         WHERE user_id = ? AND database_id IN (
+           SELECT id FROM databases WHERE user_id = ? AND page_id IN ${doomedIds}
+         )`,
+      ).bind(userId, userId, token),
+      db.prepare(
         `DELETE FROM databases
          WHERE user_id = ? AND page_id IN ${doomedIds}`,
       ).bind(userId, token),
@@ -1045,6 +1057,10 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
            AND id NOT IN (SELECT id FROM pages WHERE user_id = ? AND ${predicate})
            AND parent_id IN (SELECT id FROM pages WHERE user_id = ? AND ${predicate})`,
       ).bind(userId, userId, ...binds, userId, ...binds),
+      db.prepare(
+        `INSERT OR IGNORE INTO page_deletions (user_id, id, updated_at)
+         SELECT ?, id, ? FROM purge_pages WHERE token = ?`,
+      ).bind(userId, deletedAt, token),
       db.prepare(
         `DELETE FROM pages
          WHERE user_id = ? AND id IN ${doomedIds}`,
@@ -1690,6 +1706,7 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
   }
 
   function purgeInlineDatabaseStatements(databaseId: string, pageId: string): D1PreparedStatement[] {
+    const deletedAt = now();
     const guard = `EXISTS (
       SELECT 1 FROM databases
       WHERE user_id = ? AND id = ? AND page_id = ? AND placement = 'inline'
@@ -1757,12 +1774,26 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
         .bind(userId, databaseId, ...guardBinds),
       db
         .prepare(
+          `INSERT OR IGNORE INTO page_deletions (user_id, id, updated_at)
+           SELECT user_id, id, ?
+           FROM pages
+           WHERE user_id = ? AND database_id = ? AND ${guard}`,
+        )
+        .bind(deletedAt, userId, databaseId, ...guardBinds),
+      db
+        .prepare(
           `DELETE FROM pages
            WHERE user_id = ? AND database_id = ? AND ${guard}`,
         )
         .bind(userId, databaseId, ...guardBinds),
       db
         .prepare(`DELETE FROM database_views WHERE user_id = ? AND database_id = ? AND ${guard}`)
+        .bind(userId, databaseId, ...guardBinds),
+      db
+        .prepare(
+          `DELETE FROM csv_imports
+           WHERE user_id = ? AND database_id = ? AND ${guard}`,
+        )
         .bind(userId, databaseId, ...guardBinds),
       db
         .prepare(`DELETE FROM database_properties WHERE user_id = ? AND database_id = ? AND ${guard}`)
@@ -2166,6 +2197,10 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
              SELECT 'file' AS kind, id, COALESCE(updated_at, 0) AS updated_at, 0 AS deleted
              FROM files
              WHERE user_id = ? AND COALESCE(updated_at, 0) >= ?
+             UNION ALL
+             SELECT 'page' AS kind, id, updated_at, 1 AS deleted
+             FROM page_deletions
+             WHERE user_id = ? AND updated_at >= ?
            ) AS change_row
            WHERE (
              ? IS NULL
@@ -2177,6 +2212,8 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
            LIMIT ?`,
         )
         .bind(
+          userId,
+          since,
           userId,
           since,
           userId,
@@ -4864,21 +4901,20 @@ export function databaseMethods(db: D1Database, userId: UserId, objects: ObjectS
       }
       const properties = await propertyRows(database.id);
       const planned = planCsvImport(csv, properties);
-      const keys = planned.map((_, index) => `csv:${createKey}:${index + 1}`);
+      const fingerprint = await sha256Hex(csv);
+      const prefix = `csv:${createKey}:`;
+      const stored = await db
+        .prepare(
+          `SELECT id, title, create_key
+           FROM pages
+           WHERE user_id = ? AND database_id = ? AND deleted_at IS NULL
+             AND create_key >= ? AND create_key < ?`,
+        )
+        .bind(userId, database.id, prefix, `csv:${createKey};`)
+        .all<Row>();
       const existing = new Map<string, { id: string; title: string }>();
-      for (const group of chunks(keys, 40)) {
-        const marks = group.map(() => "?").join(", ");
-        const result = await db
-          .prepare(
-            `SELECT id, title, create_key
-             FROM pages
-             WHERE user_id = ? AND database_id = ? AND deleted_at IS NULL AND create_key IN (${marks})`,
-          )
-          .bind(userId, database.id, ...group)
-          .all<Row>();
-        for (const row of result.results) {
-          existing.set(asText(row.create_key), { id: asText(row.id), title: asText(row.title) });
-        }
+      for (const row of stored.results) {
+        existing.set(asText(row.create_key), { id: asText(row.id), title: asText(row.title) });
       }
       const storedCells = new Map<string, Map<string, string>>();
       const existingIds = [...existing.values()].map((row) => row.id);
@@ -4899,21 +4935,74 @@ export function databaseMethods(db: D1Database, userId: UserId, objects: ObjectS
           storedCells.set(pageId, bucket);
         }
       }
-      for (let index = 0; index < planned.length; index += 1) {
+      const reused = "Idempotency key was reused with a different import";
+      const record = await db
+        .prepare(
+          `SELECT body_hash
+           FROM csv_imports
+           WHERE user_id = ? AND database_id = ? AND create_key = ?`,
+        )
+        .bind(userId, database.id, createKey)
+        .first<Row>();
+      const contentMatches = (index: number): boolean => {
         const plan = planned[index];
-        const found = existing.get(keys[index] ?? "");
+        const found = existing.get(`${prefix}${index + 1}`);
         if (!plan || !found) {
-          continue;
+          return false;
         }
         const cells = storedCells.get(found.id) ?? new Map<string, string>();
-        if (found.title !== plan.title || !samePlannedCells(cells, plan.cells)) {
-          throw new ValidationError("Idempotency key was reused with a different import");
+        return found.title === plan.title && samePlannedCells(cells, plan.cells);
+      };
+      if (record) {
+        if (asText(record.body_hash) !== fingerprint) {
+          throw new ValidationError(reused);
+        }
+        for (let index = 0; index < planned.length; index += 1) {
+          const found = existing.get(`${prefix}${index + 1}`);
+          if (found && !contentMatches(index)) {
+            throw new ValidationError(reused);
+          }
+        }
+      } else {
+        if (existing.size > 0) {
+          if (existing.size !== planned.length) {
+            throw new ValidationError(reused);
+          }
+          for (let index = 0; index < planned.length; index += 1) {
+            if (!contentMatches(index)) {
+              throw new ValidationError(reused);
+            }
+          }
+        }
+        try {
+          await db
+            .prepare(
+              `INSERT INTO csv_imports (user_id, database_id, create_key, body_hash)
+               VALUES (?, ?, ?, ?)`,
+            )
+            .bind(userId, database.id, createKey, fingerprint)
+            .run();
+        } catch (error) {
+          if (!isCsvImportConflict(error)) {
+            throw error;
+          }
+          const again = await db
+            .prepare(
+              `SELECT body_hash
+               FROM csv_imports
+               WHERE user_id = ? AND database_id = ? AND create_key = ?`,
+            )
+            .bind(userId, database.id, createKey)
+            .first<Row>();
+          if (!again || asText(again.body_hash) !== fingerprint) {
+            throw new ValidationError(reused);
+          }
         }
       }
       const rowIds: string[] = [];
       for (let index = 0; index < planned.length; index += 1) {
         const plan = planned[index];
-        const key = keys[index] ?? "";
+        const key = `${prefix}${index + 1}`;
         const found = existing.get(key);
         if (!plan) {
           continue;
@@ -4922,8 +5011,7 @@ export function databaseMethods(db: D1Database, userId: UserId, objects: ObjectS
           rowIds.push(found.id);
           continue;
         }
-        const id = await insertCsvRow(database, plan, key);
-        rowIds.push(id);
+        rowIds.push(await insertCsvRow(database, plan, key));
       }
       return { rowIds };
     },

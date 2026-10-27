@@ -251,7 +251,7 @@ describe("changes", { concurrency: false }, () => {
     assert.equal(found.deleted, true);
   });
 
-  test("彻底删除后增量里不再出现这个页", async () => {
+  test("彻底删除后增量里仍能看到这个页", async () => {
     const stamp = Date.UTC(2030, 0, 1, 3);
     const page = await createPage(USER_A, "马上清掉", clock(stamp));
     const trashed = await send(USER_A, `/api/pages/${page.id}`, { method: "DELETE", headers: clock(stamp) });
@@ -259,7 +259,10 @@ describe("changes", { concurrency: false }, () => {
     const purged = await send(USER_A, `/api/trash/${page.id}`, { method: "DELETE", headers: clock(stamp + 1) });
     assert.equal(purged.status, 200, purged.text);
     const items = await allChanges(USER_A, 0);
-    assert.equal(items.some((item) => item.id === page.id), false);
+    const found = items.filter((item) => item.kind === "page" && item.id === page.id);
+    assert.equal(found.length, 1);
+    assert.equal(found[0].deleted, true);
+    assert.equal(new Date(found[0].updatedAt).getTime(), stamp + 1);
   });
 
   test("永久删除后按游标仍能看到这个页", async () => {

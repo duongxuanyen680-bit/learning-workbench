@@ -427,12 +427,17 @@ function FormulaFields({
     const end = node?.selectionEnd ?? source.length;
     onSource(source.slice(0, start) + snippet + source.slice(end));
     const caret = snippet.endsWith("()") ? start + snippet.length - 1 : start + snippet.length;
+    const focused = document.activeElement;
     window.setTimeout(() => {
       const area = box.current;
       if (!area) {
         return;
       }
-      // The chip click focuses this area on the next turn. If a keystroke already selected text, keep that selection.
+      // The caret restore is for the chip that was just used. If focus already left it, that key belongs elsewhere.
+      if (document.activeElement !== focused && document.activeElement !== area) {
+        return;
+      }
+      // If a keystroke already selected text in the formula, keep that selection.
       if (document.activeElement === area && area.selectionStart !== area.selectionEnd) {
         return;
       }
