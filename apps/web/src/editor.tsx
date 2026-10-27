@@ -942,6 +942,13 @@ function emptyUnsaved(row: Snap, rows: readonly Snap[]): boolean {
   return row.content == null || row.content === "" || (Array.isArray(row.content) && row.content.length === 0);
 }
 
+function userEdited(saved: Snap, row: Snap): boolean {
+  return saved.parentBlockId !== row.parentBlockId
+    || saved.sortKey !== row.sortKey
+    || saved.type !== row.type
+    || canon(saved.content) !== canon(row.content);
+}
+
 function orderServer(blocks: readonly ServerBlock[]): ServerBlock[] {
   const groups = new Map<string | null, ServerBlock[]>();
   for (const block of blocks) {
@@ -1531,10 +1538,22 @@ function EditorSession({
     alive.current = true;
     const server = serverRows(blocks);
     const live = rowsFromDocument(asBlocks(editor.document), server);
-    const baseline = new Map(server);
+    const baseline = new Map<string, Snap>();
+    const seen = new Set<string>();
     for (const row of live) {
-      if (!baseline.has(row.id) && emptyUnsaved(row, live)) {
-        baseline.set(row.id, row);
+      seen.add(row.id);
+      const saved = server.get(row.id);
+      if (!saved) {
+        if (emptyUnsaved(row, live)) {
+          baseline.set(row.id, row);
+        }
+        continue;
+      }
+      baseline.set(row.id, userEdited(saved, row) ? saved : row);
+    }
+    for (const [id, saved] of server) {
+      if (!seen.has(id)) {
+        baseline.set(id, saved);
       }
     }
     acknowledged.current = baseline;
