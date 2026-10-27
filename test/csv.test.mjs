@@ -526,6 +526,42 @@ describe("csv import export", { concurrency: false }, () => {
     assert.deepEqual(rows.map((row) => row.title), ["甲"]);
   });
 
+  test("同一幂等键正文相同不新增行，换一把键才会新增", async () => {
+    const database = await openDatabase(USER_A, "幂等长短对照库");
+    const csv = "标题\r\n甲\r\n乙\r\n";
+    const first = await importCsv(USER_A, database.id, csv, "csv-same-body");
+    assert.equal(first.status, 201, first.text);
+    const ids = body(first).rowIds;
+    const replay = await importCsv(USER_A, database.id, csv, "csv-same-body");
+    assert.equal(replay.status, 201, replay.text);
+    assert.deepEqual(body(replay).rowIds, ids);
+    const other = await importCsv(USER_A, database.id, "标题\r\n丁\r\n", "csv-other-body");
+    assert.equal(other.status, 201, other.text);
+    const rows = await allRows(USER_A, database.id);
+    assert.deepEqual(rows.map((row) => row.title), ["甲", "乙", "丁"]);
+    assert.equal(rows.filter((row) => ids.includes(row.id)).length, 2);
+  });
+
+  test("同一幂等键正文变长时不新增行", async () => {
+    const database = await openDatabase(USER_A, "幂等变长库");
+    const first = await importCsv(USER_A, database.id, "标题\r\n甲\r\n乙\r\n", "csv-longer");
+    assert.equal(first.status, 201, first.text);
+    const denied = await importCsv(USER_A, database.id, "标题\r\n甲\r\n乙\r\n丙\r\n", "csv-longer");
+    assertError(denied, 400, "VALIDATION_ERROR", "Idempotency key was reused with a different import");
+    const rows = await allRows(USER_A, database.id);
+    assert.deepEqual(rows.map((row) => row.title), ["甲", "乙"]);
+  });
+
+  test("同一幂等键正文变短时不新增行，原来的行还在", async () => {
+    const database = await openDatabase(USER_A, "幂等变短库");
+    const first = await importCsv(USER_A, database.id, "标题\r\n甲\r\n乙\r\n", "csv-shorter");
+    assert.equal(first.status, 201, first.text);
+    const denied = await importCsv(USER_A, database.id, "标题\r\n甲\r\n", "csv-shorter");
+    assertError(denied, 400, "VALIDATION_ERROR", "Idempotency key was reused with a different import");
+    const rows = await allRows(USER_A, database.id);
+    assert.deepEqual(rows.map((row) => row.title), ["甲", "乙"]);
+  });
+
   test("公式列出现在导出里且列名不变，导入后公式源不变，新行由源列重算出同一数字", async () => {
     const database = await openDatabase(USER_A, "公式库");
     const left = await addProperty(USER_A, database.id, { name: "甲", type: "number" });

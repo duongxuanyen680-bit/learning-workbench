@@ -262,6 +262,47 @@ describe("changes", { concurrency: false }, () => {
     assert.equal(items.some((item) => item.id === page.id), false);
   });
 
+  test("永久删除后按游标仍能看到这个页", async () => {
+    const stamp = Date.UTC(2030, 0, 2, 1);
+    const page = await createPage(USER_A, "彻底删掉", clock(stamp));
+    const trashed = await send(USER_A, `/api/pages/${page.id}`, { method: "DELETE", headers: clock(stamp + 1) });
+    assert.equal(trashed.status, 200, trashed.text);
+    const purgeAt = stamp + 2;
+    const purged = await send(USER_A, `/api/trash/${page.id}`, { method: "DELETE", headers: clock(purgeAt) });
+    assert.equal(purged.status, 200, purged.text);
+    const items = await allChanges(USER_A, stamp, 1);
+    const found = items.filter((item) => item.kind === "page" && item.id === page.id);
+    assert.equal(found.length, 1);
+    assert.equal(found[0].deleted, true);
+    assert.equal(new Date(found[0].updatedAt).getTime(), purgeAt);
+    const other = await allChanges(USER_B, stamp);
+    assert.equal(other.some((item) => item.id === page.id), false);
+  });
+
+  test("超过 30 天被清掉的页仍出现在增量里", async () => {
+    const day = 24 * 60 * 60 * 1000;
+    const now = Date.now();
+    const stale = await createPage(USER_A, "过期清掉", clock(now - 31 * day));
+    const trashed = await send(USER_A, `/api/pages/${stale.id}`, { method: "DELETE", headers: clock(now - 31 * day) });
+    assert.equal(trashed.status, 200, trashed.text);
+    const fresh = await createPage(USER_A, "还在回收站", clock(now - 29 * day));
+    const kept = await send(USER_A, `/api/pages/${fresh.id}`, { method: "DELETE", headers: clock(now - 29 * day) });
+    assert.equal(kept.status, 200, kept.text);
+    const ran = await send(null, `/__scheduled?cron=${encodeURIComponent("0 3 * * *")}`);
+    assert.equal(ran.status, 200, ran.text);
+    assert.equal(ran.text, "Ran scheduled event");
+    const items = await allChanges(USER_A, 0);
+    const gone = items.filter((item) => item.kind === "page" && item.id === stale.id);
+    assert.equal(gone.length, 1);
+    assert.equal(gone[0].deleted, true);
+    const trash = body(await send(USER_A, "/api/trash"));
+    assert.equal(trash.pages.some((item) => item.id === fresh.id), true);
+    assert.equal(trash.pages.some((item) => item.id === stale.id), false);
+    const still = items.find((item) => item.kind === "page" && item.id === fresh.id);
+    assert.ok(still);
+    assert.equal(still.deleted, true);
+  });
+
   test("since 缺了、负数、非整数都是 400", async () => {
     assertError(await send(USER_A, "/api/changes"), 400, "VALIDATION_ERROR");
     assertError(await send(USER_A, changesPath(-1)), 400, "VALIDATION_ERROR");
