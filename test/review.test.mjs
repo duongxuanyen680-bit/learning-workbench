@@ -508,6 +508,15 @@ describe("review", { concurrency: false }, () => {
     const empty = await createItem(USER_A, day, { kind: "card", source: null, subjectId: null });
     assert.equal(empty.source, null);
     assert.equal(empty.subjectId, null);
+    const moved = await send(USER_A, `/api/review/items/${filled.id}`, {
+      method: "PATCH",
+      headers: stamp(day),
+      body: JSON.stringify({ subjectId: "subj_seed_2" }),
+    });
+    assert.equal(moved.status, 200, moved.text);
+    assert.equal(body(moved).subjectId, "subj_seed_2");
+    assert.equal(body(moved).dueOn, filled.dueOn);
+    assert.equal(body(moved).intervalDays, filled.intervalDays);
     const listed = await send(USER_A, "/api/review/items");
     assert.equal(listed.status, 200, listed.text);
     assert.equal(body(listed).items.length, 2);
@@ -875,12 +884,12 @@ describe("review", { concurrency: false }, () => {
     ]);
     assert.deepEqual(summary.streaks, { current: 2, longest: 2 });
     assert.deepEqual(summary.dueBySubject, [
-      { subjectId: "subj_seed_1", due: 1 },
+      { subjectId: "subj_seed_1", due: 2 },
       { subjectId: null, due: 1 },
     ]);
     const queue = await queueOf(USER_A, day27);
     assert.equal(queue.items.length, 1);
-    assert.equal(queue.deferredCount, 1);
+    assert.equal(queue.deferredCount, 2);
     assert.equal(ahead.dueOn > "2026-10-27", true);
     const gapped = await summaryOf(USER_A, atTaipei(2026, 10, 28, 12, 0, 0));
     assert.deepEqual(gapped.streaks, { current: 0, longest: 2 });

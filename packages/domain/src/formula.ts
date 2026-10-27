@@ -1,4 +1,5 @@
 import { ValidationError } from "./index";
+import { todayTaipei } from "./review";
 import type { DatabaseProperty, PublicCell, PublicOption, RelationLink } from "./databases";
 
 export const MAX_FORMULA_SOURCE = 1000;
@@ -492,10 +493,9 @@ function asText(value: Value): Value | null {
 }
 
 const DATE_PARTS = /^(\d{4})-(\d{2})-(\d{2})/;
-const TAIPEI_OFFSET_MS = 8 * 60 * 60 * 1000;
 
 export function calendarDay(ms: number): string {
-  return new Date(ms + TAIPEI_OFFSET_MS).toISOString().slice(0, 10);
+  return todayTaipei(ms);
 }
 
 function realDate(value: string): string | null {

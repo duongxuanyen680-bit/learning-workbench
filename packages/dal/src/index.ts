@@ -43,6 +43,7 @@ import {
   type UserId,
 } from "@workbench/domain";
 import { databaseMethods, pageMethods, purgeExpiredPages, replaceBlockLinkStatements, restoreRowStatements, searchUpsert, trashRowsForBlock } from "./pages";
+import { reviewMethods } from "./review";
 
 export { purgeExpiredPages };
 
@@ -803,6 +804,7 @@ export function forUser(db: D1Database, userId: UserId, objects: ObjectStore, no
 
     ...pageMethods(db, userId, objects, now),
     ...databaseMethods(db, userId, objects, now),
+    ...reviewMethods(db, userId, now),
 
     reserveFile(input: FileCreate): Promise<FileUploadSlot | null> {
       return reserveFile(db, userId, objects, now, input);

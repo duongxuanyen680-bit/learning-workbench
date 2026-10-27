@@ -12,6 +12,20 @@ import type {
   ViewConfig,
 } from "./databases";
 import type { FileCreate, FileMeta, FileTextCommand, FileTextState, FileUploadSlot, ObjectStore, SearchHit, SearchQuery } from "./files";
+import type {
+  ReviewAnswer,
+  ReviewItem,
+  ReviewItemCreate,
+  ReviewLibraryCreated,
+  ReviewLibraryPatch,
+  ReviewLibraryView,
+  ReviewLog,
+  ReviewLogId,
+  ReviewQueue,
+  ReviewSessionId,
+  ReviewSummary,
+  SubjectId,
+} from "./review";
 
 declare const userIdBrand: unique symbol;
 declare const moduleIdBrand: unique symbol;
@@ -221,6 +235,47 @@ export {
   projectComputedCells,
 } from "./formula";
 export type { FormulaCell, FormulaDatabase, FormulaRow } from "./formula";
+export {
+  DEFAULT_DAILY_CAP,
+  DEFAULT_LADDER,
+  buildReviewSeed,
+  dueItems,
+  libraryView,
+  parseAnswer,
+  parseLadder,
+  parseLibraryPatch,
+  parseReviewCreate,
+  parseReviewSubject,
+  parseUndo,
+  scheduleForgot,
+  scheduleOpen,
+  scheduleRemember,
+  summarize,
+  takeQueue,
+  todayTaipei,
+} from "./review";
+export type {
+  CauseKey,
+  Ladder,
+  ReviewAnswer,
+  ReviewItem,
+  ReviewItemCreate,
+  ReviewItemId,
+  ReviewKind,
+  ReviewLibraryCreated,
+  ReviewLibraryPatch,
+  ReviewLibraryView,
+  ReviewLog,
+  ReviewLogId,
+  ReviewQueue,
+  ReviewResult,
+  ReviewSeed,
+  ReviewSessionId,
+  ReviewStatus,
+  ReviewSummary,
+  SubjectId,
+  TaipeiDate,
+} from "./review";
 
 export class ConflictError extends Error {
   readonly code = "CONFLICT";
@@ -702,6 +757,24 @@ export type UserData = {
   expirePendingFile(id: string): Promise<boolean>;
   search(query: SearchQuery): Promise<SearchHit[]>;
   workspaceFiles(): Promise<WorkspaceFile[]>;
+  ensureReviewLibrary(): Promise<ReviewLibraryCreated>;
+  getReviewLibrary(): Promise<ReviewLibraryView | null>;
+  patchReviewLibrary(patch: ReviewLibraryPatch): Promise<ReviewLibraryView | null>;
+  createReviewItem(input: ReviewItemCreate): Promise<ReviewItem | null>;
+  listReviewItems(): Promise<ReviewItem[]>;
+  getReviewItem(id: string): Promise<ReviewItem | null>;
+  patchReviewSubject(id: string, subjectId: SubjectId | null): Promise<ReviewItem | null>;
+  trashReviewItem(id: string): Promise<ReviewItem | null>;
+  restoreReviewItem(id: string): Promise<ReviewItem | null>;
+  purgeReviewItem(id: string): Promise<boolean>;
+  rejoinReviewItem(id: string): Promise<ReviewItem | null>;
+  openReviewSession(): Promise<ReviewSessionId>;
+  answerReviewItem(id: string, answer: ReviewAnswer): Promise<{ item: ReviewItem; log: ReviewLog } | null>;
+  listReviewLogs(): Promise<ReviewLog[]>;
+  undoReview(sessionId: ReviewSessionId, logId: ReviewLogId): Promise<ReviewItem>;
+  reviewSummary(): Promise<ReviewSummary | null>;
+  reviewQueue(): Promise<ReviewQueue | null>;
+  reviewDue(): Promise<ReviewItem[] | null>;
 };
 
 export type FileSlot = {

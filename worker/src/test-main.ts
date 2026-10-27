@@ -1,5 +1,5 @@
 import { forUser, purgeExpiredPages } from "@workbench/dal";
-import type { UserId } from "@workbench/domain";
+import { buildReviewSeed, type UserId } from "@workbench/domain";
 import { objectStore } from "./files";
 import { handle } from "./handler";
 import { jsonError, mapError, pageSizeOf } from "./http";
@@ -45,7 +45,20 @@ export default {
       const userId = resolveTestIdentity(request);
       const now = resolveTestNow(request);
       await ensureTestUser(env.DB, userId);
-      if (new URL(request.url).pathname === TEST_WORKSPACE) {
+      const pathname = new URL(request.url).pathname;
+      if (pathname === "/api/x-workbench-test-review-seed" && request.method === "GET") {
+        return Response.json(buildReviewSeed());
+      }
+      if (pathname === "/api/x-workbench-test-review-reset" && request.method === "POST") {
+        await env.DB.batch([
+          env.DB.prepare("DELETE FROM review_logs WHERE user_id = ?").bind(userId),
+          env.DB.prepare("DELETE FROM review_items WHERE user_id = ?").bind(userId),
+          env.DB.prepare("DELETE FROM review_sessions WHERE user_id = ?").bind(userId),
+          env.DB.prepare("DELETE FROM review_libraries WHERE user_id = ?").bind(userId),
+        ]);
+        return Response.json({ reset: true });
+      }
+      if (pathname === TEST_WORKSPACE) {
         return await workspace(request, env, userId);
       }
       const objects = objectStore(env.FILES);

@@ -15,6 +15,7 @@ import { routeDatabases } from "./databases";
 import { routeFiles } from "./files";
 import { jsonError, mapError, pageSizeOf, parsePathId, readJson } from "./http";
 import { routePages } from "./pages";
+import { routeReview } from "./review";
 
 const PLANNED = [
   /^\/api\/auth\/register$/,
@@ -170,6 +171,10 @@ export async function handle(
       }
     }
 
+    const review = await routeReview(request, url, data);
+    if (review) {
+      return review;
+    }
     const databases = await routeDatabases(request, url, data);
     if (databases) {
       return databases;
