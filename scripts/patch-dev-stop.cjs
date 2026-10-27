@@ -5,6 +5,11 @@
  * still empty, the context stays referenced, and the test process never exits.
  * Cleanup waits for that build, then disposes. A torn-down bundler does not
  * start another service after stop().
+ *
+ * A file-watch reload pauses the proxy. An in-flight POST or DELETE then
+ * fails with 503 because the proxy no longer has the worker URL. Tests do
+ * not edit source while a worker is serving, so the dev watchers stay off
+ * unless WORKBENCH_DEV_WATCH=1.
  */
 const fs = require("node:fs");
 const path = require("node:path");
@@ -30,10 +35,51 @@ function replaceOnce(source, from, to, label) {
   return source.slice(0, at) + to + source.slice(at + from.length);
 }
 
-function patchSource(source) {
-  if (source.includes(MARKER)) {
+function applyOnce(source, from, to, label) {
+  if (source.includes(to)) {
     return source;
   }
+  return replaceOnce(source, from, to, label);
+}
+
+function patchWatchers(source) {
+  let next = applyOnce(
+    source,
+    `      jsxFactory,
+      jsxFragment,
+      watch: true,`,
+    `      jsxFactory,
+      jsxFragment,
+      watch: process.env.WORKBENCH_DEV_WATCH !== "0",`,
+    "bundle watch",
+  );
+  next = applyOnce(
+    next,
+    `    if (config.assets?.directory) {
+      this.#assetsWatcher = watch(config.assets.directory, {`,
+    `    if (config.assets?.directory && process.env.WORKBENCH_DEV_WATCH !== "0") {
+      this.#assetsWatcher = watch(config.assets.directory, {`,
+    "asset watch",
+  );
+  return applyOnce(
+    next,
+    `    if (configPath) {
+      this.#configWatcher = watch(configPath, {`,
+    `    if (configPath && process.env.WORKBENCH_DEV_WATCH !== "0") {
+      this.#configWatcher = watch(configPath, {`,
+    "config watch",
+  );
+}
+
+function patchSource(source) {
+  let next = source;
+  if (!next.includes(MARKER)) {
+    next = patchStop(next);
+  }
+  return patchWatchers(next);
+}
+
+function patchStop(source) {
   let next = replaceOnce(
     source,
     `  __name(build5, "build");
@@ -126,6 +172,7 @@ function patchSource(source) {
 }
 
 function patchDevStop() {
+  process.env.WORKBENCH_DEV_WATCH ??= "0";
   const source = fs.readFileSync(cliPath, "utf8");
   const next = patchSource(source);
   if (next !== source) {
