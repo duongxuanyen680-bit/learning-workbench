@@ -3,7 +3,7 @@ import { buildReviewSeed, type UserId } from "@workbench/domain";
 import { objectStore } from "./files";
 import { handle } from "./handler";
 import { jsonError, mapError, pageSizeOf } from "./http";
-import { ensureTestUser, resolveTestIdentity, resolveTestNow } from "./test-identity";
+import { ensureTestUser, resetReviewFixture, resolveTestIdentity, resolveTestNow } from "./test-identity";
 
 const TEST_WORKSPACE = "/api/x-workbench-test-workspace";
 
@@ -50,12 +50,7 @@ export default {
         return Response.json(buildReviewSeed());
       }
       if (pathname === "/api/x-workbench-test-review-reset" && request.method === "POST") {
-        await env.DB.batch([
-          env.DB.prepare("DELETE FROM review_logs WHERE user_id = ?").bind(userId),
-          env.DB.prepare("DELETE FROM review_items WHERE user_id = ?").bind(userId),
-          env.DB.prepare("DELETE FROM review_sessions WHERE user_id = ?").bind(userId),
-          env.DB.prepare("DELETE FROM review_libraries WHERE user_id = ?").bind(userId),
-        ]);
+        await resetReviewFixture(env.DB, userId);
         return Response.json({ reset: true });
       }
       if (pathname === TEST_WORKSPACE) {

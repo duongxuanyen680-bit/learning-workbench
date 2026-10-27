@@ -28,3 +28,12 @@ export function resolveTestNow(request: Request): number {
 export async function ensureTestUser(db: D1Database, userId: UserId): Promise<void> {
   await db.prepare("INSERT OR IGNORE INTO users (id, created_at) VALUES (?, 0)").bind(userId).run();
 }
+
+export async function resetReviewFixture(db: D1Database, userId: UserId): Promise<void> {
+  await db.batch([
+    db.prepare("DELETE FROM review_logs WHERE user_id = ?").bind(userId),
+    db.prepare("DELETE FROM review_items WHERE user_id = ?").bind(userId),
+    db.prepare("DELETE FROM review_sessions WHERE user_id = ?").bind(userId),
+    db.prepare("DELETE FROM review_libraries WHERE user_id = ?").bind(userId),
+  ]);
+}
