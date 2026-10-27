@@ -1529,8 +1529,20 @@ function EditorSession({
 
   useEffect(() => {
     alive.current = true;
-    acknowledged.current = new Map(rowsFromDocument(asBlocks(editor.document), serverRows(blocks)).map((row) => [row.id, row]));
+    const server = serverRows(blocks);
+    const live = rowsFromDocument(asBlocks(editor.document), server);
+    const baseline = new Map(server);
+    for (const row of live) {
+      if (!baseline.has(row.id) && emptyUnsaved(row, live)) {
+        baseline.set(row.id, row);
+      }
+    }
+    acknowledged.current = baseline;
     ready.current = true;
+    const pending = diffRows(live, baseline);
+    if (pending.upserts.length + pending.deletes.length > 0) {
+      enqueue();
+    }
     return () => {
       alive.current = false;
       ready.current = false;
