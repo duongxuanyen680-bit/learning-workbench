@@ -2,6 +2,7 @@ import {
   ModuleDisabledError,
   ValidationError,
   parseAccent,
+  parseChangesSince,
   parseWorkspaceExport,
   storeZip,
   type ObjectStore,
@@ -74,6 +75,14 @@ export async function handle(
     }
     if (request.method === "GET" && path === "/api/me") {
       return Response.json({ id: userId });
+    }
+    if (request.method === "GET" && path === "/api/changes") {
+      const since = parseChangesSince(url.searchParams.get("since"));
+      const page = await data.listChanges(since, {
+        cursor: url.searchParams.get("cursor"),
+        pageSize: pageSizeOf(url),
+      });
+      return Response.json({ changes: page.items, nextCursor: page.nextCursor });
     }
     if (path === "/api/preferences") {
       if (request.method === "GET") {

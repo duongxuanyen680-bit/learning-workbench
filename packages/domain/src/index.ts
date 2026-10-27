@@ -435,6 +435,17 @@ export function parseAccent(value: unknown): AccentHex {
   return value as AccentHex;
 }
 
+export function parseChangesSince(value: string | null): number {
+  if (value === null || !/^(0|[1-9][0-9]*)$/.test(value)) {
+    throw new ValidationError("since must be a non-negative integer");
+  }
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed)) {
+    throw new ValidationError("since must be a non-negative integer");
+  }
+  return parsed;
+}
+
 export function parseWorkspaceExport(value: unknown): boolean {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     throw new ValidationError("Export request must be an object");
@@ -538,6 +549,15 @@ export type ListQuery = {
 export type CursorPage<T> = {
   items: T[];
   nextCursor: string | null;
+};
+
+export type ChangeKind = "block" | "file" | "page";
+
+export type ChangeRow = {
+  kind: ChangeKind;
+  id: string;
+  updatedAt: string;
+  deleted: boolean;
 };
 
 export type StoredRecord = {
@@ -664,6 +684,7 @@ export type UserData = {
   queryDatabase(databaseId: string, query?: ListQuery): Promise<CursorPage<DatabaseQueryRow> | null>;
   databaseCsv(databaseId: string): Promise<{ csv: string; note: string } | null>;
   exportWorkspace(includeFiles: boolean): Promise<WorkspaceExportPart[]>;
+  listChanges(since: number, query?: ListQuery): Promise<CursorPage<ChangeRow>>;
   importDatabaseCsv(databaseId: string, csv: string, createKey: string): Promise<{ rowIds: string[] } | null>;
   reserveFile(input: FileCreate): Promise<FileUploadSlot | null>;
   fileSlot(id: string): Promise<FileSlot | null>;

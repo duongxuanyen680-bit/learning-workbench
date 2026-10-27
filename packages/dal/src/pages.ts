@@ -41,6 +41,8 @@ import {
   viewWithoutProperty,
   zipSafeSegment,
   type Backlink,
+  type ChangeKind,
+  type ChangeRow,
   type CsvPlannedCell,
   type CsvPlannedRow,
   type CellRequest,
@@ -161,6 +163,37 @@ function asId(value: string): string {
     throw validation("Invalid id");
   }
   return value;
+}
+
+function changeKind(value: string): ChangeKind {
+  if (value === "block" || value === "file" || value === "page") {
+    return value;
+  }
+  throw validation("Invalid cursor");
+}
+
+function parseChangeCursor(cursor: string): { updatedAt: number; kind: ChangeKind; id: string } {
+  const [stamp, kind, id, extra] = cursor.split("\n");
+  if (
+    stamp === undefined
+    || kind === undefined
+    || id === undefined
+    || extra !== undefined
+    || !/^(0|[1-9][0-9]*)$/.test(stamp)
+    || !Number.isSafeInteger(Number(stamp))
+  ) {
+    throw validation("Invalid cursor");
+  }
+  return { updatedAt: Number(stamp), kind: changeKind(kind), id: asId(id) };
+}
+
+function changeRow(row: Row): ChangeRow {
+  return {
+    kind: changeKind(asText(row.kind)),
+    id: asText(row.id),
+    updatedAt: new Date(asInt(row.updated_at)).toISOString(),
+    deleted: asInt(row.deleted) === 1,
+  };
 }
 
 function exportEntryId(value: string): string {
@@ -2095,6 +2128,64 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
   }
 
   return {
+    async listChanges(since: number, query?: ListQuery): Promise<CursorPage<ChangeRow>> {
+      const page = resolvePage(query);
+      const cursor = page.cursor === null ? null : parseChangeCursor(page.cursor);
+      const result = await db
+        .prepare(
+          `SELECT kind, id, updated_at, deleted
+           FROM (
+             SELECT 'page' AS kind, id, updated_at,
+                    CASE WHEN deleted_at IS NULL THEN 0 ELSE 1 END AS deleted
+             FROM pages
+             WHERE user_id = ? AND updated_at >= ?
+             UNION ALL
+             SELECT 'block' AS kind, id, updated_at,
+                    CASE WHEN deleted_at IS NULL THEN 0 ELSE 1 END AS deleted
+             FROM blocks
+             WHERE user_id = ? AND updated_at >= ?
+             UNION ALL
+             SELECT 'file' AS kind, id, COALESCE(updated_at, 0) AS updated_at, 0 AS deleted
+             FROM files
+             WHERE user_id = ? AND COALESCE(updated_at, 0) >= ?
+           ) AS change_row
+           WHERE (
+             ? IS NULL
+             OR updated_at > ?
+             OR (updated_at = ? AND kind > ?)
+             OR (updated_at = ? AND kind = ? AND id > ?)
+           )
+           ORDER BY updated_at, kind, id
+           LIMIT ?`,
+        )
+        .bind(
+          userId,
+          since,
+          userId,
+          since,
+          userId,
+          since,
+          cursor === null ? null : 0,
+          cursor?.updatedAt ?? 0,
+          cursor?.updatedAt ?? 0,
+          cursor?.kind ?? "",
+          cursor?.updatedAt ?? 0,
+          cursor?.kind ?? "",
+          cursor?.id ?? "",
+          page.pageSize + 1,
+        )
+        .all<Row>();
+      const taken = takenRows(result.results, page.pageSize);
+      const last = taken.kept[taken.kept.length - 1];
+      return {
+        items: taken.kept.map(changeRow),
+        nextCursor:
+          taken.hasMore && last !== undefined
+            ? encodeCursor(`${asInt(last.updated_at)}\n${asText(last.kind)}\n${asText(last.id)}`)
+            : null,
+      };
+    },
+
     async listPageTree(query?: ListQuery): Promise<CursorPage<LivePage>> {
       const page = resolvePage(query);
       const start = page.cursor === null
@@ -3759,6 +3850,18 @@ export function databaseMethods(db: D1Database, userId: UserId, objects: ObjectS
     return writes;
   }
 
+  function touchHost(databaseId: string, timestamp: number) {
+    return db
+      .prepare(
+        `UPDATE pages
+         SET updated_at = ?, version = version + 1
+         WHERE user_id = ? AND id = (
+           SELECT page_id FROM databases WHERE user_id = ? AND id = ?
+         )`,
+      )
+      .bind(timestamp, userId, userId, databaseId);
+  }
+
   return {
     async createDatabase(input: DatabaseCreate): Promise<DatabaseCreated | null> {
       const host = await hostPage(input.pageId).first<Row>();
@@ -3892,15 +3995,27 @@ export function databaseMethods(db: D1Database, userId: UserId, objects: ObjectS
         return null;
       }
       const config = parseViewConfig(body, await propertyRows(id));
-      const updated = await db
-        .prepare(
-          `UPDATE database_views
-           SET config_json = ?, type = ?
-           WHERE user_id = ? AND database_id = ?`,
-        )
-        .bind(viewJson(config), config.type ?? "table", userId, id)
-        .run();
-      if ((updated.meta?.changes ?? 0) === 0) {
+      const timestamp = now();
+      const results = await db.batch([
+        db
+          .prepare(
+            `UPDATE database_views
+             SET config_json = ?, type = ?
+             WHERE user_id = ? AND database_id = ?`,
+          )
+          .bind(viewJson(config), config.type ?? "table", userId, id),
+        db
+          .prepare(
+            `UPDATE pages
+             SET updated_at = ?, version = version + 1
+             WHERE changes() > 0
+               AND user_id = ? AND id = (
+                 SELECT page_id FROM databases WHERE user_id = ? AND id = ?
+               )`,
+          )
+          .bind(timestamp, userId, userId, id),
+      ]);
+      if ((results[0]?.meta?.changes ?? 0) === 0) {
         return null;
       }
       return config;
@@ -3964,6 +4079,10 @@ export function databaseMethods(db: D1Database, userId: UserId, objects: ObjectS
       if (created.type === "formula" || created.type === "rollup") {
         await assertNoCycle(databaseId, created, existing);
       }
+      const timestamp = now();
+      if (input.type === "relation" && input.relation?.twoWay && input.relation.targetDatabaseId !== databaseId) {
+        statements.push(touchHost(input.relation.targetDatabaseId, timestamp));
+      }
       statements.push(
         insertProperty(
           id,
@@ -3974,6 +4093,7 @@ export function databaseMethods(db: D1Database, userId: UserId, objects: ObjectS
           sortKeyBetween(await tailSortKey(databaseId), null),
         ),
         rollbackGuard(db),
+        touchHost(databaseId, timestamp),
       );
       await db.batch(statements);
       return showFormulas([...existing, created]).find((property) => property.id === id) ?? created;
