@@ -433,3 +433,60 @@ test("斜杠菜单的图片项会打开文件选择并插入图片", async () =>
     await page.close();
   }
 });
+
+test("打字抢在正文就绪快照前，仍会保存这段字", async () => {
+  const created = await createPage("抢跑页");
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  try {
+    await page.addInitScript(() => {
+      const Native = window.MessageChannel;
+      const queued = [];
+      window.__effectsReleased = false;
+      window.__releaseEffects = () => {
+        window.__effectsReleased = true;
+        const jobs = queued.splice(0);
+        for (const job of jobs) {
+          job();
+        }
+      };
+      window.MessageChannel = function PatchedMessageChannel() {
+        const channel = new Native();
+        const orig = channel.port2.postMessage.bind(channel.port2);
+        channel.port2.postMessage = (...args) => {
+          if (!window.__effectsReleased && document.querySelector(".bn-editor")) {
+            window.__effectsHeld = true;
+            queued.push(() => orig(...args));
+            return;
+          }
+          orig(...args);
+        };
+        return channel;
+      };
+    });
+    await page.goto(`${server.origin}/#/library/${encodeURIComponent(created.id)}`, { waitUntil: "networkidle" });
+    await page.locator(".bn-editor").waitFor();
+    assert.equal(await page.evaluate(() => window.__effectsHeld === true), true);
+    const typed = await page.evaluate(() => {
+      const root = document.querySelector(".bn-editor");
+      if (!(root instanceof HTMLElement)) {
+        return "missing";
+      }
+      const target = root.querySelector("[contenteditable='true']");
+      const field = target instanceof HTMLElement ? target : root;
+      field.focus();
+      const inserted = document.execCommand("insertText", false, "抢跑词");
+      return `${inserted ? "ok" : "fail"}:${root.innerText}`;
+    });
+    assert.equal(typed.includes("抢跑词"), true, typed);
+    assert.equal(JSON.stringify(await getBlocks(created.id)).includes("抢跑词"), false);
+    await page.evaluate(() => window.__releaseEffects());
+    await until(async () => {
+      if ((await page.getByText("已保存", { exact: true }).count()) === 0) {
+        return false;
+      }
+      return JSON.stringify(await getBlocks(created.id)).includes("抢跑词");
+    }, "saved 抢跑词", 4000);
+  } finally {
+    await page.close();
+  }
+});
