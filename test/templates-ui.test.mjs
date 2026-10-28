@@ -1073,4 +1073,70 @@ test("存成模板上一击还在处理时再点会提示稍后再试", async ()
   }
 });
 
+test("套用模板遇到 409 冲突后再点仍用同一把幂等键", async () => {
+  const source = await createPage("冲突后留键");
+  await putBlocks(source.id, [
+    {
+      id: "conflict-sentence",
+      parentBlockId: null,
+      sortKey: "a0",
+      type: "paragraph",
+      props: {},
+      content: [{ type: "text", text: "冲突后的正文", styles: {} }],
+      baseVersion: null,
+    },
+  ]);
+  const saved = await api(`/api/pages/${source.id}/template`, {
+    method: "POST",
+    headers: { "Idempotency-Key": "conflict-seed-once" },
+    body: "{}",
+  });
+  assert.equal(saved.status, 201, saved.text);
+  const before = await pageIds();
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  const keys = [];
+  let conflicted = false;
+  await page.route(/\/api\/pages$/, async (route) => {
+    const request = route.request();
+    if (request.method() !== "POST" || !(request.postData() ?? "").includes("templateId")) {
+      await route.continue();
+      return;
+    }
+    keys.push(await request.headerValue("idempotency-key"));
+    if (!conflicted) {
+      conflicted = true;
+      await route.fetch();
+      await route.fulfill({
+        status: 409,
+        contentType: "application/json",
+        body: JSON.stringify({ error: { code: "CONFLICT", message: "Create key is in progress" } }),
+      });
+      return;
+    }
+    await route.continue();
+  });
+  try {
+    await openLibrary(page);
+    await openTemplateMenu(page);
+    await activate(page.getByRole("menuitem", { name: "冲突后留键", exact: true }));
+    await page.getByRole("alert").filter({ hasText: "没建成" }).waitFor();
+    await activate(page.getByRole("menuitem", { name: "冲突后留键", exact: true }));
+    await until(async () => {
+      const id = await hashId(page);
+      return id !== "" && !before.includes(id);
+    }, "套用后的页");
+    const created = (await pageIds()).filter((id) => !before.includes(id));
+    assert.equal(created.length, 1);
+    assert.equal(keys.length, 2);
+    assert.equal(typeof keys[0], "string");
+    assert.notEqual(keys[0], "");
+    assert.equal(keys[0], keys[1]);
+    await page.getByText("冲突后的正文", { exact: true }).waitFor();
+  } finally {
+    await page.unroute(/\/api\/pages$/).catch(() => {});
+    await page.close();
+  }
+});
+
+
 
