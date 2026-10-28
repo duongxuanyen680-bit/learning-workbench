@@ -296,6 +296,65 @@ test("存成模板后原页不动，套用得到正文和没有数据行的新�
   }
 });
 
+test("刷新还没回来时，已经列出的模板仍能套用", async () => {
+  const source = await createPage("刷新前套用");
+  await putBlocks(source.id, [
+    {
+      id: "refresh-sentence",
+      parentBlockId: null,
+      sortKey: "a0",
+      type: "paragraph",
+      props: {},
+      content: [{ type: "text", text: "刷新前的正文", styles: {} }],
+      baseVersion: null,
+    },
+  ]);
+  const saved = await api(`/api/pages/${source.id}/template`, {
+    method: "POST",
+    headers: { "Idempotency-Key": "refresh-hold-once" },
+    body: "{}",
+  });
+  assert.equal(saved.status, 201, saved.text);
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  let fetches = 0;
+  let release = () => {};
+  await page.route(/\/api\/templates\?kind=page/, async (route) => {
+    fetches += 1;
+    if (fetches > 1) {
+      await new Promise((resolve) => {
+        release = resolve;
+      });
+    }
+    try {
+      await route.continue();
+    } catch {
+      // 页面关掉时，扣住的刷新可能已经结束。
+    }
+  });
+  try {
+    await openLibrary(page);
+    const menu = await openTemplateMenu(page);
+    await menu.getByRole("menuitem", { name: "刷新前套用", exact: true }).waitFor();
+    await page.keyboard.press("Escape");
+    await until(async () => (await page.getByRole("menu", { name: "从模板新建" }).count()) === 0, "菜单关闭");
+    await openTemplateMenu(page);
+    await until(
+      async () => page.getByRole("menuitem", { name: "刷新前套用", exact: true }).isVisible(),
+      "刷新回来之前菜单项还在",
+    );
+    await activate(page.getByRole("menuitem", { name: "刷新前套用", exact: true }));
+    await until(async () => {
+      const id = await hashId(page);
+      return id !== "" && id !== source.id;
+    }, "套用后的新页");
+    await page.getByText("刷新前的正文", { exact: true }).waitFor();
+  } finally {
+    release();
+    await page.unroute(/\/api\/templates\?kind=page/).catch(() => {});
+    await page.close();
+  }
+});
+
 test("套用模板失败时说明没建成，页面名单不变", async () => {
   const created = await api("/api/templates", {
     method: "POST",
