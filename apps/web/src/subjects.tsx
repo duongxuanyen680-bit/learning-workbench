@@ -21,6 +21,11 @@ type ReviewRow = {
   subjectId: string | null;
 };
 
+type GoalFields = {
+  name: string;
+  on: string;
+};
+
 const COLOR_KEYS = ["brown", "red", "orange", "yellow", "green", "blue"] as const;
 const MANUAL = [...COLOR_KEYS, "gray"] as const;
 
@@ -129,6 +134,19 @@ function readReview(value: unknown): ReviewRow[] | null {
   return items;
 }
 
+function readGoal(value: unknown): GoalFields | null | undefined {
+  if (!isRecord(value) || !("goal" in value)) {
+    return undefined;
+  }
+  if (value.goal === null) {
+    return null;
+  }
+  if (!isRecord(value.goal) || typeof value.goal.name !== "string" || typeof value.goal.on !== "string") {
+    return undefined;
+  }
+  return { name: value.goal.name, on: value.goal.on };
+}
+
 function readMoved(value: unknown): number | null {
   if (!isRecord(value) || typeof value.movedCount !== "number") {
     return null;
@@ -161,6 +179,22 @@ function subjectMessage(code: string): string {
     return "这个颜色不能用";
   }
   return "没能保存科目";
+}
+
+function goalMessage(code: string): string {
+  if (code === "goal_incomplete") {
+    return "名称和日期要一起填写，或一起留空";
+  }
+  if (code === "goal_date_invalid") {
+    return "日期无效";
+  }
+  if (code === "name_invalid_chars") {
+    return "名称里不能有换行或控制字符";
+  }
+  if (code === "name_too_long") {
+    return "名称最多 40 个字";
+  }
+  return "没能保存目标日期";
 }
 
 async function loadSubjects(): Promise<Listed> {
@@ -575,5 +609,96 @@ export function ReviewRows({ filter }: { filter: "none" | null }) {
         </div>
       ))}
     </div>
+  );
+}
+
+export function GoalSettings() {
+  const nameRef = useRef<HTMLTextAreaElement>(null);
+  const dateRef = useRef<HTMLInputElement>(null);
+  const [failure, setFailure] = useState("");
+
+  useEffect(() => {
+    let alive = true;
+    fetch("/api/settings/goal")
+      .then(async (response) => {
+        if (!response.ok) {
+          throw new Error("load");
+        }
+        const goal = readGoal(await response.json());
+        if (!alive || goal === undefined) {
+          return;
+        }
+        if (nameRef.current && nameRef.current.value === "") {
+          nameRef.current.value = goal?.name ?? "";
+        }
+        if (dateRef.current && dateRef.current.value === "") {
+          dateRef.current.value = goal?.on ?? "";
+        }
+      })
+      .catch(() => {
+        if (alive) {
+          setFailure("没能读取目标日期");
+        }
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  async function save(goalName: string, goalOn: string) {
+    const response = await fetch("/api/settings/goal", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ goal_name: goalName, goal_on: goalOn }),
+    });
+    if (!response.ok) {
+      setFailure(goalMessage(await readCode(response)));
+      return;
+    }
+    setFailure("");
+    const goal = readGoal(await response.json());
+    if (nameRef.current) {
+      nameRef.current.value = goal?.name ?? "";
+    }
+    if (dateRef.current) {
+      dateRef.current.value = goal?.on ?? "";
+    }
+  }
+
+  return (
+    <form
+      className="card"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void save(nameRef.current?.value ?? "", dateRef.current?.value ?? "");
+      }}
+    >
+      <fieldset>
+        <legend>目标日期</legend>
+        <label className="db-field">
+          目标名称
+          <textarea ref={nameRef} className="subject-name" name="goal_name" aria-label="目标名称" rows={1} />
+        </label>
+        <label className="db-field">
+          目标日期
+          <input ref={dateRef} name="goal_on" aria-label="目标日期" inputMode="numeric" />
+        </label>
+        {failure ? <p role="alert">{failure}</p> : null}
+        <div className="dialog-actions">
+          <button type="submit" className="primary">
+            设定
+          </button>
+          <button
+            type="button"
+            className="ghost"
+            onClick={() => {
+              void save("", "");
+            }}
+          >
+            清空
+          </button>
+        </div>
+      </fieldset>
+    </form>
   );
 }

@@ -5,7 +5,7 @@ import { clearAccent, loadAccent, loadModules, saveAccent, setModuleEnabled, typ
 import { FilesPage } from "./files";
 import { LibraryPage, PageProvider, SidebarPages, TrashPage } from "./materials";
 import { hrefFor, libraryPageId, pageFromHash, pages, reviewSubjectFilter, type ShellPage } from "./nav";
-import { ReviewRows, SubjectLibrary } from "./subjects";
+import { GoalSettings, ReviewRows, SubjectLibrary } from "./subjects";
 import { ParticleField } from "./particles";
 import { SearchHost } from "./search";
 
@@ -309,6 +309,7 @@ function Settings({
           </fieldset>
         </div>
       ) : null}
+      <GoalSettings />
       </div>
     </div>
   );
