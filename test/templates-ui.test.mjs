@@ -654,3 +654,114 @@ test("存成模板连点只建一个模板", async () => {
     await page.close();
   }
 });
+
+async function trashPageTemplates() {
+  const listed = await api("/api/templates?kind=page");
+  assert.equal(listed.status, 200, listed.text);
+  assert.equal(listed.body.nextCursor, null);
+  for (const item of listed.body.templates) {
+    const removed = await api(`/api/pages/${item.id}`, { method: "DELETE" });
+    assert.equal(removed.status, 200, removed.text);
+  }
+}
+
+async function saveSentenceTemplate(title, sentence, key) {
+  const source = await createPage(title);
+  await putBlocks(source.id, [
+    {
+      id: `${key}-sentence`,
+      parentBlockId: null,
+      sortKey: "a0",
+      type: "paragraph",
+      props: {},
+      content: [{ type: "text", text: sentence, styles: {} }],
+      baseVersion: null,
+    },
+  ]);
+  const saved = await api(`/api/pages/${source.id}/template`, {
+    method: "POST",
+    headers: { "Idempotency-Key": key },
+    body: "{}",
+  });
+  assert.equal(saved.status, 201, saved.text);
+  return source;
+}
+
+async function menuNodeStillFocused(node) {
+  try {
+    return await node.evaluate((element) => element.isConnected && element === document.activeElement);
+  } catch {
+    return false;
+  }
+}
+
+test("模板刷新落在聚焦和 Enter 之间时焦点仍在原菜单项", async () => {
+  await trashPageTemplates();
+  const source = await saveSentenceTemplate("焦点仍在的模板", "焦点仍在的正文", "focus-hold-once");
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  let release = () => {};
+  try {
+    await openLibrary(page);
+    const first = await openTemplateMenu(page);
+    await first.getByRole("menuitem", { name: "焦点仍在的模板", exact: true }).waitFor();
+    await page.keyboard.press("Escape");
+    await until(async () => (await page.getByRole("menu", { name: "从模板新建" }).count()) === 0, "菜单关闭");
+    let holding = true;
+    const held = new Promise((resolve) => {
+      release = resolve;
+    });
+    await page.route(/\/api\/templates\?kind=page/, async (route) => {
+      if (holding) {
+        holding = false;
+        await held;
+      }
+      try {
+        await route.continue();
+      } catch {
+        // 页面关掉时，扣住的刷新可能已经结束。
+      }
+    });
+    await openTemplateMenu(page);
+    const item = page.getByRole("menuitem", { name: "焦点仍在的模板", exact: true });
+    await item.focus();
+    const node = await item.elementHandle();
+    assert.ok(node);
+    const finished = page.waitForEvent("requestfinished", (request) => /\/api\/templates\?kind=page/.test(request.url()));
+    release();
+    await finished;
+    await nextFrames(page);
+    assert.equal(await menuNodeStillFocused(node), true, "刷新回来后焦点仍在原菜单项节点上");
+    await activate(item);
+    await until(async () => {
+      const id = await hashId(page);
+      return id !== "" && id !== source.id;
+    }, "套用后的新页");
+    await page.getByText("焦点仍在的正文", { exact: true }).waitFor();
+  } finally {
+    release();
+    await page.unroute(/\/api\/templates\?kind=page/).catch(() => {});
+    await page.close();
+  }
+});
+
+test("视口从窄屏回到宽屏后焦点仍在原菜单项", async () => {
+  await trashPageTemplates();
+  await saveSentenceTemplate("视口仍在的模板", "视口仍在的正文", "viewport-node-once");
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  try {
+    await openLibrary(page);
+    await page.setViewportSize({ width: 560, height: 800 });
+    await sideSettled(page);
+    const menu = await openTemplateMenu(page);
+    const item = menu.getByRole("menuitem", { name: "视口仍在的模板", exact: true });
+    await item.waitFor();
+    await item.focus();
+    const node = await item.elementHandle();
+    assert.ok(node);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await nextFrames(page);
+    assert.equal(await menuNodeStillFocused(node), true, "刷新回来后焦点仍在原菜单项节点上");
+  } finally {
+    await page.close();
+  }
+});
