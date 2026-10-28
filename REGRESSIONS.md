@@ -201,3 +201,43 @@ workerd 的 D 状态在采样里只闪过一两秒，没有一条 D 状态覆盖
 就绪前只改颜色不算待保存。`72a43ac` 故意不把编辑器补上的默认颜色和字重写回。只改这些属性、正文没变，不会出现待保存。
 
 `npm ci` 之后，Wrangler 的停止顺序补丁要等下一次 `npm test` 才重新打上。补丁在 `scripts/patch-dev-stop.cjs`，由测试命令的 `--require` 写入 `node_modules`。不改锁文件。
+
+## 内嵌库换库时，迟到的视图保存写进当前库的确认配置（2026-10-28 15:36 台北，分支 `fix-ackedref`，起点 `6a59019`）
+
+方案来自 Gemini 的分析。三份文件是 `/workspace/workbench-plan/runs/gemini-trial-reply.md`、`gemini-trial-full-code.md`、`gemini-trial-ackedref-reply.md`。Gemini 不能跑代码，下面每条都在这个工作区核实过。
+
+测试名：`test/database-views.test.mjs:1246`「切换数据库后前一个数据库迟到的视图保存不会污染当前数据库的回退配置」。
+
+用 hash 打开另一个资料页时，`PageSurface` 的 key 带页 id，表格卸掉。修复前这条通过，整段 896.335054 毫秒。迟到的写入落在已经卸掉的实例上，竞态测不到。改成同一页里 `editor.updateBlock` 把内嵌 `databaseBlock` 指到另一个 `placement: "inline"` 的库，同一份 `DatabaseTable` 还在。两个内嵌库可以在同一页，唯一索引 `databases_page_host` 只约束 `placement = 'page'`。
+
+修复前失败，整段 1258.640854 毫秒。`aria-pressed` 用 `strictEqual`，实际 `'false'`，期望 `'true'`。位置 `test/database-views.test.mjs:1301`。界面停在看板，第一个库的视图类型也是 `board`。红测试单独提交 `0afd309`。
+
+根因：`persistView` 在 `saveDatabaseView` 返回后先写 `ackedRef`，再看 `dbRef`。A 库的慢保存返回时当前库已经是 B，A 的配置进了 B 的回退。
+
+修法：`55c46e1`。返回后先看 `dbRef`。当前库已经换了就返回，不写 `ackedRef`。同库的旧请求仍更新 `ackedRef`，票号落后才跳过界面。换库这条 889 毫秒通过。同库失败回退 616 毫秒通过。连续切换 839 毫秒通过。
+
+测试名：`test/database-views.test.mjs:1313`「筛选保存失败后的重读期间又改视图，成功之后不再留下没能保存视图」。
+
+Gemini 说 `catch` 里 `reloadRows` 之后没有再检查就 `setNotice`。同一库上可以复现。第一次筛选还在飞时加上第二次，第二次返回 500。回退配置的查询键和 `rowsKeyRef` 不同，`catch` 会 `await reloadRows`。重读期间改成看板并让这次保存成功。成功路径会清掉提示，过期的 `catch` 回来后又写上「没能保存视图」。视图类型不在 `viewQueryKey` 里，看板这次保存自己不重读行。重读来自失败那次的筛选回退。
+
+`getByRole("alert").filter({ hasText: "没能保存视图" }).count()` 在修前数到 0，整段约 1092 毫秒，断言误过。探针读到 `["没能保存视图"]`。改成 `page.locator("[role=alert]").allInnerTexts()` 对 `[]` 做 `deepEqual` 之后才红。
+
+修复前失败，整段 999.96535 毫秒。实际 `['没能保存视图']`，期望 `[]`，操作符 `deepStrictEqual`。位置第 1381 行。看板已经按下。红测试单独提交 `142c095`。
+
+修法：`30354e0`。`reloadRows` 之后如果票号或当前库已经变了，就返回，不写 `rowsKeyRef`，也不 `setNotice`。仍是这次失败、库也没变时，提示还在。这条 866 毫秒通过。同库失败回退 826 毫秒通过。换库回退 832 毫秒通过。
+
+Gemini 另外三处核实后不改产品代码。没有能在修复前失败的测试，所以不提交一条修前就绿的测试。
+
+① 用 generation 挡住「切走再切回原库」。`generation` 只在 `[databaseId, attempt]` 这个 effect 里加一。切回原库之后，旧的成功 PUT 返回时 `dbRef` 又是这个库。未提交探针先扣住 A 的看板保存，切到 B 再切回 A，放开之后再让列表保存返回 500。结果是 `{"whileLoading":{"board":false,"loading":true},"table":"false","board":"true","list":"false","firstType":"board","secondType":"table"}`。界面退回看板，服务器上 A 的类型是 `board`，B 仍是 `table`。这次写入让回退和服务器一致。按 generation 跳过 `ackedRef`，回退会停在切库时读到的表格，和服务器的看板分开。`tailRef` 把保存串成一条，更新的保存要等这次处理完才发出，成功的话会再写 `ackedRef`。不改。
+
+③ 切库 effect 没有立刻清 `desiredRef`、`ackedRef`、`rowsKeyRef`。同一探针在 B 的读取被扣住时，看板按钮不在，页面是「正在读取」。effect 同步把阶段设成 loading，视图按钮卸掉，点不到还拿着旧配置的按钮。两边读取返回后，三份 ref 在加载成功的分支写成新库的配置。不改。
+
+④ effect 的 `.catch` 只查 `alive`。`generation` 没有第二处赋值。切库时清理函数先把 `alive` 写成 false，然后新 effect 才跑。另一支未提交探针把 A 正在飞的 `GET /api/databases/${id}`（路径要精确到库本身，避免连上 `/rows` 和 `/view`）失败掉再切到 B。「表格」随后已经按下，页面没有停在「没能读取表格」。探针接下来才报「先卡住看板保存」，因为看板点在 B 上，扣住的是 A 的视图地址。错误阶段没有粘在 B 上。`.catch` 里的 `alive` 已经挡住旧请求。不改。
+
+`node scripts/check-design-md.mjs` 通过，33 个值。没有改 `DESIGN.md`，没有新颜色、字号、圆角或主按钮。
+
+全量 `npm test` 449 条，449 通过，0 失败，0 跳过，0 取消。整段 478125 毫秒。基线补尾之后是 447，多出来的是上面两条。跑完 `git checkout -- qa/`，截图已还原。
+
+`npm run build` 通过。typecheck 过，网页构建 4.79 秒，worker `wrangler deploy --dry-run` 退出码 0，上传 237.45 KiB。`node scripts/check-licenses.mjs` 退出码 0。`worker/dist` 里没有 `x-workbench-test-user`、`x-workbench-test-workspace`、`usr_test_a`、`usr_test_b`、`test-identity`、`test-main`、`x-workbench-test-now`。全量里的「生产构建产物里没有测试身份注入口」也通过。
+
+不合并，不 push，不部署。
