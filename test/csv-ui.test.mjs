@@ -195,4 +195,68 @@ describe("导入导出 CSV", { concurrency: false }, () => {
       await page.close();
     }
   });
+
+  test("连点导入 CSV 时，忙和上一击还在处理的提示不一样", async () => {
+    const created = await createPage("连点导入表");
+    const database = await api("/api/databases", {
+      method: "POST",
+      body: JSON.stringify({ pageId: created.id, placement: "page" }),
+    });
+    assert.equal(database.status, 201, database.text);
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    try {
+      await openDatabase(page, created.id);
+      await page.getByRole("button", { name: "导入 CSV", exact: true }).click();
+      const dialog = page.getByRole("dialog", { name: "导入 CSV" });
+      await dialog.getByLabel("粘贴 CSV").fill("标题\r\n连点行\r\n");
+      const submit = dialog.getByRole("button", { name: "导入", exact: true });
+      const posts = await submit.evaluate((button) => {
+        const propsKey = Object.keys(button).find((key) => key.startsWith("__reactProps$"));
+        const onClick = propsKey ? button[propsKey].onClick : null;
+        if (typeof onClick !== "function") {
+          throw new Error("没有点到导入按钮处理函数");
+        }
+        const original = window.fetch.bind(window);
+        let count = 0;
+        window.__csvPosts = 0;
+        window.fetch = (input, init = {}) => {
+          const url = typeof input === "string" ? input : input.url;
+          if ((init.method ?? "GET") === "POST" && url.includes("/csv")) {
+            count += 1;
+            window.__csvPosts = count;
+            if (count === 1) {
+              onClick();
+              return new Promise(() => {});
+            }
+          }
+          return original(input, init);
+        };
+        onClick();
+        return count;
+      });
+      assert.equal(posts, 1);
+      await page.evaluate(
+        () =>
+          new Promise((resolve) => {
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve(undefined)));
+          }),
+      );
+      assert.deepEqual(await dialog.getByRole("alert").allInnerTexts(), ["上一次还在处理，稍后再试"]);
+      await until(async () => submit.isDisabled(), "按钮忙");
+      await submit.evaluate((button) => {
+        const propsKey = Object.keys(button).find((key) => key.startsWith("__reactProps$"));
+        button[propsKey].onClick();
+      });
+      await page.evaluate(
+        () =>
+          new Promise((resolve) => {
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve(undefined)));
+          }),
+      );
+      assert.deepEqual(await dialog.getByRole("alert").allInnerTexts(), ["正在导入，稍等一下"]);
+      assert.equal(await page.evaluate(() => window.__csvPosts), 1);
+    } finally {
+      await page.close();
+    }
+  });
 });

@@ -277,4 +277,63 @@ describe("插入模板界面", { concurrency: false }, () => {
       await page.close();
     }
   });
+
+  test("连点插入模板时，忙和上一击还在处理的提示不一样", async () => {
+    await createTemplate("连点提示模板", "连点提示句子", "hint-insert-sentence");
+    const target = await createPage("连点提示页");
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    try {
+      await openPage(page, target.id);
+      const menu = await openInsertMenu(page);
+      const choice = menu.getByRole("menuitem", { name: "连点提示模板", exact: true });
+      await choice.waitFor();
+      const posts = await choice.evaluate((button) => {
+        const propsKey = Object.keys(button).find((key) => key.startsWith("__reactProps$"));
+        const onClick = propsKey ? button[propsKey].onClick : null;
+        if (typeof onClick !== "function") {
+          throw new Error("没有点到插入模板菜单项处理函数");
+        }
+        const original = window.fetch.bind(window);
+        let count = 0;
+        window.__insertPosts = 0;
+        window.fetch = (input, init = {}) => {
+          const url = typeof input === "string" ? input : input.url;
+          if ((init.method ?? "GET") === "POST" && url.includes("/insert-template")) {
+            count += 1;
+            window.__insertPosts = count;
+            if (count === 1) {
+              onClick();
+              return new Promise(() => {});
+            }
+          }
+          return original(input, init);
+        };
+        onClick();
+        return count;
+      });
+      assert.equal(posts, 1);
+      await page.evaluate(
+        () =>
+          new Promise((resolve) => {
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve(undefined)));
+          }),
+      );
+      assert.deepEqual(await page.locator("main").getByRole("alert").allInnerTexts(), ["上一次还在处理，稍后再试"]);
+      await until(async () => choice.isDisabled(), "按钮忙");
+      await choice.evaluate((button) => {
+        const propsKey = Object.keys(button).find((key) => key.startsWith("__reactProps$"));
+        button[propsKey].onClick();
+      });
+      await page.evaluate(
+        () =>
+          new Promise((resolve) => {
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve(undefined)));
+          }),
+      );
+      assert.deepEqual(await page.locator("main").getByRole("alert").allInnerTexts(), ["正在插入，稍等一下"]);
+      assert.equal(await page.evaluate(() => window.__insertPosts), 1);
+    } finally {
+      await page.close();
+    }
+  });
 });

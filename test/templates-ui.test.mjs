@@ -1029,3 +1029,48 @@ test("空白模板被拒绝后再点换一把幂等键，409 冲突后仍用原�
   }
 });
 
+test("存成模板上一击还在处理时再点会提示稍后再试", async () => {
+  const source = await createPage("重复存成模板提示");
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  const pending = [];
+  const templatePath = new RegExp(`/api/pages/${source.id}/template$`);
+  await page.route(templatePath, async (route) => {
+    if (route.request().method() !== "POST") {
+      await route.continue();
+      return;
+    }
+    pending.push(route);
+  });
+  try {
+    await openPage(page, source.id);
+    await page.locator("main").getByRole("textbox", { name: "页面标题", exact: true }).focus();
+    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press("Enter");
+    await page.getByRole("menu", { name: "块操作" }).waitFor();
+    for (let step = 0; step < 20; step += 1) {
+      const label = await page.evaluate(() => document.activeElement?.textContent ?? "");
+      if (label.includes("存成模板")) {
+        break;
+      }
+      await page.keyboard.press("ArrowDown");
+    }
+    await page.evaluate(() => {
+      const item = document.activeElement;
+      item.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      item.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    await nextFrames(page);
+    assert.deepEqual(await page.locator("main").getByRole("alert").allInnerTexts(), ["上一次还在处理，稍后再试"]);
+    await until(() => pending.length === 1, "存成模板请求");
+    await pending[0].continue();
+    await until(() => page.getByText("已存成模板", { exact: true }).isVisible(), "已存成模板");
+  } finally {
+    for (const route of pending.splice(0)) {
+      await route.continue().catch(() => {});
+    }
+    await page.unroute(templatePath).catch(() => {});
+    await page.close();
+  }
+});
+
+

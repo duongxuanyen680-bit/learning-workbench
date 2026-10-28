@@ -473,3 +473,38 @@ test("资料表和垃圾箱表头与单元格对齐", async () => {
     await trash.close();
   }
 });
+
+test("新建子页面还在进行时再点会提示正在新建", async () => {
+  await createPage("忙时父页");
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  const pending = [];
+  await page.route(/\/api\/pages$/, async (route) => {
+    if (route.request().method() !== "POST") {
+      await route.continue();
+      return;
+    }
+    pending.push(route);
+  });
+  try {
+    await openLibrary(page);
+    const button = page.locator("nav").getByRole("button", { name: "在忙时父页下新建子页面", exact: true });
+    await button.click();
+    await until(() => pending.length === 1, "新建子页面请求");
+    await button.click();
+    await page.evaluate(
+      () =>
+        new Promise((resolve) => {
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve(undefined)));
+        }),
+    );
+    assert.deepEqual(await page.locator("nav").getByRole("alert").allInnerTexts(), ["正在新建，稍等一下"]);
+    assert.equal(pending.length, 1);
+  } finally {
+    for (const route of pending.splice(0)) {
+      await route.continue().catch(() => {});
+    }
+    await page.unroute(/\/api\/pages$/).catch(() => {});
+    await page.close();
+  }
+});
+
