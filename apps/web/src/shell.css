@@ -2364,6 +2364,11 @@ dialog h2 {
   left: 0;
 }
 
+.subject-pop-end {
+  left: auto;
+  right: 0;
+}
+
 .history-more { margin-top: 12px; }
 
 .history-list {

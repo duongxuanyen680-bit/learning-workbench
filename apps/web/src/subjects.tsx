@@ -544,7 +544,7 @@ function SubjectPicker({
         {label}
       </button>
       {open ? (
-        <div className="db-pop subject-pop" role="listbox" aria-label="选择科目">
+        <div className="db-pop subject-pop subject-pop-end" role="listbox" aria-label="选择科目">
           <button type="button" role="option" aria-selected={known === null} onClick={() => void choose(null)}>
             <span className="subject-swatch subject-default" aria-hidden="true" />
             不归类
