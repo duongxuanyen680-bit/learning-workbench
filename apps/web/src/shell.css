@@ -2340,6 +2340,10 @@ dialog h2 {
 .db-pop [role="option"]:hover,
 .db-pop [role="option"]:focus-visible { background: var(--hover); }
 
+.sheet > form {
+  margin-bottom: 16px;
+}
+
 .subject-line {
   position: relative;
   display: flex;
