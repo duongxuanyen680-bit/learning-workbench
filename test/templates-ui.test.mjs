@@ -10,9 +10,9 @@ let server;
 let browser;
 
 async function until(check, message, ms = 10000) {
-  const deadline = Date.now() + ms;
+  const deadline = performance.now() + ms;
   let last = null;
-  while (Date.now() < deadline) {
+  while (performance.now() < deadline) {
     try {
       if (await check()) {
         return;
@@ -80,9 +80,50 @@ async function openPage(page, id) {
   await page.locator("main .bn-editor").waitFor();
 }
 
+function nextFrames(page) {
+  return page.evaluate(
+    () =>
+      new Promise((resolve) => {
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => resolve(undefined));
+        });
+      }),
+  );
+}
+
 async function activate(locator) {
+  const page = locator.page();
   await locator.focus();
-  await locator.page().keyboard.press("Enter");
+  const ready = await locator.evaluate((element) => {
+    window.__enterHit = "没收到 Enter";
+    addEventListener(
+      "keydown",
+      (event) => {
+        if (event.key !== "Enter") {
+          return;
+        }
+        const target = event.target;
+        window.__enterHit =
+          target === element
+            ? "item"
+            : `${target.tagName}[${target.getAttribute?.("role") ?? ""}]${target.getAttribute?.("aria-label") ?? ""}${target.isConnected ? "" : "(已卸载)"}`;
+      },
+      { capture: true, once: true },
+    );
+    return {
+      focused: element === document.activeElement,
+      disabled: element.disabled === true,
+      connected: element.isConnected,
+    };
+  });
+  if (!ready.focused || ready.disabled || !ready.connected) {
+    throw new Error(`activate: 按 Enter 前目标不可用 ${JSON.stringify(ready)}`);
+  }
+  await page.keyboard.press("Enter");
+  const hit = await page.evaluate(() => window.__enterHit);
+  if (hit !== "item") {
+    throw new Error(`activate: Enter 落在 ${hit}`);
+  }
 }
 
 async function chooseMenu(page, name) {
@@ -270,14 +311,34 @@ test("存成模板后原页不动，套用得到正文和没有数据行的新�
     await noHorizontalScroll(page);
     await page.screenshot({ path: `${shotDir}/template-560.png` });
     await page.setViewportSize({ width: 1280, height: 800 });
+    await nextFrames(page);
     await page.keyboard.press("Escape");
     await until(async () => (await page.getByRole("menu", { name: "从模板新建" }).count()) === 0, "菜单关闭");
     await openTemplateMenu(page);
     await activate(page.getByRole("menuitem", { name: "周报模板ui", exact: true }));
-    await until(async () => {
-      const id = await hashId(page);
-      return id !== "" && id !== source.id;
-    }, "套用后的新页");
+    try {
+      await until(async () => {
+        const id = await hashId(page);
+        return id !== "" && id !== source.id;
+      }, "套用后的新页");
+    } catch (error) {
+      const scene = await page.evaluate(() => {
+        const menu = document.querySelector('[role="menu"][aria-label="从模板新建"]');
+        const item = [...document.querySelectorAll('[role="menuitem"]')].find((node) => node.textContent === "周报模板ui");
+        const failedAlert = [...document.querySelectorAll('[role="alert"]')].some((node) =>
+          (node.textContent ?? "").includes("没建成"),
+        );
+        return {
+          hash: location.hash,
+          menuOpen: menu !== null,
+          itemDisabled: item instanceof HTMLButtonElement ? item.disabled : null,
+          failedAlert,
+        };
+      });
+      const failure = error instanceof Error ? error : new Error(String(error));
+      failure.message += ` ${JSON.stringify(scene)}`;
+      throw failure;
+    }
     const createdId = await hashId(page);
     await page.getByText("抄来的正文", { exact: true }).waitFor();
     assert.equal(await page.locator("main").getByRole("textbox", { name: "页面标题", exact: true }).inputValue(), "");
