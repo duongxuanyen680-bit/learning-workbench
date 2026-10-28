@@ -879,3 +879,95 @@ test("模板刷新回来后焦点留在已经聚焦的后一项", async () => {
     await page.close();
   }
 });
+
+async function menuAlert(page) {
+  const alert = page.getByRole("menu", { name: "从模板新建" }).getByRole("alert");
+  await until(async () => (await alert.count()) === 1, "出现提示");
+  return (await alert.innerText()).trim();
+}
+
+async function repeatWhileCreating(page, itemName, urlPart, bodyPart) {
+  const item = page.getByRole("menuitem", { name: itemName, exact: true });
+  await until(() => item.isVisible(), itemName);
+  return item.evaluate(
+    (button, match) => {
+      const propsKey = Object.keys(button).find((key) => key.startsWith("__reactProps$"));
+      const onClick = propsKey ? button[propsKey].onClick : null;
+      if (typeof onClick !== "function") {
+        throw new Error(`没有点到菜单项处理函数 ${Object.keys(button).join(",")}`);
+      }
+      const original = window.fetch.bind(window);
+      let posts = 0;
+      window.__createPosts = 0;
+      window.fetch = (input, init = {}) => {
+        const url = typeof input === "string" ? input : input.url;
+        const body = typeof init.body === "string" ? init.body : "";
+        if ((init.method ?? "GET") === "POST" && url.includes(match.urlPart) && body.includes(match.bodyPart)) {
+          posts += 1;
+          window.__createPosts = posts;
+          if (posts === 1) {
+            // 创建请求已经发出、这次渲染的 busy 仍是 false。再进一次处理函数，走上一击还在处理。
+            onClick();
+            return new Promise(() => {});
+          }
+        }
+        return original(input, init);
+      };
+      onClick();
+      return posts;
+    },
+    { urlPart, bodyPart },
+  );
+}
+
+async function clickWhileBusy(page, itemName) {
+  const item = page.getByRole("menuitem", { name: itemName, exact: true });
+  await until(async () => item.isDisabled(), "按钮忙");
+  await item.evaluate((button) => {
+    const propsKey = Object.keys(button).find((key) => key.startsWith("__reactProps$"));
+    const onClick = propsKey ? button[propsKey].onClick : null;
+    if (typeof onClick !== "function") {
+      throw new Error(`没有点到菜单项处理函数 ${Object.keys(button).join(",")}`);
+    }
+    // 忙的时候按钮是禁用的，普通点击进不去。这里走的是当前这次渲染里的处理函数。
+    onClick();
+  });
+  await nextFrames(page);
+}
+
+test("连点时，忙和上一击还在处理的提示不一样", async () => {
+  const source = await createPage("连点提示");
+  const saved = await api(`/api/pages/${source.id}/template`, {
+    method: "POST",
+    headers: { "Idempotency-Key": "double-hint-once" },
+    body: "{}",
+  });
+  assert.equal(saved.status, 201, saved.text);
+  const applyPage = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  try {
+    await openLibrary(applyPage);
+    await openTemplateMenu(applyPage);
+    assert.equal(await repeatWhileCreating(applyPage, "连点提示", "/api/pages", "templateId"), 1);
+    assert.equal(await menuAlert(applyPage), "上一次还在处理，稍后再试");
+    await clickWhileBusy(applyPage, "连点提示");
+    assert.equal(await menuAlert(applyPage), "正在新建，稍等一下");
+    assert.equal(await applyPage.evaluate(() => window.__createPosts), 1);
+    assert.equal(await applyPage.evaluate(() => location.hash), "#/library");
+  } finally {
+    await applyPage.close();
+  }
+
+  const blankPage = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  try {
+    await openLibrary(blankPage);
+    await openTemplateMenu(blankPage);
+    assert.equal(await repeatWhileCreating(blankPage, "新建空白模板", "/api/templates", '"title":""'), 1);
+    assert.equal(await menuAlert(blankPage), "上一次还在处理，稍后再试");
+    await clickWhileBusy(blankPage, "新建空白模板");
+    assert.equal(await menuAlert(blankPage), "正在新建，稍等一下");
+    assert.equal(await blankPage.evaluate(() => window.__createPosts), 1);
+    assert.equal(await blankPage.evaluate(() => location.hash), "#/library");
+  } finally {
+    await blankPage.close();
+  }
+});
