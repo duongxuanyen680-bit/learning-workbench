@@ -330,12 +330,12 @@ export function claimIntent(id: string): string | null {
   return key;
 }
 
-export function settleIntent(id: string, done: boolean): void {
+export function settleIntent(id: string, done: boolean, dropKey = false): void {
   const existing = intents.get(id);
   if (!existing) {
     return;
   }
-  if (done) {
+  if (done || dropKey) {
     intents.delete(id);
     return;
   }
@@ -361,6 +361,16 @@ export async function loadPage(id: string): Promise<LivePage | null> {
   return readLivePage(await response.json());
 }
 
+export class CreateError extends Error {
+  status: number;
+
+  constructor(status: number) {
+    super(`create ${status}`);
+    this.name = "CreateError";
+    this.status = status;
+  }
+}
+
 export async function createPage(parentId: string | null, templateId?: string, idempotencyKey?: string): Promise<LivePage> {
   const payload: { title: string; icon: null; parentId: string | null; templateId?: string } = {
     title: "",
@@ -380,7 +390,7 @@ export async function createPage(parentId: string | null, templateId?: string, i
     body: JSON.stringify(payload),
   });
   if (!response.ok) {
-    throw new Error("create");
+    throw new CreateError(response.status);
   }
   const created = readLivePage(await response.json());
   notifyPagesChanged();

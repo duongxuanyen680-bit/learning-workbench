@@ -30,6 +30,7 @@ import {
 } from "react";
 import {
   claimIntent,
+  CreateError,
   createDatabase,
   createPage,
   createTemplate,
@@ -1030,12 +1031,14 @@ function LibraryList() {
   }
 
   async function applyTemplate(templateId: string) {
+    const intentId = `apply:${templateId}`;
     if (busy) {
+      setTemplateAlert("没建成");
       return;
     }
-    const intentId = `apply:${templateId}`;
     const key = claimIntent(intentId);
     if (key === null) {
+      setTemplateAlert("没建成");
       return;
     }
     setBusy(true);
@@ -1045,8 +1048,9 @@ function LibraryList() {
       settleIntent(intentId, true);
       setTemplateOpen(false);
       window.location.hash = pageHref(created.id);
-    } catch {
-      settleIntent(intentId, false);
+    } catch (error) {
+      const status = error instanceof CreateError ? error.status : null;
+      settleIntent(intentId, false, status === 400 || status === 404 || status === 409);
       setTemplateAlert("没建成");
     } finally {
       setBusy(false);
@@ -1054,12 +1058,14 @@ function LibraryList() {
   }
 
   async function blankTemplate() {
+    const intentId = "blank-template";
     if (busy) {
+      setTemplateAlert("没能新建模板");
       return;
     }
-    const intentId = "blank-template";
     const key = claimIntent(intentId);
     if (key === null) {
+      setTemplateAlert("没能新建模板");
       return;
     }
     setBusy(true);
