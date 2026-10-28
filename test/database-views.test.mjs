@@ -142,6 +142,42 @@ async function openLibrary(page, id) {
   await page.locator("main").waitFor();
 }
 
+async function retargetDatabaseBlock(page, databaseId) {
+  await page.evaluate((id) => {
+    const root = document.querySelector(".db-embed");
+    const key = root && Object.keys(root).find((name) => name.startsWith("__reactFiber$"));
+    if (!root || !key) {
+      throw new Error("没有内嵌数据库");
+    }
+    const stack = [root[key]];
+    let up = root[key];
+    while (up) {
+      stack.push(up);
+      up = up.return;
+    }
+    const seen = new Set();
+    while (stack.length) {
+      const current = stack.pop();
+      if (!current || seen.has(current)) {
+        continue;
+      }
+      seen.add(current);
+      const props = current.memoizedProps;
+      if (props && props.editor && props.block && props.block.type === "databaseBlock") {
+        props.editor.updateBlock(props.block.id, { type: "databaseBlock", props: { databaseId: id } });
+        return;
+      }
+      if (current.child) {
+        stack.push(current.child);
+      }
+      if (current.sibling) {
+        stack.push(current.sibling);
+      }
+    }
+    throw new Error("没有数据库块");
+  }, databaseId);
+}
+
 async function keysBeforeNextTask(page, codes) {
   await page.evaluate(async (steps) => {
     const active = document.activeElement;
@@ -1202,6 +1238,73 @@ test("后一次视图保存失败时，界面停在服务器已经接受的那�
     assert.equal(await page.getByRole("button", { name: "表格", exact: true }).getAttribute("aria-pressed"), "false");
     const stored = await databaseOf(database.id);
     assert.equal(stored.type, "board");
+  } finally {
+    await page.close();
+  }
+});
+
+test("切换数据库后前一个数据库迟到的视图保存不会污染当前数据库的回退配置", async () => {
+  const host = await createPage("跨库视图甲");
+  const firstDb = await createDatabase(host.id, "inline");
+  const secondDb = await createDatabase(host.id, "inline");
+  const blockId = `cross-${firstDb.id.slice(0, 8)}`;
+  await putBlocks(host.id, [
+    {
+      id: blockId,
+      parentBlockId: null,
+      sortKey: "a0",
+      type: "databaseBlock",
+      props: { databaseId: firstDb.id },
+      content: null,
+      baseVersion: null,
+    },
+  ]);
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  let releaseFirst = () => {};
+  let sawFirst = false;
+  try {
+    await page.route(`**/api/databases/${firstDb.id}/view`, async (route) => {
+      const request = route.request();
+      if (request.method() !== "PUT") {
+        await route.continue();
+        return;
+      }
+      sawFirst = true;
+      await new Promise((resolve) => {
+        releaseFirst = resolve;
+      });
+      await route.continue();
+    });
+    await page.route(`**/api/databases/${secondDb.id}/view`, async (route) => {
+      const request = route.request();
+      if (request.method() !== "PUT") {
+        await route.continue();
+        return;
+      }
+      await route.fulfill({ status: 500, contentType: "application/json", body: "{}" });
+    });
+    await openLibrary(page, host.id);
+    await page.getByRole("button", { name: "表格", pressed: true }).waitFor();
+    await page.getByRole("button", { name: "看板", exact: true }).click();
+    await until(() => sawFirst, "先卡住第一个数据库的视图保存");
+    await retargetDatabaseBlock(page, secondDb.id);
+    await page.getByRole("button", { name: "表格", pressed: true }).waitFor();
+
+    const firstSaved = page.waitForResponse(
+      (res) => res.url().includes(`/api/databases/${firstDb.id}/view`) && res.request().method() === "PUT",
+    );
+    releaseFirst();
+    await firstSaved;
+
+    await page.getByRole("button", { name: "列表", exact: true }).click();
+    await page.getByRole("alert").filter({ hasText: "没能保存视图" }).waitFor();
+    assert.equal(await page.getByRole("button", { name: "表格", exact: true }).getAttribute("aria-pressed"), "true");
+    assert.equal(await page.getByRole("button", { name: "看板", exact: true }).getAttribute("aria-pressed"), "false");
+    assert.equal(await page.getByRole("button", { name: "列表", exact: true }).getAttribute("aria-pressed"), "false");
+    const firstStored = await databaseOf(firstDb.id);
+    const secondStored = await databaseOf(secondDb.id);
+    assert.equal(firstStored.type, "board");
+    assert.equal(secondStored.type, "table");
   } finally {
     await page.close();
   }
