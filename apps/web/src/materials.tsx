@@ -969,7 +969,6 @@ function LibraryList() {
     }
     let alive = true;
     setTemplateFailed(false);
-    setTemplates(null);
     listTemplates({ kind: "page" }).then(
       (items) => {
         if (alive) {
