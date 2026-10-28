@@ -1067,6 +1067,7 @@ test("连续切换视图时，后发出的请求才是最终结果", async () =>
   const database = await createDatabase(created.id, "page");
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   const bodies = [];
+  const settled = [];
   let releaseFirst = () => {};
   let sawFirst = false;
   try {
@@ -1085,6 +1086,7 @@ test("连续切换视图时，后发出的请求才是最终结果", async () =>
         });
       }
       await route.continue();
+      settled.push(body);
     });
     await openLibrary(page, created.id);
     await page.getByRole("button", { name: "表格", pressed: true }).waitFor();
@@ -1095,6 +1097,7 @@ test("连续切换视图时，后发出的请求才是最终结果", async () =>
     await until(async () => (await page.getByRole("button", { name: "列表", exact: true }).getAttribute("aria-pressed")) === "true", "列表保持选中");
     assert.equal(await page.getByRole("button", { name: "看板", exact: true }).getAttribute("aria-pressed"), "false");
     await until(async () => bodies.at(-1)?.type === "list", "最后一次请求是列表");
+    await until(() => settled.at(-1)?.type === "list", "最后一次保存已经落地");
     const stored = await databaseOf(database.id);
     assert.equal(stored.type, "list");
     assert.equal(bodies[0].type, "board");
@@ -1112,6 +1115,7 @@ test("连续加筛选时，后发出的请求才是最终结果", async () => {
   await addRow(database.id, "乙");
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   const bodies = [];
+  const settled = [];
   let releaseFirst = () => {};
   let sawFirst = false;
   try {
@@ -1121,7 +1125,8 @@ test("连续加筛选时，后发出的请求才是最终结果", async () => {
         await route.continue();
         return;
       }
-      bodies.push(request.postDataJSON());
+      const body = request.postDataJSON();
+      bodies.push(body);
       if (!sawFirst) {
         sawFirst = true;
         await new Promise((resolve) => {
@@ -1129,6 +1134,7 @@ test("连续加筛选时，后发出的请求才是最终结果", async () => {
         });
       }
       await route.continue();
+      settled.push(body);
     });
     await openLibrary(page, created.id);
     await page.getByRole("link", { name: "甲", exact: true }).waitFor();
@@ -1148,6 +1154,7 @@ test("连续加筛选时，后发出的请求才是最终结果", async () => {
     await page.getByRole("button", { name: "数量 大于 8", exact: true }).waitFor();
     releaseFirst();
     await until(async () => bodies.at(-1)?.filters?.length === 2, "最后一次请求带两条筛选");
+    await until(() => settled.at(-1)?.filters?.length === 2, "最后一次保存已经落地");
     await page.getByRole("button", { name: "数量 大于 0", exact: true }).waitFor();
     await page.getByRole("button", { name: "数量 大于 8", exact: true }).waitFor();
     const stored = await databaseOf(database.id);
