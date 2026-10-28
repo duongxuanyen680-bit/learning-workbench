@@ -1012,7 +1012,7 @@ function LibraryList() {
       return;
     }
     templateRef.current?.querySelector<HTMLButtonElement>("[role=menuitem]")?.focus();
-  }, [templateOpen, templates]);
+  }, [templateOpen]);
 
   async function onCreate() {
     if (busy) {
