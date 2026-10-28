@@ -971,3 +971,61 @@ test("连点时，忙和上一击还在处理的提示不一样", async () => {
     await blankPage.close();
   }
 });
+
+test("空白模板被拒绝后再点换一把幂等键，409 冲突后仍用原键", async () => {
+  const before = await api("/api/templates?kind=page");
+  assert.equal(before.status, 200, before.text);
+  const beforeIds = before.body.templates.map((item) => item.id);
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  const keys = [];
+  let step = 0;
+  await page.route(/\/api\/templates$/, async (route) => {
+    const request = route.request();
+    const payload = request.postData() ?? "";
+    if (request.method() !== "POST" || !payload.includes('"title":""')) {
+      await route.continue();
+      return;
+    }
+    keys.push(await request.headerValue("idempotency-key"));
+    step += 1;
+    if (step === 1) {
+      await route.fulfill({
+        status: 400,
+        contentType: "application/json",
+        body: JSON.stringify({ error: { code: "VALIDATION_ERROR", message: "template" } }),
+      });
+      return;
+    }
+    if (step === 2) {
+      await route.fulfill({
+        status: 409,
+        contentType: "application/json",
+        body: JSON.stringify({ error: { code: "CONFLICT", message: "Create key is in progress" } }),
+      });
+      return;
+    }
+    await route.continue();
+  });
+  try {
+    await openLibrary(page);
+    await openTemplateMenu(page);
+    await activate(page.getByRole("menuitem", { name: "新建空白模板", exact: true }));
+    await page.getByRole("alert").filter({ hasText: "没能新建模板" }).waitFor();
+    await activate(page.getByRole("menuitem", { name: "新建空白模板", exact: true }));
+    await page.getByRole("alert").filter({ hasText: "没能新建模板" }).waitFor();
+    await activate(page.getByRole("menuitem", { name: "新建空白模板", exact: true }));
+    await until(() => page.getByText("这是模板，资料列表里不会出现", { exact: true }).isVisible(), "空白模板");
+    const after = await api("/api/templates?kind=page");
+    const created = after.body.templates.filter((item) => !beforeIds.includes(item.id) && item.title === "");
+    assert.equal(created.length, 1);
+    assert.equal(keys.length, 3);
+    assert.equal(typeof keys[0], "string");
+    assert.notEqual(keys[0], "");
+    assert.notEqual(keys[0], keys[1]);
+    assert.equal(keys[1], keys[2]);
+  } finally {
+    await page.unroute(/\/api\/templates$/).catch(() => {});
+    await page.close();
+  }
+});
+
