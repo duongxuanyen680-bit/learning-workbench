@@ -7,8 +7,8 @@ let server;
 let browser;
 
 async function until(check, message) {
-  const deadline = Date.now() + 10000;
-  while (Date.now() < deadline) {
+  const deadline = performance.now() + 10000;
+  while (performance.now() < deadline) {
     if (await check()) {
       return;
     }
@@ -66,8 +66,8 @@ async function keyboardGrab(page, label, key) {
   let dragged = false;
   for (let attempt = 0; attempt < 4 && !dragged; attempt += 1) {
     await page.keyboard.press(key);
-    const deadline = Date.now() + 800;
-    while (Date.now() < deadline) {
+    const deadline = performance.now() + 800;
+    while (performance.now() < deadline) {
       const next = await row.evaluate((element) => getComputedStyle(element).transform);
       if (next !== resting) {
         dragged = true;

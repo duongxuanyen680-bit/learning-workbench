@@ -32,8 +32,8 @@ async function until(check, message, ms = 10000) {
 }
 
 async function stays(check, ms, message) {
-  const deadline = Date.now() + ms;
-  while (Date.now() < deadline) {
+  const deadline = performance.now() + ms;
+  while (performance.now() < deadline) {
     if (!(await check())) {
       throw new Error(message);
     }

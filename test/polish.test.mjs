@@ -7,8 +7,8 @@ let server;
 let browser;
 
 async function until(check, message) {
-  const deadline = Date.now() + 10000;
-  while (Date.now() < deadline) {
+  const deadline = performance.now() + 10000;
+  while (performance.now() < deadline) {
     if (await check()) {
       return;
     }
