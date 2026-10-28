@@ -829,3 +829,53 @@ test("套用被拒绝后再点换一把幂等键", async () => {
     await page.close();
   }
 });
+
+test("模板刷新回来后焦点留在已经聚焦的后一项", async () => {
+  await trashPageTemplates();
+  await saveSentenceTemplate("刷新顺序甲", "顺序甲的正文", "order-a-once");
+  await saveSentenceTemplate("刷新顺序乙", "顺序乙的正文", "order-b-once");
+  const listed = await api("/api/templates?kind=page");
+  assert.equal(listed.status, 200, listed.text);
+  assert.equal(listed.body.nextCursor, null);
+  const ordered = [...listed.body.templates].sort((left, right) => (left.id < right.id ? -1 : 1));
+  assert.equal(ordered.length, 2);
+  const later = ordered[1].title;
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  let release = () => {};
+  try {
+    await openLibrary(page);
+    const first = await openTemplateMenu(page);
+    await first.getByRole("menuitem", { name: later, exact: true }).waitFor();
+    await page.keyboard.press("Escape");
+    await until(async () => (await page.getByRole("menu", { name: "从模板新建" }).count()) === 0, "菜单关闭");
+    let holding = true;
+    const held = new Promise((resolve) => {
+      release = resolve;
+    });
+    await page.route(/\/api\/templates\?kind=page/, async (route) => {
+      if (holding) {
+        holding = false;
+        await held;
+      }
+      try {
+        await route.continue();
+      } catch {
+        // 页面关掉时，扣住的刷新可能已经结束。
+      }
+    });
+    await openTemplateMenu(page);
+    const item = page.getByRole("menuitem", { name: later, exact: true });
+    await item.focus();
+    const node = await item.elementHandle();
+    assert.ok(node);
+    const finished = page.waitForEvent("requestfinished", (request) => /\/api\/templates\?kind=page/.test(request.url()));
+    release();
+    await finished;
+    await nextFrames(page);
+    assert.equal(await menuNodeStillFocused(node), true, "刷新回来后焦点仍在原菜单项节点上");
+  } finally {
+    release();
+    await page.unroute(/\/api\/templates\?kind=page/).catch(() => {});
+    await page.close();
+  }
+});
