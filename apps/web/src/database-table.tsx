@@ -1928,9 +1928,12 @@ export function DatabaseTable({ databaseId, variant }: { databaseId: string; var
       }
       try {
         const saved = await saveDatabaseView(id, snapshot);
+        if (dbRef.current !== id) {
+          return;
+        }
         const acked = mergeConfig(snapshot, saved);
         ackedRef.current = acked;
-        if (ticket !== ticketRef.current || dbRef.current !== id) {
+        if (ticket !== ticketRef.current) {
           return;
         }
         desiredRef.current = acked;
