@@ -3,7 +3,7 @@ import { buildReviewSeed, type UserId } from "@workbench/domain";
 import { objectStore } from "./files";
 import { handle } from "./handler";
 import { jsonError, mapError, pageSizeOf } from "./http";
-import { ensureTestUser, resetReviewFixture, resolveTestIdentity, resolveTestNow } from "./test-identity";
+import { dangleReviewSubject, ensureTestUser, resetReviewFixture, resolveTestIdentity, resolveTestNow } from "./test-identity";
 
 const TEST_WORKSPACE = "/api/x-workbench-test-workspace";
 
@@ -38,6 +38,14 @@ async function workspace(request: Request, env: Env, userId: UserId): Promise<Re
   return Response.json({ pages, blocks, databases, views, files });
 }
 
+function dangleField(payload: unknown, key: string): string | null {
+  if (typeof payload !== "object" || payload === null || !(key in payload)) {
+    return null;
+  }
+  const value = Reflect.get(payload, key);
+  return typeof value === "string" && value !== "" ? value : null;
+}
+
 // Test entry only. prod.ts does not import this file, so the production bundle cannot link it.
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
@@ -52,6 +60,16 @@ export default {
       if (pathname === "/api/x-workbench-test-review-reset" && request.method === "POST") {
         await resetReviewFixture(env.DB, userId);
         return Response.json({ reset: true });
+      }
+      if (pathname === "/api/x-workbench-test-review-dangle" && request.method === "POST") {
+        const payload: unknown = await request.json();
+        const itemId = dangleField(payload, "itemId");
+        const subjectId = dangleField(payload, "subjectId");
+        if (itemId === null || subjectId === null) {
+          return jsonError(400, "VALIDATION_ERROR", "Invalid dangle");
+        }
+        const ok = await dangleReviewSubject(env.DB, userId, itemId, subjectId);
+        return ok ? Response.json({ dangled: true }) : jsonError(404, "NOT_FOUND", "Not found");
       }
       if (pathname === TEST_WORKSPACE) {
         return await workspace(request, env, userId);

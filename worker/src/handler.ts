@@ -3,6 +3,7 @@ import {
   ValidationError,
   parseAccent,
   parseChangesSince,
+  parseGoal,
   parseWorkspaceExport,
   storeZip,
   type ObjectStore,
@@ -73,6 +74,12 @@ export async function handle(
     }
     if (!path.startsWith("/api/")) {
       return assets.fetch(request);
+    }
+    if (path === "/api/settings/goal" && request.method === "GET") {
+      return Response.json({ goal: await data.getGoal() });
+    }
+    if (path === "/api/settings/goal" && request.method === "PUT") {
+      return Response.json({ goal: await data.putGoal(parseGoal(await readJson(request))) });
     }
     if (request.method === "GET" && path === "/api/me") {
       return Response.json({ id: userId });

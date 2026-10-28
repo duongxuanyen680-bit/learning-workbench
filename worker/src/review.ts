@@ -1,9 +1,13 @@
 import {
+  ValidationError,
   parseAnswer,
   parseLibraryPatch,
   parseReviewCreate,
   parseReviewSubject,
+  parseSubjectCreate,
+  parseSubjectPatch,
   parseUndo,
+  presentSubject,
   type UserData,
 } from "@workbench/domain";
 import { jsonError, parsePathId, readJson } from "./http";
@@ -39,12 +43,60 @@ export async function routeReview(request: Request, url: URL, data: UserData): P
     }
   }
 
+  if (path === "/api/review/subjects" && method === "GET") {
+    const listed = await data.listSubjects();
+    return Response.json({
+      subjects: listed.subjects.map((row) => presentSubject(row)),
+      uncategorizedCount: listed.uncategorizedCount,
+    });
+  }
+  if (path === "/api/review/subjects" && method === "POST") {
+    const created = await data.createSubject(parseSubjectCreate(await readJson(request)));
+    return Response.json(presentSubject(created), { status: 201 });
+  }
+  const subject = path.match(/^\/api\/review\/subjects\/([^/]+)$/);
+  if (subject && method === "GET") {
+    const stored = await data.getSubject(parsePathId(subject[1] ?? ""));
+    return stored ? Response.json(presentSubject(stored)) : missing();
+  }
+  if (subject && method === "PATCH") {
+    const stored = await data.patchSubject(parsePathId(subject[1] ?? ""), parseSubjectPatch(await readJson(request)));
+    return stored ? Response.json(presentSubject(stored)) : missing();
+  }
+  if (subject && method === "DELETE") {
+    const moveTo = url.searchParams.get("moveTo");
+    if (moveTo !== null && moveTo !== "none") {
+      throw new ValidationError("Move target is invalid");
+    }
+    const removed = await data.deleteSubject(parsePathId(subject[1] ?? ""), moveTo === "none");
+    if (!removed) {
+      return missing();
+    }
+    if ("itemCount" in removed) {
+      return Response.json(
+        {
+          itemCount: removed.itemCount,
+          error: { code: "subject_has_items", message: "Subject still has review items" },
+        },
+        { status: 409 },
+      );
+    }
+    return Response.json({ movedCount: removed.movedCount });
+  }
+
   if (path === "/api/review/items" && method === "POST") {
     const created = await data.createReviewItem(parseReviewCreate(await readJson(request)));
     return created ? Response.json(created, { status: 201 }) : missing();
   }
   if (path === "/api/review/items" && method === "GET") {
-    return Response.json({ items: await data.listReviewItems() });
+    const filter = url.searchParams.get("subject");
+    if (filter === null) {
+      return Response.json({ items: await data.listReviewItems() });
+    }
+    if (filter === "none") {
+      return Response.json({ items: await data.listReviewItems(true) });
+    }
+    throw new ValidationError("Subject filter is invalid");
   }
 
   const answer = path.match(/^\/api\/review\/items\/([^/]+)\/answer$/);
