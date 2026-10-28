@@ -1080,8 +1080,9 @@ function LibraryList() {
       settleIntent(intentId, true);
       setTemplateOpen(false);
       window.location.hash = pageHref(created.pageId);
-    } catch {
-      settleIntent(intentId, false);
+    } catch (error) {
+      const status = error instanceof CreateError ? error.status : null;
+      settleIntent(intentId, false, status === 400 || status === 404);
       setTemplateAlert("没能新建模板");
     } finally {
       setBusy(false);

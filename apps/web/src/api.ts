@@ -1385,7 +1385,7 @@ export async function createTemplate(
     body: JSON.stringify(input),
   });
   if (response.status !== 201) {
-    throw new Error("template");
+    throw new CreateError(response.status);
   }
   const record = plainRecord(await response.json());
   const summary = readTemplateSummary(record);
