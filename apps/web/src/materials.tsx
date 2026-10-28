@@ -1011,8 +1011,13 @@ function LibraryList() {
       }
       return;
     }
-    templateRef.current?.querySelector<HTMLButtonElement>("[role=menuitem]")?.focus();
-  }, [templateOpen]);
+    const menu = templateRef.current;
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && menu?.contains(active) && active.getAttribute("role") === "menuitem") {
+      return;
+    }
+    menu?.querySelector<HTMLButtonElement>("[role=menuitem]")?.focus();
+  }, [templateOpen, templates]);
 
   async function onCreate() {
     if (busy) {
