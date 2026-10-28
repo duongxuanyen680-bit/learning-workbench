@@ -170,6 +170,26 @@ workerd 的 D 状态在采样里只闪过一两秒，没有一条 D 状态覆盖
 
 修法：未修。不改这条测试，不改产品代码。
 
+第五轮（2026-10-28，起点 `a01fb8b`）。发现在 `flake5-findings.md`。打点只在脱离的工作区，补丁是 `flake5-wip.patch`。主树没有第 5 轮提交。
+
+套用条在 30 遍里没有再出现「套用后的新页」。正常打点是 create 约 14 毫秒、refresh 约 5 到 6 毫秒，然后写 hash。30 遍里两败。一败是「存成模板连点只建一个模板」，`openPage` 超时，vmstat 空了 165 秒，算客机停顿。另一败是「空白模板响应丢失后再点仍是同一个模板」，等「没能新建模板」约 30 秒，vmstat 没有空档。CPU 加压时这条又等了约 30 秒，没有 vmfork。验收 r4 那次等 hash 的 10 秒是停顿结束之后才开始的。`until()` 用 `Date.now()` 算截止时间，客机恢复后墙钟一跳就会当场超时。node 的 `duration_ms` 看不出这段。
+
+第六轮（2026-10-28）。按用户评审 `flake5-user-review.md`（本地 Playwright 1.63）和 Muse `flake5-muse-reply.md`、`flake5-muse-reply2.md`。提示文案用现成的「没建成」和「没能新建模板」。Muse 后一封把丢键收成 400、404、409 和被污染的重复键。408、429、5xx、网络错误、解析错误留键。
+
+(a) `59c401c`。三个文件里的 `until()` 改用 `performance.now()`，签名和 10 秒不动。`snapshots-ui` 的 `stays()` 仍用 `Date.now()`。`activate` 仍是 focus 加 Enter，按键没有落在那个活着的菜单项上就报出落点。回到 1280 之后先等两帧再按 Escape。套用失败时附上 hash、菜单是否开着、菜单项是否禁用、有没有「没建成」。当时 `templates-ui` 8 条过，`import-ui` 4 条过，`snapshots-ui` 6 条过。
+
+(b) `d52979a`。刷新落在聚焦和 Enter 之间、以及窄屏回到宽屏，这两条当时都是绿的。焦点仍在原节点上。没有为它们改列表 key，也没有改布局树。窄屏本来就是 CSS。
+
+接着单独循环 30 遍，6 遍失败。报错是 `activate: 按 Enter 前目标不可用`，`focused` 为 false，节点还连着。套用条和空白模板条都会中。原因是模板列表一换，聚焦 effect 就把焦点拉回第一项。`c688c14` 先提交失败测试「模板刷新回来后焦点留在已经聚焦的后一项」，断言得到 false。`cdeb99b` 改成只在菜单打开时聚焦。下一轮 30 遍里 1 遍失败，键盘新建空白模板等「空白模板」超时，整段约 19 秒。列表刷新把按钮换掉之后，焦点掉了，又没有人把它放回去。`7abd6bb` 改成列表刷新时，焦点已经在某个菜单项上就留在那里，否则才聚焦第一项。这之后 30 遍都是 `EXIT:0`，每遍 12 条。
+
+(c) `67dbec9` 在改产品之前失败。两次 `Idempotency-Key` 相同。`2fb04d0` 让 `createPage` 抛 `CreateError`，带上 HTTP 状态码。`store.create` 仍先等 `refresh()` 再返回，错误原样冒到 `applyTemplate`。`settleIntent` 增加 `dropKey`，默认 false，所以导入、插入、存成模板的失败留键不变。套用在 400、404、409 时丢掉键。忙或者 `claimIntent` 返回 null 时弹出「没建成」。空白模板的两处无声返回改成「没能新建模板」。`createTemplate` 仍没有状态码，500 继续留同一把键。改完后这条换键测试通过，原来的 500 留键测试也通过。
+
+幂等键写在 `pages.create_key`。模板套用在 `packages/dal/src/pages.ts` 的 `createPage` 里，和页行放进同一次 `db.batch` 时写入。请求刚到、INSERT 之前不写。回放读活页，`deleted_at IS NULL AND database_id IS NULL`。唯一索引是 `pages_plain_create_key`（`worker/migrations/0010_snapshot_retention.sql`）。没有 TTL。页被移进垃圾箱时这列被写成 NULL。被污染的重复键是 `ValidationError`，HTTP 400。模板不存在是 404。冲突且回放失败是 409「Create key is in progress」。409 也丢键，第一击若稍后提交成功，下一击的新键可能再建成一页。浏览器里的 Map 随页面重载消失。服务端的键还在，所以同一次打开里的重试能回放，重新打开之后的新键会再建一页。batch 提交之后如果搜索索引再抛错，键已经在库里，留键的重试会回到同一页。
+
+(d) 推迟。第 5 轮打点里 create 约 14 毫秒，refresh 约 5 到 6 毫秒，hash 紧跟着写上。没有新证据表明刷新占了可观时间。没有把新页先放进列表再后台刷新。
+
+全量 `npm test` 446 条，446 通过，0 失败，0 跳过。基线 442，多出来的是两条焦点测试、一条换键测试、一条后一项测试。全量之后 `qa/` 已还原。
+
 ## 遗留
 
 这三条不在 10.1 修。
