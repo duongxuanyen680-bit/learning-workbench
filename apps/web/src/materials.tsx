@@ -1038,12 +1038,12 @@ function LibraryList() {
   async function applyTemplate(templateId: string) {
     const intentId = `apply:${templateId}`;
     if (busy) {
-      setTemplateAlert("没建成");
+      setTemplateAlert("正在新建，稍等一下");
       return;
     }
     const key = claimIntent(intentId);
     if (key === null) {
-      setTemplateAlert("没建成");
+      setTemplateAlert("上一次还在处理，稍后再试");
       return;
     }
     setBusy(true);
@@ -1065,12 +1065,12 @@ function LibraryList() {
   async function blankTemplate() {
     const intentId = "blank-template";
     if (busy) {
-      setTemplateAlert("没能新建模板");
+      setTemplateAlert("正在新建，稍等一下");
       return;
     }
     const key = claimIntent(intentId);
     if (key === null) {
-      setTemplateAlert("没能新建模板");
+      setTemplateAlert("上一次还在处理，稍后再试");
       return;
     }
     setBusy(true);
