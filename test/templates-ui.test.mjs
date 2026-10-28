@@ -765,3 +765,67 @@ test("视口从窄屏回到宽屏后焦点仍在原菜单项", async () => {
     await page.close();
   }
 });
+
+test("套用被拒绝后再点换一把幂等键", async () => {
+  const source = await createPage("拒绝后换键");
+  await putBlocks(source.id, [
+    {
+      id: "reject-sentence",
+      parentBlockId: null,
+      sortKey: "a0",
+      type: "paragraph",
+      props: {},
+      content: [{ type: "text", text: "拒绝后的正文", styles: {} }],
+      baseVersion: null,
+    },
+  ]);
+  const saved = await api(`/api/pages/${source.id}/template`, {
+    method: "POST",
+    headers: { "Idempotency-Key": "reject-seed-once" },
+    body: "{}",
+  });
+  assert.equal(saved.status, 201, saved.text);
+  const before = await pageIds();
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  const keys = [];
+  let rejected = false;
+  await page.route(/\/api\/pages$/, async (route) => {
+    const request = route.request();
+    if (request.method() !== "POST" || !(request.postData() ?? "").includes("templateId")) {
+      await route.continue();
+      return;
+    }
+    keys.push(await request.headerValue("idempotency-key"));
+    if (!rejected) {
+      rejected = true;
+      await route.fulfill({
+        status: 400,
+        contentType: "application/json",
+        body: JSON.stringify({ error: { code: "VALIDATION_ERROR", message: "template" } }),
+      });
+      return;
+    }
+    await route.continue();
+  });
+  try {
+    await openLibrary(page);
+    await openTemplateMenu(page);
+    await activate(page.getByRole("menuitem", { name: "拒绝后换键", exact: true }));
+    await page.getByRole("alert").filter({ hasText: "没建成" }).waitFor();
+    await activate(page.getByRole("menuitem", { name: "拒绝后换键", exact: true }));
+    await until(async () => {
+      const id = await hashId(page);
+      return id !== "" && !before.includes(id);
+    }, "套用后的页");
+    const created = (await pageIds()).filter((id) => !before.includes(id));
+    assert.equal(created.length, 1);
+    assert.equal(keys.length, 2);
+    assert.equal(typeof keys[0], "string");
+    assert.notEqual(keys[0], "");
+    assert.notEqual(keys[0], keys[1]);
+    await page.getByText("拒绝后的正文", { exact: true }).waitFor();
+  } finally {
+    await page.unroute(/\/api\/pages$/).catch(() => {});
+    await page.close();
+  }
+});
