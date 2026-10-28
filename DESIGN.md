@@ -23,6 +23,20 @@ colors:
   dark-muted: "#c5c1b8"
   dark-select: "rgba(255, 255, 255, 0.16)"
   dark-on-accent: "#000000"
+  subject-brown: "#6b3e22"
+  subject-red: "#b42318"
+  subject-orange: "#9a3412"
+  subject-yellow: "#7a4e00"
+  subject-green: "#1b5e20"
+  subject-blue: "#1d4e89"
+  overdue: "#9f1239"
+  dark-subject-brown: "#e2b089"
+  dark-subject-red: "#ffb4ab"
+  dark-subject-orange: "#ffb68a"
+  dark-subject-yellow: "#f5d067"
+  dark-subject-green: "#8fd49a"
+  dark-subject-blue: "#a8c7fa"
+  dark-overdue: "#ffb3c0"
 typography:
   display:
     fontFamily: "{fonts.sans}"
@@ -115,6 +129,7 @@ components:
 - **text `#1f1f1f` / muted `#5f5e5a`**：正文深灰、次要信息灰。`ink #000000` 只是重点色的默认值，文字不用纯黑。
 - **accent / on-accent**：CSS 变量 `--accent`、`--on-accent`（另有派生的 `--accent-ink` 用于描边，由 `accent.ts` 按页面底色算出）。值只接受 `#rrggbb`，按用户存在服务器。`--on-accent` 自动取黑或白。**重点色只能用在：主按钮、focus 环、链接、选中态（如开关打开）。** 其它地方一律中性色。
 - **深色模式**：`prefers-color-scheme: dark` 时换成 `dark-*` 这组值；新组件必须两套都看过。
+- **科目色**：棕红橙黄绿蓝各有浅色和深色一对（`subject-*` / `dark-subject-*`）。同一枚色块兼作文字色，两套都要过 4.5:1。灰色复用 `muted` / `dark-muted`。默认色块不填色，只用 `line` 描边。不复用编辑器高亮黄，那枚黄在白底上不到 4.5:1。逾期红 `overdue` 先入库，倒计时界面留到下一步。
 - `--tone-1..4` 是仪表盘旧的装饰色，新界面不要再用。
 
 ## Typography
