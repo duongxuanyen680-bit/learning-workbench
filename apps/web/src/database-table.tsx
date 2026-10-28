@@ -1956,9 +1956,10 @@ export function DatabaseTable({ databaseId, variant }: { databaseId: string; var
           const key = viewQueryKey(acked);
           if (key !== rowsKeyRef.current) {
             await reloadRows(id, ticket);
-            if (ticket === ticketRef.current && dbRef.current === id) {
-              rowsKeyRef.current = key;
+            if (ticket !== ticketRef.current || dbRef.current !== id) {
+              return;
             }
+            rowsKeyRef.current = key;
           }
         }
         setNotice("没能保存视图");
