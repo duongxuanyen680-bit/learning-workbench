@@ -376,7 +376,7 @@ describe("pdf text ui", { concurrency: false }, () => {
     const { page } = session;
     try {
       await openEditor(page, created.id);
-      const started = Date.now();
+      const started = performance.now();
       await sendFiles(page, [{ name: "二十页.pdf", bytes: textPdf(20) }]);
       await page.locator(".bn-editor").click();
       await page.keyboard.press("Control+End");
@@ -398,8 +398,8 @@ describe("pdf text ui", { concurrency: false }, () => {
         }
         const state = await textState(fileId);
         return state.status === 200 && state.body?.state === "done";
-      }, "二十页抽完且字还在", Math.max(1, deadline - Date.now()));
-      const elapsed = Date.now() - started;
+      }, "二十页抽完且字还在", Math.max(1, deadline - performance.now()));
+      const elapsed = performance.now() - started;
       t.diagnostic(`20-page drop through post ${elapsed}ms`);
       assert.equal(elapsed < 5000, true);
       const found = await api(`/api/search?q=${encodeURIComponent(TEXT_WORD)}`);

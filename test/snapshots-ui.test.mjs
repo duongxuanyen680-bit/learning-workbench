@@ -549,10 +549,10 @@ test("历史对话框点更早的版本能看到最老那天的日备份", async
     assert.ok(box.x >= -1 && box.x + box.width <= view.width + 1);
     assert.ok(box.y >= -1 && box.y + box.height <= view.height + 1);
     await page.screenshot({ path: path.join(moreShotDir, "history-more-560.png") });
-    const started = Date.now();
+    const started = performance.now();
     await activate(more);
     await until(() => dialog.getByText("2026-10-01 12:00", { exact: true }).isVisible(), "最老的日备份", 2000);
-    assert.ok(Date.now() - started < 2000);
+    assert.ok(performance.now() - started < 2000);
     await noHorizontalScroll(page);
   } finally {
     await page.close();

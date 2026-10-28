@@ -239,9 +239,9 @@ describe("workspace zip export", { concurrency: false }, () => {
       const page = await createPage(null, `短页${index}`);
       await putParagraph(null, page.id, "短");
     }
-    const started = Date.now();
+    const started = performance.now();
     const entries = await readEntries(await exportZip(null, { includeFiles: true }));
-    assert.equal(Date.now() - started < 2000, true, String(Date.now() - started));
+    assert.equal(performance.now() - started < 2000, true, String(performance.now() - started));
     assert.equal([...entries.keys()].some((name) => name.startsWith("files/")), false);
     assert.equal([...entries.keys()].filter((name) => name.startsWith("pages/")).length, 20);
   });
@@ -258,9 +258,9 @@ describe("workspace zip export", { concurrency: false }, () => {
     const posted = body(reserved);
     const put = await send(null, posted.uploadPath, { method: "PUT", body: payload });
     assert.equal(put.status, 200, put.text);
-    const started = Date.now();
+    const started = performance.now();
     const entries = await readEntries(await exportZip(null, { includeFiles: true }));
-    assert.equal(Date.now() - started < 2000, true, String(Date.now() - started));
+    assert.equal(performance.now() - started < 2000, true, String(performance.now() - started));
     const file = entries.get(`files/${posted.id}/${expectedSafe("big.txt")}`);
     assert.ok(file);
     assert.deepEqual(file, payload);

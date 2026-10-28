@@ -266,7 +266,7 @@ describe("导入导出界面", { concurrency: false }, () => {
       await page.getByRole("button", { name: "导入 Markdown", exact: true }).click();
       const dialog = page.getByRole("dialog", { name: "导入 Markdown" });
       await dialog.getByLabel("粘贴 Markdown").fill(markdown);
-      const started = Date.now();
+      const started = performance.now();
       await dialog.getByRole("button", { name: "导入", exact: true }).click();
       let opened = false;
       await until(async () => {
@@ -283,7 +283,7 @@ describe("导入导出界面", { concurrency: false }, () => {
         }
         return false;
       }, "五十块里的第一句", 2000);
-      assert.equal(Date.now() - started < 2000, true);
+      assert.equal(performance.now() - started < 2000, true);
     } finally {
       await page.close();
     }

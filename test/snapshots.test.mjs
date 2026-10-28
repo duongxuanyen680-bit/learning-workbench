@@ -402,13 +402,13 @@ describe("snapshots", { concurrency: false }, () => {
     for (let start = 0; start < blocks.length; start += 50) {
       await putBlocks(USER_A, page.id, blocks.slice(start, start + 50));
     }
-    const saveStarted = Date.now();
+    const saveStarted = performance.now();
     const saved = await send(USER_A, `/api/pages/${page.id}/snapshots`, {
       method: "POST",
       headers: clock(1_100_000),
       body: JSON.stringify({ source: "manual" }),
     });
-    const saveMs = Date.now() - saveStarted;
+    const saveMs = performance.now() - saveStarted;
     assert.equal(saved.status, 200, saved.text);
     assert.ok(saveMs < 2000, `快照 ${saveMs}ms`);
     const stored = body(saved);
@@ -425,12 +425,12 @@ describe("snapshots", { concurrency: false }, () => {
     );
     const edited = await pagedBlocks(USER_A, `/api/pages/${page.id}/blocks`);
     assert.equal(edited[0].content, "改过的第一段");
-    const restoreStarted = Date.now();
+    const restoreStarted = performance.now();
     const restored = await send(USER_A, `/api/pages/${page.id}/snapshots/${stored.id}/restore`, {
       method: "POST",
       headers: clock(1_102_000),
     });
-    const restoreMs = Date.now() - restoreStarted;
+    const restoreMs = performance.now() - restoreStarted;
     assert.equal(restored.status, 200, restored.text);
     assert.ok(restoreMs < 2000, `恢复 ${restoreMs}ms`);
     const live = await pagedBlocks(USER_A, `/api/pages/${page.id}/blocks`);
@@ -749,14 +749,14 @@ describe("snapshots", { concurrency: false }, () => {
       blocks.push(block({ id: nid("perf-"), sortKey: sortKey(index), content: `性能${index}` }));
     }
     await putBlocks(USER_A, page.id, blocks);
-    const postStarted = Date.now();
+    const postStarted = performance.now();
     const saved = await saveSnapshot(USER_A, page.id, "manual");
-    const postMs = Date.now() - postStarted;
+    const postMs = performance.now() - postStarted;
     t.diagnostic(`snapshot post ${postMs}ms`);
     assert.equal(saved.saved, true);
-    const getStarted = Date.now();
+    const getStarted = performance.now();
     const preview = await send(USER_A, `/api/pages/${page.id}/snapshots/${saved.id}`);
-    const getMs = Date.now() - getStarted;
+    const getMs = performance.now() - getStarted;
     t.diagnostic(`snapshot preview ${getMs}ms`);
     assert.equal(preview.status, 200, preview.text);
     assert.equal(body(preview).blocks.length, 50);

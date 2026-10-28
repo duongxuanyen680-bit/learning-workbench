@@ -450,9 +450,9 @@ describe("changes", { concurrency: false }, () => {
     for (let index = 0; index < 50; index += 1) {
       await createPage(USER_A, `性能页${index}`);
     }
-    const started = Date.now();
+    const started = performance.now();
     const result = await send(USER_A, changesPath(0));
-    const elapsed = Date.now() - started;
+    const elapsed = performance.now() - started;
     assert.equal(result.status, 200, result.text);
     assert.equal(elapsed < 2000, true, String(elapsed));
     const parsed = assertFeed(result);
