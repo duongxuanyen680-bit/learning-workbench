@@ -1006,12 +1006,19 @@ export function TemplateInsertMenu({
     }
   }
   function choose(templateId: string) {
-    if (gate.current || busy) {
+    if (busy) {
+      onResult({ role: "alert", text: "正在插入，稍等一下" });
       return;
     }
     const intentId = `insert-template:${pageId}:${templateId}`;
     const key = claimIntent(intentId);
     if (key === null) {
+      onResult({ role: "alert", text: "上一次还在处理，稍后再试" });
+      return;
+    }
+    if (gate.current) {
+      settleIntent(intentId, false);
+      onResult({ role: "alert", text: "正在插入，稍等一下" });
       return;
     }
     gate.current = true;
@@ -1115,6 +1122,7 @@ export function PageBlockMenu({
         const intentId = `save-template:${page.id}`;
         const key = claimIntent(intentId);
         if (key === null) {
+          setStatus({ role: "alert", text: "上一次还在处理，稍后再试" });
           return;
         }
         void savePageAsTemplate(page.id, key).then(

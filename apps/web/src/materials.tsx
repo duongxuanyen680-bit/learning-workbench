@@ -473,6 +473,7 @@ export function SidebarPages({ hash }: { hash: string }) {
 
   async function onCreateChild(parentId: string) {
     if (busy) {
+      setNotice("正在新建，稍等一下");
       return;
     }
     setBusy(true);
@@ -868,21 +869,26 @@ function MarkdownImportDialog({ onClose }: { onClose: () => void }) {
   const fileRef = useRef<HTMLInputElement>(null);
   const [paste, setPaste] = useState("");
   const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<string | null>(null);
   const [created, setCreated] = useState<LivePage | null>(null);
   const [source, setSource] = useState("");
 
   async function submit() {
-    if (busy || created) {
+    if (created) {
+      return;
+    }
+    if (busy) {
+      setFailed("正在导入，稍等一下");
       return;
     }
     const intentId = "import-markdown";
     const key = claimIntent(intentId);
     if (key === null) {
+      setFailed("上一次还在处理，稍后再试");
       return;
     }
     setBusy(true);
-    setFailed(false);
+    setFailed(null);
     try {
       const picked = fileRef.current?.files?.[0];
       const text = picked ? await picked.text() : paste;
@@ -892,7 +898,7 @@ function MarkdownImportDialog({ onClose }: { onClose: () => void }) {
       setCreated(page);
     } catch {
       settleIntent(intentId, false);
-      setFailed(true);
+      setFailed("没能导入");
     } finally {
       setBusy(false);
     }
@@ -918,7 +924,7 @@ function MarkdownImportDialog({ onClose }: { onClose: () => void }) {
             粘贴 Markdown
             <textarea value={paste} onChange={(event) => setPaste(event.currentTarget.value)} />
           </label>
-          {failed ? <p role="alert">没能导入</p> : null}
+          {failed ? <p role="alert">{failed}</p> : null}
           <div className="dialog-actions">
             <button type="button" className="ghost hit" disabled={busy} onClick={() => void submit()}>
               导入

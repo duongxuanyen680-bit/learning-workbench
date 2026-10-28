@@ -1434,19 +1434,21 @@ function CsvImportDialog({
   const fileRef = useRef<HTMLInputElement>(null);
   const [paste, setPaste] = useState("");
   const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<string | null>(null);
 
   async function submit() {
     if (busy) {
+      setFailed("正在导入，稍等一下");
       return;
     }
     const intentId = `import-csv:${databaseId}`;
     const key = claimIntent(intentId);
     if (key === null) {
+      setFailed("上一次还在处理，稍后再试");
       return;
     }
     setBusy(true);
-    setFailed(false);
+    setFailed(null);
     try {
       const picked = fileRef.current?.files?.[0];
       const text = picked ? await picked.text() : paste;
@@ -1455,7 +1457,7 @@ function CsvImportDialog({
       await onImported();
     } catch {
       settleIntent(intentId, false);
-      setFailed(true);
+      setFailed("没能导入");
       setBusy(false);
     }
   }
@@ -1470,7 +1472,7 @@ function CsvImportDialog({
         粘贴 CSV
         <textarea value={paste} onChange={(event) => setPaste(event.currentTarget.value)} />
       </label>
-      {failed ? <p role="alert">没能导入</p> : null}
+      {failed ? <p role="alert">{failed}</p> : null}
       <div className="dialog-actions">
         <button type="button" className="ghost hit" disabled={busy} onClick={() => void submit()}>
           导入
