@@ -455,22 +455,103 @@ export function SubjectLibrary() {
   );
 }
 
+function SubjectPicker({
+  item,
+  subjects,
+  onChanged,
+}: {
+  item: ReviewRow;
+  subjects: SubjectRow[];
+  onChanged: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const known = subjects.find((row) => row.id === item.subjectId) ?? null;
+  const label = known ? known.name : "不归类";
+
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setOpen(false);
+        buttonRef.current?.focus();
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [open]);
+
+  async function choose(subjectId: string | null) {
+    const response = await fetch(`/api/review/items/${encodeURIComponent(item.id)}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ subjectId }),
+    });
+    setOpen(false);
+    if (response.ok) {
+      onChanged();
+    }
+  }
+
+  return (
+    <div className="subject-line">
+      <button
+        ref={buttonRef}
+        type="button"
+        className="ghost hit"
+        aria-label={`科目 ${item.source ?? "未命名"}`}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        onClick={() => setOpen((current) => !current)}
+      >
+        {label}
+      </button>
+      {open ? (
+        <div className="db-pop subject-pop" role="listbox" aria-label="选择科目">
+          <button type="button" role="option" aria-selected={known === null} onClick={() => void choose(null)}>
+            <span className="subject-swatch subject-default" aria-hidden="true" />
+            不归类
+          </button>
+          {subjects.map((row) => (
+            <button
+              key={row.id}
+              type="button"
+              role="option"
+              aria-selected={known?.id === row.id}
+              onClick={() => void choose(row.id)}
+            >
+              <span className={paintClass(row.paint, row.colorSeq)} aria-hidden="true" />
+              {row.name}
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 export function ReviewRows({ filter }: { filter: "none" | null }) {
   const [items, setItems] = useState<ReviewRow[] | null>(null);
+  const [subjects, setSubjects] = useState<SubjectRow[]>([]);
   const [failure, setFailure] = useState("");
 
   function reload() {
     const query = filter === "none" ? "/api/review/items?subject=none" : "/api/review/items";
-    fetch(query)
-      .then(async (itemResponse) => {
-        if (!itemResponse.ok) {
+    Promise.all([fetch(query), fetch("/api/review/subjects")])
+      .then(async ([itemResponse, subjectResponse]) => {
+        if (!itemResponse.ok || !subjectResponse.ok) {
           throw new Error("load");
         }
         const nextItems = readReview(await itemResponse.json());
-        if (nextItems === null) {
+        const listed = readListed(await subjectResponse.json());
+        if (nextItems === null || listed === null) {
           throw new Error("load");
         }
         setItems(nextItems);
+        setSubjects(listed.subjects);
         setFailure("");
       })
       .catch(() => setFailure("没能读取复习行"));
@@ -490,6 +571,7 @@ export function ReviewRows({ filter }: { filter: "none" | null }) {
       {items?.map((item) => (
         <div className="subject-line" key={item.id}>
           <span className="name">{item.source ?? "未写来源"}</span>
+          <SubjectPicker item={item} subjects={subjects} onChanged={reload} />
         </div>
       ))}
     </div>
