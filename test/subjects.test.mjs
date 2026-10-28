@@ -268,11 +268,17 @@ describe("subject migration", { concurrency: false }, () => {
       applyMigrations(persistDir);
       const report = sql(persistDir, "SELECT dangling_items, dangling_logs FROM review_subject_migration_report");
       assert.deepEqual(report, [{ dangling_items: 2, dangling_logs: 1 }]);
-      const items = sql(persistDir, "SELECT id, subject_id, due_on, interval_days FROM review_items ORDER BY id");
+      const items = sql(
+        persistDir,
+        `SELECT id,
+                CASE WHEN subject_id IS NULL THEN 'sql-null' ELSE subject_id END AS subject_id,
+                due_on, interval_days
+         FROM review_items ORDER BY id`,
+      );
       assert.deepEqual(items, [
         { id: "item_a", subject_id: "subj_old", due_on: "2026-10-28", interval_days: 1 },
         { id: "item_b", subject_id: "subj_old", due_on: "2026-11-01", interval_days: 2 },
-        { id: "item_empty", subject_id: null, due_on: "2026-10-28", interval_days: 1 },
+        { id: "item_empty", subject_id: "sql-null", due_on: "2026-10-28", interval_days: 1 },
       ]);
       const logs = sql(persistDir, "SELECT id, subject_id FROM review_logs");
       assert.deepEqual(logs, [{ id: "log_old", subject_id: "subj_old" }]);

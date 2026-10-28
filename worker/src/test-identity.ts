@@ -35,5 +35,15 @@ export async function resetReviewFixture(db: D1Database, userId: UserId): Promis
     db.prepare("DELETE FROM review_items WHERE user_id = ?").bind(userId),
     db.prepare("DELETE FROM review_sessions WHERE user_id = ?").bind(userId),
     db.prepare("DELETE FROM review_libraries WHERE user_id = ?").bind(userId),
+    db.prepare("DELETE FROM review_subjects WHERE user_id = ?").bind(userId),
+    db.prepare("UPDATE users SET goal_name = NULL, goal_on = NULL, next_subject_color_seq = 0 WHERE id = ?").bind(userId),
   ]);
+}
+
+export async function dangleReviewSubject(db: D1Database, userId: UserId, itemId: string, subjectId: string): Promise<boolean> {
+  const written = await db
+    .prepare("UPDATE review_items SET subject_id = ? WHERE user_id = ? AND id = ?")
+    .bind(subjectId, userId, itemId)
+    .run();
+  return (written.meta?.changes ?? 0) > 0;
 }

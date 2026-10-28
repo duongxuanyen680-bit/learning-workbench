@@ -101,7 +101,32 @@ async function patchLibrary(user, ms, patch) {
   return body(result);
 }
 
+function plantSeedSubjects(user) {
+  execFileSync(
+    wranglerBin,
+    [
+      "d1",
+      "execute",
+      "workbench",
+      "--local",
+      "--persist-to",
+      persistDir,
+      "-c",
+      "wrangler.jsonc",
+      "--command",
+      `INSERT OR IGNORE INTO review_subjects (user_id, id, name, name_key, color_seq, color, created_at) VALUES
+        ('${user}', 'subj_seed_1', '种子一', '种子一', 0, NULL, 1),
+        ('${user}', 'subj_seed_2', '种子二', '种子二', 1, NULL, 2),
+        ('${user}', 'subj_seed_3', '种子三', '种子三', 2, NULL, 3)`,
+    ],
+    { cwd: workerDir, env: wranglerEnv, stdio: "pipe" },
+  );
+}
+
 async function createItem(user, ms, fields = {}) {
+  if (typeof fields.subjectId === "string") {
+    plantSeedSubjects(user);
+  }
   const result = await send(user, "/api/review/items", {
     method: "POST",
     headers: stamp(ms),

@@ -468,15 +468,43 @@ function reviewMethods(db: D1Database, userId: UserId, now: () => number) {
   }
 
   // shortcut: list loads every review row for the user. Add a cursor when a library can pass a few hundred.
-  async function listItems(): Promise<ReviewItem[]> {
+  async function listItems(uncategorized = false): Promise<ReviewItem[]> {
+    const filter = uncategorized
+      ? `AND (
+           subject_id IS NULL
+           OR NOT EXISTS (
+             SELECT 1 FROM review_subjects AS owned
+             WHERE owned.user_id = review_items.user_id AND owned.id = review_items.subject_id
+           )
+         )`
+      : "";
     const result = await db
       .prepare(
         `SELECT id, kind, interval_days, due_on, status, source, subject_id, created_on, trashed_at
-         FROM review_items WHERE user_id = ? ORDER BY id ASC`,
+         FROM review_items WHERE user_id = ? ${filter} ORDER BY id ASC`,
       )
       .bind(userId)
       .all<Row>();
     return result.results.map(itemFrom);
+  }
+
+  async function subjectOwned(subjectId: SubjectId): Promise<boolean> {
+    const row = await db
+      .prepare("SELECT 1 AS ok FROM review_subjects WHERE user_id = ? AND id = ?")
+      .bind(userId, subjectId)
+      .first();
+    return row !== null;
+  }
+
+  async function requireOwnedSubject(subjectId: SubjectId | null): Promise<void> {
+    if (subjectId === null || (await subjectOwned(subjectId))) {
+      return;
+    }
+    throw new ValidationError("Subject was not found");
+  }
+
+  function taken(error: unknown): boolean {
+    return error instanceof Error && error.message.includes("UNIQUE");
   }
 
   async function listLogs(): Promise<ReviewLog[]> {
@@ -581,6 +609,7 @@ function reviewMethods(db: D1Database, userId: UserId, now: () => number) {
       if (!library) {
         return null;
       }
+      await requireOwnedSubject(input.subjectId);
       const today = todayTaipei(now());
       const opened = scheduleOpen(library.ladder, today);
       const item: ReviewItem = {
@@ -608,8 +637,8 @@ function reviewMethods(db: D1Database, userId: UserId, now: () => number) {
       return item;
     },
 
-    async listReviewItems(): Promise<ReviewItem[]> {
-      return listItems();
+    async listReviewItems(uncategorized = false): Promise<ReviewItem[]> {
+      return listItems(uncategorized);
     },
 
     async getReviewItem(id: string): Promise<ReviewItem | null> {
@@ -621,6 +650,7 @@ function reviewMethods(db: D1Database, userId: UserId, now: () => number) {
       if (!item) {
         return null;
       }
+      await requireOwnedSubject(subjectId);
       await db
         .prepare("UPDATE review_items SET subject_id = ? WHERE user_id = ? AND id = ?")
         .bind(subjectId, userId, item.id)
@@ -823,6 +853,172 @@ function reviewMethods(db: D1Database, userId: UserId, now: () => number) {
         return null;
       }
       return dueItems(await listItems(), todayTaipei(now()));
+    },
+
+    async listSubjects(): Promise<{
+      subjects: { id: string; name: string; colorSeq: number; color: string | null; itemCount: number }[];
+      uncategorizedCount: number;
+    }> {
+      const listed = await db
+        .prepare(
+          `SELECT id, name, color_seq, color,
+                  (SELECT COUNT(*) FROM review_items
+                   WHERE review_items.user_id = review_subjects.user_id
+                     AND review_items.subject_id = review_subjects.id) AS item_count
+           FROM review_subjects
+           WHERE user_id = ?
+           ORDER BY color_seq ASC, created_at ASC, id ASC`,
+        )
+        .bind(userId)
+        .all<Row>();
+      const bare = await db
+        .prepare(
+          `SELECT COUNT(*) AS n FROM review_items
+           WHERE user_id = ?
+             AND (
+               subject_id IS NULL
+               OR NOT EXISTS (
+                 SELECT 1 FROM review_subjects AS owned
+                 WHERE owned.user_id = review_items.user_id AND owned.id = review_items.subject_id
+               )
+             )`,
+        )
+        .bind(userId)
+        .first<Row>();
+      return {
+        subjects: listed.results.map((row) => ({
+          id: parseAnyId(row.id),
+          name: asText(row.name),
+          colorSeq: asInt(row.color_seq),
+          color: row.color === null ? null : asText(row.color),
+          itemCount: asInt(row.item_count),
+        })),
+        uncategorizedCount: asInt(bare?.n ?? 0),
+      };
+    },
+
+    async getSubject(id: string): Promise<{ id: string; name: string; colorSeq: number; color: string | null; itemCount: number } | null> {
+      const listed = await this.listSubjects();
+      return listed.subjects.find((item) => item.id === parseAnyId(id)) ?? null;
+    },
+
+    async createSubject(input: { name: string; nameKey: string }): Promise<{ id: string; name: string; colorSeq: number; color: string | null; itemCount: number }> {
+      const id = parseAnyId(crypto.randomUUID());
+      try {
+        const written = await db.batch([
+          db.prepare("UPDATE users SET created_at = created_at WHERE id = ?").bind(userId),
+          db
+            .prepare(
+              `INSERT INTO review_subjects (user_id, id, name, name_key, color_seq, color, created_at)
+               SELECT ?, ?, ?, ?, next_subject_color_seq, NULL, ?
+               FROM users WHERE id = ?`,
+            )
+            .bind(userId, id, input.name, input.nameKey, now(), userId),
+          db.prepare("UPDATE users SET next_subject_color_seq = next_subject_color_seq + 1 WHERE id = ?").bind(userId),
+        ]);
+        if ((written[1]?.meta?.changes ?? 0) < 1) {
+          throw new Error("Subject did not persist");
+        }
+      } catch (error) {
+        if (taken(error)) {
+          throw new ConflictError("Subject name is taken");
+        }
+        throw error;
+      }
+      const stored = await this.getSubject(id);
+      if (!stored) {
+        throw new Error("Subject did not persist");
+      }
+      return stored;
+    },
+
+    async patchSubject(
+      id: string,
+      patch: { name?: { name: string; nameKey: string }; color?: string | null },
+    ): Promise<{ id: string; name: string; colorSeq: number; color: string | null; itemCount: number } | null> {
+      const subjectId = parseAnyId(id);
+      const current = await this.getSubject(subjectId);
+      if (!current) {
+        return null;
+      }
+      if (patch.name === undefined && patch.color === undefined) {
+        return current;
+      }
+      const name = patch.name?.name ?? current.name;
+      const nameKey = patch.name?.nameKey;
+      const color = patch.color === undefined ? current.color : patch.color;
+      try {
+        await db.batch([
+          db.prepare("UPDATE users SET created_at = created_at WHERE id = ?").bind(userId),
+          nameKey === undefined
+            ? db
+                .prepare("UPDATE review_subjects SET color = ? WHERE user_id = ? AND id = ?")
+                .bind(color, userId, subjectId)
+            : db
+                .prepare("UPDATE review_subjects SET name = ?, name_key = ?, color = ? WHERE user_id = ? AND id = ?")
+                .bind(name, nameKey, color, userId, subjectId),
+        ]);
+      } catch (error) {
+        if (taken(error)) {
+          throw new ConflictError("Subject name is taken");
+        }
+        throw error;
+      }
+      return this.getSubject(subjectId);
+    },
+
+    async deleteSubject(id: string, moveToNone: boolean): Promise<{ movedCount: number } | { itemCount: number } | null> {
+      const subjectId = parseAnyId(id);
+      const current = await this.getSubject(subjectId);
+      if (!current) {
+        return null;
+      }
+      if (!moveToNone) {
+        const removed = await db
+          .prepare(
+            `DELETE FROM review_subjects
+             WHERE user_id = ? AND id = ?
+               AND NOT EXISTS (
+                 SELECT 1 FROM review_items WHERE user_id = ? AND subject_id = ?
+               )`,
+          )
+          .bind(userId, subjectId, userId, subjectId)
+          .run();
+        if ((removed.meta?.changes ?? 0) > 0) {
+          return { movedCount: 0 };
+        }
+        const still = await this.getSubject(subjectId);
+        if (!still) {
+          return null;
+        }
+        return { itemCount: still.itemCount };
+      }
+      const written = await db.batch([
+        db.prepare("UPDATE users SET created_at = created_at WHERE id = ?").bind(userId),
+        db.prepare("UPDATE review_items SET subject_id = NULL WHERE user_id = ? AND subject_id = ?").bind(userId, subjectId),
+        db.prepare("DELETE FROM review_subjects WHERE user_id = ? AND id = ?").bind(userId, subjectId),
+      ]);
+      if ((written[2]?.meta?.changes ?? 0) < 1) {
+        return null;
+      }
+      return { movedCount: written[1]?.meta?.changes ?? 0 };
+    },
+
+    async getGoal(): Promise<{ name: string; on: string } | null> {
+      const row = await db.prepare("SELECT goal_name, goal_on FROM users WHERE id = ?").bind(userId).first<Row>();
+      if (!row || row.goal_name === null || row.goal_on === null) {
+        return null;
+      }
+      return { name: asText(row.goal_name), on: asText(row.goal_on) };
+    },
+
+    async putGoal(goal: { kind: "unset" } | { kind: "set"; name: string; on: string }): Promise<{ name: string; on: string } | null> {
+      if (goal.kind === "unset") {
+        await db.prepare("UPDATE users SET goal_name = NULL, goal_on = NULL WHERE id = ?").bind(userId).run();
+        return null;
+      }
+      await db.prepare("UPDATE users SET goal_name = ?, goal_on = ? WHERE id = ?").bind(goal.name, goal.on, userId).run();
+      return { name: goal.name, on: goal.on };
     },
   };
 }
