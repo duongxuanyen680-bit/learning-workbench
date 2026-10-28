@@ -126,6 +126,32 @@
 
 测试名：`test/snapshots-ui.test.mjs:192`「历史对话框能预览和恢复标题、图标、正文，没变化时不新增版本」。2026-10-28 01:05:19 台北，`/tmp/step10.2a/full-d.log`。整段 419150 毫秒。`page.goto` 等 `load` 超过 30000 毫秒。接口写入在打开页之前已经返回 200。只有这一次。
 
+第三轮（2026-10-28 08:35 台北，HEAD `d94af77`）。没有稳定复现的失败，没有改产品代码，没有加锁，没有跑三遍全量，也没有为了交差去构建。
+
+多出来的时间不是每一条都慢三倍。`full-2` 里通过的慢条是 `databases`「十三种属性写入后重启仍读回」416.2 秒、`snapshots`「不同内容同时保存时，刚写入的两份都能读到」401.1 秒，再加上月历 64.9 秒和公式聚焦 31.2 秒。`full-a` 里通过的慢条是 `files`「额度按 ready 和未过期的 pending 一起算，并行申请只有一条能成功」341.9 秒。同一条在 `npm-test-1` 里是 10.1 秒。`formula` 套件在快慢两次里都大约 19 秒。
+
+02:27:02 那个 `startLocalWorker` 的日志 `/home/box/.config/.wrangler/logs/wrangler-2026-10-27_18-27-02_959.log` 在 `2026-10-27T18:27:07.884Z` 写了 `DevEnv teardown complete`，比插桩全量 02:27:40 早大约 33 秒。没有和插桩全量重叠。
+
+四个插桩停顿窗里，Wrangler 都只在进程开头 `reloadStart` 一次，请求结束之后才 `Shutting down`。没有中途重载，也没有文件监听。`PUT` 513.6 秒和 `GET rows` 216.0 秒各自落在同一次 Worker 存活里。
+
+短时重叠是故意的，只跑了大约 30 秒，用的是本 worktree 的两个 `startLocalWorker`，加上两个核和 700MB，不是两套 `npm test`。116 次 curl 里最大 215 毫秒，中位 32 毫秒。这段里内存 full 从 312347510 增到 312412896，大约 65 毫秒。IO full 从 431986416 增到 432029689，大约 43 毫秒。没有造出几十秒的停顿，所以没有加锁文件。这两个 Worker 和吃内存的进程在脚本 `finally` 里已经停掉。
+
+本轮单独全量从 08:19:34 到 08:35:57 台北，日志 `/tmp/step10.2a/round3/npm-test.log`。441 通过，0 失败，0 跳过。测试运行器 `duration_ms` 741422。采样在 `/tmp/step10.2a/round3/`。两次客机一起停，压力计数对不上这段长度。
+
+第一次 08:24:06 到 08:27:12，空 186 秒。`vmstat 1`、看门 curl、Wrangler 日志时间戳一起跳。看门打在当时返回 200 的端口上，`/api/me` 记成 timeout，耗时 185727 毫秒。内存 full 停在 312496786。IO full 从 433001591 到 433834044，大约 0.83 秒。可用内存大约 10GB。落在 `workspace zip export` 套件，套件 196393 毫秒，子测试「超过 200 条就拒绝，刚好 200 条可以导出」只有 2822 毫秒。日志 `wrangler-2026-10-28_00-24-05_423.log` 从 `00:24:06` 跳到 `00:27:12`。这段 dmesg 没有 `virtual machine fork`。
+
+第二次 08:27:33 到 08:31:43，空 249 秒。内存 full 仍是 312496786。IO full 从 433863465 到 433863809，只增加 344 微秒。可用内存仍大约 10GB。dmesg 在结束时刻写了 `Wed Oct 28 08:31:42 2026 random: crng reseeded due to virtual machine fork`。落在 `files` 套件的启动窗口。日志 `wrangler-2026-10-28_00-27-22_214.log` 从 `00:27:32` 跳到 `00:31:45`。`reloadStart` 是这个文件自己停掉再拉起 Worker 的那几次，不在这段空档中间。
+
+workerd 的 D 状态在采样里只闪过一两秒，没有一条 D 状态覆盖上面两段。cgroup `/sys/fs/cgroup/agent` 的 `cgroup.freeze` 是 0，`cpu.max` 是 `max 100000`。不是这个 cgroup 被冻住，也不是 CPU 配额。
+
+带浏览器的文件进行中，本 worktree 是 workerd 2、chrome 7 到 10。套件 `ok` 时这两边都是 0，看到的有 databases（08:22:49）、files（08:31:53）、formula（08:32:14）、pages（08:34:03）、snapshots（08:35:14）、templates（08:35:42）。全量结束后没有留下本 worktree 的 workerd。别的 worktree 的 workerd 没有动。
+
+本轮这四条都过，而且不在那两段空档里。`test/database-table.test.mjs:200` 1055 毫秒。`test/snapshots-ui.test.mjs:192` 6801 毫秒。月历那条 6951 毫秒。公式聚焦那条 1717 毫秒。没有失败，所以没有留 trace、截图或 DOM，也没有给 `fileSlot`、`storeUpload`、`markFileReady`、`queryDatabase` 加计时。
+
+02:28 到 02:36 那次 PUT 的窗口里，dmesg 没有 `virtual machine fork`。上一行 fork 在 00:30:58，下一行在 07:18:32。不能把那 514 秒写成已经证明是同一种 fork。形态和这次一样，墙钟落在一条请求上，邻居是毫秒，没有 reload，压力计数也解释不了那么长。
+
+修法：未修。停顿在客机外面。仓库里没有每次都红的测试可以先提交。
+
 ## 遗留
 
 这三条不在 10.1 修。
