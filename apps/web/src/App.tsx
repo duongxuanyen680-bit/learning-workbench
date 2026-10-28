@@ -4,7 +4,8 @@ import { ACCENT_PRESETS, paintAccent } from "./accent";
 import { clearAccent, loadAccent, loadModules, saveAccent, setModuleEnabled, type ModuleView } from "./api";
 import { FilesPage } from "./files";
 import { LibraryPage, PageProvider, SidebarPages, TrashPage } from "./materials";
-import { hrefFor, libraryPageId, pageFromHash, pages, type ShellPage } from "./nav";
+import { hrefFor, libraryPageId, pageFromHash, pages, reviewSubjectFilter, type ShellPage } from "./nav";
+import { ReviewRows, SubjectLibrary } from "./subjects";
 import { ParticleField } from "./particles";
 import { SearchHost } from "./search";
 
@@ -17,6 +18,7 @@ const ICONS: Record<string, string> = {
   settings: "M4 7h16M4 12h16M4 17h16M8 7v.01M16 12v.01M11 17v.01",
   trash: "M5 7h14M9 7V5h6v2M8 7l1 13h6l1-13",
   files: "M4 7h6l2 2h8v9H4Z",
+  subjects: "M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16M8 12h8",
 };
 
 const DEMO_CARDS = [
@@ -345,6 +347,12 @@ function PageView({
   if (page.kind === "empty") {
     return <EmptyView page={page} />;
   }
+  if (page.kind === "subjects") {
+    return <SubjectLibrary />;
+  }
+  if (page.kind === "review") {
+    return <ReviewRows filter={reviewSubjectFilter(hash)} />;
+  }
   if (page.kind === "settings") {
     return (
       <Settings
@@ -591,6 +599,18 @@ export function App() {
                 </Fragment>
               ))}
             <div className="side-foot">
+              <button
+                type="button"
+                className="navish"
+                data-nav
+                aria-current={page?.id === "subjects" ? "page" : undefined}
+                onClick={() => {
+                  window.location.hash = "#/subjects";
+                }}
+              >
+                <Icon id="subjects" />
+                科目
+              </button>
               <button
                 type="button"
                 className="navish hit"

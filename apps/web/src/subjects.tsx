@@ -1,0 +1,376 @@
+import { useEffect, useRef, useState, type FormEvent } from "react";
+
+type Paint = { mode: "auto"; swatch: string } | { mode: "manual"; swatch: string } | { mode: "default" };
+
+type SubjectRow = {
+  id: string;
+  name: string;
+  colorSeq: number;
+  paint: Paint;
+  itemCount: number;
+};
+
+type Listed = {
+  subjects: SubjectRow[];
+  uncategorizedCount: number;
+};
+
+type ReviewRow = {
+  id: string;
+  source: string | null;
+  subjectId: string | null;
+};
+
+const COLOR_KEYS = ["brown", "red", "orange", "yellow", "green", "blue"] as const;
+const MANUAL = [...COLOR_KEYS, "gray"] as const;
+
+const COLOR_LABEL: Record<(typeof MANUAL)[number], string> = {
+  brown: "棕色",
+  red: "红色",
+  orange: "橙色",
+  yellow: "黄色",
+  green: "绿色",
+  blue: "蓝色",
+  gray: "灰色",
+};
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isManual(value: string): value is (typeof MANUAL)[number] {
+  return MANUAL.some((key) => key === value);
+}
+
+function autoKey(seq: number): (typeof COLOR_KEYS)[number] {
+  const index = ((seq % 6) + 6) % 6;
+  return COLOR_KEYS[index] ?? "brown";
+}
+
+function chipClass(swatch: string): string {
+  if (isManual(swatch)) {
+    return `subject-swatch subject-${swatch}`;
+  }
+  return "subject-swatch subject-default";
+}
+
+function paintClass(paint: Paint, seq: number): string {
+  if (paint.mode === "default") {
+    return "subject-swatch subject-default";
+  }
+  return chipClass(paint.swatch === "" ? autoKey(seq) : paint.mode === "auto" ? autoKey(seq) : paint.swatch);
+}
+
+function readPaint(value: unknown): Paint | null {
+  if (!isRecord(value) || typeof value.mode !== "string") {
+    return null;
+  }
+  if (value.mode === "default") {
+    return { mode: "default" };
+  }
+  if ((value.mode === "auto" || value.mode === "manual") && typeof value.swatch === "string") {
+    return { mode: value.mode, swatch: value.swatch };
+  }
+  return null;
+}
+
+function readSubject(value: unknown): SubjectRow | null {
+  if (!isRecord(value)) {
+    return null;
+  }
+  const paint = readPaint(value.paint);
+  if (
+    typeof value.id !== "string" ||
+    typeof value.name !== "string" ||
+    typeof value.colorSeq !== "number" ||
+    typeof value.itemCount !== "number" ||
+    paint === null
+  ) {
+    return null;
+  }
+  return { id: value.id, name: value.name, colorSeq: value.colorSeq, paint, itemCount: value.itemCount };
+}
+
+function readListed(value: unknown): Listed | null {
+  if (!isRecord(value) || !Array.isArray(value.subjects) || typeof value.uncategorizedCount !== "number") {
+    return null;
+  }
+  const subjects: SubjectRow[] = [];
+  for (const item of value.subjects) {
+    const row = readSubject(item);
+    if (row === null) {
+      return null;
+    }
+    subjects.push(row);
+  }
+  return { subjects, uncategorizedCount: value.uncategorizedCount };
+}
+
+function readReview(value: unknown): ReviewRow[] | null {
+  if (!isRecord(value) || !Array.isArray(value.items)) {
+    return null;
+  }
+  const items: ReviewRow[] = [];
+  for (const item of value.items) {
+    if (!isRecord(item) || typeof item.id !== "string") {
+      return null;
+    }
+    const source = item.source;
+    const subjectId = item.subjectId;
+    if ((source !== null && typeof source !== "string") || (subjectId !== null && typeof subjectId !== "string")) {
+      return null;
+    }
+    items.push({
+      id: item.id,
+      source,
+      subjectId,
+    });
+  }
+  return items;
+}
+
+async function readCode(response: Response): Promise<string> {
+  const body: unknown = await response.json();
+  if (!isRecord(body) || !isRecord(body.error) || typeof body.error.code !== "string") {
+    return "";
+  }
+  return body.error.code;
+}
+
+function subjectMessage(code: string): string {
+  if (code === "name_invalid_chars") {
+    return "名称里不能有换行或控制字符";
+  }
+  if (code === "name_too_long") {
+    return "名称最多 40 个字";
+  }
+  if (code === "name_required") {
+    return "名称不能为空";
+  }
+  if (code === "CONFLICT") {
+    return "已经有同名科目";
+  }
+  if (code === "color_invalid") {
+    return "这个颜色不能用";
+  }
+  return "没能保存科目";
+}
+
+async function loadSubjects(): Promise<Listed> {
+  const response = await fetch("/api/review/subjects");
+  if (!response.ok) {
+    throw new Error("load");
+  }
+  const listed = readListed(await response.json());
+  if (listed === null) {
+    throw new Error("load");
+  }
+  return listed;
+}
+
+function SubjectLine({
+  row,
+  onChanged,
+  onError,
+}: {
+  row: SubjectRow;
+  onChanged: () => void;
+  onError: (code: string) => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [menu, setMenu] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!menu) {
+      return;
+    }
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setMenu(false);
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [menu]);
+
+  async function rename(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const name = String(new FormData(event.currentTarget).get("name") ?? "");
+    const response = await fetch(`/api/review/subjects/${encodeURIComponent(row.id)}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name }),
+    });
+    if (!response.ok) {
+      onError(await readCode(response));
+      return;
+    }
+    setEditing(false);
+    onChanged();
+  }
+
+  async function paint(color: string | null) {
+    const response = await fetch(`/api/review/subjects/${encodeURIComponent(row.id)}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ color }),
+    });
+    if (!response.ok) {
+      onError(await readCode(response));
+      return;
+    }
+    setMenu(false);
+    onChanged();
+  }
+
+  return (
+    <div className="subject-line" ref={rootRef}>
+      <span className={paintClass(row.paint, row.colorSeq)} aria-hidden="true" />
+      {editing ? (
+        <form onSubmit={(event) => void rename(event)}>
+          <textarea aria-label={`新名称 ${row.name}`} defaultValue={row.name} name="name" rows={1} />
+        </form>
+      ) : (
+        <span className="name">{row.name}</span>
+      )}
+      <button type="button" className="ghost hit" onClick={() => setEditing((current) => !current)}>
+        改名
+      </button>
+      <button
+        type="button"
+        className="ghost hit"
+        aria-expanded={menu}
+        aria-haspopup="menu"
+        onClick={() => setMenu((current) => !current)}
+      >
+        改色
+      </button>
+      {menu ? (
+        <div className="db-pop subject-pop" role="menu" aria-label="改色">
+          <button type="button" role="menuitem" onClick={() => void paint(null)}>
+            <span className={chipClass(autoKey(row.colorSeq))} aria-hidden="true" />
+            恢复自动
+          </button>
+          {COLOR_KEYS.map((key) => (
+            <button key={key} type="button" role="menuitem" onClick={() => void paint(key)}>
+              <span className={chipClass(key)} aria-hidden="true" />
+              {COLOR_LABEL[key]}
+            </button>
+          ))}
+          <button type="button" role="menuitem" onClick={() => void paint("gray")}>
+            <span className="subject-swatch subject-gray" aria-hidden="true" />
+            灰色
+          </button>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+export function SubjectLibrary() {
+  const [listed, setListed] = useState<Listed | null>(null);
+  const [failure, setFailure] = useState("");
+
+  function reload() {
+    loadSubjects().then(
+      (next) => {
+        setListed(next);
+        setFailure("");
+      },
+      () => setFailure("没能读取科目"),
+    );
+  }
+
+  useEffect(() => {
+    reload();
+  }, []);
+
+  async function create(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const name = String(new FormData(form).get("name") ?? "");
+    const response = await fetch("/api/review/subjects", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name }),
+    });
+    if (!response.ok) {
+      setFailure(subjectMessage(await readCode(response)));
+      return;
+    }
+    form.reset();
+    setFailure("");
+    reload();
+  }
+
+  return (
+    <div className="sheet">
+      <h1>科目</h1>
+      <form onSubmit={(event) => void create(event)}>
+        <label className="db-field">
+          科目名称
+          <textarea className="subject-name" name="name" aria-label="科目名称" rows={1} />
+        </label>
+        <button type="submit" className="primary">
+          新建科目
+        </button>
+      </form>
+      {failure ? <p role="alert">{failure}</p> : null}
+      {listed === null && failure === "" ? <p role="status">正在读取</p> : null}
+      {listed ? <a href="#/review/uncategorized">不归类（{listed.uncategorizedCount} 条）</a> : null}
+      {listed?.subjects.map((row) => (
+        <SubjectLine
+          key={row.id}
+          row={row}
+          onChanged={reload}
+          onError={(code) => {
+            setFailure(subjectMessage(code));
+          }}
+        />
+      ))}
+    </div>
+  );
+}
+
+export function ReviewRows({ filter }: { filter: "none" | null }) {
+  const [items, setItems] = useState<ReviewRow[] | null>(null);
+  const [failure, setFailure] = useState("");
+
+  function reload() {
+    const query = filter === "none" ? "/api/review/items?subject=none" : "/api/review/items";
+    fetch(query)
+      .then(async (itemResponse) => {
+        if (!itemResponse.ok) {
+          throw new Error("load");
+        }
+        const nextItems = readReview(await itemResponse.json());
+        if (nextItems === null) {
+          throw new Error("load");
+        }
+        setItems(nextItems);
+        setFailure("");
+      })
+      .catch(() => setFailure("没能读取复习行"));
+  }
+
+  useEffect(() => {
+    reload();
+  }, [filter]);
+
+  return (
+    <div className="sheet">
+      <h1>复习</h1>
+      {filter === "none" ? <p>科目：不归类</p> : null}
+      {failure ? <p role="alert">{failure}</p> : null}
+      {items === null && failure === "" ? <p role="status">正在读取</p> : null}
+      {items !== null && items.length === 0 ? <p>这里还没有复习行</p> : null}
+      {items?.map((item) => (
+        <div className="subject-line" key={item.id}>
+          <span className="name">{item.source ?? "未写来源"}</span>
+        </div>
+      ))}
+    </div>
+  );
+}

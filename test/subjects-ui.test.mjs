@@ -55,13 +55,34 @@ async function createItem(fields) {
 
 before(async () => {
   server = await startLocalWorker();
-  browser = await launchBrowser();
+  const launched = await launchBrowser();
+  browser = {
+    newPage(options = {}) {
+      return launched.newPage({
+        ...options,
+        extraHTTPHeaders: { "x-workbench-test-user": "usr_test_a", ...(options.extraHTTPHeaders ?? {}) },
+      });
+    },
+    close() {
+      return launched.close();
+    },
+  };
 });
 
 after(async () => {
   await browser?.close();
   await server?.stop();
 });
+
+async function writeField(locator, value) {
+  await locator.evaluate((element, next) => {
+    const proto = Object.getPrototypeOf(element);
+    const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+    setter?.call(element, next);
+    element.dispatchEvent(new Event("input", { bubbles: true }));
+    element.dispatchEvent(new Event("change", { bubbles: true }));
+  }, value);
+}
 
 test("不归类固定在顶部且不能改，点进去筛出一条空科目和一条悬空科目", async () => {
   await reset();
@@ -116,11 +137,7 @@ test("粘贴带换行的名字会显示控制字符提示", async () => {
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   await page.goto(`${server.origin}/#/subjects`);
   await until(() => page.getByLabel("科目名称").isVisible(), "name");
-  await page.getByLabel("科目名称").evaluate((element) => {
-    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
-    setter?.call(element, "甲\n乙");
-    element.dispatchEvent(new Event("input", { bubbles: true }));
-  });
+  await writeField(page.getByLabel("科目名称"), "甲\n乙");
   await page.getByRole("button", { name: "新建科目" }).click();
   const alert = page.getByRole("alert");
   await until(() => alert.isVisible(), "alert");
@@ -343,12 +360,7 @@ test("目标日期无效时提示日期无效", async () => {
   await page.goto(`${server.origin}/#/settings`);
   await until(() => page.getByLabel("目标名称").isVisible(), "goal");
   await page.getByLabel("目标名称").fill("初试");
-  await page.getByLabel("目标日期").evaluate((element) => {
-    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
-    setter?.call(element, "2026-02-30");
-    element.dispatchEvent(new Event("input", { bubbles: true }));
-    element.dispatchEvent(new Event("change", { bubbles: true }));
-  });
+  await writeField(page.getByLabel("目标日期"), "2026-02-30");
   await page.getByRole("button", { name: "设定" }).click();
   const alert = page.getByRole("alert");
   await until(() => alert.isVisible(), "alert");
@@ -361,11 +373,7 @@ test("目标名称含控制字符时提示不能有换行", async () => {
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   await page.goto(`${server.origin}/#/settings`);
   await until(() => page.getByLabel("目标名称").isVisible(), "goal");
-  await page.getByLabel("目标名称").evaluate((element) => {
-    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
-    setter?.call(element, "初\n试");
-    element.dispatchEvent(new Event("input", { bubbles: true }));
-  });
+  await writeField(page.getByLabel("目标名称"), "初\n试");
   await page.getByLabel("目标日期").fill("2027-12-20");
   await page.getByRole("button", { name: "设定" }).click();
   const alert = page.getByRole("alert");

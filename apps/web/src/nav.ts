@@ -8,6 +8,8 @@ export const pages = [
   { id: "weak", hash: "weak", label: "薄弱点", nav: true, kind: "empty" },
   { id: "library", hash: "library", label: "资料", nav: true, kind: "library" },
   { id: "settings", hash: "settings", label: "设置", nav: true, kind: "settings" },
+  { id: "subjects", hash: "subjects", label: "科目", nav: false, kind: "subjects" },
+  { id: "review", hash: "review", label: "复习", nav: false, kind: "review" },
   { id: "trash", hash: "trash", label: "垃圾箱", nav: false, kind: "trash" },
   { id: "files", hash: "files", label: "资料库", nav: false, kind: "files" },
   { id: "fault", hash: "fault", label: "故障", nav: false, kind: "fault" },
@@ -62,4 +64,8 @@ export function libraryPageId(hash: string): string | null {
 
 export function filesFileId(hash: string): string | null {
   return secondPart(hash, "files");
+}
+
+export function reviewSubjectFilter(hash: string): "none" | null {
+  return secondPart(hash, "review") === "uncategorized" ? "none" : null;
 }

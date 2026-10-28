@@ -1341,6 +1341,11 @@ dialog h2 {
   resize: vertical;
 }
 
+.db-field textarea.subject-name {
+  min-height: 40px;
+  resize: none;
+}
+
 .db-field textarea[aria-invalid="true"] {
   border-color: var(--text);
 }
@@ -2336,11 +2341,18 @@ dialog h2 {
 .db-pop [role="option"]:focus-visible { background: var(--hover); }
 
 .subject-line {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 8px;
   min-height: 44px;
   border-bottom: 1px solid var(--line);
+}
+
+.subject-pop [role="menuitem"] {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .subject-line .name { flex: 1; color: var(--text); }
