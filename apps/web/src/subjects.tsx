@@ -129,6 +129,13 @@ function readReview(value: unknown): ReviewRow[] | null {
   return items;
 }
 
+function readMoved(value: unknown): number | null {
+  if (!isRecord(value) || typeof value.movedCount !== "number") {
+    return null;
+  }
+  return value.movedCount;
+}
+
 async function readCode(response: Response): Promise<string> {
   const body: unknown = await response.json();
   if (!isRecord(body) || !isRecord(body.error) || typeof body.error.code !== "string") {
@@ -168,14 +175,99 @@ async function loadSubjects(): Promise<Listed> {
   return listed;
 }
 
+function DeleteDialog({
+  subject,
+  onClose,
+  onFinished,
+}: {
+  subject: SubjectRow;
+  onClose: () => void;
+  onFinished: (notice: string | null) => void;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const filled = subject.itemCount > 0;
+
+  useEffect(() => {
+    const dialog = ref.current;
+    if (!dialog) {
+      return;
+    }
+    dialog.showModal();
+    dialog.querySelector<HTMLButtonElement>(".primary")?.focus();
+    return () => {
+      if (dialog.open) {
+        dialog.close();
+      }
+    };
+  }, []);
+
+  async function confirm() {
+    const path = filled
+      ? `/api/review/subjects/${encodeURIComponent(subject.id)}?moveTo=none`
+      : `/api/review/subjects/${encodeURIComponent(subject.id)}`;
+    const response = await fetch(path, { method: "DELETE" });
+    if (response.status === 404) {
+      onFinished(null);
+      return;
+    }
+    if (!response.ok) {
+      onFinished(null);
+      return;
+    }
+    const moved = readMoved(await response.json());
+    if (moved === null) {
+      onFinished(null);
+      return;
+    }
+    onFinished(moved === 0 ? "科目已删除，没有需要移动的复习行" : `已将 ${moved} 条复习行移到不归类`);
+  }
+
+  return (
+    <dialog
+      ref={ref}
+      className="db-dialog"
+      aria-label="删除科目"
+      onCancel={(event) => {
+        event.preventDefault();
+        onClose();
+      }}
+    >
+      {filled ? (
+        <>
+          <p>将 {subject.itemCount} 条复习行移到不归类</p>
+          <p>到期日和档位不变</p>
+        </>
+      ) : (
+        <p>这个科目下没有复习行，删除后不可恢复</p>
+      )}
+      <div className="dialog-actions">
+        <button type="button" className="ghost" onClick={onClose}>
+          取消
+        </button>
+        <button
+          type="button"
+          className="primary"
+          onClick={() => {
+            void confirm();
+          }}
+        >
+          {filled ? "移到不归类后删除" : "删除"}
+        </button>
+      </div>
+    </dialog>
+  );
+}
+
 function SubjectLine({
   row,
   onChanged,
   onError,
+  onDelete,
 }: {
   row: SubjectRow;
   onChanged: () => void;
   onError: (code: string) => void;
+  onDelete: (row: SubjectRow) => void;
 }) {
   const [editing, setEditing] = useState(false);
   const [menu, setMenu] = useState(false);
@@ -247,6 +339,9 @@ function SubjectLine({
       >
         改色
       </button>
+      <button type="button" className="ghost hit" onClick={() => onDelete(row)}>
+        删除
+      </button>
       {menu ? (
         <div className="db-pop subject-pop" role="menu" aria-label="改色">
           <button type="button" role="menuitem" onClick={() => void paint(null)}>
@@ -272,6 +367,9 @@ function SubjectLine({
 export function SubjectLibrary() {
   const [listed, setListed] = useState<Listed | null>(null);
   const [failure, setFailure] = useState("");
+  const [notice, setNotice] = useState("");
+  const [pending, setPending] = useState<SubjectRow | null>(null);
+  const deleteTrigger = useRef<HTMLButtonElement | null>(null);
 
   function reload() {
     loadSubjects().then(
@@ -297,6 +395,7 @@ export function SubjectLibrary() {
       body: JSON.stringify({ name }),
     });
     if (!response.ok) {
+      setNotice("");
       setFailure(subjectMessage(await readCode(response)));
       return;
     }
@@ -318,6 +417,7 @@ export function SubjectLibrary() {
         </button>
       </form>
       {failure ? <p role="alert">{failure}</p> : null}
+      {notice ? <p role="status">{notice}</p> : null}
       {listed === null && failure === "" ? <p role="status">正在读取</p> : null}
       {listed ? <a href="#/review/uncategorized">不归类（{listed.uncategorizedCount} 条）</a> : null}
       {listed?.subjects.map((row) => (
@@ -326,10 +426,31 @@ export function SubjectLibrary() {
           row={row}
           onChanged={reload}
           onError={(code) => {
+            setNotice("");
             setFailure(subjectMessage(code));
+          }}
+          onDelete={(target) => {
+            deleteTrigger.current = document.activeElement instanceof HTMLButtonElement ? document.activeElement : null;
+            setPending(target);
           }}
         />
       ))}
+      {pending ? (
+        <DeleteDialog
+          subject={pending}
+          onClose={() => {
+            setPending(null);
+            deleteTrigger.current?.focus();
+          }}
+          onFinished={(next) => {
+            setPending(null);
+            setFailure("");
+            setNotice(next ?? "");
+            reload();
+            deleteTrigger.current?.focus();
+          }}
+        />
+      ) : null}
     </div>
   );
 }
