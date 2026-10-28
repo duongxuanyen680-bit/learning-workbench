@@ -1310,6 +1310,80 @@ test("切换数据库后前一个数据库迟到的视图保存不会污染当�
   }
 });
 
+test("筛选保存失败后的重读期间又改视图，成功之后不再留下没能保存视图", async () => {
+  const created = await createPage("失败重读");
+  const database = await createDatabase(created.id, "page");
+  await addProperty(database.id, { name: "数量", type: "number" });
+  await addRow(database.id, "甲");
+  await addRow(database.id, "乙");
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  let releaseFirst = () => {};
+  let releaseRows = () => {};
+  let sawFirst = false;
+  let puts = 0;
+  let failed = false;
+  let sawReload = false;
+  try {
+    await page.route(`**/api/databases/${database.id}/view`, async (route) => {
+      const request = route.request();
+      if (request.method() !== "PUT") {
+        await route.continue();
+        return;
+      }
+      puts += 1;
+      if (puts === 1) {
+        sawFirst = true;
+        await new Promise((resolve) => {
+          releaseFirst = resolve;
+        });
+        await route.continue();
+        return;
+      }
+      if (puts === 2) {
+        failed = true;
+        await route.fulfill({ status: 500, contentType: "application/json", body: "{}" });
+        return;
+      }
+      await route.continue();
+    });
+    await page.route(`**/api/databases/${database.id}/rows**`, async (route) => {
+      const request = route.request();
+      if (request.method() !== "GET" || !failed || sawReload) {
+        await route.continue();
+        return;
+      }
+      sawReload = true;
+      await new Promise((resolve) => {
+        releaseRows = resolve;
+      });
+      await route.continue();
+    });
+    await openLibrary(page, created.id);
+    await page.getByRole("link", { name: "甲", exact: true }).waitFor();
+    await page.getByRole("button", { name: "筛选", exact: true }).click();
+    await page.getByRole("menuitem", { name: "数量", exact: true }).click();
+    await page.getByLabel("条件 1 操作").selectOption("gt");
+    await page.getByLabel("条件 1 值").fill("0");
+    await page.getByRole("button", { name: "添加", exact: true }).click();
+    await until(() => sawFirst, "先卡住第一次筛选");
+    await page.getByRole("button", { name: "数量 大于 0", exact: true }).waitFor();
+    await page.getByRole("button", { name: "筛选", exact: true }).click();
+    await page.getByRole("menuitem", { name: "数量", exact: true }).click();
+    await page.getByLabel("条件 2 操作").selectOption("gt");
+    await page.getByLabel("条件 2 值").fill("8");
+    await page.getByRole("button", { name: "添加", exact: true }).click();
+    await page.getByRole("button", { name: "数量 大于 8", exact: true }).waitFor();
+    releaseFirst();
+    await until(() => sawReload, "失败回退正在重读行");
+    await page.getByRole("button", { name: "看板", exact: true }).click();
+    releaseRows();
+    await page.getByRole("button", { name: "看板", pressed: true }).waitFor();
+    assert.deepEqual(await page.locator("[role=alert]").allInnerTexts(), []);
+  } finally {
+    await page.close();
+  }
+});
+
 test("画廊封面只用文件地址，文字和已删除的文件都不成图片", async () => {
   const created = await createPage("画廊封面");
   const database = await createDatabase(created.id, "page");
