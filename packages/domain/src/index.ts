@@ -26,6 +26,7 @@ import type {
   ReviewSummary,
   SubjectId,
 } from "./review";
+import type { GoalRecord, GoalValue, StoredSubject, SubjectDeleteResult, SubjectList, SubjectName, SubjectPatch } from "./subjects";
 
 declare const userIdBrand: unique symbol;
 declare const moduleIdBrand: unique symbol;
@@ -212,11 +213,12 @@ export class ModuleDisabledError extends Error {
 }
 
 export class ValidationError extends Error {
-  readonly code = "VALIDATION_ERROR";
+  readonly code: string;
 
-  constructor(message: string) {
+  constructor(message: string, code = "VALIDATION_ERROR") {
     super(message);
     this.name = "ValidationError";
+    this.code = code;
   }
 }
 
@@ -254,6 +256,28 @@ export {
   takeQueue,
   todayTaipei,
 } from "./review";
+export {
+  isUncategorized,
+  nameOf,
+  parseGoal,
+  parseSubjectCreate,
+  parseSubjectPatch,
+  presentSubject,
+  swatchFor,
+} from "./subjects";
+export type {
+  GoalRecord,
+  GoalValue,
+  ManualSwatch,
+  StoredSubject,
+  SubjectColorKey,
+  SubjectDeleteResult,
+  SubjectList,
+  SubjectName,
+  SubjectPaint,
+  SubjectPatch,
+  SubjectPublic,
+} from "./subjects";
 export type {
   CauseKey,
   Ladder,
@@ -761,7 +785,7 @@ export type UserData = {
   getReviewLibrary(): Promise<ReviewLibraryView | null>;
   patchReviewLibrary(patch: ReviewLibraryPatch): Promise<ReviewLibraryView | null>;
   createReviewItem(input: ReviewItemCreate): Promise<ReviewItem | null>;
-  listReviewItems(): Promise<ReviewItem[]>;
+  listReviewItems(uncategorized?: boolean): Promise<ReviewItem[]>;
   getReviewItem(id: string): Promise<ReviewItem | null>;
   patchReviewSubject(id: string, subjectId: SubjectId | null): Promise<ReviewItem | null>;
   trashReviewItem(id: string): Promise<ReviewItem | null>;
@@ -775,6 +799,13 @@ export type UserData = {
   reviewSummary(): Promise<ReviewSummary | null>;
   reviewQueue(): Promise<ReviewQueue | null>;
   reviewDue(): Promise<ReviewItem[] | null>;
+  listSubjects(): Promise<SubjectList>;
+  getSubject(id: string): Promise<StoredSubject | null>;
+  createSubject(input: SubjectName): Promise<StoredSubject>;
+  patchSubject(id: string, patch: SubjectPatch): Promise<StoredSubject | null>;
+  deleteSubject(id: string, moveToNone: boolean): Promise<SubjectDeleteResult | null>;
+  getGoal(): Promise<GoalRecord | null>;
+  putGoal(goal: GoalValue): Promise<GoalRecord | null>;
 };
 
 export type FileSlot = {

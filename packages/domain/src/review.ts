@@ -135,6 +135,7 @@ export type ReviewSeed = {
   firstDay: string;
   dayCount: number;
   subjects: string[];
+  subjectRows: { id: string; name: string; nameKey: string; colorSeq: number }[];
   items: ReviewItem[];
   logs: ReviewLog[];
   events: { type: string; itemId: string }[];
@@ -662,6 +663,11 @@ export function buildReviewSeed(): ReviewSeed {
     firstDay: "2026-08-29",
     dayCount: 60,
     subjects: ["subj_seed_1", "subj_seed_2", "subj_seed_3"],
+    subjectRows: [
+      { id: "subj_seed_1", name: "种子一", nameKey: "种子一", colorSeq: 0 },
+      { id: "subj_seed_2", name: "种子二", nameKey: "种子二", colorSeq: 1 },
+      { id: "subj_seed_3", name: "种子三", nameKey: "种子三", colorSeq: 2 },
+    ],
     items: [...items.values()].sort((left, right) => (left.id < right.id ? -1 : 1)),
     logs: [...logs].sort((left, right) => left.createdAt - right.createdAt || (left.id < right.id ? -1 : 1)),
     events,

@@ -500,7 +500,7 @@ function reviewMethods(db: D1Database, userId: UserId, now: () => number) {
     if (subjectId === null || (await subjectOwned(subjectId))) {
       return;
     }
-    throw new ValidationError("Subject was not found");
+    throw new ValidationError("Subject was not found", "subject_not_found");
   }
 
   function taken(error: unknown): boolean {

@@ -39,11 +39,16 @@ async function domain() {
 
 async function expectCode(run, code) {
   const { ValidationError } = await domain();
-  await assert.rejects(run, (error) => {
-    assert.ok(error instanceof ValidationError);
-    assert.equal(error.code, code);
-    return true;
-  });
+  await assert.rejects(
+    async () => {
+      run();
+    },
+    (error) => {
+      assert.ok(error instanceof ValidationError);
+      assert.equal(error.code, code);
+      return true;
+    },
+  );
 }
 
 function applyMigrations(persistDir) {
