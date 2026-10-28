@@ -1061,7 +1061,7 @@ function LibraryList() {
       window.location.hash = pageHref(created.id);
     } catch (error) {
       const status = error instanceof CreateError ? error.status : null;
-      settleIntent(intentId, false, status === 400 || status === 404 || status === 409);
+      settleIntent(intentId, false, status === 400 || status === 404);
       setTemplateAlert("没建成");
     } finally {
       setBusy(false);
