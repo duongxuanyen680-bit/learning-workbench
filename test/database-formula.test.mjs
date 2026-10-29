@@ -133,6 +133,42 @@ async function assertOnePrimary(page) {
   assert.equal((await primary.innerText()).trim(), "新建");
 }
 
+async function dialogSnapshot(dialog) {
+  return dialog.evaluate((node) => {
+    const active = document.activeElement;
+    const selects = [...node.querySelectorAll("select")].map((select) => ({
+      label: select.getAttribute("aria-label"),
+      value: select.value,
+      selectedLabel: select.options[select.selectedIndex]?.label ?? "",
+      open: select.matches(":open"),
+    }));
+    return {
+      active: active instanceof Element ? (active.textContent || "").trim().slice(0, 40) : null,
+      selects,
+      alerts: [...node.querySelectorAll("[role=alert]")].map((el) => (el.textContent || "").trim()),
+    };
+  });
+}
+
+async function holdPassiveEffects(page) {
+  await page.addInitScript(() => {
+    const Native = window.MessageChannel;
+    window.MessageChannel = function DelayedChannel() {
+      const channel = new Native();
+      const post = channel.port2.postMessage.bind(channel.port2);
+      channel.port2.postMessage = (data) => {
+        const wait = Number(window.__delayScheduler) || 0;
+        if (wait === 0) {
+          post(data);
+        } else {
+          setTimeout(() => post(data), wait);
+        }
+      };
+      return channel;
+    };
+  });
+}
+
 function block(id, parentBlockId, sortKey, type) {
   return { id, parentBlockId, sortKey, type, props: {}, content: null, baseVersion: null };
 }
@@ -326,6 +362,57 @@ test("键盘设置求和后格子是手算的和，空的平均和百分比留�
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.getByRole("link", { name: "甲行", exact: true }).waitFor();
     assert.equal((await (await cellOf("求和")).innerText()).trim(), "7");
+  } finally {
+    await page.close();
+  }
+});
+
+test("默认目标列还没写入状态时，键盘确定求和仍会提交", async () => {
+  const sideA = await createPage("降速甲");
+  const sideB = await createPage("降速乙");
+  const databaseA = await createDatabase(sideA.id);
+  const databaseB = await createDatabase(sideB.id);
+  await addProperty(databaseB.id, { name: "数字", type: "number" });
+  await addProperty(databaseA.id, {
+    name: "关联",
+    type: "relation",
+    relation: { targetDatabaseId: databaseB.id, twoWay: false },
+  });
+  await addRow(databaseA.id, "甲行");
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  // The default target id is copied in a passive effect. Hold that queue so Enter lands first.
+  await holdPassiveEffects(page);
+  try {
+    await openLibrary(page, sideA.id);
+    await page.getByRole("link", { name: "甲行", exact: true }).waitFor();
+    await page.getByRole("button", { name: "新列", exact: true }).focus();
+    await page.keyboard.press("Enter");
+    const dialog = page.getByRole("dialog", { name: "新列" });
+    await dialog.getByLabel("列名").waitFor();
+    await page.keyboard.type("求和");
+    await page.keyboard.press("Tab");
+    await chooseSelect(page, dialog.getByLabel("列类型"), "汇总");
+    await chooseSelect(page, dialog.getByLabel("关联列"), "关联");
+    await page.evaluate(() => {
+      window.__delayScheduler = 400;
+    });
+    await chooseSelect(page, dialog.getByLabel("计算方式"), "求和");
+    const target = dialog.getByLabel("目标属性");
+    await until(async () => (await target.locator("option").allInnerTexts()).includes("数字"), "求和的目标");
+    await chooseSelect(page, target, "数字");
+    await dialog.getByRole("button", { name: "添加", exact: true }).focus();
+    const before = await dialogSnapshot(dialog);
+    await page.keyboard.press("Enter");
+    await page.evaluate(() => {
+      window.__delayScheduler = 0;
+    });
+    const after = await dialogSnapshot(dialog).catch(() => null);
+    if (after?.alerts.length) {
+      const shown = before.selects.find((item) => item.label === "目标属性");
+      throw new Error(`确定后对话框仍开着：${after.alerts.join(" ")}。确定前焦点在「${before.active}」，目标列显示「${shown?.selectedLabel}」值 ${shown?.value}，弹出层 ${shown?.open}`);
+    }
+    await dialog.waitFor({ state: "detached" });
+    await page.getByRole("columnheader", { name: "求和", exact: true }).waitFor();
   } finally {
     await page.close();
   }
