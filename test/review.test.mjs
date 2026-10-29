@@ -1005,4 +1005,249 @@ describe("review", { concurrency: false }, () => {
     assert.equal(seed.logs.some((log) => log.taipeiOn === "2026-08-29"), true);
     assert.equal(seed.logs.some((log) => log.taipeiOn === "2026-10-27"), true);
   });
+
+  test("做满每日上限后再取队列不再补入", async () => {
+    await reset(USER_A);
+    const today = atTaipei(2026, 10, 27, 12, 0, 0);
+    await applyLibrary(USER_A, today);
+    await patchLibrary(USER_A, today, { dailyCap: 2 });
+    const made = [];
+    for (let index = 0; index < 4; index += 1) {
+      made.push(await createItem(USER_A, atTaipei(2026, 10, 26, 12, index, 0)));
+    }
+    const sessionId = await openSession(USER_A, today);
+    await answerOk(USER_A, made[0].id, sessionId, "forgot", today);
+    await answerOk(USER_A, made[1].id, sessionId, "forgot", today);
+    const queue = await queueOf(USER_A, today);
+    assert.equal(queue.items.length, 0);
+    assert.equal(queue.deferredCount, 2);
+    const dueIds = (await dueOf(USER_A, today)).map((item) => item.id).sort();
+    assert.deepEqual(dueIds, [made[2].id, made[3].id].sort());
+  });
+
+  test("已做 k 条后只再排入上限减 k", async () => {
+    await reset(USER_A);
+    const today = atTaipei(2026, 10, 27, 12, 0, 0);
+    await applyLibrary(USER_A, today);
+    await patchLibrary(USER_A, today, { dailyCap: 4 });
+    const made = [];
+    for (let index = 0; index < 6; index += 1) {
+      made.push(await createItem(USER_A, atTaipei(2026, 10, 26, 8, index, 0)));
+    }
+    const sessionId = await openSession(USER_A, today);
+    await answerOk(USER_A, made[5].id, sessionId, "forgot", today);
+    const queue = await queueOf(USER_A, today);
+    assert.equal(queue.items.length, 3);
+    assert.equal(queue.deferredCount, 2);
+  });
+
+  test("撤销一条后额度加一，条目回到创建时间的位置", async () => {
+    await reset(USER_A);
+    const today = atTaipei(2026, 10, 27, 12, 0, 0);
+    await applyLibrary(USER_A, today);
+    await patchLibrary(USER_A, today, { dailyCap: 2 });
+    const early = await createItem(USER_A, atTaipei(2026, 10, 26, 8, 0, 0));
+    const mid = await createItem(USER_A, atTaipei(2026, 10, 26, 11, 0, 0));
+    const late = await createItem(USER_A, atTaipei(2026, 10, 26, 15, 0, 0));
+    const sessionId = await openSession(USER_A, today);
+    const answered = await answerOk(USER_A, early.id, sessionId, "forgot", today);
+    const held = await queueOf(USER_A, today);
+    assert.equal(held.items.length, 1);
+    assert.deepEqual(
+      held.items.map((item) => item.id),
+      [mid.id],
+    );
+    assert.equal(held.deferredCount, 1);
+    assert.equal((await logsOf(USER_A)).length, 1);
+    const undone = await undo(USER_A, sessionId, answered.log.id, today);
+    assert.equal(undone.status, 200, undone.text);
+    assert.equal((await logsOf(USER_A)).length, 0);
+    const queue = await queueOf(USER_A, today);
+    assert.deepEqual(
+      queue.items.map((item) => item.id),
+      [early.id, mid.id],
+    );
+    assert.equal(queue.deferredCount, 1);
+    assert.equal(
+      queue.items.some((item) => item.id === late.id),
+      false,
+    );
+  });
+
+  test("改小上限到已做条数以下则排入 0，改大后接着排", async () => {
+    await reset(USER_A);
+    const today = atTaipei(2026, 10, 27, 12, 0, 0);
+    await applyLibrary(USER_A, today);
+    await patchLibrary(USER_A, today, { dailyCap: 2 });
+    const made = [];
+    for (let index = 0; index < 5; index += 1) {
+      made.push(await createItem(USER_A, atTaipei(2026, 10, 26, 9, index, 0)));
+    }
+    const sessionId = await openSession(USER_A, today);
+    await answerOk(USER_A, made[0].id, sessionId, "forgot", today);
+    await answerOk(USER_A, made[1].id, sessionId, "forgot", today);
+    const full = await queueOf(USER_A, today);
+    assert.equal(full.items.length, 0);
+    assert.equal(full.deferredCount, 3);
+    const shrunk = await patchLibrary(USER_A, today, { dailyCap: 1 });
+    assert.equal(shrunk.dailyCap, 1);
+    const afterShrink = await queueOf(USER_A, today);
+    assert.equal(afterShrink.items.length, 0);
+    assert.equal(afterShrink.deferredCount, 3);
+    const grown = await patchLibrary(USER_A, today, { dailyCap: 4 });
+    assert.equal(grown.dailyCap, 4);
+    const afterGrow = await queueOf(USER_A, today);
+    assert.equal(afterGrow.items.length, 2);
+    assert.equal(afterGrow.deferredCount, 1);
+    assert.deepEqual(
+      afterGrow.items.map((item) => item.id),
+      [made[2].id, made[3].id],
+    );
+  });
+
+  test("台北 23:59 的作答算当天，00:01 起不再占下一天的额度", async () => {
+    await reset(USER_A);
+    const todayLate = atTaipei(2026, 10, 27, 23, 59, 0);
+    const nextEarly = atTaipei(2026, 10, 28, 0, 1, 0);
+    await applyLibrary(USER_A, atTaipei(2026, 10, 26, 8, 0, 0));
+    await patchLibrary(USER_A, todayLate, { dailyCap: 1 });
+    const first = await createItem(USER_A, atTaipei(2026, 10, 26, 8, 0, 0));
+    const second = await createItem(USER_A, atTaipei(2026, 10, 26, 9, 0, 0));
+    const sessionId = await openSession(USER_A, todayLate);
+    const answered = await answerOk(USER_A, second.id, sessionId, "forgot", todayLate);
+    assert.equal(answered.log.taipeiOn, "2026-10-27");
+    assert.equal(answered.item.dueOn, "2026-10-28");
+    const tonight = await queueOf(USER_A, todayLate);
+    assert.equal(tonight.items.length, 0);
+    assert.equal(tonight.deferredCount, 1);
+    const morning = await queueOf(USER_A, nextEarly);
+    assert.equal(morning.items.length, 1);
+    assert.equal(morning.deferredCount, 1);
+    assert.equal(morning.items[0].id, first.id);
+  });
+
+  test("昨天的作答记录不占今天的额度", async () => {
+    await reset(USER_A);
+    const yesterday = atTaipei(2026, 10, 26, 12, 0, 0);
+    const today = atTaipei(2026, 10, 27, 12, 0, 0);
+    await applyLibrary(USER_A, atTaipei(2026, 10, 25, 12, 0, 0));
+    await patchLibrary(USER_A, yesterday, { dailyCap: 1 });
+    const older = await createItem(USER_A, atTaipei(2026, 10, 25, 8, 0, 0));
+    const newer = await createItem(USER_A, atTaipei(2026, 10, 25, 9, 0, 0));
+    const sessionId = await openSession(USER_A, yesterday);
+    const answered = await answerOk(USER_A, older.id, sessionId, "remember", yesterday);
+    assert.equal(answered.log.taipeiOn, "2026-10-26");
+    assert.equal(answered.item.dueOn, "2026-10-28");
+    const also = await createItem(USER_A, atTaipei(2026, 10, 26, 10, 0, 0));
+    const queue = await queueOf(USER_A, today);
+    assert.equal(queue.items.length, 1);
+    assert.equal(queue.deferredCount, 1);
+    assert.equal(queue.items[0].id, newer.id);
+    assert.equal(
+      queue.items.some((item) => item.id === also.id),
+      false,
+    );
+  });
+
+  test("今天的额度按全部作答记录计，不分会话", async () => {
+    await reset(USER_A);
+    const today = atTaipei(2026, 10, 27, 12, 0, 0);
+    await applyLibrary(USER_A, today);
+    await patchLibrary(USER_A, today, { dailyCap: 3 });
+    const made = [];
+    for (let index = 0; index < 4; index += 1) {
+      made.push(await createItem(USER_A, atTaipei(2026, 10, 26, 8, index, 0)));
+    }
+    const first = await openSession(USER_A, today);
+    await answerOk(USER_A, made[0].id, first, "forgot", today);
+    const second = await openSession(USER_A, today);
+    await answerOk(USER_A, made[1].id, second, "forgot", today);
+    const queue = await queueOf(USER_A, today);
+    assert.equal((await logsOf(USER_A)).length, 2);
+    assert.equal(queue.items.length, 1);
+    assert.equal(queue.deferredCount, 1);
+  });
+
+  test("同到期日按创建时间排，连取两次顺序相同", async () => {
+    await reset(USER_A);
+    const today = atTaipei(2026, 10, 27, 12, 0, 0);
+    await applyLibrary(USER_A, today);
+    const early = await createItem(USER_A, atTaipei(2026, 10, 26, 8, 0, 0));
+    const late = await createItem(USER_A, atTaipei(2026, 10, 26, 9, 0, 0));
+    const first = (await dueOf(USER_A, today)).map((item) => item.id);
+    const second = (await dueOf(USER_A, today)).map((item) => item.id);
+    assert.deepEqual(first, [early.id, late.id]);
+    assert.deepEqual(second, first);
+    const queue = await queueOf(USER_A, today);
+    assert.deepEqual(
+      queue.items.map((item) => item.id),
+      [early.id, late.id],
+    );
+  });
+
+  test("同到期日同创建毫秒按 id 稳定", async () => {
+    await reset(USER_A);
+    const stampMs = atTaipei(2026, 10, 26, 8, 0, 0);
+    const today = atTaipei(2026, 10, 27, 12, 0, 0);
+    await applyLibrary(USER_A, today);
+    const left = await createItem(USER_A, stampMs);
+    const right = await createItem(USER_A, stampMs);
+    const expected = [left.id, right.id].sort();
+    const first = (await dueOf(USER_A, today)).map((item) => item.id);
+    const second = (await dueOf(USER_A, today)).map((item) => item.id);
+    assert.deepEqual(first, expected);
+    assert.deepEqual(second, first);
+    const queue = await queueOf(USER_A, today);
+    assert.deepEqual(
+      queue.items.map((item) => item.id),
+      expected,
+    );
+  });
+
+  test("忘了的下次到期是明天", async () => {
+    await reset(USER_A);
+    const createdAt = atTaipei(2026, 10, 26, 12, 0, 0);
+    const today = atTaipei(2026, 10, 27, 12, 0, 0);
+    await applyLibrary(USER_A, createdAt);
+    const created = await createItem(USER_A, createdAt);
+    const sessionId = await openSession(USER_A, today);
+    const answered = await answerOk(USER_A, created.id, sessionId, "forgot", today);
+    assert.equal(answered.item.dueOn, "2026-10-28");
+    assert.equal(answered.item.intervalDays, 1);
+    const due = await dueOf(USER_A, today);
+    assert.equal(
+      due.some((item) => item.id === created.id),
+      false,
+    );
+  });
+
+  test("旧会话作答或撤销被拒时记录数和到期集合不变", async () => {
+    await reset(USER_A);
+    const today = atTaipei(2026, 10, 27, 12, 0, 0);
+    await applyLibrary(USER_A, atTaipei(2026, 10, 26, 12, 0, 0));
+    const first = await createItem(USER_A, atTaipei(2026, 10, 26, 8, 0, 0));
+    const second = await createItem(USER_A, atTaipei(2026, 10, 26, 9, 0, 0));
+    const dueBefore = (await dueOf(USER_A, today)).map((item) => item.id);
+    const stale = await openSession(USER_A, today);
+    const current = await openSession(USER_A, today);
+    assertError(await answer(USER_A, first.id, stale, "forgot", today), 409, "CONFLICT", "Review session is stale");
+    assert.equal((await logsOf(USER_A)).length, 0);
+    assert.deepEqual(
+      (await dueOf(USER_A, today)).map((item) => item.id),
+      dueBefore,
+    );
+    const answered = await answerOk(USER_A, first.id, current, "forgot", today);
+    const dueAfter = (await dueOf(USER_A, today)).map((item) => item.id);
+    assert.deepEqual(dueAfter, [second.id]);
+    assert.equal((await logsOf(USER_A)).length, 1);
+    const newer = await openSession(USER_A, today);
+    assert.notEqual(newer, current);
+    assertError(await undo(USER_A, current, answered.log.id, today), 409, "CONFLICT", "Review session is stale");
+    assert.equal((await logsOf(USER_A)).length, 1);
+    assert.equal((await logsOf(USER_A))[0].id, answered.log.id);
+    assert.deepEqual(
+      (await dueOf(USER_A, today)).map((item) => item.id),
+      dueAfter,
+    );
+  });
 });
