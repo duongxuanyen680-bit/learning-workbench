@@ -374,6 +374,7 @@ function itemFrom(row: Row): ReviewItem {
     source: row.source === null ? null : asText(row.source),
     subjectId: subjectOf(row.subject_id),
     createdOn: dayOf(row.created_on),
+    createdAt: asInt(row.created_at),
     trashed: row.trashed_at !== null,
     intervalDays: asInt(row.interval_days),
   };
@@ -422,6 +423,7 @@ function learningFrom(item: ReviewItem, intervalDays: number, dueOn: TaipeiDate)
     source: item.source,
     subjectId: item.subjectId,
     createdOn: item.createdOn,
+    createdAt: item.createdAt,
     trashed: item.trashed,
     status: "learning",
     intervalDays,
@@ -436,6 +438,7 @@ function masteredFrom(item: ReviewItem, intervalDays: number): ReviewItem {
     source: item.source,
     subjectId: item.subjectId,
     createdOn: item.createdOn,
+    createdAt: item.createdAt,
     trashed: item.trashed,
     status: "mastered",
     intervalDays,
@@ -459,7 +462,7 @@ function reviewMethods(db: D1Database, userId: UserId, now: () => number) {
   async function readItem(id: string): Promise<ReviewItem | null> {
     const row = await db
       .prepare(
-        `SELECT id, kind, interval_days, due_on, status, source, subject_id, created_on, trashed_at
+        `SELECT id, kind, interval_days, due_on, status, source, subject_id, created_on, created_at, trashed_at
          FROM review_items WHERE user_id = ? AND id = ?`,
       )
       .bind(userId, parseAnyId(id))
@@ -480,7 +483,7 @@ function reviewMethods(db: D1Database, userId: UserId, now: () => number) {
       : "";
     const result = await db
       .prepare(
-        `SELECT id, kind, interval_days, due_on, status, source, subject_id, created_on, trashed_at
+        `SELECT id, kind, interval_days, due_on, status, source, subject_id, created_on, created_at, trashed_at
          FROM review_items WHERE user_id = ? ${filter} ORDER BY id ASC`,
       )
       .bind(userId)
@@ -618,6 +621,7 @@ function reviewMethods(db: D1Database, userId: UserId, now: () => number) {
         source: input.source,
         subjectId: input.subjectId,
         createdOn: today,
+        createdAt: now(),
         trashed: false,
         status: "learning",
         intervalDays: opened.intervalDays,
@@ -626,10 +630,20 @@ function reviewMethods(db: D1Database, userId: UserId, now: () => number) {
       const written = await db
         .prepare(
           `INSERT INTO review_items (
-             user_id, id, kind, interval_days, due_on, status, source, subject_id, created_on, trashed_at
-           ) VALUES (?, ?, ?, ?, ?, 'learning', ?, ?, ?, NULL)`,
+             user_id, id, kind, interval_days, due_on, status, source, subject_id, created_on, created_at, trashed_at
+           ) VALUES (?, ?, ?, ?, ?, 'learning', ?, ?, ?, ?, NULL)`,
         )
-        .bind(userId, item.id, item.kind, item.intervalDays, item.dueOn, item.source, item.subjectId, item.createdOn)
+        .bind(
+          userId,
+          item.id,
+          item.kind,
+          item.intervalDays,
+          item.dueOn,
+          item.source,
+          item.subjectId,
+          item.createdOn,
+          item.createdAt,
+        )
         .run();
       if ((written.meta?.changes ?? 0) < 1) {
         throw new Error("Review item did not persist");

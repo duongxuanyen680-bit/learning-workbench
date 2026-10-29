@@ -435,7 +435,7 @@ describe("review", { concurrency: false }, () => {
     const sameDayA = await createItem(USER_A, atTaipei(2026, 10, 8, 8, 0, 0));
     const sameDayB = await createItem(USER_A, atTaipei(2026, 10, 8, 9, 0, 0));
     const tied = (await dueOf(USER_A, today)).map((item) => item.id);
-    const pair = [sameDayA.id, sameDayB.id].sort();
+    const pair = [sameDayA.id, sameDayB.id];
     assert.deepEqual(
       tied.filter((id) => pair.includes(id)),
       pair,
@@ -479,21 +479,20 @@ describe("review", { concurrency: false }, () => {
     }
     const born = await createItem(USER_A, first);
     const firstQueue = await queueOf(USER_A, first);
-    const ordered = [...made].sort((left, right) => (left.id < right.id ? -1 : 1));
     assert.deepEqual(
       firstQueue.items.map((item) => item.id),
-      ordered.slice(0, 2).map((item) => item.id),
+      made.slice(0, 2).map((item) => item.id),
     );
     assert.equal(firstQueue.deferredCount, 1);
-    const held = ordered[2];
+    const held = made[2];
     const firstDue = await dueOf(USER_A, first);
     assert.deepEqual(
       firstDue.map((item) => item.id),
-      ordered.map((item) => item.id),
+      made.map((item) => item.id),
     );
     const secondDue = await dueOf(USER_A, second);
     const secondIds = secondDue.map((item) => item.id);
-    assert.deepEqual(secondIds, [...ordered.map((item) => item.id), born.id]);
+    assert.deepEqual(secondIds, [...made.map((item) => item.id), born.id]);
     assert.ok(secondIds.indexOf(held.id) < secondIds.indexOf(born.id));
     const secondQueue = await queueOf(USER_A, second);
     assert.equal(secondQueue.deferredCount, 2);

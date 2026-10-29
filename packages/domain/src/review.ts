@@ -70,6 +70,7 @@ export type ReviewItem = {
   source: string | null;
   subjectId: SubjectId | null;
   createdOn: TaipeiDate;
+  createdAt: number;
   trashed: boolean;
 } & (LearningItem | MasteredItem);
 
@@ -355,9 +356,12 @@ export function dueItems(items: readonly ReviewItem[], today: TaipeiDate): Revie
       return item.status === "learning" && !item.trashed && dayNumber(item.dueOn) <= todayNumber;
     })
     .sort((left, right) => {
-      const byOverdue = dayNumber(left.dueOn) - dayNumber(right.dueOn);
-      if (byOverdue !== 0) {
-        return byOverdue;
+      const byDue = dayNumber(left.dueOn) - dayNumber(right.dueOn);
+      if (byDue !== 0) {
+        return byDue;
+      }
+      if (left.createdAt !== right.createdAt) {
+        return left.createdAt - right.createdAt;
       }
       if (left.id < right.id) {
         return -1;
@@ -492,6 +496,7 @@ function applySchedule(item: ReviewItem, scheduled: Scheduled): ReviewItem {
       source: item.source,
       subjectId: item.subjectId,
       createdOn: item.createdOn,
+      createdAt: item.createdAt,
       trashed: item.trashed,
       status: "mastered",
       intervalDays: scheduled.intervalDays,
@@ -504,6 +509,7 @@ function applySchedule(item: ReviewItem, scheduled: Scheduled): ReviewItem {
     source: item.source,
     subjectId: item.subjectId,
     createdOn: item.createdOn,
+    createdAt: item.createdAt,
     trashed: item.trashed,
     status: "learning",
     intervalDays: scheduled.intervalDays,
@@ -519,7 +525,8 @@ export function buildReviewSeed(): ReviewSeed {
   let logCounter = 0;
 
   function create(id: string, on: string, subjectId: string | null): ReviewItem {
-    const today = todayTaipei(instant(on));
+    const createdAt = instant(on);
+    const today = todayTaipei(createdAt);
     const opened = scheduleOpen(ladder, today);
     const item: ReviewItem = {
       id: id as ReviewItemId,
@@ -527,6 +534,7 @@ export function buildReviewSeed(): ReviewSeed {
       source: null,
       subjectId: subjectId as SubjectId | null,
       createdOn: today,
+      createdAt,
       trashed: false,
       status: "learning",
       intervalDays: opened.intervalDays,
