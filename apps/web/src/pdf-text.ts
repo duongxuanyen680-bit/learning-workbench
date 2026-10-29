@@ -1,4 +1,5 @@
 import type { PDFDocumentProxy } from "pdfjs-dist";
+import "./pdf-compat.js";
 
 type PdfLoadingTask = {
   destroy: () => Promise<void>;
