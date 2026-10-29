@@ -7,10 +7,10 @@ const launchOptions = {
 
 export async function launchBrowser() {
   try {
-    return await chromium.launch(launchOptions);
+    return await chromium.launch({ ...launchOptions, channel: "chrome" });
   } catch (error) {
     try {
-      return await chromium.launch({ ...launchOptions, channel: "chrome" });
+      return await chromium.launch(launchOptions);
     } catch {
       throw error;
     }
