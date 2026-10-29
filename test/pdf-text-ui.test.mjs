@@ -4,6 +4,7 @@ import { copyFile, mkdir } from "node:fs/promises";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { chromium } from "playwright";
 import { launchBrowser } from "../scripts/browser.mjs";
 import { startLocalWorker } from "../scripts/local-worker.mjs";
 import { TEXT_WORD, brokenPdf, scannedPdf, textPdf } from "../scripts/pdf-text-fixture.mjs";
@@ -14,6 +15,7 @@ const shotCopyDir = "/workspace/workbench-plan/step9-shots";
 const workerDir = path.join(root, "worker");
 const wranglerBin = path.join(root, "node_modules", ".bin", "wrangler");
 const LOCAL_PROTOCOLS = new Set(["blob:", "data:", "about:"]);
+const CHROMIUM_140 = process.env.CHROMIUM_140_EXECUTABLE ?? "/home/box/pw-1187-disabled/chromium-1187/chrome-linux/chrome";
 
 let server;
 let browser;
@@ -105,9 +107,9 @@ function isLocal(url) {
   return url.host === new URL(server.origin).host;
 }
 
-async function openPage(holdTextPost) {
+async function openPage(holdTextPost, targetBrowser = browser) {
   const leaked = [];
-  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  const page = await targetBrowser.newPage({ viewport: { width: 1280, height: 800 } });
   let releaseHold = () => {};
   const hold = new Promise((resolve) => {
     releaseHold = resolve;
@@ -185,7 +187,11 @@ async function shot(page, name) {
 }
 
 async function canvasHasInk(page) {
-  return page.locator(".pdf-view canvas").evaluate((canvas) => {
+  const canvas = page.locator(".pdf-view canvas");
+  if ((await canvas.count()) === 0) {
+    return false;
+  }
+  return canvas.evaluate((canvas) => {
     if (!(canvas instanceof HTMLCanvasElement) || canvas.width === 0 || canvas.height === 0) {
       return false;
     }
@@ -409,6 +415,32 @@ describe("pdf text ui", { concurrency: false }, () => {
       assert.deepEqual(session.leaked, []);
     } finally {
       await session.close();
+    }
+  });
+
+  test("Chromium 140 把带文字的 PDF 画进 canvas", async () => {
+    const oldBrowser = await chromium.launch({
+      headless: true,
+      executablePath: CHROMIUM_140,
+      args: ["--no-sandbox", "--disable-dev-shm-usage"],
+    });
+    try {
+      const created = await createPage("旧浏览器页");
+      const session = await openPage(false, oldBrowser);
+      const { page, leaked } = session;
+      try {
+        await openEditor(page, created.id);
+        await sendFiles(page, [{ name: "旧浏览器.pdf", bytes: textPdf(1) }]);
+        const alert = page.getByRole("alert").filter({ hasText: "没能显示 PDF" });
+        await until(async () => (await alert.count()) === 1 || (await canvasHasInk(page)), "pdf 有结果");
+        assert.equal(await alert.count(), 0);
+        assert.equal(await canvasHasInk(page), true);
+        assert.deepEqual(leaked, []);
+      } finally {
+        await session.close();
+      }
+    } finally {
+      await oldBrowser.close();
     }
   });
 });
