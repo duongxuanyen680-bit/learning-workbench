@@ -858,7 +858,8 @@ function reviewMethods(db: D1Database, userId: UserId, now: () => number) {
       if (!library) {
         return null;
       }
-      return takeQueue(await listItems(), todayTaipei(now()), library.dailyCap);
+      const today = todayTaipei(now());
+      return takeQueue(await listItems(), today, library.dailyCap, await listLogs());
     },
 
     async reviewDue(): Promise<ReviewItem[] | null> {

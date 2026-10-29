@@ -373,9 +373,22 @@ export function dueItems(items: readonly ReviewItem[], today: TaipeiDate): Revie
     });
 }
 
-export function takeQueue(items: readonly ReviewItem[], today: TaipeiDate, dailyCap: number): ReviewQueue {
+export function takeQueue(
+  items: readonly ReviewItem[],
+  today: TaipeiDate,
+  dailyCap: number,
+  logs: readonly Pick<ReviewLog, "taipeiOn">[],
+): ReviewQueue {
   const due = dueItems(items, today);
-  return { items: due.slice(0, dailyCap), deferredCount: Math.max(0, due.length - dailyCap) };
+  let used = 0;
+  for (const log of logs) {
+    if (log.taipeiOn === today) {
+      used += 1;
+    }
+  }
+  const remaining = Math.max(0, dailyCap - used);
+  const admitted = Math.min(remaining, due.length);
+  return { items: due.slice(0, admitted), deferredCount: due.length - admitted };
 }
 
 export function activity(
