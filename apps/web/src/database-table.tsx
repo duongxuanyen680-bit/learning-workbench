@@ -10,7 +10,7 @@ import {
   type RollupFn,
   type ViewConfig,
 } from "@workbench/domain";
-import { useEffect, useId, useRef, useState, type ReactNode, type UIEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type UIEvent } from "react";
 import {
   claimIntent,
   createDatabaseProperty,
@@ -608,7 +608,8 @@ function RollupFields({
     };
   }, [targetDatabaseId]);
   const eligible = rollupTargets(loadedFor === targetDatabaseId ? targetProperties : [], fn);
-  useEffect(() => {
+  // The select already shows the first match. A passive effect loses the next Enter, and create() still sees "".
+  useLayoutEffect(() => {
     if (fn === "count" || loadedFor !== targetDatabaseId) {
       return;
     }
