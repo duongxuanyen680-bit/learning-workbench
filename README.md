@@ -12,7 +12,8 @@ React 19 + BlockNote 前端，Cloudflare Worker + D1 / R2 后端，npm workspace
 - `handoff/AGENTS-original.md`：迁移前的交接包指引原件；当前目录说明见根目录 `AGENTS.md`。
 
 默认分支保留 `master`，迁移前的已验收代码基线为 `9da1fa6534f300c669d7d6dd2e6f37117125c64d`。私人历史对比图 `qa/compare-*.png` 已从各分支历史移除，相关提交编号发生变化；迁移前后的提交对照保存在 `handoff/commit-map.txt`。
-`step10-2c-2` 保留在 `954bc0bc3e4161553d003611383d44f4a97e5a91`，仍未合并、未通过正式验收。10.2d 和 10.2c③ 尚未实施。
+清理后的已验收代码基线为 `341ea911e54d68e4cd1960baf365e0b69427bd1b`；迁移准备提交仅在此基础上增加配置与交接资料。
+`step10-2c-2` 迁移前为 `954bc0bc3e4161553d003611383d44f4a97e5a91`，清理后为 `51753b3984e33e8a2a584db1b2a358589affa25d`，仍未合并、未通过正式验收。10.2d 和 10.2c③ 尚未实施。
 前维护者报告的 528/549 测试结果属于历史记录；迁移不等于重新验收。偶发测试挂起仍未解决，后续修复须遵守 `AGENTS.md` 和 `plan/runs/fix-workerd-hang-muse-addenda.md` 的门槛。
 
 原始 `workbench-master/` 和 `step10-2c-2/` 快照已分别与对应迁移前分支逐字节校验，不再在此仓库重复存放；原始本地交接包和 bundle 保留不动。历史文档引用的旧提交编号可通过对照表查找。私人截图不影响应用运行；需要未来的界面对比时应使用不含私人信息的新参考图。

@@ -1,6 +1,8 @@
 # GitHub 迁移后的工作目录
 
-本仓库是从交接 bundle 恢复的实际代码仓库。应用源码位于根目录的 apps/、worker/、packages/；在仓库根目录执行 npm 命令。下方历史指引中对 workbench-master/、step10-2c-2/ 和 workbench.bundle 的描述指原始本地交接包；云端通过 master 和 step10-2c-2 分支访问对应源码，不在当前分支混放两个快照。plan/、wip-scripts/、HANDOFF.md 和诊断 diff 已原样保存。
+本仓库是从交接 bundle 恢复的实际代码仓库。应用源码位于根目录的 apps/、worker/、packages/；在仓库根目录执行 npm 命令。下方历史指引中对 workbench-master/、step10-2c-2/ 和 workbench.bundle 的描述指原始本地交接包；云端通过 master 和 step10-2c-2 分支访问对应源码，不在当前分支混放两个快照。plan/ 的文本和脚本、wip-scripts/、HANDOFF.md 和诊断 diff 已原样保存。
+
+用户于本次迁移中另行明确授权：仅在迁移副本中删除 plan/ref/ 的两张私人截图，并从所有历史中移除 qa/compare-*.png。原始本地文件与 bundle 不动。清理前后提交编号通过 handoff/commit-map.txt 对照，当前基线见 handoff/MIGRATION.md。此授权不包括其他历史改写或强制推送。
 
 用户于 2026-10-30 明确授权本次创建 GitHub 私有仓库并推送全部原有分支；此授权仅用于迁移，不代表批准后续功能合并、部署或放宽验收门槛。后续推送仍按用户授权执行。详见 README.md；原始交接指引另存于 handoff/AGENTS-original.md。
 
