@@ -1,0 +1,19 @@
+/poteto-mode /ponytail
+先完整读 principle-fix-root-causes、principle-prove-it-works、principle-attack-the-premise 并照做。先读 AGENTS.md 和 DESIGN.md 并遵守。先进 plan mode，计划写清楚再动手。
+
+问题：全量连跑测试时偶发 page.goto 等 load 超过 60 秒失败，是以前就有的老问题。已知现象见 REGRESSIONS.md 约第 90–115 行（第 101 行起）：浏览器挂着的唯一请求是初始样式表 /assets/index-*.css；HTML 和脚本在用户 Worker 里已经返回；样式表在 wrangler/miniflare 入口（node_modules/miniflare/dist/src/workers/core/entry.worker.js）和用户脚本之间停了约 60 秒，客户端放弃后才进用户脚本，入口日志 `GET /assets/index-*.css 200 OK (60028ms)`。挂过的位置：test/database-views.test.mjs:447 和 :670（只有这两处用 60 秒 goto 超时，openLibrary 第 141 行）。REGRESSIONS.md 里已列出试过但没复现的办法，别重复，先读完。已知线索：worker/wrangler.jsonc 的 assets.run_worker_first 是 true，静态文件先进用户脚本再 assets.fetch；Gemini 指出 worker/src/test-main.ts 对每个请求（包括静态资源）都跑 ensureTestUser（写 D1）；入口 ensureAcceptableEncoding 会给 text/css 标 gzip/br，Chrome 拿到的文档是 content-encoding: gzip、无 content-length，gzip 可能有关。测试 Worker 的启动见 scripts/local-worker.mjs、scripts/patch-dev-stop.cjs（wrangler unstable_dev）。
+
+要做：
+1. 先查根因，不要先改。打算的根治办法是让测试环境的静态资源直接从 apps/web/dist 返回，绕开 wrangler/miniflare 入口（例如测试 harness 自己起静态服务或在 harness 层分流，/api 仍走 Worker，保持同源）。但这只是假设：先用证据判断卡点到底在哪（入口分派、D1 写锁/ensureTestUser、gzip 压缩流、连接复用等）。证据要是不支持这条路，就报告证据，不要硬改。对照实验（如静态资源跳过 ensureTestUser、请求带 accept-encoding: identity）可以做，但要和根治分开、分开提交。
+2. 想办法复现（例如 CPU 降速、并发请求、D1 写竞争、在全量里让机器忙）。能复现的话，先单独提交一个红测试或复现脚本（修前稳定失败），再修。
+3. 修法不能改变生产行为：prod 构建（worker/dist/prod.js）不能带测试专用代码。
+
+禁止：重试、加大或新增超时、放宽断言、skip、only、console.log、waitForTimeout；不改 lockfile、不加依赖、不推送、不部署、不改 /workspace/kanban-src 和 /workspace/kaoyan、不打印任何令牌。
+
+证明：
+- 红测试/复现脚本修前失败、修后过；在复现条件下连跑 10 遍全过。
+- 全量 node --require ./scripts/patch-dev-stop.cjs --test --test-reporter=tap --test-concurrency=1 "test/**/*.test.mjs" 测试数不少于 510，全部通过。
+- npm run build（含 deploy --dry-run）、node scripts/check-licenses.mjs、node scripts/check-design-md.mjs、node scripts/check-subject-contrast.mjs 都过；worker/dist/prod.js 里没有 test-identity、x-workbench-test-user、usr_test_a、usr_test_b、x-workbench-test-workspace、test-main、x-workbench-test-now、mineru 这些字样。
+- 还原 qa/，git 干净，小步提交。
+
+最后用中文写小结：根因、证据、怎么修、怎么证明。如果查到最后根因不在这里，就如实写证据，不要硬改。

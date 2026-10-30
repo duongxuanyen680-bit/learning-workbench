@@ -5,3 +5,57 @@ dist/
 *.tsbuildinfo
 .DS_Store
 qa/shots/
+
+# Local secrets (safe templates may be committed)
+.env
+.env.*
+!.env.example
+!.env.*.example
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+id_rsa
+id_ed25519
+.netrc
+.git-credentials
+.npmrc.local
+
+# Dependency caches and Python helpers
+.npm/
+.pnpm-store/
+.cache/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+
+# Generated reports and local data; SQL migrations remain tracked
+coverage/
+playwright-report/
+test-results/
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+.data/
+uploads/
+tmp/
+temp/
+*.tmp
+*.bak
+*.swp
+*~
+Thumbs.db
+.idea/
+
+# Private Notion references and comparisons (excluded by user decision)
+plan/ref/notion-ref.png
+plan/ref/notion-block-menu.png
+qa/compare-*.png

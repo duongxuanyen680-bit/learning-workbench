@@ -1,0 +1,7 @@
+/poteto-mode /ponytail
+你在 git worktree /workspace/workbench-wt/ui-m2（分支 ui-m2，用户已选定的 Notion 基调+圆润卡片看板方案）工作。
+必读并使用这些 skill：frontend-design、accessibility、principle-fix-root-causes、principle-prove-it-works、principle-test-behavior-not-implementation、blast-radius；收尾用 interrogate 做自审。
+只修两处：
+1. 首页页标题下重复的四个视图名（今天/趋势/薄弱点/资料那一排）去掉——侧栏已有导航，不要重复。若它承担筛选胶囊的演示，改成与视图名不重复的筛选（如 全部/待看/已归档），或直接去掉，选更干净的。
+2. 收紧设置页底部空白：内容自然收尾，不要显得空荡（例如合理的版心高度/间距，必要时把分组做成卡片），亮暗与 560 窄屏都要看。
+不改其他视觉；保持所有既有约束（亮暗、<560 菜单、减少动效、键盘、焦点环、AA 对比度、侧栏分隔线取色测试）。旧测试断言不改；npm test、npm run build 必须过；跑 node scripts/screenshots.mjs 看图。中文简短提交到 ui-m2，不合并不推送。完成后输出总结并退出。

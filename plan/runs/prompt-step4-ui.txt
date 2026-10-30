@@ -1,0 +1,11 @@
+/poteto-mode /ponytail 使用 pstack 技能：principle-fix-root-causes、principle-prove-it-works、principle-test-behavior-not-implementation、blast-radius；界面用 frontend-design、accessibility；接口设计用 api-and-interface-design；涉及上传、外部库和外部接口用 security-review、differential-review、sharp-edges；Cloudflare 相关用 cloudflare、wrangler、workers-best-practices；收尾 interrogate 自审（只开 1 个子会话）。找不到某个技能文件就按名字对应的原则做，不要停。
+
+学习工作台第 4 步的子步骤 4.2：资料库、编辑器块和搜索面板。工作区 /workspace/workbench-wt/step4-ui，分支 step4-ui（从 step4 拉出，step4 = ce49bbc，4.1 已验收合入：npm test 107 条全过、build 过）。先读 AGENTS.md 和 DESIGN.md 并遵守；视觉对照 /workspace/workbench-plan/ref/notion-ref.png。worktree 里还没有 node_modules，先跑 npm ci。
+
+完整计划见 /workspace/workbench-plan/STEP4-STEPS.md，只做其中「步骤 4.2」那一节（内容和验收逐条照做），不做 4.3。只允许新装 pdfjs-dist（按计划钉版本），装完先跑 node scripts/check-licenses.mjs；许可不对或依赖树出现 GPL、@blocknote/xl-* 就卸掉停下写进报告，不许改许可脚本放行。不引用 CDN，pdf.js 关 eval。
+
+R2 只用本地模拟：不跑 wrangler login、不建远程桶、不 deploy（只允许 --dry-run）、不注册、不花钱。
+
+硬规矩：不删改已有测试（包括 4.1 的 test/files.test.mjs）的标题和断言；不许 test.skip/only、不留 console.log；测试断言用户能观察到的行为。不新增 DESIGN token；若必须新增，同一提交改 DESIGN.md 和 shell.css 并逐条说明。注意：全量跑时 test/polish.test.mjs「560 侧栏收起后可打开」和编辑器「@ 只能选自己的页」偶发失败（单独重跑通过），若你的改动让它们变得更容易失败，要查根因修掉，不许改断言。
+
+完成后跑 npm test（报告用例总数，必须不少于 107）、npm run build、node scripts/check-licenses.mjs、node scripts/check-design-md.mjs，确认 worker 生产包（worker/dist/prod.js）不含 x-workbench-test-user、usr_test、test-identity、x-workbench-test-workspace；git commit 到 step4-ui（中文提交信息）；输出最终报告（改动文件、测试数、各项验收结果、pdfjs-dist 版本和许可、「我选了X因为Y」、遗留风险）后退出。

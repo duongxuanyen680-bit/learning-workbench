@@ -1,0 +1,35 @@
+/poteto-mode /ponytail 使用 pstack 技能：tdd、principle-model-the-domain、principle-foundational-thinking、principle-type-system-discipline、principle-fix-root-causes、principle-make-operations-idempotent、principle-test-behavior-not-implementation、principle-prove-it-works、blast-radius、principle-boundary-discipline；TypeScript 用 typescript-best-practices。
+
+开工第一件事（硬性要求）：必须用 read_file 文件读取工具（不许用 grep 代替）读 poteto-mode SKILL.md 全文，全程按它做；然后逐个用 read_file 读下面每个 SKILL.md 全文，一个都不能少（找不到的照实在报告里写明）：
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/poteto-mode/SKILL.md
+/home/box/.grok/installed-plugins/ponytail-3d1ab158/skills/ponytail/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/tdd/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-model-the-domain/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-foundational-thinking/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-type-system-discipline/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-fix-root-causes/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-make-operations-idempotent/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-test-behavior-not-implementation/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-prove-it-works/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/blast-radius/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-boundary-discipline/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/typescript-best-practices/SKILL.md
+最终报告必须列出「实际读过的技能」及完整路径。
+
+学习工作台第 10 步 10.2b「科目库 + 颜色 + 删科目保护 + 目标日期设置」。工作区 /workspace/workbench-wt/step10.2b，分支 step10.2b（从 master 6a59019 拉出，即 10.2a 合并后的 master，npm test 基线 447 项全过；依赖已 npm ci，不改锁文件，不装新 npm 包）。先读 AGENTS.md 和 DESIGN.md 并遵守。
+本步范围和验收以 /workspace/workbench-plan/STEP10.2b-FINAL.md 为准（用 read_file 全文读），背景再读 /workspace/workbench-plan/STEP10.2-PLAN.md 的「通用验收」「10.2b」「冲突处理」三节；二者不一致以 STEP10.2b-FINAL.md 为准。只做 10.2b：今天页、首页 hero、科目卡片、倒计时显示、侧栏数字、粒子背景都留给 10.2c，不动。
+先进 plan 模式写计划，计划通过后再动代码。计划先写核心类型（科目、颜色键/序号、name_key、目标日期、各错误码）和非法状态怎么在类型上排除，再写模块位置（纯函数放 @workbench/domain，存储放 dal/迁移，接口放 worker，界面放 web），最后写测试清单，逐条对上 STEP10.2b-FINAL.md 的 ①–⑨。
+
+要点（细节以 STEP10.2b-FINAL.md 为准）：
+- 提交按 FINAL 的拆法一步一提交：① 红测试单独提交（报告贴失败输出）→ ② 迁移 0016+dal → ③ domain → ④ DESIGN.md token+对比度脚本 → ⑤ worker → ⑥a 科目库页 → ⑥b 删除对话框 → ⑦ 科目下拉 → ⑧ 目标日期 → ⑨ 截图+对比度复核。后续每组若补测试，也先单独提交失败测试。
+- 科目按创建顺序（color_seq，只增不减）在棕红橙黄绿蓝六色轮流；迁移补 seq 按 created_at 再按 id。
+- 改名撞同用户另一科目名 → 409（靠 UNIQUE(user_id, name_key)，name_key 同批更新）。
+- 目标日期界面错误提示对应四个错误码 goal_incomplete / goal_date_invalid / name_invalid_chars / name_too_long。
+- 删科目：有行、0 条两套对话框文案，另加 movedCount=0 删后提示「科目已删除，没有需要移动的复习行」。
+- DELETE /api/settings/goal 已取消：测试按现有路由框架实际返回 405 或 404（取一种写进报告）并确认数据不变。
+- 界面不出现「数据库」「序号」等词（测试断言）。新颜色深浅两主题过 DESIGN.md 对比度。
+
+要求：npm test 全过且不少于 447 项；不删改旧断言、不放宽断言、不加大超时、不加重试；不新增 skip/only/console.log/waitForTimeout；测试里的等待和耗时一律用单调时钟（performance.now() 或仓库已有的单调时钟工具），不用 Date.now() 做截止或计时。合并前门槛：全量 npm test 连跑 3 遍都过；同一条测试第二次抖动就停下查根因，写进 REGRESSIONS.md（格式照已有条目）。npm run build（含 deploy --dry-run）、node scripts/check-licenses.mjs、node scripts/check-design-md.mjs 过；worker/dist/prod.js 无测试身份词（test-identity、x-workbench-test-user、usr_test_a、usr_test_b、x-workbench-test-workspace、test-main、x-workbench-test-now）。qa/ 截图：本步新功能截图按 FINAL ⑨ 清单生成并提交；测试跑完把被覆盖的旧截图 git checkout 还原，不提交无关截图。
+不合并、不推送、不部署、不用远程资源、不花钱、不强推、不改写历史，不加 GPL 依赖或 @blocknote/xl-*，不动 master 和其他 worktree（尤其 /workspace/workbench-wt/fix-ackedref 有会话在跑）；/workspace/kanban-src 和 /workspace/kaoyan 只读；绝不碰 tmux gu 和 PID 923390 的 chrome。PDF 相关不许用 MinerU 或任何外部服务。
+完成后在 step10.2b 提交。
+最终报告（中文）：实际读过的技能及完整路径；核心类型和模块位置；FINAL ①–⑨ 逐条对应的测试名；新增测试先失败的证据；迁移文件名；DELETE goal 实际返回码；3 遍全量测试数和结果；构建和检查结果；新增截图列表；REGRESSIONS.md 新增条目（没有就写没有）；提交哈希；遗留。

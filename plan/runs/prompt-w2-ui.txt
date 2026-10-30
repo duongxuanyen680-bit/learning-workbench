@@ -1,0 +1,15 @@
+/poteto-mode /ponytail 使用 pstack 技能：principle-fix-root-causes、principle-prove-it-works、principle-test-behavior-not-implementation、blast-radius；界面任务先读 frontend-design、accessibility；最后用 interrogate 自审（只开 1 个子会话）。
+
+你在 /workspace/workbench-wt/w2-ui（分支 w2-ui，基于 master，已含步骤 1 的页面树后端与 /api/pages 接口）。先读 /workspace/workbench-plan/WEEK2-STEPS.md「步骤 2」、/workspace/workbench-plan/MATERIALS-PLAN.md 的 P1、「用户拍板」「视觉基准」，并亲眼看参考图 /workspace/workbench-plan/ref/notion-ref.png，再读 apps/web 现有 m2 风格代码（shell.css、nav.ts、accent.ts）和 test/、scripts/screenshots.mjs。
+
+这是第 2 周步骤 2：资料模块页面树的界面。不做块编辑器、上传、搜索、数据库。不改后端语义（确需改接口先在报告说明根因）。
+要求（视觉对齐 notion-ref.png，沿用 m2：浅灰侧栏、白正文、几乎无边框只用淡分隔线、圆角浅灰选中块、深灰无衬线字、大粗页标题、胶囊筛选、只有主按钮实心用户重点色；亮暗都完整）：
+1. 侧栏「资料」下嵌页面树：无限层级、展开/折叠、悬停出现「+」新建子页和「⋯」菜单（重命名、收藏/取消收藏、移到垃圾箱）、行内重命名。拖拽移动/排序用 @dnd-kit（MIT），支持键盘拖拽；拖到自身后代时不允许并提示。侧栏有「收藏」区。侧栏底部有「垃圾箱」入口。
+2. 「资料」页 = Notion「库」式页面列表：大标题「资料」、胶囊筛选（全部 / 收藏）、实心主按钮「新建页面」、表格两列「页面名称」「上次编辑时间」（行悬停浅灰、点击打开页面）。空态友好。
+3. 页面详情：大标题可编辑（失焦/回车保存）、面包屑显示祖先路径；正文区只放一行空态说明正文编辑稍后上线，不做编辑器。
+4. 垃圾箱页：列删除根、删除时间、剩余天数（30 天后自动彻底删除），恢复、彻底删除（二次确认）。
+5. 560px 侧栏收起时树仍可通过菜单按钮访问；焦点可见；树用 role=tree/treeitem + aria-expanded，方向键导航。错误只影响局部（沿用错误边界）。
+6. 测试（浏览器级行为测试，沿用现有 playwright 测试方式）：新建→重命名→刷新仍在；建子页→折叠/展开；键盘或拖拽移动后刷新顺序不变；收藏后出现在收藏区和「收藏」筛选；删除父页→垃圾箱→恢复后子页回来；彻底删除；键盘可完成展开/新建/重命名。
+7. 截图：扩展 scripts/screenshots.mjs，产出 qa/shots/ 下：资料侧栏树（1280 桌面，有 3 层示例树和收藏）、库列表页、页面详情、垃圾箱、深色、560px、以及与 ref/notion-ref.png 左右并排对比图。示例数据只通过接口在截图的测试库里创建，不写进迁移或种子。
+禁令：不改或删除旧断言；不留 skip/only/console.log；不提交 png 和提示词文件；不合并、不 push；不引入 GPL/AGPL 依赖；需求空白不猜，写进报告「待问问题」。
+完成标准：npm test 全过（数量不减）、npm run build 过、生产包 worker/dist/prod.js 无测试身份入口。完成后 git commit 到 w2-ui（中文提交信息），输出报告：改了哪些文件、测试数、截图路径、技术选择一句「我选了X因为Y」、待问问题。做完就退出。

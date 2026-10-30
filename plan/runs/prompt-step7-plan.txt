@@ -1,0 +1,29 @@
+/poteto-mode /ponytail
+IMPORTANT (headless plan mode): shell/Execute commands cannot be approved in this run and will be refused. Use ONLY the built-in read/search/list/glob/grep file tools; do not run shell commands. Your final answer must be the complete plan markdown (saved verbatim as /workspace/workbench-plan/STEP7-STEPS.md). Plan mode only: do NOT write or edit any files.
+MANDATORY: with read_file (not grep), read in full the poteto-mode SKILL.md first and follow it, then each of these SKILL.md files in full:
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/poteto-mode/SKILL.md
+/home/box/.grok/installed-plugins/ponytail-3d1ab158/skills/ponytail/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-fix-root-causes/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-prove-it-works/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-test-behavior-not-implementation/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-model-the-domain/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-foundational-thinking/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-type-system-discipline/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/blast-radius/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/interrogate/SKILL.md
+/home/box/.grok/skills/frontend-design/SKILL.md
+/home/box/.grok/skills/accessibility/SKILL.md
+/home/box/.grok/skills/api-and-interface-design/SKILL.md
+/home/box/.grok/skills/security-review/SKILL.md
+/home/box/.grok/skills/differential-review/SKILL.md
+/home/box/.grok/skills/sharp-edges/SKILL.md
+/home/box/.grok/skills/workers-best-practices/SKILL.md
+List the skills actually read (full paths) at the end of the plan.
+
+先读 AGENTS.md 和 DESIGN.md 并遵守。仓库 /workspace/workbench（master = f9d8023，第 6 步及遗留修复已合并）。用 read_file 读 /workspace/workbench-plan/MATERIALS-PLAN.md、/workspace/workbench-plan/STEP6-STEPS.md 和相关代码。
+为「第 7 步」（= MATERIALS-PLAN.md 的 P6）出计划（中文）：双向关联、汇总（计数/求和/平均/最值/百分比）、公式子集（算术、逻辑、文本、日期、prop()）、多栏分栏布局块。验收：公式单测覆盖每个函数；关联删除一端另一端同步；循环引用报错不崩。
+拆成三段：
+- 7.1 数据层：关联/汇总/公式的存储与计算、迁移文件名（接现有编号）、循环引用检测（公式之间、汇总经关联互相引用），关联删除/进垃圾箱/恢复时两端同步，接口形状。
+- 7.2 界面：属性配置（关联目标库、是否双向、汇总选属性和计算方式）、公式编辑器（函数列表与说明、实时预览、错误提示）、分栏块；界面要让第一次用的人一眼看懂，参照 Notion。
+- 7.3 验收：截图存 /workspace/workbench-plan/step7-shots/、与 Notion 并排对比、SECURITY.md 安全自审。
+每段写清：改哪些文件（文件/函数）、要加的行为测试、验收清单（npm test ≥197 全过、build 含 deploy --dry-run、许可检查无 GPL 无 @blocknote/xl-*、scripts/check-design-md.mjs）、本步不做的事。给出函数清单与语义（空值、类型错误时的行为）。

@@ -1,0 +1,21 @@
+/poteto-mode /ponytail 接续 10.2a，第 4 轮：修两条新失败（同一会话续跑，worktree /workspace/workbench-wt/step10-review，分支 step10-review，HEAD d97ef9f）。只修根因，不加功能。
+
+开工第一件事（硬性）：用 read_file（不许用 grep 代替）读全文：
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/poteto-mode/SKILL.md
+/home/box/.grok/installed-plugins/ponytail-3d1ab158/skills/ponytail/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-fix-root-causes/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-prove-it-works/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-test-behavior-not-implementation/SKILL.md
+先读 AGENTS.md 和 DESIGN.md 并遵守，再读 REGRESSIONS.md。先进 plan mode 出计划再动手。最终报告列出实际读过的技能和完整路径。
+
+背景：验收 r3（09:13–09:48 台北）OVERALL FAIL。日志 /workspace/workbench-plan/runs/accept-10.2a-r3-test{1,2,3}.log、-vmstat.log、-vmfork.log、-status.log。以下两条失败与虚拟机暂停不重合：
+(1) database-views.test.mjs:1065「连续切换视图时，后发出的请求才是最终结果」：期望 list，得到 board，仅 0.57 秒，不是超时。看起来是产品代码里"后发请求为准"逻辑的真实先后顺序竞态。找根因并修产品代码。测试不许放松。
+(2) templates-ui.test.mjs:208「存成模板后原页不动，套用…」：第 2 遍（09:22:50–09:31:28）里套用模板后等新页面超时，期间无 VM 暂停、vmstat 无空档。找根因（产品还是测试等待条件）并修。
+(3) snapshots-ui:422 落在 VM-fork 暂停内，只在 REGRESSIONS.md 记一笔，不改。
+
+规则（硬性）：
+- 能复现就先把失败测试/复现收紧单独提交（例：给视图竞态做确定性的延迟响应复现，让旧请求晚回），再提交修复。
+- 不许新增 skip、only、console.log、waitForTimeout，不许放松断言，测试总数不得低于 441。
+- 结尾跑一次全量，然后 git checkout -- qa/ 还原截图。
+- 发现和根因写进 REGRESSIONS.md。
+- 不合并、不 push、不 deploy。不碰 tmux gu，不碰 9222 端口的 chrome，不打印任何 token。

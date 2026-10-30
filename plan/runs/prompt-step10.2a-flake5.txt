@@ -1,0 +1,19 @@
+/poteto-mode /ponytail
+
+第 5 轮：templates-ui.test.mjs:208「存成模板…套用」第三次失败（验收 r4 第 1 遍，等「套用后的新页」19.4s 超时）。第 4 轮修复 dbdf5e1（再次打开模板菜单不清空列表）只覆盖了 Muse 四个假设中的一个。
+
+先用 read_file 完整读这些 skill，一个都不能跳：poteto-mode、ponytail、principle-fix-root-causes、principle-attack-the-premise、principle-prove-it-works、principle-test-behavior-not-implementation。
+先读 AGENTS.md 和 DESIGN.md 并遵守。然后读 REGRESSIONS.md 和 /workspace/workbench-plan/runs/flake4-muse-reply.md。
+
+先进 plan mode 出计划，再动手。
+
+目标：查清 templates-ui:208 到底卡在哪一层。Muse 的四个假设：(1) claimIntent 为 null 或 busy 导致静默 return；(2) store.create 抛错但错误没人看见；(3) store.create 超过 10s；(4) 页面已创建但 hash 没变。
+- 在未提交的复现副本或临时分支里加临时打点：点击、菜单 activate、claimIntent/busy 状态、store.create 请求发出与响应（用网络时间戳）、任何抛出或被吞掉的错误、hash 变化。
+- 单独循环跑这个测试文件至少 30 遍，再在 CPU 压力下跑，再配合全量套件跑，直到复现失败或证明稳定。
+- 用证据点名确认的那一层。
+- 先单独提交一个会失败的复现测试，再提交根因修复。如果只在整机停顿时才复现，用时间戳对照 vmstat 和 dmesg 证明，不要猜。
+- 提交前删掉所有打点。
+- 不许新增 skip、only、console.log、waitForTimeout；不许放宽断言、加大超时、加重试。测试数保持 ≥442。
+- 最后跑一次全量，然后 git checkout -- qa/。
+- 发现写进 REGRESSIONS.md。不合并、不 push、不部署，永远不要打印任何 token。
+最后给出结论报告：确认的层、证据、提交列表、全量结果。

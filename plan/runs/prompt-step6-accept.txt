@@ -1,0 +1,37 @@
+/poteto-mode /ponytail 使用 pstack 技能：principle-fix-root-causes、principle-prove-it-works、principle-test-behavior-not-implementation、principle-model-the-domain、blast-radius；界面规范技能 frontend-design、accessibility；接口设计用 api-and-interface-design；涉及权限和外部接口用 security-review、differential-review、sharp-edges；Cloudflare 相关用 workers-best-practices；收尾 interrogate 自审（只开 1 个子会话）。
+
+开工第一件事（硬性要求）：必须用 read_file 文件读取工具（不许用 grep 代替）读 pstack 的 poteto-mode SKILL.md 全文，全程按它做；然后逐个用 read_file 读下面每个技能的 SKILL.md 全文，一个都不能少：
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/poteto-mode/SKILL.md
+/home/box/.grok/installed-plugins/ponytail-3d1ab158/skills/ponytail/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-fix-root-causes/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-prove-it-works/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-test-behavior-not-implementation/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-model-the-domain/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/blast-radius/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/interrogate/SKILL.md
+/home/box/.grok/skills/frontend-design/SKILL.md
+/home/box/.grok/skills/accessibility/SKILL.md
+/home/box/.grok/skills/api-and-interface-design/SKILL.md
+/home/box/.grok/skills/security-review/SKILL.md
+/home/box/.grok/skills/differential-review/SKILL.md
+/home/box/.grok/skills/sharp-edges/SKILL.md
+/home/box/.grok/skills/workers-best-practices/SKILL.md
+最终报告必须列出「实际读过的技能」及完整路径。
+
+学习工作台第 6 步的验收线（步骤 6.3）。工作区 /workspace/workbench-wt/step6-accept，分支 step6-accept，从 step6 的 f34f5c0 拉出（已含 6.1、6.2、6.2b 筛选排序重做和块菜单、6.2c 修正）。node_modules 已装好。界面工作：先读 AGENTS.md 和 DESIGN.md 并遵守（m2 风格：Notion 式浅灰侧栏、白底、12px 圆角卡片、淡分隔线、深灰字、细图标）。不装新 npm 包，不部署，不建远程资源，不跑 wrangler login，不跑不带 --dry-run 的 deploy。
+
+主任务：用 read_file 读 /workspace/workbench-plan/STEP6-STEPS.md 的「步骤 6.3」一节，按它全部做完（独立重跑 npm test、npm run build、check-licenses、check-design-md，生产包测试身份词检查，16 张视图图加 filter-1280.png，并排图，SECURITY.md 四档安全自审对着实际 diff 写，逐条列 DESIGN.md 偏离）。注意计划里写的「从 step6-ui 拉出」以本提示为准：本线从 step6 拉出；验收范围要把 6.2b/6.2c 的新界面也纳入：工具栏「筛选」「排序」按钮和条件小标签、「高级筛选」AND/OR 嵌套、块操作菜单（段落块和页面标题）、颜色子菜单。filter-1280.png 改成拍新界面的「高级筛选」，能看见三层组和「满足全部」/「满足任一」。
+
+用户的要求：界面功能要让第一次用的人一眼看懂每个控件干什么，不放让人困惑的东西。
+
+我（验收方）在 6.2c 之后实拍发现的问题，必须逐条先查根因再修，修完截图证明并补行为测试：
+1. 「高级筛选」对话框（看 /workspace/workbench-plan/step6-shots-final/6b-advanced-1280.png）：空状态只有一行纯文字「添加一组」和纯文字「取消」「保存」，第一次用的人看不懂这是干什么、哪个能点。要有一句说明（例如这里可以把条件分组、组之间选满足全部或任一），「添加条件」「添加一组」做成看得出是按钮的次按钮，「保存」是主按钮、「取消」是次按钮，和筛选值弹层的「返回」「添加」同一套样式。打开时如果已经有工具栏条件，要把现有条件带进来显示，不能显示成空的。
+2. 表格的数字列和日期列表头和格子对不齐（看 /workspace/workbench-wt/step6-filter/qa/table-1280.png：「题量」表头靠右、数字靠左；「日期」表头靠右、日期靠左；6b-chips-1280.png 同样）。查根因，让表头和格子用同一种对齐，补一条测试量表头和首格的左右边界或对齐方式。
+3. 看板没选分组属性时（6b-advanced-1280.png、6b-narrow-540.png 背景里）显示「先选一个单选或状态」再加一行像列表的卡片，让人看不懂。改成清楚的空状态：说明看板要按一个单选或状态属性分列，并给一个能直接选分组属性的控件；若库里有单选/状态属性，默认选第一个也可以，选哪种你定并在报告里说明理由。
+4. 标题悬停把手（6c-title-hover-1280.png）现在几乎看不见，调到和段落块把手一样能看清（仍然只在悬停/聚焦时出现）。
+
+旧测试不删；因界面调整必须改选择器的，只改到能操作新界面、断言含义不变，并在报告里逐条列出。不加 skip/only/console.log。
+
+完成后：在本分支提交（中文提交信息），然后在 /workspace/workbench-wt/step6 里把 step6-accept --ff-only 合进 step6。不合 master，不推远程。截图先落 qa/ 再拷到 /workspace/workbench-plan/step6-shots/，另把修第 1–4 条的证明图命名为 6d-advanced-empty-1280.png、6d-advanced-filled-1280.png、6d-table-align-1280.png、6d-board-nogroup-1280.png、6d-title-hover-1280.png 放进 step6-shots/。
+
+最终报告：每张截图实际看到的东西；第 1–4 条各自的根因和改法；测试数；改过的旧测试逐条说明；DESIGN.md 偏离；SECURITY.md 路径；「实际读过的技能」完整路径列表；收尾 interrogate 自审（只开 1 个子会话）结论。

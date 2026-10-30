@@ -1,0 +1,32 @@
+/poteto-mode /ponytail
+IMPORTANT (headless plan mode): shell/Execute commands cannot be approved in this run and will be refused. Use ONLY the built-in read/search/list/glob/grep file tools; do not run shell commands. Your final answer must be the complete plan markdown (saved verbatim as /workspace/workbench-plan/STEP8-STEPS.md). Plan mode only: do NOT write or edit any files.
+MANDATORY: with read_file (not grep), read in full the poteto-mode SKILL.md first and follow it, then each of these SKILL.md files in full:
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/poteto-mode/SKILL.md
+/home/box/.grok/installed-plugins/ponytail-3d1ab158/skills/ponytail/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-fix-root-causes/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-prove-it-works/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-test-behavior-not-implementation/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-model-the-domain/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-foundational-thinking/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-type-system-discipline/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/blast-radius/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-make-operations-idempotent/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/interrogate/SKILL.md
+/home/box/.grok/skills/frontend-design/SKILL.md
+/home/box/.grok/skills/accessibility/SKILL.md
+/home/box/.grok/skills/api-and-interface-design/SKILL.md
+/home/box/.grok/skills/security-review/SKILL.md
+/home/box/.grok/skills/differential-review/SKILL.md
+/home/box/.grok/skills/sharp-edges/SKILL.md
+/home/box/.grok/skills/workers-best-practices/SKILL.md
+List the skills actually read (full paths) at the end of the plan.
+
+先读 AGENTS.md 和 DESIGN.md 并遵守。仓库 /workspace/workbench（master = 9d43fed，第 7 步已全部合并，npm test 基线 266 项）。用 read_file 读 /workspace/workbench-plan/MATERIALS-PLAN.md、/workspace/workbench-plan/STEP7-STEPS.md（照它的格式和做法写）和相关代码。
+为「第 8 步」（= MATERIALS-PLAN.md 的 P7）出计划（中文）：
+- 页面模板与数据库模板、新建按钮可选模板；
+- 反向链接面板：被 @ 引用的页面显示 backlinks，随引用增删实时更新（含引用方进垃圾箱/恢复/彻底删除时的行为）；
+- 页面快照：每 10 分钟自动（只在内容有变化时）或手动保存，可预览并恢复；验收：恢复后内容逐块一致。写清保留数量/上限与存储形状。
+另外顺手修两条第 7 步遗留：
+① 560 宽下列多的宽表被横向切掉且没有左右滑动提示 → 要能横向滚动并让人看得出可以滑，页面本身不能被撑出屏幕；
+② 公式预览里的「今天」按浏览器时间算、读数据按服务器 UTC 日期算，可能差一天 → 统一口径（用户在台北 UTC+8；写清口径来自哪里：用户时区设置/请求头/固定值，以及测试怎么钉住时间）。
+拆成小轮 8.1/8.2/…（数据层、界面、验收；两条遗留放进第一轮或单独一小轮，你判断并写「我选了X，因为Y」）。每轮写清：改哪些文件（文件/函数）、迁移文件名（接现有编号，最后一份是 0008_relation_formula.sql）、接口形状、要加的行为测试（先写会失败的测试）、截图清单（存 /workspace/workbench-plan/step8-shots/）、和 Notion 的对照、验收清单（npm test ≥266 全过、build 含 deploy --dry-run、许可检查无 GPL 无 @blocknote/xl-*、scripts/check-design-md.mjs、prod.js 无测试身份词）、本轮不做的事。界面部分要让第一次用的人一眼看懂，参照 Notion。产品行为上规格没写的，列进「待用户回答的问题」（选项与影响，不给默认）；纯技术选择自己定。

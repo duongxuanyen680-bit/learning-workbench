@@ -1,0 +1,63 @@
+/poteto-mode /ponytail 接续 10.2a 抖动根因修复，第 3 轮（同一会话续跑，worktree /workspace/workbench-wt/step10-review，分支 step10-review，HEAD d94af77）。只修根因，不加功能。
+
+开工第一件事（硬性）：用 read_file（不许用 grep 代替）重新读全文：
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/poteto-mode/SKILL.md
+/home/box/.grok/installed-plugins/ponytail-3d1ab158/skills/ponytail/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-fix-root-causes/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-attack-the-premise/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-explain-the-number/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/tdd/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-prove-it-works/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-test-behavior-not-implementation/SKILL.md
+先读 AGENTS.md 和 DESIGN.md 并遵守，再读 REGRESSIONS.md。先进 plan mode 出计划再动手。最终报告列出实际读过的技能和完整路径。
+
+前提变了（第 2 轮已推翻"应用层泄漏/共享锁"）：三次卡住都是整个运行时停几十秒到几分钟，落在不同测试、不同请求上。新前提：运行时/机器层面的停顿。
+
+我（程序猿）做的 A 部分只读排查结论：
+- 所有全量都是串行的，没有两套同时跑。时间线（台北）：npm-test-1 23:24:57–23:38:21（804 秒）；full-1 23:41:22–23:54:59（817 秒）；full-2 23:55:08–00:18:30（1402 秒，抖动：月历 + 公式:334）；full-a 00:18:51–00:32:40（829 秒，全过）；full-b 00:32:48–00:48:55（967 秒，抖动：database-table:200 于 475 秒长测试里）；full-d 00:49:09–01:05:19（中途停，抖动：月历 + snapshots-ui:192）；会话结束 01:08:35；我的验收 test1 01:20:01–01:28:27（506 秒）、test2 01:28:34–01:36:43（489 秒）、test3 01:36:50–01:51:14（865 秒），全过；插桩全量 02:27:40–02:49:34（1307 秒）。插桩里的停顿：PUT 02:28:17–02:36:51（514 秒），样式表 02:38:54–02:39:54（60 秒），公式无请求空档 02:37:17–02:37:47（30 秒），GET rows 02:42:18–02:45:54（216 秒）。02:27:02 有一条 node -e startLocalWorker 是否在 02:27:40 前退出没核实，请你自己查。
+- 同一套测试耗时从 489 秒到 1402 秒不等，接近 3 倍；出抖动的那几遍恰好都是慢的那几遍。这说明机器在某些时段整体变慢。
+- 端口和状态目录：unstable_dev 用随机端口，persistTo 用 mkdtemp 唯一目录，worktree 里没有 .wrangler。所以没有端口或状态目录冲突的证据。
+- 那段时间里，盒子上只有这一个 grok 会话在写日志。别的长期进程（不是本 worktree 的，不许碰）：/workspace/workbench 和 step5-accept 的 workerd 各一个，跑了 2 天多，三个进程合计约 670MB RSS；review-server.mjs 两个，约 250MB；headless chrome（/tmp/b27-chrome，9222 端口）跑了 4 天，约 860MB；还有 vite preview 三个、桌面 chrome、tmux gu 里的 grok（绝对不许碰）。内存：16G 里用了约 13G，没有 swap，进程 RSS 合计只有约 5.3G。/proc/pressure/memory 的 full 自开机累计约 312 秒，io 的 full 约 431 秒。所以机器确实有过整机停顿，但现在定不了是哪几个时刻。
+
+本轮方向：
+1. 先证明或排除"两套同时跑"：故意并发跑两套（或两个 worker+浏览器），以及在 CPU/内存压力下跑（如 stress-ng 或 node 吃内存脚本，只在本地，跑完清掉），看能否造出同样的整机停顿。能造出就在测试工具层修根因，按证据选：锁文件让并发全量直接带清楚报错失败、每次运行独立端口和状态目录、teardown 杀干净泄漏的 workerd/chrome。
+2. 如果没有重叠造成的证据，就单独跑全量，同时每 1 秒采样：vmstat 1、/proc/pressure/{cpu,memory,io}、workerd/node/chrome 各进程 CPU、RSS、状态（含 D 状态），带时间戳写到 /tmp/step10.2a/round3/。卡住时对齐采样，看机器在干什么（缺页回收、IO、CPU 抢占，还是 workerd 单进程停住）。
+3. 查测试工具 teardown 有没有跨测试文件泄漏 workerd 或 chrome：每个测试文件前后数一次进程数，贴出数字。
+4. 也看 test/database-table.test.mjs:200 和 test/snapshots-ui.test.mjs:192，对上采样。
+5. 如果确实是仓库以外的机器噪声，就拿指标如实报告，不要硬盖住。
+
+只许杀本 worktree 自己测试产生的进程，别的进程一个都不许碰，包括 tmux gu、/workspace/workbench、step5-accept、review-server、b27-chrome 和 vite。任何时候都不许同时跑两套全量。上面第 1 条的并发实验除外：那是有意的、短时的，要写明，跑完马上清理。
+
+Muse 补充（07:59 台北）——并入本轮方向，上面的第 1 条重叠检查作为第 0 步先做：
+- Muse 同意泄漏假设已关闭。处理函数里分钟级的 PUT/GET 慢，和样式表卡住是两件事，要分开追、分开记。
+- 公式聚焦那 30 秒超时期间，Worker 一条请求都没收到，所以原因在浏览器页面、测试进程或机器本身。
+分层计划（定位之前不许改产品代码）：
+a. 每 1–5 秒采样 workerd、chrome、测试 node 各进程的 CPU 和 RSS，看卡住时 CPU 是打满还是空闲。
+b. 起一个独立于测试的看门进程，每秒 curl 一次 /api/me 和样式表，看测试卡住时它是不是也卡住。
+c. 在 fileSlot、storeUpload、markFileReady、queryDatabase 里逐个 await 计时，看是某一个 await 跑了几分钟，还是时间空在 await 之间。
+d. 查卡住时间窗里的 Wrangler 日志（~/.config/.wrangler/logs），看有没有 reload、重启或文件监听触发。
+e. 让聚焦那条测试失败时保留 trace、截图和 DOM（只在测试里，不加等待）。
+已知测试工具事实：20 个测试文件各自起一个 Wrangler，端口用 0，各自有 /tmp/workbench-d1-* 目录；跨文件共享的只有主机、/tmp 和进程。worktree 是 /workspace/workbench-wt/step10-review（HEAD d94af77），不是 step10-fix。
+
+能稳定复现的失败测试（或测试工具检查）必须先单独提交，并贴出修复前的失败输出，然后再修。
+
+规则：
+- 不许加长超时、不许重试、不许改 waitUntil、不许放宽断言，也不许新增 skip、only、console.log、waitForTimeout。
+- 在系统第一个出错的地方修。
+- 每个抖动在 REGRESSIONS.md 里记测试名、时间、根因和修法，也把本轮排除了什么和指标结论记进去。
+- 修好后，临时撤掉修复，证明测试会再变红；贴出输出后再恢复。
+- 最后完整的 npm test 串行连跑 3 遍都要过（每遍不少于 441 项、0 skip），npm run build 也要过。
+- 临时插桩和采样脚本不进提交，除非只在测试里用而且有理由保留。
+- 提交到 step10-review，不强推、不改写已有提交。跑完执行 git checkout -- qa/，把截图还原。
+- 如果仍找不到稳定复现，不要硬修。停下来写清已经排除了什么、证据是什么、下一步怀疑什么。
+
+最终报告用中文写，包括：
+- 实际读过的技能及完整路径；
+- 前提是否成立，以及证据（含采样数字）；
+- 第一个出错的地方；
+- 复现测试名和修复前的失败输出；
+- 改动的文件和提交哈希；
+- 3 遍全量的结果和每遍耗时；
+- 构建结果；
+- REGRESSIONS.md 改了什么；
+- 遗留问题。

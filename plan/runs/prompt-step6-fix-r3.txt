@@ -1,0 +1,31 @@
+/poteto-mode /ponytail 使用 pstack 技能：principle-fix-root-causes、principle-prove-it-works、principle-test-behavior-not-implementation、principle-model-the-domain、blast-radius；界面规范 frontend-design、accessibility；接口设计 api-and-interface-design；权限和外部接口 security-review、differential-review、sharp-edges；Cloudflare 相关 workers-best-practices；收尾 interrogate 自审（只开 1 个子会话）。
+
+开工第一件事（硬性要求）：必须用 read_file 文件读取工具（不许用 grep 代替）读 poteto-mode SKILL.md 全文，全程按它做；然后逐个用 read_file 读下面每个 SKILL.md 全文，一个都不能少：
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/poteto-mode/SKILL.md
+/home/box/.grok/installed-plugins/ponytail-3d1ab158/skills/ponytail/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-fix-root-causes/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-prove-it-works/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-test-behavior-not-implementation/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-model-the-domain/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/blast-radius/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/interrogate/SKILL.md
+/home/box/.grok/skills/frontend-design/SKILL.md
+/home/box/.grok/skills/accessibility/SKILL.md
+/home/box/.grok/skills/api-and-interface-design/SKILL.md
+/home/box/.grok/skills/security-review/SKILL.md
+/home/box/.grok/skills/differential-review/SKILL.md
+/home/box/.grok/skills/sharp-edges/SKILL.md
+/home/box/.grok/skills/workers-best-practices/SKILL.md
+最终报告必须列出「实际读过的技能」及完整路径。
+
+学习工作台「第 6 步遗留修复」修正轮 r3。工作区 /workspace/workbench-wt/step6-fix，分支 step6-fix（当前 HEAD 0f23254，r2 已修好窄屏日历短日期和空状态间距）。依赖已装好，不要改锁文件，不装新 npm 包。先读 AGENTS.md 和 DESIGN.md 并遵守。背景见 /workspace/workbench-plan/STEP6-FIX-PLAN.md。直接在 step6-fix 分支新提交，不开 PR、不推送、不部署。
+
+唯一问题：test/database-views.test.mjs 约 453 行「方向键把卡片送到屏幕外的列和日期时，值会跟着变」在完整 npm test 里反复失败（第一轮闹过，r2 两次全量停在「庚」，13:30 验收再跑一次全量又失败：`放到辛: Error: 已放到庚`），单跑能过。按 7 次 ArrowRight 只走了 6 列，等于用户按键被吞了一次，这是产品 bug，不是测试抖动。这条已经两轮没修好，要质疑「只是测试时序问题」这个前提，先查根因，不许靠加等待、放宽断言、改按键间隔或重试来让测试变绿，旧测试断言不许改弱。
+
+我读代码的线索（要你亲自验证，不要当结论）：database-views.tsx 约 793–840 行 getterRef 的坐标函数里，collectSpots 会丢掉 droppableRects 里还没量到 rect 的容器（屏幕外的列滚动后可能暂时没 rect，或滚动后重量期间 getEnabled 不全），于是 `spots.find(...) ?? origin` 找不到目标就原地不动，静默吞掉一次按键；另外目标在视口外时只滚动、返回 currentCoordinates，之后的位置/aim 是否一致也要查。请先加临时日志或写一个能稳定复现的小测试（比如压力复现：连续快速按键、在完整套件同样负载下循环跑这条），证明根因，再在根因处修（例如用不依赖 rect 的容器列表来按序号推进 aim，rect 只用于算坐标），修完删掉临时日志。
+
+验收标准：
+1. 这条测试单跑循环 20 次全过，完整 npm test 连跑 3 次全过（每次不少于 196 项、无 skip/only/console.log）。
+2. 补一条行为测试覆盖根因（例如列多到屏幕外、按键之间不等待也每按一次走一格；日历越界日期同理），并证明修复前它会失败。
+3. 鼠标拖动、日历方向键、列表/画廊方向键不退步；npm run build、scripts/check-licenses.mjs、scripts/check-design-md.mjs 都过。
+4. 最终报告写清根因证据、改了什么、三次全量的结果、「实际读过的技能」及完整路径。

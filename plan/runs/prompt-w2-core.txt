@@ -1,0 +1,13 @@
+/poteto-mode /ponytail 使用 pstack 技能：principle-fix-root-causes、principle-prove-it-works、principle-test-behavior-not-implementation、blast-radius；设计接口先读 api-and-interface-design；涉及 Worker/D1/wrangler 先读 cloudflare、wrangler、workers-best-practices；这轮有权限隔离和对外接口，收尾按 security-review、differential-review 自审，审接口设计加 sharp-edges；最后用 interrogate 自审（只开 1 个子会话）。
+
+你在 /workspace/workbench-wt/w2-core（分支 w2-core，基于 master c12427c）。项目「学习工作台」。先读 /workspace/workbench-plan/WEEK2-STEPS.md 的「步骤 1」、/workspace/workbench-plan/MATERIALS-PLAN.md 的 P1、技术选型、「用户拍板」，以及仓库现有 packages/dal、worker/src、worker/migrations、test/ 的写法。
+
+这是第 2 周步骤 1：资料模块页面树的后端（迁移 + 数据层 + HTTP 接口）。不做界面，不做块编辑器/上传/数据库功能。
+要求：
+1. 迁移 worker/migrations/0003_pages_tree.sql（0002 已被占用）。只加列/表/索引，不改 0001、0002。字段见 WEEK2-STEPS 步骤 1。
+2. 所有读写只经 forUser(userId) 数据层，user_id 关在闭包里；跨用户访问一律表现为不存在（404），不泄露存在性。
+3. 功能：列树（不含已删）、新建（可选父页，父页须属本人且未删）、改标题/图标、移动+排序（分数索引 sort_key；可用 fractional-indexing（CC0）或自写，许可脚本须过）、防循环（移到自身或后代 → 409）、收藏/取消/收藏区排序、删除到垃圾箱（整棵子树，记录删除根）、列垃圾箱（只列删除根）、恢复（整棵；原父页仍在垃圾箱或已不存在则挂到根）、彻底删除（整棵，含其 blocks）、自动清理 deleted_at 超过 30 天的（时钟可注入；Worker scheduled 定时 + 读垃圾箱时惰性清理）。多行写用 db.batch 原子完成（本地 D1 不支持显式 BEGIN）。
+4. HTTP 接口 /api/pages...，自行设计（RESTful，输入用 domain 包校验：标题长度上限、图标长度、id 格式），统一错误体。资料模块是否受模块开关控制：不要猜，现在不加开关，在报告里列成待问问题。
+5. 测试（HTTP 级行为测试，沿用 test-main 的 A/B 测试身份）：上面每条功能、A/B 隔离（读/改/移/删/恢复/彻底删 B 的页都 404，且不能把自己的页移到 B 的页下）、防循环、重新读取后顺序不变、删父恢复子、29/31 天清理、边界校验。
+禁令：不改或删除旧断言；不留 skip/only/console.log；不提交 png 和提示词文件；不合并、不 push；不引入 GPL/AGPL 依赖；需求有空白不猜，写进报告「待问问题」。
+完成标准：npm test 全过、npm run build 过、生产包 worker/dist/prod.js 无测试身份入口。完成后 git commit 到 w2-core（中文提交信息），最后输出报告：改了哪些文件、测试数、技术选择（一句「我选了X因为Y」）、待问问题。做完就退出。

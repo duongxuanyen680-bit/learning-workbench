@@ -1,0 +1,30 @@
+/poteto-mode /ponytail 使用 pstack 技能：tdd、principle-fix-root-causes、principle-test-behavior-not-implementation、principle-prove-it-works、blast-radius、principle-make-operations-idempotent、principle-experience-first、principle-laziness-protocol；界面规范 frontend-design、accessibility；TypeScript 用 typescript-best-practices；接口用 api-and-interface-design；安全用 security-review；Worker 用 workers-best-practices。
+
+开工第一件事（硬性要求）：必须用 read_file 文件读取工具（不许用 grep 代替）读 poteto-mode SKILL.md 全文，全程按它做；然后逐个用 read_file 读下面每个 SKILL.md 全文，一个都不能少（找不到的照实在报告里写明）：
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/poteto-mode/SKILL.md
+/home/box/.grok/installed-plugins/ponytail-3d1ab158/skills/ponytail/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/tdd/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-fix-root-causes/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-test-behavior-not-implementation/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-prove-it-works/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/blast-radius/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-make-operations-idempotent/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-experience-first/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-laziness-protocol/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/typescript-best-practices/SKILL.md
+/home/box/.grok/skills/frontend-design/SKILL.md
+/home/box/.grok/skills/accessibility/SKILL.md
+/home/box/.grok/skills/api-and-interface-design/SKILL.md
+/home/box/.grok/skills/security-review/SKILL.md
+/home/box/.grok/skills/workers-best-practices/SKILL.md
+最终报告必须列出「实际读过的技能」及完整路径。
+
+学习工作台第 9 步 9.4「工作区 zip 导出」。工作区 /workspace/workbench-wt/step9-zip，分支 step9-zip（从 step9 a690b4c 拉出，9.1、9.2、9.3 已合入；npm test 基线 368 项；依赖已 npm ci，不改锁文件，不装新 npm 包，不装压缩库）。先读 AGENTS.md 和 DESIGN.md 并遵守。界面要让第一次用的人一眼看懂，参照 Notion。先进计划模式写出本轮计划再动手。
+用 read_file 完整读 /workspace/workbench-plan/STEP9-FINAL.md（含末尾「用户拍板（2026-10-26 22:39 台北）」，它优先；FINAL 里的 9.4 就是 zip）和 /workspace/workbench-plan/STEP9-STEPS.md 里「步骤 9.5 工作区 zip」整节（STEPS 的编号在 zip/changes 上和 FINAL 对调了：本轮做的就是 STEPS 的 9.5 zip，改哪些文件、测试、截图名单都按它；「已经定下来的选择」里 zip 那几条和「接口」里 POST /api/account/export 那段也读）。本轮不做 changes 增量接口、PDF、zip 导入、压缩；没有迁移。Muse 的 zip-plan.ts 草稿没交，你自己写。用户拍板：zip 放不下就整包拒绝（400 VALIDATION_ERROR，message「Export is too large」，不出半截 zip），界面 role=alert「工作区太大，没能打包」，旁边 ghost「只导出文字」（{ includeFiles: false }，不读 R2）。
+要点：packages/domain/src/zip.ts 只写 STORE（本地文件头、数据、中央目录、UTF-8 名字标志、CRC32 拷贝时算），带一个读回条目的函数供测试往返；先用 SQL 算总字节和条数，超 20MiB 未压缩或超 200 条就 400，不开始读 R2；不含模板页、垃圾箱页、数据库行页面；pages/{页面id}.md、databases/{库id}.csv 复用 9.2 的 Markdown/CSV 函数，正文与 9.2 的 GET 逐字节相等；files/{文件id}/{安全名}，安全名只留字母数字点连字符下划线、最长 80，`../` 和斜杠变成 _；空工作区 200 只含 导出说明.txt；导出说明写明计算列是结果、导入不带回；别人的东西不进包。handler.ts 从 PLANNED 去掉 /api/account/export（/api/account/delete 仍 404）；test/http.test.mjs「未实现的计划路径返回 404」去掉 /api/account/export 这一行，这是本轮唯一允许改的旧断言，其余旧断言不许删改放宽。materials.tsx 加 ghost「导出工作区」，整页仍只有一个实心主按钮「新建页面」。
+测试：test/export-zip.test.mjs（按 STEPS 那段的全部场景：甲乙隔离、模板/垃圾箱/行页面排除、文件字节相等、元数据造超 20MiB 拒绝且不是 zip、includeFiles:false 无 files/、路径字符过滤、空用户只有说明文件、200 条上限）和 test/export-zip-ui.test.mjs（键盘点「导出工作区」、超限屏能看见说明和「只导出文字」、.primary 仍一颗、560 下两控件能点到）。性能：20 个短页不含文件 2 秒内 200，含一个 1MiB 文本文件也 2 秒内。每条都要有测试。
+先写会失败的测试并单独提交（确认先失败），再实现并另行提交。
+截图：zip-1280、zip-dark、zip-560、zip-too-big-1280，写到 qa/ 并拷到 /workspace/workbench-plan/step9-shots/；每张自己 Read 打开看，确认第一次用的人看得懂。不改 screenshots.mjs 里拷向旧 stepN-shots 的段落。
+要求：npm test 全过且不少于 368 项；不新增 skip/only/console.log/waitForTimeout；不靠加等待凑过。npm run build（含 deploy --dry-run）、node scripts/check-licenses.mjs、node scripts/check-design-md.mjs 过；worker/dist/prod.js 无测试身份词（test-identity、x-workbench-test-user、usr_test_a、usr_test_b、x-workbench-test-workspace、test-main、x-workbench-test-now）。不新增颜色、字号、圆角。另外：上一轮验收里旧测试「斜杠上传留着同一段里已有的文字」（test/library-files.test.mjs）在全量里偶发一次 waitSaved 超时、单跑都过；你跑全量时留意它，若复现就查根因（9.3 改过 editor.tsx），不许加等待掩盖，写进报告。
+不部署、不用远程资源、不花钱、不强推、不改写历史，不加 GPL 依赖或 @blocknote/xl-*，不动 master、step9 和其他 worktree；/workspace/kanban-src 和 /workspace/kaoyan 只读；绝不碰 tmux gu。PDF 相关不许用 MinerU 或任何外部服务。完成后在 step9-zip 提交，跑完全量测试后 git status 要干净（测试顺带改动的 qa/ 旧截图要还原）。
+最终报告（中文）：实际读过的技能及完整路径；设计决定及理由；改了哪些文件；新增测试名及先失败的证据；截图清单；测试数、构建和检查结果；提交哈希；遗留。

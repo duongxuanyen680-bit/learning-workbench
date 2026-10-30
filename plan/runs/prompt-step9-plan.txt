@@ -1,0 +1,25 @@
+/poteto-mode /ponytail
+IMPORTANT (headless plan mode): shell/Execute commands cannot be approved in this run and will be refused. Use ONLY the built-in read/search/list/glob/grep file tools; do not run shell commands. Your final answer must be the complete plan markdown (saved verbatim as /workspace/workbench-plan/STEP9-STEPS.md). Plan mode only: do NOT write or edit any files.
+MANDATORY: with read_file (not grep), read in full the poteto-mode SKILL.md first and follow it, then each of these SKILL.md files in full:
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/poteto-mode/SKILL.md
+/home/box/.grok/installed-plugins/ponytail-3d1ab158/skills/ponytail/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/architect/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/figure-it-out/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-sequence-verifiable-units/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-foundational-thinking/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/blast-radius/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-experience-first/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-make-operations-idempotent/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-boundary-discipline/SKILL.md
+List the skills actually read (full paths) at the end of the plan.
+
+先读 AGENTS.md 和 DESIGN.md 并遵守。仓库 /workspace/workbench（master = e1203ce，第 8 步已全部合并，npm test 基线 314 项）。用 read_file 读 /workspace/workbench-plan/MATERIALS-PLAN.md（P8 节，约第 110 行）、/workspace/workbench-plan/STEP8-STEPS.md（照它的格式写；含用户 2026-10-26 13:38 拍板，「插入模板到已有页面」挪到第 9 步）、/workspace/workbench-plan/runs/step8-status.md、/workspace/workbench-plan/step8-shots/SECURITY.md（「可考虑」遗留），以及相关代码。
+为「第 9 步」出计划（中文），范围：
+- Markdown / CSV 双向导入导出（页面 ↔ Markdown，数据库 ↔ CSV）；
+- 整个工作区 zip 导出；
+- GET /changes?since= 增量接口，只返回该用户自己的变更；
+- PDF 后台异步抽文本进 FTS 搜索（MinerU token 只在 env MINERU_API_TOKEN，绝不打印、不写日志、不进前端）；
+- 把模板插进已有页面；
+- 评估两条第 8 步遗留要不要并进来：① 历史窗口只显示第一页快照、更早的每日备份看不到；② 超过 200 块的页面恢复被挡（恢复前备份那步被限制）。给建议与理由。
+拆成小轮 9.1/9.2/…，每轮先写会失败的测试。每轮写清：先后理由（我选了X，因为Y）、改哪些文件/函数、迁移文件名（接现有编号）、接口形状、行为测试、截图清单（存 /workspace/workbench-plan/step9-shots/）、和 Notion 的对照、可测的验收句（npm test ≥314 全过、build 含 deploy --dry-run、许可检查无 GPL 无 @blocknote/xl-*、scripts/check-design-md.mjs、prod.js 无测试身份词）、本轮不做的事。界面要让第一次用的人一眼看懂，参照 Notion。
+必须有的章节：「要用户拍板的点」（每条带选项、各自影响和你的推荐）；「风险」（至少：Worker CPU/内存限制下打 zip 的做法——流式/分片/R2 暂存/大小上限；PDF 抽文本在哪跑——Worker 内、Queue/Cron、外部 MinerU，及失败重试和幂等；导入的安全边界——文件大小、行数、zip 炸弹、路径穿越、HTML/脚本注入、CSV 公式注入、配额与租户隔离）；「工时和台北 ETA」（按每轮列，假设 2026-10-26 22:00 台北开工）；「两条遗留的建议」。纯技术选择自己定。

@@ -1,0 +1,14 @@
+/poteto-mode /ponytail
+Repo: /workspace/workbench-wt/polish-1 (branch polish-1). First read AGENTS.md and DESIGN.md and follow them strictly.
+Skills to use: principle-fix-root-causes, principle-prove-it-works, principle-test-behavior-not-implementation, blast-radius, frontend-design, accessibility; finish with an interrogate self-review.
+
+Task (small UI polish, 资料 module):
+1. Empty-title pages must display 「无标题」 everywhere a title is shown: sidebar tree, library list, favourites, trash, page detail (heading/breadcrumb). First check what already works; fix the root cause in one shared place rather than per-site patches. Do not change stored data (title stays empty).
+2. At viewport width <= 560px the sidebar auto-collapses; a toggle button reopens it as an overlay. Button: accessible name (e.g. aria-label 「打开侧栏」/「关闭侧栏」), aria-expanded, aria-controls, keyboard operable. On open move focus into the sidebar; Esc or clicking outside closes it and returns focus to the button; navigating via a sidebar link closes it at narrow width. Wider than 560px: behaviour identical to today. Follow DESIGN.md tokens (no new colours, motion 150-250ms ease-out, transform/opacity only, respect prefers-reduced-motion, target >= 40px).
+
+Requirements:
+- Behaviour tests with Playwright in test/ at 560 and 1280 widths (collapsed state, open via click and keyboard, Esc closes + focus returns, outside click closes, 1280 unchanged sidebar visible and no toggle), plus empty-title 「无标题」 display in all five places.
+- Update screenshots and add: polish-560-collapsed.png, polish-560-open.png, polish-1280.png (put them where existing screenshot scripts save, and print the paths in your final report).
+- Do not delete or weaken existing assertions; no skip/only/console.log; no new dependencies unless MIT/Apache/BSD.
+- `npm test` all pass, `npm run build` passes, `node scripts/check-design-md.mjs` passes.
+- Exactly one commit on polish-1 with a Chinese message. Final report: commit hash, test count, screenshot paths.

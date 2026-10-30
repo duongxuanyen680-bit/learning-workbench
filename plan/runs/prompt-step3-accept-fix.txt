@@ -1,0 +1,12 @@
+/poteto-mode /ponytail 使用 pstack 技能：principle-fix-root-causes、principle-prove-it-works、principle-test-behavior-not-implementation、blast-radius；界面工作用 frontend-design、accessibility；收尾 interrogate 自审（只开 1 个子会话）。找不到某个技能文件就按名字对应的原则做，不要停。
+
+学习工作台第 3 步 3.3 验收的修正轮。工作区 /workspace/workbench-wt/step3-accept，分支 step3-accept（当前 HEAD b2749d6，上一轮已提交编辑器验收截图和斜杠菜单样式）。先读 AGENTS.md 和 DESIGN.md 并遵守。计划见 /workspace/workbench-plan/STEP3-STEPS.md「步骤 3.3」。视觉基准 /workspace/workbench-plan/ref/notion-ref.png。
+
+我亲看 /workspace/workbench-plan/step3-shots/ 下 5 张图后判不合格，要修这几处（先查清根因再改）：
+1. 正文编辑区获得焦点时整块被一圈 2px 黑色圆角框框住（materials-slash-1280.png、materials-editor-560.png 都能看到）。Notion 打字时正文区没有任何外框，光标本身就是焦点提示。DESIGN.md 的 focus-visible 环用于按钮、菜单项等可聚焦控件，不该套在整块 contenteditable 编辑面上。去掉编辑面本身的焦点框，保留菜单项、按钮、公式输入框等控件的 focus-visible 环。
+2. materials-slash-1280.png 里斜杠菜单的文字和背景整体发白发淡，像是截在淡入动画中途或菜单半透明；560 那张就清楚。查清原因（动画/透明度/截图时机），让 1280 截图里菜单文字清楚、对比度达标。若是动画，截图前等动画结束，而不是改掉用户能看到的过渡。
+3. 上一轮 interrogate 提的三条一并处理：(a) 公式与文字同行的检查测的是段落盒子，必然重叠，改成用 Range.getClientRects() 量文本行、要求公式竖直中心落在某一行内；(b) openSlash 往唯一的种子页里打了 "/" 且没撤销，会被自动保存，污染后面的暗色和 560 截图——在临时块或第二页上开菜单，Esc 后撤销或重新载入；materials-editor-560.png 应是没开菜单、侧栏收起的编辑器（另可加一张 560 斜杠菜单图，但不替代它）；(c) 窄屏收起侧栏的检查把 visibility 也断言上。
+
+硬规矩：不删改已有测试的标题和断言；不许 test.skip/only、不留 console.log；不改许可脚本来放行；依赖树不能有 @blocknote/xl-* 或 GPL。
+
+完成后重出 5 张截图拷到 /workspace/workbench-plan/step3-shots/（覆盖旧图），并逐张写实际看到的东西；再确认 step3-shots/math/ 的公式截图仍正常。跑 npm test（报告用例总数，必须不少于 96）、npm run build、node scripts/check-licenses.mjs、node scripts/check-design-md.mjs，确认 worker/dist/prod.js 不含 x-workbench-test-user、usr_test、test-identity。git commit 到 step3-accept（中文提交信息）；不合 step3、不合 master。输出最终报告（改动文件、测试数、各项验收结果、5 张图各自看到什么、根因、「我选了X因为Y」、遗留风险）后退出。

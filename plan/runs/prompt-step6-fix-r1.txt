@@ -1,0 +1,37 @@
+/poteto-mode /ponytail 使用 pstack 技能：principle-fix-root-causes、principle-prove-it-works、principle-test-behavior-not-implementation、principle-model-the-domain、blast-radius；界面规范技能 frontend-design、accessibility；接口设计用 api-and-interface-design；涉及权限和外部接口用 security-review、differential-review、sharp-edges；Cloudflare 相关用 workers-best-practices；收尾 interrogate 自审（只开 1 个子会话）。
+
+开工第一件事（硬性要求）：必须用 read_file 文件读取工具（不许用 grep 代替）读 pstack 的 poteto-mode SKILL.md 全文，全程按它做；然后逐个用 read_file 读下面每个技能的 SKILL.md 全文，一个都不能少：
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/poteto-mode/SKILL.md
+/home/box/.grok/installed-plugins/ponytail-3d1ab158/skills/ponytail/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-fix-root-causes/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-prove-it-works/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-test-behavior-not-implementation/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-model-the-domain/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/blast-radius/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/interrogate/SKILL.md
+/home/box/.grok/skills/frontend-design/SKILL.md
+/home/box/.grok/skills/accessibility/SKILL.md
+/home/box/.grok/skills/api-and-interface-design/SKILL.md
+/home/box/.grok/skills/security-review/SKILL.md
+/home/box/.grok/skills/differential-review/SKILL.md
+/home/box/.grok/skills/sharp-edges/SKILL.md
+/home/box/.grok/skills/workers-best-practices/SKILL.md
+最终报告必须列出「实际读过的技能」及完整路径。
+
+学习工作台第 6 步 6.2b 的修正轮（6.2c）。工作区 /workspace/workbench-wt/step6-filter，分支 step6-filter，当前 HEAD 28753d1（上一轮你已提交并 --ff-only 合进 step6）。node_modules 已装好。界面工作：先读 AGENTS.md 和 DESIGN.md 并遵守（m2 风格：Notion 式浅灰侧栏、白底、12px 圆角卡片、淡分隔线、深灰字、细图标）。开工时用 read_file 看参考图 /workspace/workbench-plan/ref/notion-block-menu.png、/workspace/workbench-plan/ref/notion-ref.png，以及上一轮截图 /workspace/workbench-plan/step6-shots/6b-block-menu-1280.png、6b-block-menu-crop.png、6b-block-color-1280.png、6b-page-menu-1280.png、6b-chips-1280.png、6b-filter-value-1280.png、6b-narrow-540.png，对照下面的问题。不装新 npm 包，不做 6.3。
+
+用户的要求：界面功能要让第一次用的人一眼看懂每个控件干什么，不放让人困惑的东西。
+
+验收发现的问题（逐条先查根因再修，修完截图证明）：
+1. 段落块菜单（6b-block-menu-1280.png）：页面标题「块菜单演示」和正文字透过菜单显示，压在「转换成」「颜色」「拷贝链接」上，说明菜单背景不实或层级低于标题；菜单顶部伸出视口，「搜索操作」那行被截掉。颜色子菜单（6b-block-color-1280.png）底部超出视口，页脚被截。要求：菜单是不透明白卡片、在所有正文和标题之上；按视口自动选上下方向并夹在视口内，放不下就限高内滚；子菜单同样不出视口。加行为测试：在 1280×640 和 540 宽视口打开块菜单和颜色子菜单，菜单矩形完全在视口内，菜单中心点上 elementFromPoint 命中菜单本身。
+2. 搜索框上方多了一行可见小字「搜索操作」，和占位文字重复。改成只有占位文字，读屏名用 aria-label 保留。
+3. 每个页面标题左边常驻一个灰色「⠿/ıı」小方块（6.2 的截图里没有，是这轮新加的页面菜单把手）。第一次用的人看不懂。改成和 Notion 一样：只在鼠标悬停标题区域或键盘聚焦时出现，平时不占位、不让标题右移；保留键盘可达和读屏名。没有设图标时不画任何占位字形。
+4. 颜色子菜单只有「文字 灰色」这类纯文字。照 Notion 分成「文字颜色」「背景颜色」两组小标题，每项前面放一个色样（文字色用彩色字母 A，背景色用色块），当前颜色打勾。只用 DESIGN.md 已有的颜色 token，不加紫色和粉色。
+5. 筛选值弹层的「返回」「添加」看着像普通文字，不像按钮。按 DESIGN.md 做成可辨认的按钮（添加是主操作），回车也能添加。
+6. 工具栏布局会跳：没加条件时视图切换（表格/看板/列表/画廊/日历）和「新建/新列/筛选/排序」在同一行，加了条件后视图切换跑到标签行下面。改成固定布局：照 notion-ref.png，视图切换一行在左、筛选/排序/新列/新建在同一行右侧；条件标签单独一行在其下，只有有条件时才出现。540 窄屏下可换行但顺序不变、不重叠。
+7. scripts/screenshots.mjs 还在点旧的「筛选和排序」对话框，改成走新界面并能跑通（6.3 要用）。
+8. 补测试：Ctrl+Shift+P 按键直接打开「移动到」并能移动；排序标签的上移/下移点击后行顺序和刷新后顺序都变。
+
+硬规矩：不删改已有测试的标题和断言（包括上一轮新加的）；若因布局调整必须改选择器，只改到能操作新界面、断言含义不变，并在最终报告逐条列出文件、测试名、改前改后、原因。不许 test.skip/only，不留 console.log；测试断言用户能观察到的行为。同一问题两轮没修好就回头质疑假设。不跑 wrangler login、不建远程资源、不 deploy（只允许 --dry-run）、不注册、不花钱。
+
+完成后跑 npm test（报告用例总数，必须不少于上一轮的数目）、npm run build、node scripts/check-licenses.mjs、node scripts/check-design-md.mjs，确认 worker/dist/prod.js 不含 test-identity、x-workbench-test-user、usr_test_a、usr_test_b、x-workbench-test-workspace、test-main、x-workbench-test-now。重拍截图覆盖 /workspace/workbench-plan/step6-shots/ 下所有 6b- 开头的图（含三张并排对比图），另加 6c-block-menu-640.png（1280×640 视口块菜单）、6c-color-menu-1280.png、6c-title-hover-1280.png（悬停标题出现把手）和 6c-title-idle-1280.png（不悬停时没有把手）。报告里列出路径并写出你看到的画面。收尾 interrogate 自审只开 1 个子会话。git commit 到 step6-filter（中文提交信息），然后把 step6-filter --ff-only 合进 step6（step6 worktree 在 /workspace/workbench-wt/step6）。不合 master，不推远程。输出中文最终报告（改动文件、测试数、改动的旧测试逐条说明、8 个问题逐条结果和根因、截图路径、「我选了 X，因为 Y」、遗留风险、实际读过的技能及路径）后退出。

@@ -1,0 +1,38 @@
+/poteto-mode /ponytail 使用 pstack 技能：principle-fix-root-causes、principle-prove-it-works、principle-test-behavior-not-implementation、principle-model-the-domain、principle-foundational-thinking、principle-type-system-discipline、principle-make-operations-idempotent、blast-radius；界面规范 frontend-design、accessibility；接口设计 api-and-interface-design；权限和外部接口 security-review、differential-review、sharp-edges；Cloudflare 相关 workers-best-practices；收尾 interrogate 和 differential-review 写安全自审（最多开 1 个只读子会话做第二意见）。
+
+开工第一件事（硬性要求）：必须用 read_file 文件读取工具（不许用 grep 代替）读 poteto-mode SKILL.md 全文，全程按它做；然后逐个用 read_file 读下面每个 SKILL.md 全文，一个都不能少：
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/poteto-mode/SKILL.md
+/home/box/.grok/installed-plugins/ponytail-3d1ab158/skills/ponytail/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-fix-root-causes/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-prove-it-works/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-test-behavior-not-implementation/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-model-the-domain/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-foundational-thinking/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-type-system-discipline/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/blast-radius/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-make-operations-idempotent/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/interrogate/SKILL.md
+/home/box/.grok/skills/frontend-design/SKILL.md
+/home/box/.grok/skills/accessibility/SKILL.md
+/home/box/.grok/skills/api-and-interface-design/SKILL.md
+/home/box/.grok/skills/security-review/SKILL.md
+/home/box/.grok/skills/differential-review/SKILL.md
+/home/box/.grok/skills/sharp-edges/SKILL.md
+/home/box/.grok/skills/workers-best-practices/SKILL.md
+
+学习工作台第 8 步 8.2b「数据层补齐用户拍板」。工作区 /workspace/workbench-wt/step8-retention，分支 step8-retention（从 step8 c2acfa1 拉出；8.2 数据层已合入并验收；npm test 基线 290 项；依赖已 npm ci，不改锁文件，不装新 npm 包）。先读 AGENTS.md 和 DESIGN.md 并遵守。
+用 read_file 完整读 /workspace/workbench-plan/STEP8-STEPS.md，特别是末尾「用户拍板（2026-10-26 13:38）」一节，它覆盖计划里之前「回答前」的临时做法。8.2 的实现见提交 4b69d2e、c2acfa1（迁移 0009、packages/dal/src/pages.ts、domain、worker/src/pages.ts、apps/web/src/api.ts、test/templates|backlinks|snapshots.test.mjs）。
+
+本轮只做数据层和接口（不画任何按钮、面板、对话框；界面是 8.3），把用户拍板落到数据层：
+1. 快照保留规则：内容变了才存（已有），每页留最近 30 份，另外每天至少留一份、保存 30 天，日期一律按台北日期（Asia/Taipei，UTC+8）算。即修剪时：最近 30 份保留；超出 30 份的，每个台北日期保留该日最新一份，且只保留台北日期在 30 天内的；更早的删除。修剪和插入同一次 db.batch，可重复执行结果一样。时间用现有可注入时钟（x-workbench-test-now 那套），测试要覆盖跨台北日界（例如 UTC 15:59 和 16:01 属于不同台北日期）、第 31 天过期、同一天多份只留最新。
+2. 快照带标题和图标：新存的快照记下当时的页面标题和图标；预览接口返回它们；恢复时正文、标题、图标一起恢复（旧的没标题的快照恢复时不动标题图标）。恢复前当前内容（含标题图标）和最新快照不同先自动存一份，规则不变。迁移另开 0010，不改 0001–0009。
+3. 反向链接返回来源页标题加引用处原文片段：每条带 snippet，取引用所在块的纯文本，截到约 2 行（不超过 160 个字符，超出加省略号），去掉格式标记；无权看的来源页不出现。
+4. 存成模板：新增把现有页面存成模板的接口（复制成一个新的 is_template 页，原页不动），空白模板创建保留。
+5. 套用含内联数据库的模板：新页里每个内联数据库整库复制一份新库，带列（属性）结构和视图（含筛选、排序、显示列），不带任何数据行；新页的块指向新库，模板的库不受影响。存成模板时同理（模板里的库也只带结构和视图）。
+6. 顺手修 8.2 报告的遗留：内容哈希加唯一约束或等价手段，并发写同样内容只留一份；恢复时被删掉的内联数据库块不要留下孤儿 databases 记录（或明确改成软删并能随恢复回来，选更简单正确的）；垃圾箱列表和数据库清单滤掉模板页及模板里的库；模板页对别的页的提及不要让隐藏模板出现在反向链接里。
+接口沿用 8.2 的错误约定：别人一律 404 且正文不带标题；Idempotency-Key 命中不重复复制；超过 200 块 400。SQL 只在 packages/dal/src/index.ts 和 pages.ts，test/boundaries.test.mjs 允许列表一字不改。apps/web/src/api.ts 认得新增字段和接口。
+
+先写会失败的测试（加到 test/snapshots.test.mjs、test/backlinks.test.mjs、test/templates.test.mjs 或新文件，沿用 unstable_dev 和 x-workbench-test-user，期望值按上面写），跑一次确认红灯并单独提交，再实现。性能：50 块页快照 POST 和预览 GET 仍各不超过 2 秒。
+要求：npm test 全过且不少于 290 项；不删改任何旧断言（若用户拍板确实推翻了某条旧断言，例如「快照不存标题」，只能改那一条，并在报告里逐条列出改了哪句、为什么）；不新增 skip/only/console.log；不靠加等待凑过。npm run build（含 deploy --dry-run）、node scripts/check-licenses.mjs、node scripts/check-design-md.mjs 过；worker/dist/prod.js 无测试身份词（test-identity、x-workbench-test-user、usr_test_a、usr_test_b、x-workbench-test-workspace、test-main、x-workbench-test-now）。
+不部署、不用远程资源、不花钱、不强推、不改写历史，不动 master、step8 和其他 worktree。完成后在 step8-retention 提交（先失败测试一个提交，实现一个提交）。
+最终报告（中文）：实际读过的技能及完整路径；改了哪些文件；新增测试名及先失败的证据；改了哪些旧断言及原因；测试数、构建和检查结果、性能实测；安全自审结论（越权、注入、错误泄露、复制库时的权限）；规格偏离；提交哈希；遗留。

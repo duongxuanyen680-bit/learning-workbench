@@ -1,0 +1,40 @@
+/poteto-mode /ponytail 使用 pstack 技能：principle-fix-root-causes、principle-prove-it-works、principle-test-behavior-not-implementation、principle-model-the-domain、principle-foundational-thinking、principle-type-system-discipline、principle-make-operations-idempotent、blast-radius；界面规范 frontend-design、accessibility；接口设计 api-and-interface-design；权限和外部接口 security-review、differential-review、sharp-edges；Cloudflare 相关 workers-best-practices；收尾 interrogate 和 differential-review 写安全自审（最多开 1 个只读子会话做第二意见）。
+
+开工第一件事（硬性要求）：必须用 read_file 文件读取工具（不许用 grep 代替）读 poteto-mode SKILL.md 全文，全程按它做；然后逐个用 read_file 读下面每个 SKILL.md 全文，一个都不能少：
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/poteto-mode/SKILL.md
+/home/box/.grok/installed-plugins/ponytail-3d1ab158/skills/ponytail/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-fix-root-causes/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-prove-it-works/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-test-behavior-not-implementation/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-model-the-domain/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-foundational-thinking/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-type-system-discipline/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/blast-radius/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-make-operations-idempotent/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/interrogate/SKILL.md
+/home/box/.grok/skills/frontend-design/SKILL.md
+/home/box/.grok/skills/accessibility/SKILL.md
+/home/box/.grok/skills/api-and-interface-design/SKILL.md
+/home/box/.grok/skills/security-review/SKILL.md
+/home/box/.grok/skills/differential-review/SKILL.md
+/home/box/.grok/skills/sharp-edges/SKILL.md
+/home/box/.grok/skills/workers-best-practices/SKILL.md
+最终报告必须列出「实际读过的技能」及完整路径。
+
+学习工作台第 7 步 7.3 验收。工作区 /workspace/workbench-wt/step7-accept，分支 step7-accept（从 step7 43ba103 拉出：7.1 数据层、7.2 界面、7.2b 旧链接回填都已验收合并，264 项测试全过；依赖已 npm ci，不要改锁文件，不装新 npm 包）。先读 AGENTS.md 和 DESIGN.md 并遵守。界面要让第一次用的人一眼看懂，参照 Notion。
+
+用 read_file 完整读 /workspace/workbench-plan/STEP7-STEPS.md 的「步骤 7.3 验收」一节，照它做（以下是差异和补充）：
+- 计划写「从 step7-ui 拉出」，实际从 step7 拉出（已含 7.2 和 7.2b）。
+- 计划末尾「把 step7-accept --ff-only 合进 step7」这步不要做，你只在 step7-accept 提交；合并由验收人做。
+- 重跑 npm test、npm run build（含 deploy --dry-run）、node scripts/check-licenses.mjs、node scripts/check-design-md.mjs，查 worker/dist/prod.js 无测试身份词。
+- 用 scripts/screenshots.mjs 公开接口造数，出 12 张图（relation/formula/columns 各 1280、dark、560、compare），先落 qa/，再拷到 /workspace/workbench-plan/step7-shots/；并排图左侧是 /workspace/workbench-plan/ref/notion-ref.png，做法同 compare-table.png；不改 step4-shots、step6-shots 的拷贝清单。每张图自己 Read 打开亲眼看，图里内容必须和计划写的一致（如关联列能看见对方标题、汇总列有数字、整页只有一个实心「新建」、560 下控件能点到、分栏 560 下上下排）。看不懂或不对就先修再重截。
+- 安全自审写 /workspace/workbench-plan/step7-shots/SECURITY.md，对着 master f9d8023..step7-accept 的实际 diff 写，四档（要改、可考虑、记下、驳回），逐项核对计划列出的检查项和四条锐边；7.2b 的遗留（并发双开可能建两列反向、读写间改格子被盖、垃圾箱源行开双向后对方不显示、批次上限、宿主页在垃圾箱时 404）也要归档。「要改」的在本分支修掉并配行为测试。
+- 再跑一次 7.1 的 200 行性能比较，结果写进报告。
+- 报告逐条列出相对 DESIGN.md 的偏离（预期没有）。
+
+规则：
+- 先查根本原因再修；同一问题两轮没修好就回头验证假设（principle-attack-the-premise）。
+- npm test 全过且不少于 264 项；不删改旧测试断言（不得不改的逐条说明）；不新增 skip/only/console.log；不靠加等待凑过。
+- 不部署、不用远程资源、不花钱、不强推、不改写历史，不动 master、step7 和其他 worktree。
+- 完成后在 step7-accept 分支提交（截图拷贝在仓库外，SECURITY.md 也在仓库外，都要在报告里列出路径）。
+- 最终报告（中文）：实际读过的技能及完整路径；12 张图路径和每张看到了什么；SECURITY.md 要点；修了什么、新增测试名；改过的旧断言及原因；测试数、构建和检查结果；性能数字；DESIGN.md 偏离；提交哈希；遗留问题。

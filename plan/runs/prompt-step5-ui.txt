@@ -1,0 +1,26 @@
+/poteto-mode /ponytail 使用 pstack 技能：principle-fix-root-causes、principle-prove-it-works、principle-test-behavior-not-implementation、principle-model-the-domain、blast-radius；界面用 frontend-design、accessibility（先读 AGENTS.md 和 DESIGN.md 并遵守）；接口消费用 api-and-interface-design；涉及权限和文件选择用 security-review、sharp-edges；Cloudflare 相关用 workers-best-practices；收尾 interrogate 自审（只开 1 个子会话）。
+
+开工第一件事（硬性要求）：用文件读取工具读 pstack 的 poteto-mode SKILL.md 全文（/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/poteto-mode/SKILL.md），全程按它做；然后逐个用文件读取工具读下面每个技能的 SKILL.md 全文，一个都不能少：
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-fix-root-causes/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-prove-it-works/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-test-behavior-not-implementation/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-model-the-domain/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/blast-radius/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/interrogate/SKILL.md
+/home/box/.grok/skills/frontend-design/SKILL.md
+/home/box/.grok/skills/accessibility/SKILL.md
+/home/box/.grok/skills/api-and-interface-design/SKILL.md
+/home/box/.grok/skills/security-review/SKILL.md
+/home/box/.grok/skills/sharp-edges/SKILL.md
+/home/box/.grok/skills/workers-best-practices/SKILL.md
+最终报告必须列出「实际读过的技能」及完整路径。
+
+学习工作台第 5 步的子步骤 5.2：表格、整页和内联数据库（界面）。工作区 /workspace/workbench-wt/step5-ui，分支 step5-ui（从 step5 拉出，step5 = 7a20501，已含 5.1 的数据和接口）。先读 AGENTS.md 和 DESIGN.md 并遵守，视觉基准是 /workspace/workbench-plan/ref/notion-ref.png。worktree 里还没有 node_modules，先跑 npm ci。
+
+完整计划见 /workspace/workbench-plan/STEP5-STEPS.md，只做其中「步骤 5.2」那一节（内容和验收逐条照做，包括 1000 行怎么量），同时遵守开头「旧断言按下面处理」那几条和「不做」清单。不做 5.3，不装新 npm 包，不新增 DESIGN token（真要加就同一提交改 DESIGN.md 和 shell.css 并在报告里逐条说明）。5.1 报告里的遗留风险（databaseBlock 现有编辑器读不出来、内联库和块两次请求的失败提示）在这一步解决。编辑器仍只用 BlockNote 核心包，不碰 @blocknote/xl-*；行内公式和公式块的 KaTeX 渲染和可编辑性不能退化。
+
+不跑 wrangler login、不建远程资源、不 deploy（只允许 --dry-run）、不写 account_id、不注册、不花钱。
+
+硬规矩：不删改已有测试的标题和断言；不许 test.skip/only、不留 console.log；测试断言用户能观察到的行为（浏览器里看得到的元素、刷新后还在、DOM 行数和帧间隔）。先查根因再动手；同一问题两轮没修好就回头质疑假设。
+
+完成后跑 npm test（报告用例总数，必须不少于 132）、npm run build、node scripts/check-licenses.mjs、node scripts/check-design-md.mjs，确认 worker/dist/prod.js 不含 test-identity、x-workbench-test-user、usr_test_a、usr_test_b、x-workbench-test-workspace、test-main；用 scripts/screenshots.mjs 截整页表格 1280 和 560 两张自查（放 worktree 的 qa/ 下即可）。git commit 到 step5-ui（中文提交信息）。不合 step5、不合 master，不推远程。输出中文最终报告（改动文件、测试数、各项验收逐条结果、1000 行的最大帧间隔和采样帧数和 DOM 行数、「我选了 X，因为 Y」、遗留风险、实际读过的技能及路径）后退出。

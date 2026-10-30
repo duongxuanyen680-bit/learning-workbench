@@ -1,0 +1,37 @@
+/poteto-mode /ponytail 使用 pstack 技能：principle-fix-root-causes、principle-prove-it-works、principle-test-behavior-not-implementation、principle-model-the-domain、principle-foundational-thinking、principle-type-system-discipline、principle-make-operations-idempotent、blast-radius；界面规范 frontend-design、accessibility；接口设计 api-and-interface-design；权限和外部接口 security-review、differential-review、sharp-edges；Cloudflare 相关 workers-best-practices；收尾 interrogate 和 differential-review 写安全自审（最多开 1 个只读子会话做第二意见）。
+
+开工第一件事（硬性要求）：必须用 read_file 文件读取工具（不许用 grep 代替）读 poteto-mode SKILL.md 全文，全程按它做；然后逐个用 read_file 读下面每个 SKILL.md 全文，一个都不能少：
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/poteto-mode/SKILL.md
+/home/box/.grok/installed-plugins/ponytail-3d1ab158/skills/ponytail/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-fix-root-causes/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-prove-it-works/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-test-behavior-not-implementation/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-model-the-domain/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-foundational-thinking/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-type-system-discipline/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/blast-radius/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-make-operations-idempotent/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/interrogate/SKILL.md
+/home/box/.grok/skills/frontend-design/SKILL.md
+/home/box/.grok/skills/accessibility/SKILL.md
+/home/box/.grok/skills/api-and-interface-design/SKILL.md
+/home/box/.grok/skills/security-review/SKILL.md
+/home/box/.grok/skills/differential-review/SKILL.md
+/home/box/.grok/skills/sharp-edges/SKILL.md
+/home/box/.grok/skills/workers-best-practices/SKILL.md
+
+
+学习工作台第 8 步 8.4「验收」。工作区 /workspace/workbench-wt/step8-accept，分支 step8-accept（从 step8 72a8881 拉出；8.1、8.2、8.2b 数据层和 8.3 界面都已合入并验收；npm test 基线 308 项；依赖已 npm ci，不改锁文件，不装新 npm 包）。先读 AGENTS.md 和 DESIGN.md 并遵守。界面要让第一次用的人一眼看懂，参照 Notion。
+
+用 read_file 完整读 /workspace/workbench-plan/STEP8-STEPS.md 的「步骤 8.4 验收」一节、「步骤 8.3 界面」一节和末尾「用户拍板（2026-10-26 13:38）」一节，照 8.4 节逐条做：独立重跑 npm test、npm run build（含 deploy --dry-run）、node scripts/check-licenses.mjs、node scripts/check-design-md.mjs；查 worker/dist/prod.js 无测试身份词；用 scripts/screenshots.mjs 新增第 8 步一节造数截图（走公开接口，不加测试开关）；并排图 compare-scroll、compare-formula-today、compare-backlinks、compare-snapshot、compare-template（做法同 compare-table.png：左 /workspace/workbench-plan/ref/notion-ref.png，右该屏 1280 图，高 800，间距 12，白底），先落 qa/ 再拷到 /workspace/workbench-plan/step8-shots/（连同 8.3 的 10 张 step8-shots 图）；不改 step4/6/7-shots 清单。
+
+安全自审写进 /workspace/workbench-plan/step8-shots/SECURITY.md，对着 c98a92e 之前的 step8 起点到现在的实际 diff（git log 找第 8 步起点），按「要改、可考虑、记下、驳回」四档，8.4 节列的每一项都要核对，锐边四条照写。另外必须评估并归档这些遗留：
+- 8.2b：不同内容并发修剪可能互删刚插入的行；恢复硬删内联库后其他库指向这些行的关联格子可能悬空。
+- 8.3：套用模板响应丢失后再点会再建一页（幂等键在 busy 后才生成）；「存成模板」连点可打两次；空白模板无幂等键；打开历史时标题失焦提交改名可能晚于恢复写到服务端，把恢复的标题盖回去。
+归到「要改」的必须在本分支先写失败的行为测试再修，测试通过；不许删改或放宽任何旧断言，不许靠加等待凑过。
+
+界面小修（第一次用的人要一眼看懂）：「新建页面」旁箭头打开的模板菜单现在只是一列名字（含「无标题」）加「新建空白模板」，看不出上面是模板。在菜单顶部加一行 12px、--muted 的小标题「从模板新建」，没有模板时显示一行灰字「还没有模板」，并给无标题模板显示「无标题模板」；先写失败的界面测试再改，改后重截 template-1280/dark/560。
+
+最后跑 8.2 的 50 块快照性能（上限 2 秒）写进报告；全部通过后把 step8-accept 用 --ff-only 合进 step8（worktree /workspace/workbench-wt/step8），不合 master、不推远程、不部署。
+
+最终报告（中文、先结论）：实际 read_file 读过的技能清单；改了哪些文件和提交；测试项数和失败/跳过数；构建、许可证、design 检查结果；prod.js 检查；截图和并排图清单及看图结论；与 Notion 的对照；相对 DESIGN.md 的偏离（预期没有）；SECURITY.md 摘要（每档条数，要改的怎么修了、哪条测试证明）；50 块快照性能数字；step8 的头提交；遗留。

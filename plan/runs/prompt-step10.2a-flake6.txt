@@ -1,0 +1,35 @@
+/poteto-mode /ponytail
+
+第 6 轮：templates-ui 的套用模板失败。第 5 轮已经收住，它的打点存在 /workspace/workbench-plan/runs/flake5-wip.patch，发现写在 flake5-findings.md。本轮按用户的评审和 Muse 的分析来做，顺序不能改。
+
+先用 read_file 完整读这些 skill，一个都不能跳：poteto-mode、ponytail、principle-fix-root-causes、principle-prove-it-works、principle-test-behavior-not-implementation。
+先读 AGENTS.md 和 DESIGN.md 并遵守。
+然后完整读：REGRESSIONS.md、/workspace/workbench-plan/runs/flake5-user-review.md（用户在本地 Playwright 1.63 上实测过）、/workspace/workbench-plan/runs/flake5-muse-reply.md、/workspace/workbench-plan/runs/flake5-muse-reply2.md、/workspace/workbench-plan/runs/flake5-findings.md。
+
+先进 plan mode 出计划，再动手。
+
+已确认：test/templates-ui.test.mjs 第 12–25 行的 until() 用 Date.now() 算截止时间，虚拟机暂停后时钟一跳就当场超时。import-ui 和 snapshots-ui 测试里有同样的 helper。第 5 轮还发现 test 7「空白模板响应丢失后再点仍是同一个模板」在没有机器停顿时挂了两次（等不到「没能新建模板」提示）。
+
+严格按这个顺序：
+(a) 测试端
+  ① activate 保留 focus + Enter，但要断言 Enter 确实落在那个活着的菜单项上，没落上时报出实际落在哪里；
+  ② until() 两处都把 Date.now() 换成 performance.now()，import-ui 和 snapshots-ui 测试里的同一个 helper 也一起改；
+  ③ setViewportSize 之后先等两帧，再按 Escape；
+  另外在第 277 行加失败现场证据：hash、menuOpen、itemDisabled、failedAlert。
+(b) 红测试 A（模板刷新的响应落在 focus 和 Enter 之间）和 B（视口布局切换）。会失败的就先单独提交为失败测试。哪条红了，就在它报错点名的地方修。
+(c) 产品端，不管 (b) 结果如何都做：
+  - 去掉 applyTemplate 里的无声 return，改成弹「没建成」提示；
+  - CreateError 带上 HTTP 状态码，一路经 createPage → store.create → catch 传下去；
+  - settleIntent 只在 400/404/409（以及被污染的重复 key）时丢掉幂等键，408/429/5xx/网络错误/解析错误都保留；
+  - 核实 worker 在什么时候持久化这个 key、TTL 多长，写进 REGRESSIONS.md。
+(d) 「先跳转再后台刷新」（把新页并进 pages、设 pendingTitle、后台刷新，加一条慢刷新测试）只有在打点证据显示刷新确实占了可观时间时才做。第 5 轮打点里 create 约 14 ms、refresh 约 5 ms；如果没有新证据，就在 REGRESSIONS.md 记为推迟及原因。
+
+规则：
+- 失败测试先于修复单独提交。
+- 不许新增 skip、only、console.log、waitForTimeout；不许加大超时、加重试、放宽断言。
+- 测试数 ≥442，加上 A、B 应该更多。
+- 最后单独循环跑 templates-ui.test.mjs 至少 30 遍，再跑一次全量，然后 git checkout -- qa/。
+- 全部写进 REGRESSIONS.md，注明来自用户的评审和 Muse 的分析。
+- 不合并、不 push、不部署，永远不要打印任何 token。不要碰 tmux gu 和端口 9222 的 chrome（PID 923390）。
+
+最后给出结论报告：每一步做了什么、证据、提交列表、循环和全量结果、推迟的项。

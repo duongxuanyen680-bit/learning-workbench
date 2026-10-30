@@ -1,0 +1,32 @@
+/poteto-mode /ponytail
+IMPORTANT (headless plan mode): shell/Execute commands cannot be approved in this run and will be refused. Use ONLY the built-in read/search/list/glob/grep file tools; do not run shell commands. Your final answer must be the complete plan markdown (saved verbatim as /workspace/workbench-plan/STEP6-FIX-PLAN.md). Plan mode only: do NOT write or edit any files.
+MANDATORY: with read_file (not grep), read in full the poteto-mode SKILL.md first and follow it, then each of these SKILL.md files in full:
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/poteto-mode/SKILL.md
+/home/box/.grok/installed-plugins/ponytail-3d1ab158/skills/ponytail/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-fix-root-causes/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-prove-it-works/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-test-behavior-not-implementation/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-model-the-domain/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/blast-radius/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/interrogate/SKILL.md
+/home/box/.grok/skills/frontend-design/SKILL.md
+/home/box/.grok/skills/accessibility/SKILL.md
+/home/box/.grok/skills/api-and-interface-design/SKILL.md
+/home/box/.grok/skills/security-review/SKILL.md
+/home/box/.grok/skills/differential-review/SKILL.md
+/home/box/.grok/skills/sharp-edges/SKILL.md
+/home/box/.grok/skills/workers-best-practices/SKILL.md
+List the skills actually read at the end of the plan.
+
+先读 AGENTS.md 和 DESIGN.md 并遵守。仓库 /workspace/workbench（master = 2129365，第 6 步已合并）。背景见 /workspace/workbench-plan/STEP6-STEPS.md 和 MATERIALS-PLAN.md。
+为「第 6 步遗留修复」这一轮出计划（中文）。用户要求全部解决，界面要让第一次用的人一眼看懂：
+1. 560px 窄屏下日历的日期输入框被截短。
+2. 看板和画廊卡片顶上的拖动小点单独占一行，显得空。
+3. 看板空状态和工具栏各有一个分组下拉，改同一设置（收成一个入口，或让关系一眼看懂，界面要让第一次用的人明白）。
+4. 已有嵌套筛选时，工具栏再加的条件标签显示了却不参与筛选（要么参与，要么合并进同一套条件，不允许显示却不生效）。
+5. 单列超过 200 张卡片时，拖进去的卡片画面不显示。
+6. 方向键把卡片移到需要滚动才看得到的列/日期时，只滚动不改值。
+7. 删除内联数据库时，块先消失、行后进垃圾箱，中间有窗口（要一致）。
+8. 收藏不能撤销（纳入撤销/重做）。
+9. 内容块不进 30 天垃圾箱（按资料模块规定：垃圾箱 30 天彻底删）。
+每条：先查代码定位根本原因（写出文件和函数），给修法、改动范围（blast radius）、要加的行为测试或截图证明。条 3 给出推荐界面方案及理由；条 4 明确选「参与」还是「合并」；条 7、9 说明与资料模块垃圾箱（30 天彻底删）的数据模型如何统一，需要迁移的写出迁移文件名。给出实施顺序和验收清单（npm test ≥183 全过、build 含 deploy --dry-run、许可检查、scripts/check-design-md.mjs、截图存 /workspace/workbench-plan/step6-fix-shots/）。

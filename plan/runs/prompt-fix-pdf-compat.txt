@@ -1,0 +1,8 @@
+/poteto-mode /ponytail
+先完整读 tdd、principle-fix-root-causes、principle-prove-it-works 这几个技能并照做。先读 AGENTS.md 和 DESIGN.md 并遵守。先进 plan mode 定计划，再动手。
+背景：pdfjs-dist 6.4.299 渲染时调用 Map.prototype.getOrInsertComputed（可能还有 getOrInsert、WeakMap 上的同名方法）。Chromium 140 没有这个方法，PDF 页面会显示「没能显示 PDF。」（apps/web/src/pdf-view.tsx 的 catch 把错误吞了）。线上用旧浏览器的用户也会碰到。另外 scripts/browser.mjs 先启动 Playwright 自带的 chromium，起不来才退回系统 Chrome；本机 Playwright 自带的 chromium-1187（Chromium 140）被挪到了 /home/box/pw-1187-disabled/。
+要做的：
+(a) 先单独提交红测试：在 Chromium 140 下（可执行文件在 /home/box/pw-1187-disabled/chromium-1187 里，可通过环境变量或测试参数指定，别把路径写死进产品代码），或者在测试里先删掉 Map.prototype.getOrInsertComputed 来模拟旧浏览器，证明 PDF 能渲染出 canvas。修复前这个测试必须挂。
+(b) 修：在加载 pdfjs 之前装上符合规范的 getOrInsert / getOrInsertComputed polyfill（Map 和 WeakMap 都要；只在缺这个方法时才装；放在 apps/web/src/pdf-text.ts 的 loadPdfjs() 之前或入口，你选最简单可靠的地方），worker 里如果也需要，要覆盖到。再检查 pdfjs 6.4.299 有没有用到 Chromium 140 缺的其他新 API，有就一并处理，并写进说明。
+(c) scripts/browser.mjs 改成优先用系统 Chrome（channel chrome），没有再退回自带的 chromium。
+验收：红测试先挂后过；全量用 node --require ./scripts/patch-dev-stop.cjs --test --test-reporter=tap --test-concurrency=1 "test/**/*.test.mjs" 跑，条数不少于 501 且全过；不加 skip/only/console.log/waitForTimeout，不放宽断言、不加大超时、不加重试；build、check-licenses、check-design-md 和对比度脚本都要过；还原 qa/，git 保持干净，每步单独提交。做完在最后写一段中文小结：改了什么、为什么、怎么证明的。

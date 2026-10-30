@@ -1,0 +1,22 @@
+/poteto-mode /ponytail 使用 pstack 技能：architect、principle-foundational-thinking、principle-model-the-domain、principle-fix-root-causes、principle-prove-it-works、principle-test-behavior-not-implementation、blast-radius；收尾用 interrogate 自审（只开 1 个子会话）。设计接口和模块边界先读 api-and-interface-design；涉及 Worker/D1/wrangler 先读 cloudflare、wrangler、workers-best-practices 技能；这轮有权限隔离和对外接口，收尾再按 security-review、differential-review 自审，审接口和配置设计时加 sharp-edges。
+
+你在 /workspace/workbench-wt/w1-core（分支 w1-core，基于 master 的空提交 32f1f2f）。项目：多人可注册的「学习工作台」（名字暂定，写成一个常量 APP_NAME）。完整设计在 /workspace/workbench-plan/PLAN.md（v3），先读「v3 调整」「技术决定一览」「数据模型和隔离」「模块系统」「样例模块」「测试」「第 1 周」几节。与下面冲突时以本提示为准。
+
+这是第 1 周的步骤 1：地基，只做后端和数据层，不做界面（界面是下一轮）。
+1. 仓库骨架：npm workspaces 单仓。网页 Vite + React + TypeScript（这轮只要能构建出一个最小页面即可）；Worker 用 wrangler（PLAN 写死 wrangler 3，Node 是 v20.19.2；装 wrangler 3 作为 devDependency。若 wrangler 3 跑不通本地 D1，先查清根因，在报告里说明再决定），D1 本地模式；Worker 同源服务静态资源和 /api。
+2. 数据层：D1 迁移 SQL。每行带 user_id。表：users（现阶段只种一个默认用户）、user_modules、module_records、files、dashboard_layout，以及给以后类 Notion 功能预留的 pages（页面树：parent_id、顺序）、blocks（属于页面、顺序、type、JSON 内容）、databases、database_views（type、JSON 配置）——这四张只建表和 TS 类型，并在数据访问层留只读的列表接口，供以后「看板按数据库/视图取数」，不做编辑功能，不做界面。UserId、ModuleId 用品牌类型区分。
+3. 唯一数据访问层 forUser(userId)：user_id 关在闭包里，不导出给模块或路由的任意 SQL；模块拿到的句柄再关上 module_id，只有 list/get/put/remove；列表游标分页、pageSize 上限 50。身份只在一处解析：resolveIdentity(request) 现阶段恒返回 DEFAULT_USER_ID，以后补登录只换这一处。
+4. 测试专用身份注入：只在测试构建/测试环境可用，让测试以固定用户 A、B 发请求。生产构建产物里必须搜不到这个注入口（写一个测试或脚本证明）。
+5. 模块系统最小版：packages/modules/registry.ts 一份清单；manifest 形状按 PLAN「模块系统」；状态 absent/installed/enabled/disabled，第一次 enable 走 installed→enabled；样例模块 sample.ping（标题「样例」），默认不开启。接口：GET /api/me、GET /api/modules、POST /api/modules/:id/enable、POST /api/modules/:id/disable、GET/PUT/DELETE /api/modules/:id/records[/:recordId]。模块关闭时写入返回 403、错误码 MODULE_DISABLED。错误统一一种 JSON 形状，不带堆栈。未实现的计划路径返回 404。
+6. 许可脚本：读 lockfile 和各包 package.json，GPL/AGPL/SSPL 和包名 @blocknote/xl- 开头的让它退出非 0，缺许可证字段也失败，LGPL/MPL 只打印。接进 npm test 之前。
+7. 测试（Node 自带测试运行器，打真实 Worker HTTP + 本地 D1，断言看响应，不断言私有函数调用，不写死中文错误句子）：
+   - A 开启样例并写入一段文字；B 的 GET /api/modules 里样例仍是未开启，B 读记录得空页，响应正文里没有 A 的文字。
+   - B 的 GET /api/me 只有 B 的身份。
+   - 关闭后写入 403 MODULE_DISABLED；再开启后之前的记录还在。
+   - 开关状态在新的请求里仍保持（持久化在 D1）。
+   - 许可脚本：干净依赖退出 0；临时夹具里塞一个 GPL 包时退出非 0。
+   - 生产构建产物里搜不到测试身份注入口。
+
+禁令：不导入任何用户个人数据；/workspace/kanban-src 和 /workspace/kaoyan 只读、不碰；不改或删除已有断言；不留 skip、only、console.log；不提交 png 和提示词文件；不 merge、不 push、不改历史；不部署、不登录 Cloudflare；不装任何 grok skill 或插件；产品层面不确定的地方不猜，写进报告的「待问」里。可以 commit 到 w1-core（小步提交）。
+
+验收（你自己先跑一遍）：npm test 全过；npm run build 过；报告里贴出测试数和关键测试名。最后简短报告：目录结构、技术选择（每条一句「我选了 X，因为 Y」）、测试数、未解决问题、待问。

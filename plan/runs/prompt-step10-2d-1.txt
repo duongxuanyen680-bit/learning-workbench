@@ -1,0 +1,21 @@
+/poteto-mode /ponytail
+先完整读 tdd、principle-prove-it-works、principle-fix-root-causes、principle-test-behavior-not-implementation、principle-model-the-domain、principle-laziness-protocol、principle-make-operations-idempotent 并照做。先读 AGENTS.md 和 DESIGN.md 并遵守。先进 plan mode，写出计划再动手。
+
+任务：学习工作台 10.2d 第一段（后端 + 迁移 + 统计接口），只做第一段。以 /workspace/workbench-plan/STEP10.2d-FINAL.md 为准（先完整读它，尤其「数据模型」「排期」「撤销」「迁移」「趋势与薄弱点」和验收清单的分段归属）。基线是合并 10.2c 第②段后的 master HEAD（启动脚本里取的提交号写在日志开头），分支 step10-2d-1。不做界面（第二段），不改 10.2c 的每日上限扣减与平手排序语义，不加新错误码。
+
+要点（细节以 FINAL 为准）：
+- 只存 streak（连对数）和 mastered_at（掌握时间，非空即已掌握），不存状态字段；所有读旧「状态」的地方改读 mastered_at 是否为空，代码里不留状态推导（加静态检查测试）。
+- 排期从打分当天（台北日期）算：对→streak1 +1 天、streak2 +3 天、streak3 掌握不再排；错→streak 清零 +1 天。今天队列 = mastered_at 为空且 due≤今天，排除今天已有未作废打分的条目。
+- 打分记录带错因键（可空=未填，「其他」无自由文本）和打分前快照（streak/due/mastered_at）；错因补填同一条记录。
+- 窄版撤销接口：只撤当天最新一条未作废打分，作废 + 快照恢复；作废记录不能二次撤、往日不能撤；撤销让掌握那次对 → streak 2、mastered_at 空、回今天队列。提供「今天已打分」数据：每条目只当天最新一条未作废、不计入待复习数。
+- 重新复习接口：streak 清零、mastered_at 清空、due 改今天、历史保留。改标签/备注/正文不改掌握状态。复习库接口支持已掌握筛选。
+- 迁移：记得=对、忘了=错，按条目+台北日期去重取当日最后一条，从最近往前数连续对，上限 2，无记录 0，只写派生字段不改原记录，幂等；预览报告含 streak 0/1/2 条数和「本会掌握、被限到 2」条数，且与实际结果对得上；运行时把改版日写进设置值，不写死日期。
+- 统计接口：今日到期数不含已掌握、掌握率分母含已掌握、作废不计；趋势数据带改版日；薄弱点按合计错次数（旧忘了+新错）排、分旧/新两列、并列按最近一次错倒序。
+
+测试：验收清单中归第一段的各条（①②③④⑤⑦接口层⑨⑩⑪⑫⑬⑭数据⑮）逐条写测试，含台北日期边界。红测试先单独一个提交并确认在实现前失败（报告贴失败输出），再小步提交实现。等待和耗时一律用单调时钟，不用 Date.now() 做截止。
+
+禁止：skip、only、console.log、waitForTimeout、重试、加超时、放宽断言、删改旧断言；不改 lockfile、不加依赖、不推送、不部署、不合并。
+
+证明：全量 node --require ./scripts/patch-dev-stop.cjs --test --test-reporter=tap --test-concurrency=1 "test/**/*.test.mjs" 条数不少于基线全量条数加上新增的，全过；build（含 deploy --dry-run）、check-licenses、check-design-md、对比度脚本（node scripts/check-subject-contrast.mjs）、类型检查、prod.js 无测试身份词检查都过；还原 qa/ 里无关改动，git 干净。
+
+最后用中文总结：改了什么、验收清单每条对应哪个测试、红测试提交号、迁移编号、全量条数和各检查结果。

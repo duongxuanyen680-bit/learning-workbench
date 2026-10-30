@@ -1,0 +1,10 @@
+/poteto-mode /ponytail 使用 pstack 技能：principle-fix-root-causes、principle-prove-it-works、principle-test-behavior-not-implementation、blast-radius；accessibility；收尾 interrogate 自审（只开 1 个子会话）。
+
+接续第 2 周步骤 2（资料界面），工作区 /workspace/workbench-wt/w2-ui，分支 w2-ui，上一轮已提交 faece73。原始任务全文见 /workspace/workbench-plan/runs/prompt-w2-ui.txt，视觉基准 /workspace/workbench-plan/ref/notion-ref.png。测试 64/64、build 过，但验收截图不合格，只修下面的缺口，不要重做已完成部分、不改后端语义：
+
+1. 表头和单元格列没对齐（qa/shots/materials-trash-1280.png）：垃圾箱表「删除时间」「剩余天数」「操作」三列的表头在左、内容偏右，彼此错开。每列表头和内容要同一对齐方式、同一起点（Notion 库表是表头和内容都左对齐；操作列的按钮可以右对齐，但表头也要跟着右对齐）。
+2. 资料库列表（materials-list-1280.png、materials-dark.png、materials-560.png）：「上次编辑时间」表头左对齐在中间，内容「刚刚」却贴右边，同样要对齐。
+3. 垃圾箱第一列表头「删除根」是内部用语，改成用户看得懂的「页面」。
+4. 修完加行为测试：用 Playwright 量表头和对应单元格的左边界（或右对齐列的右边界），相差不超过 2px，覆盖资料表和垃圾箱表，亮色 1280 和 560。不要删改已有测试断言。
+
+完成后跑 npm test、npm run build、node scripts/screenshots.mjs，亲自看新截图确认对齐，确认 worker/dist/prod.js 无 x-workbench-test-user、usr_test、x-workbench-test-now，git commit 到 w2-ui（中文提交信息），输出报告（改动文件、测试数、截图路径、「我选了X因为Y」、待问问题）后退出。

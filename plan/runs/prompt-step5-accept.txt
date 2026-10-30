@@ -1,0 +1,31 @@
+/poteto-mode /ponytail 使用 pstack 技能：principle-fix-root-causes、principle-prove-it-works、principle-test-behavior-not-implementation、blast-radius；界面用 frontend-design、accessibility（先读 AGENTS.md 和 DESIGN.md 并遵守）；安全自审用 security-review、differential-review、sharp-edges；Cloudflare 相关用 workers-best-practices；收尾 interrogate 自审（只开 1 个子会话）。
+
+开工第一件事（硬性要求）：用文件读取工具读 pstack 的 poteto-mode SKILL.md 全文（/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/poteto-mode/SKILL.md），全程按它做；然后逐个用文件读取工具读下面每个技能的 SKILL.md 全文，一个都不能少：
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-fix-root-causes/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-prove-it-works/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-test-behavior-not-implementation/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/blast-radius/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/interrogate/SKILL.md
+/home/box/.grok/skills/frontend-design/SKILL.md
+/home/box/.grok/skills/accessibility/SKILL.md
+/home/box/.grok/skills/security-review/SKILL.md
+/home/box/.grok/skills/differential-review/SKILL.md
+/home/box/.grok/skills/sharp-edges/SKILL.md
+/home/box/.grok/skills/workers-best-practices/SKILL.md
+最终报告必须列出「实际读过的技能」及完整路径。
+
+学习工作台第 5 步的子步骤 5.3：验收并合进 step5。工作区 /workspace/workbench-wt/step5-accept，分支 step5-accept（从 step5-ui 245a958 拉出，step5 也已快进到 245a958）。先读 AGENTS.md 和 DESIGN.md 并遵守，视觉基准是 /workspace/workbench-plan/ref/notion-ref.png。worktree 里还没有 node_modules，先跑 npm ci。
+
+完整计划见 /workspace/workbench-plan/STEP5-STEPS.md，只做其中「步骤 5.3」那一节（8 张图、SECURITY.md、各项命令和生产包禁词，内容和验收逐条照做），同时遵守开头「旧断言按下面处理」那几条和「不做」清单。不装新 npm 包，不新增 DESIGN token（真要加就同一提交改 DESIGN.md 和 shell.css 并在报告里逐条说明）。编辑器仍只用 BlockNote 核心包，不碰 @blocknote/xl-*；行内公式和公式块的 KaTeX 渲染和可编辑性不能退化。
+
+验收人已看过 5.2 的 qa/table-1280.png 和 table-560.png，发现这些要在本步先查根因再修（修完重截图对照 notion-ref.png）：
+1. 行里的「删除」文字按钮单独占了一列，落在「名称」和「备注」之间，表头那一格是空的，列不对齐；和 Notion 不像。行操作应不占数据列（例如悬停或聚焦时出现在行首的把手/菜单里，键盘可达），列宽和表头对齐。
+2. 表头里每列旁边常驻「删除」字样（如「备注 删除」），太扎眼。列操作收进列头菜单（点击列名打开），保持可访问。
+3. 「名称」列过窄而右侧空白大；列宽要合理，长表格整体观感按 DESIGN.md 和参考图（淡分隔线、留白、深灰字）。
+改动后补的测试断言用户能观察到的行为（例如行删除仍能通过键盘和鼠标完成、表头不再显示删除字样），不改旧断言。
+
+不跑 wrangler login、不建远程资源、不 deploy（只允许 --dry-run）、不写 account_id、不注册、不花钱。
+
+硬规矩：不删改已有测试的标题和断言；不许 test.skip/only、不留 console.log；先查根因再动手；同一问题两轮没修好就回头质疑假设。
+
+完成后跑 npm test（报告用例总数，必须不少于 142）、npm run build、node scripts/check-licenses.mjs、node scripts/check-design-md.mjs，确认 worker/dist/prod.js 不含 test-identity、x-workbench-test-user、usr_test_a、usr_test_b、x-workbench-test-workspace、test-main、x-workbench-test-now；8 张图拷到 /workspace/workbench-plan/step5-shots/（覆盖同名旧图），SECURITY.md 写进同一目录。git commit 到 step5-accept（中文提交信息），然后在 /workspace/workbench-wt/step5 里把 step5-accept --ff-only 合进 step5。不合 master，不推远程。输出中文最终报告（改动文件、测试数、各项验收逐条结果、每张图实际看到的东西、相对 DESIGN.md 的偏离、「我选了 X，因为 Y」、遗留风险、实际读过的技能及路径）后退出。

@@ -1,0 +1,42 @@
+/poteto-mode /ponytail 使用 pstack 技能：principle-fix-root-causes、principle-prove-it-works、principle-test-behavior-not-implementation、principle-model-the-domain、blast-radius；界面规范 frontend-design、accessibility；接口设计 api-and-interface-design；权限和外部接口 security-review、differential-review、sharp-edges；Cloudflare 相关 workers-best-practices；收尾 interrogate 自审（只开 1 个子会话）。
+
+开工第一件事（硬性要求）：必须用 read_file 文件读取工具（不许用 grep 代替）读 poteto-mode SKILL.md 全文，全程按它做；然后逐个用 read_file 读下面每个 SKILL.md 全文，一个都不能少：
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/poteto-mode/SKILL.md
+/home/box/.grok/installed-plugins/ponytail-3d1ab158/skills/ponytail/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-fix-root-causes/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-prove-it-works/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-test-behavior-not-implementation/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-model-the-domain/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/blast-radius/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/interrogate/SKILL.md
+/home/box/.grok/skills/frontend-design/SKILL.md
+/home/box/.grok/skills/accessibility/SKILL.md
+/home/box/.grok/skills/api-and-interface-design/SKILL.md
+/home/box/.grok/skills/security-review/SKILL.md
+/home/box/.grok/skills/differential-review/SKILL.md
+/home/box/.grok/skills/sharp-edges/SKILL.md
+/home/box/.grok/skills/workers-best-practices/SKILL.md
+最终报告必须列出「实际读过的技能」及完整路径。
+
+学习工作台「第 6 步遗留修复」。工作区 /workspace/workbench-wt/step6-fix，分支 step6-fix（从 master 2129365 拉出，依赖已 npm ci，不要改锁文件，不装新 npm 包）。先读 AGENTS.md 和 DESIGN.md 并遵守。按 /workspace/workbench-plan/STEP6-FIX-PLAN.md 做（用 read_file 全文读）；计划与本提示词冲突时以本提示词为准。
+
+用户要求这些全部解决，界面要让第一次用的人一眼看懂：
+1. 560px 窄屏下日历的日期输入框被截短。
+2. 看板和画廊卡片顶上的拖动小点单独占一行，显得空。
+3. 看板空状态和工具栏各有一个分组下拉，改同一设置（收成一个入口，或让关系一眼看懂，界面要让第一次用的人明白）。
+4. 已有嵌套筛选时，工具栏再加的条件标签显示了却不参与筛选（要么参与，要么合并进同一套条件，不允许显示却不生效）。
+5. 单列超过 200 张卡片时，拖进去的卡片画面不显示。
+6. 方向键把卡片移到需要滚动才看得到的列/日期时，只滚动不改值。
+7. 删除内联数据库时，块先消失、行后进垃圾箱，中间有窗口（要一致）。
+8. 收藏不能撤销（纳入撤销/重做）。
+9. 内容块不进 30 天垃圾箱（按资料模块规定：垃圾箱 30 天彻底删）。
+
+规则：
+- 每条先查根本原因再修，修在根上，不加掩盖症状的补丁；每条都要有行为测试或截图证明。
+- 同一问题两轮没修好，就回头写下并验证你的假设（principle-attack-the-premise），不要继续堆补丁。
+- npm test 至少 183 项且全过；不删改旧测试的断言（不得不改的在报告里逐条说明原因）；不新增 skip/only/console.log。
+- npm run build（含 deploy --dry-run）、许可检查（无 GPL、无 @blocknote/xl-*）、node scripts/check-design-md.mjs 都要过；prod.js 里不得出现测试身份词。
+- 每条修复拍证明截图存 /workspace/workbench-plan/step6-fix-shots/（用最终构建拍，文件名带条目编号）。
+- 不部署、不用远程资源、不花钱、不强推、不改写历史，不动 master 和其他 worktree。
+- 完成后在 step6-fix 分支提交（可多个提交）。
+- 最终报告（中文）：实际读过的技能；每条的根因、修法、证明（测试名或截图路径）；改过的旧断言及原因；测试数、构建和检查结果；提交哈希。

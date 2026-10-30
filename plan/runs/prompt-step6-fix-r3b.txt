@@ -1,0 +1,8 @@
+/poteto-mode /ponytail 接续第 6 步修正轮 r3（同一会话续跑）。上一轮在 interrogate 自审子会话还没结束时，因后台等待 600 秒超时被强制退出，改动没提交（worktree /workspace/workbench-wt/step6-fix，HEAD 0f23254，未提交 database-views.tsx 和 test/database-views.test.mjs）。
+
+要做的：
+1. 重新读 poteto-mode、ponytail，以及原提示词 /workspace/workbench-plan/runs/prompt-step6-fix-r3.txt 里点名的全部技能的 SKILL.md（用 read_file 逐个读，压缩后上下文里已丢），先读 AGENTS.md 和 DESIGN.md。
+2. 重新做 interrogate 自审（只开 1 个子会话，等它出完结论），处理成立的问题。禁止靠加等待、放宽断言、重试让测试变绿。
+3. 证明新根因测试在修复前会失败（临时撤掉修复跑一次，贴输出，再恢复）。
+4. 完整 npm test 跑 2 次全过（每次不少于 197 项、0 跳过），npm run build 过。
+5. 提交到 step6-fix 分支（不强推、不改写历史），最终报告写：根因和证据、改动、测试结果、实际读过的技能清单。

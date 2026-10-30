@@ -1,0 +1,9 @@
+/poteto-mode /ponytail 使用 pstack 技能：principle-fix-root-causes、principle-prove-it-works、principle-test-behavior-not-implementation、blast-radius；界面工作用 frontend-design、accessibility；涉及第三方依赖用 security-review、sharp-edges；收尾 interrogate 自审（只开 1 个子会话）。找不到某个技能文件就按名字对应的原则做，不要停。
+
+学习工作台第 3 步的子步骤 3.2：页面上的编辑器。工作区 /workspace/workbench-wt/step3-editor，分支 step3-editor（从 step3 拉出，step3 = b3fe6aa，已含 3.1 块读写接口）。先读 AGENTS.md 和 DESIGN.md 并遵守。worktree 里还没有 node_modules，先跑 npm ci。
+
+完整计划见 /workspace/workbench-plan/STEP3-STEPS.md，只做其中「步骤 3.2」那一节（内容和验收逐条照做），并且必须满足文末「用户硬要求：行内公式必须像 Notion 一样渲染」整节（含「可编辑」那条）：这是必过项，禁止退回纯文本公式。@blocknote/math-block 不存在、许可不合格或不支持行内/可编辑时，用 KaTeX（MIT）自写行内公式和公式块。不做 3.3。背景见 /workspace/workbench-plan/MATERIALS-PLAN.md 的 P2。视觉基准 /workspace/workbench-plan/ref/notion-ref.png。
+
+硬规矩：不删改已有测试的标题和断言；不许 test.skip/only、不留 console.log；不改许可脚本来放行；依赖树不能有 @blocknote/xl-* 或 GPL；测试断言用户能观察到的行为（页面上的字、role=alert、刷新后 GET 回来的块）。公式验收要有 Playwright 测试「插入→渲染→再编辑→刷新后为新内容」，并把常见考研公式（分式、根号、积分、求和、上下标、矩阵、希腊字母、极限）逐个渲染截图，加深色模式和非法 LaTeX 截图，存到 /workspace/workbench-plan/step3-shots/math/。
+
+完成后跑 npm test（报告用例总数，必须不少于 80）、npm run build、node scripts/check-licenses.mjs、node scripts/check-design-md.mjs，确认 worker/dist/prod.js 不含 x-workbench-test-user、usr_test、test-identity；git commit 到 step3-editor（中文提交信息）；输出最终报告（改动文件、测试数、各项验收结果、截图路径、相对 DESIGN.md 的偏离、「我选了X因为Y」、遗留风险）后退出。

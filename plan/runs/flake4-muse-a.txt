@@ -1,0 +1,6 @@
+Muse 09:56 ts 1793152579.584529（第4轮回复1/2，database-views:1065）：
+根因判为测试竞态：bodies.push 在路由拦截时发生，until(bodies.at(-1)=list) 只等请求发出，不等 list PUT 响应/落库，随后 databaseOf 直读读到 board。
+已核实：step10-fix database-table.tsx:1965 tailRef.current = run.then(...) 存在，串行成立。
+修法建议（只改测试）：点看板前建 page.waitForResponse(PUT /view 且 postData.type==="list")，releaseFirst 后 await 它再 databaseOf；该文件连跑 20 次验证。
+探针1：点 list 后、releaseFirst 前 bodies.length 应仍为 1。
+ackedRef 建议（移到 ticket 检查后）：我不同意，ackedRef 记的是服务端已确认状态，board 响应回来时服务端确实是 board，失败回退到 board 正确。

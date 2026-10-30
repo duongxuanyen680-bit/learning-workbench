@@ -1,0 +1,29 @@
+/poteto-mode /ponytail 使用 pstack 技能：tdd、principle-fix-root-causes、principle-test-behavior-not-implementation、principle-prove-it-works、blast-radius、principle-make-operations-idempotent、principle-model-the-domain、principle-boundary-discipline；TypeScript 用 typescript-best-practices；接口用 api-and-interface-design；安全用 security-review；Worker 用 workers-best-practices。
+
+开工第一件事（硬性要求）：必须用 read_file 文件读取工具（不许用 grep 代替）读 poteto-mode SKILL.md 全文，全程按它做；然后逐个用 read_file 读下面每个 SKILL.md 全文，一个都不能少（找不到的照实在报告里写明）：
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/poteto-mode/SKILL.md
+/home/box/.grok/installed-plugins/ponytail-3d1ab158/skills/ponytail/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/tdd/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-fix-root-causes/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-test-behavior-not-implementation/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-prove-it-works/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/blast-radius/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-make-operations-idempotent/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-model-the-domain/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-boundary-discipline/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/typescript-best-practices/SKILL.md
+/home/box/.grok/skills/api-and-interface-design/SKILL.md
+/home/box/.grok/skills/security-review/SKILL.md
+/home/box/.grok/skills/workers-best-practices/SKILL.md
+最终报告必须列出「实际读过的技能」及完整路径。
+
+学习工作台第 9 步 9.2「Markdown 与 CSV 数据层」。工作区 /workspace/workbench-wt/step9-data，分支 step9-data（从 step9 df62eb0 拉出，9.1 已合入；npm test 基线 317 项；依赖已 npm ci，不改锁文件，不装新 npm 包）。先读 AGENTS.md 和 DESIGN.md 并遵守。先进计划模式写出本轮计划再动手。
+用 read_file 完整读 /workspace/workbench-plan/STEP9-FINAL.md（含末尾「用户拍板（2026-10-26 22:39 台北）」），只做 9.2 的数据层和接口（Markdown 单页导入导出、数据库 CSV 导入导出、幂等键、导入安全上限），不做界面（界面是 9.3），不做 9.3 以后。用户拍板：CSV 导入到已有库只追加，不覆盖不删除；Markdown 导入永远新建一页。
+验收句按计划 9.2：约定的块类型和行内格式 Markdown 往返无损（含一层嵌套列表）；其余块退成可见纯文本；CSV 公式前缀转义往返正确；未知列 400 一行不建；同一幂等键重复 POST 行 id 不变；50 块 Markdown 导入导出 2 秒内；关联、汇总、公式列导出照出计算结果、导入时忽略，导回同库后由源列重算、与导出前一致，不出现坏公式或空白；「导出说明」写明这些列是计算结果、导入不带回（不改列名）。导入安全按计划：先查字节再查块数/行数/列数，超了 400 不建；HTML/脚本当文本，只恢复 http/https 链接。每条都要有测试。
+
+协作者 Muse 写的 CSV 草稿在 /workspace/workbench-plan/runs/muse-code/csv.ts 和 csv.test.mjs（目标位置 packages/domain/src/csv.ts，测试用 node:test .mjs；它在 Node 24 直接跑 .ts，本仓库按现有测试方式接入）。先审查它（正确性、边界、安全、许可、与本仓库风格和错误类型是否一致），能用就以它为基础合进来，测试照样先红后绿；不能用的部分说明原因自己写。已知一处缺陷：原格子本身是 `'=x`（单引号开头、第二位是触发字符）时，导出不加前缀而导入去掉单引号，回来变成 `=x`，往返不一致，必须修并加测试。报告里写清 Muse 草稿采用了多少、改了什么。
+
+先写会失败的测试并单独提交（确认先失败），再实现并另行提交。
+要求：npm test 全过且不少于 317 项；不删改旧断言、不放宽；不新增 skip/only/console.log；不靠加等待凑过。npm run build（含 deploy --dry-run）、node scripts/check-licenses.mjs、node scripts/check-design-md.mjs 过；worker/dist/prod.js 无测试身份词（test-identity、x-workbench-test-user、usr_test_a、usr_test_b、x-workbench-test-workspace、test-main、x-workbench-test-now）。如需迁移，按现有编号顺延，并在本地 D1 实测。
+不部署、不用远程资源、不花钱、不强推、不改写历史，不加 GPL 依赖或 @blocknote/xl-*，不动 master、step9 和其他 worktree；/workspace/kanban-src 和 /workspace/kaoyan 只读；绝不碰 tmux gu。PDF 相关不许用 MinerU 或任何外部服务。完成后在 step9-data 提交，跑完全量测试后 git status 要干净（测试顺带改动的 qa/ 旧截图要还原）。
+最终报告（中文）：实际读过的技能及完整路径；设计决定（Markdown 映射表、CSV 列映射、幂等键做法、上限数值）及理由；Muse 草稿审查结论和采用比例；改了哪些文件；新增测试名及先失败的证据；测试数、构建和检查结果；提交哈希；遗留。

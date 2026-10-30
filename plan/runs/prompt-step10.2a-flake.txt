@@ -1,0 +1,26 @@
+/poteto-mode /ponytail 接续 10.2a（同一会话续跑，worktree /workspace/workbench-wt/step10-review，分支 step10-review，HEAD 4d2c98c）。这一轮只修一个抖动的根因，不加任何功能。
+
+背景：我（验收方）01:22–01:51 台北连跑 3 遍全量 npm test，都是 441/441 过，构建、deploy --dry-run、check-licenses、check-design-md 都过。但 test/database-views.test.mjs:634「月历预算用尽后，拖到后面某一天的卡片仍然显示」在你的全量里已经两次 page.goto 等 load 超过 60 秒（REGRESSIONS.md 已记，00:18:30 和 01:05:19），触发「同一测试第二次抖动就停合并」。你在 REGRESSIONS.md 里写的根因只是「文档 load 没完成」，这是症状不是根因，修法是「未修」。另外 10.1 基线里同一个 openLibrary 的 load 超时、snapshots-ui.test.mjs:192 的 goto load 超时 30 秒，很可能是同一类问题，一起查。
+
+开工第一件事（硬性）：用 read_file（不许用 grep 代替）重新读全文：
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/poteto-mode/SKILL.md
+/home/box/.grok/installed-plugins/ponytail-3d1ab158/skills/ponytail/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-fix-root-causes/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-attack-the-premise/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-explain-the-number/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/tdd/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-prove-it-works/SKILL.md
+/home/box/.grok/installed-plugins/plugins-pstack-d54b5880/pstack/skills/principle-test-behavior-not-implementation/SKILL.md
+再读 AGENTS.md、DESIGN.md、REGRESSIONS.md。最终报告列出实际读过的技能和完整路径。
+
+要做的：
+1. 找第一个出错的地方。doc load 没完成是谁没应答：本地 Worker（scripts/local-worker.mjs、wrangler dev、run_worker_first 下的 HTML 和静态资源请求）、浏览器端某个请求一直挂着（比如 load 前要等完的脚本、字体、图片、长连接），还是前面测试留下的东西（没关的页面、浏览器上下文、未结束的请求、D1/文件锁、内存涨上去）。用证据说话：给超时那次抓 Playwright 的 request/requestfinished/requestfailed 事件和 Worker 端每个请求的开始/结束时间，看哪个请求没结束。
+2. 先写稳定复现的失败测试或复现脚本，并单独提交：例如在同一进程里先跑能制造前置状态的步骤再打开这一页，或用 200 行日历这一页反复 goto N 次，要能在修复前稳定（不是偶尔）超时或测到那个挂住的请求。贴出修复前失败的输出。
+3. 在根因处修。禁止：加长 page.goto 或任何等待/超时、改 waitUntil 绕开 load、加重试、加 waitForTimeout、跳过或放宽断言、把这条测试挪走或拆开。如果真正原因在测试的辅助代码（比如页面或上下文没关、服务没复位），修辅助代码，并说明为什么这个状态不该存在。
+4. 修复后：复现测试转绿；临时撤掉修复证明它会再红（贴输出后恢复）；完整 npm test 连跑 3 遍都过（每遍不少于 441 项、0 skip），npm run build 过。不许新增 skip、only、console.log、waitForTimeout。
+5. REGRESSIONS.md 这条补上真正的根因、证据和修法；snapshots-ui:192 和 10.1 那条如果是同一根因一并写明，不是就照实写「不同」及证据。
+6. 提交到 step10-review（不强推、不改写已有提交），跑完把 qa/ 截图还原（git checkout -- qa/）。
+
+如果查了一大圈仍找不到稳定复现，不要硬修：停下来，在报告里写清已排除了什么、证据、下一步怀疑什么。
+
+最终报告（中文）：实际读过的技能及完整路径；第一个出错的地方和证据；复现测试名和修复前失败输出；改动文件和提交哈希；3 遍全量结果；构建结果；REGRESSIONS.md 改了什么；遗留。
