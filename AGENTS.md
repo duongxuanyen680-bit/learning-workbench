@@ -73,3 +73,11 @@ This check retrieved live Slack context on 2026-10-30. It updates documentation 
 - 做任何界面工作（改 `apps/web` 的样式、组件、页面、截图验收）之前，先完整读一遍仓库根目录的 `DESIGN.md`，并照它执行。
 - 任何偏离 `DESIGN.md` 的地方（新颜色、新字号、新圆角、多于一个主按钮等），都必须在最终报告里逐条写明原因。
 - 新增或修改 token 时，同步更新 `DESIGN.md`，并运行 `node scripts/check-design-md.mjs`。
+
+## Cursor Cloud specific instructions
+
+- Node.js 24.22.2 装在 `/usr/local/node-v24`。登录 shell 会通过 `/etc/profile.d/node24.sh` 把它放到 `PATH` 前面。平台自带的 `/exec-daemon/node` 是 Node 22，在部分非登录 shell 里仍会排在前面。若 `node -v` 不是 v24，先执行 `export PATH="/usr/local/node-v24/bin:$PATH"`。
+- 在仓库根目录执行 `npm ci`。浏览器测试依赖 Playwright Chromium；环境安装会执行 `npx playwright install --with-deps chromium`。当前源码没有必需的密钥或 `.env`。
+- `npm run dev -w @workbench/web` 只启动 Vite，不启动后端。接口和浏览器测试由 `scripts/local-worker.mjs` 拉起本地 Worker。这个 Worker 提供 `apps/web/dist` 里的页面，所以用浏览器打开本地 Worker 之前要先 `npm run build -w @workbench/web`。
+- 包含 `test/pdf-text-ui.test.mjs` 的测试需要 `CHROMIUM_140_EXECUTABLE`。Playwright 1.55.0 对应的 Chromium 140 在 `$HOME/.cache/ms-playwright/chromium-1187/chrome-linux/chrome`。
+- 环境冒烟不能代替上文的全量验收门槛。workerd 挂起仍未解决，不要为了让安装通过而放宽断言或给请求加重试。
