@@ -621,3 +621,89 @@ export async function copyKaoyanItemToNote(source: KaoyanNoteSource): Promise<{ 
     throw error;
   }
 }
+
+// ---------- 受控写回（M3） ----------
+
+export type KaoyanActionId =
+  | "vocab-grade"
+  | "major-feedback"
+  | "reading-redo"
+  | "politics-upsert"
+  | "math-manifest"
+  | "weekly-build";
+
+export type VocabResult = "mastered" | "uncertain" | "missed";
+
+export type KaoyanActionBody = {
+  "vocab-grade": {
+    records: {
+      word: string;
+      result: VocabResult;
+      session_id: string;
+      phase: string;
+      quiz_type: string;
+      answer: string;
+      expected: string;
+      error_type: string;
+    }[];
+  };
+  "major-feedback": {
+    date: string;
+    batch_id: string;
+    entries: { id: string; rating: string; complete: boolean; expected_version: number; issue: string; raw: string }[];
+  };
+  "reading-redo": {
+    exam?: string;
+    year: string;
+    module: string;
+    unit: string;
+    variant: string;
+    item: number;
+    status: string;
+  };
+  "politics-upsert": { records: Record<string, unknown>[] };
+  "math-manifest": { manifest: unknown };
+  "weekly-build": { now?: string };
+};
+
+export type KaoyanCli = { exitCode: number; stdout: string; stderr: string };
+
+export type KaoyanActionResult =
+  | { ok: true; model: KaoyanModel }
+  | { ok: false; status: number; code: string; message: string; cli: KaoyanCli | null };
+
+function readCli(value: unknown): KaoyanCli | null {
+  if (typeof value !== "object" || value === null) return null;
+  const cli = rec(value);
+  return { exitCode: num(cli.exitCode), stdout: str(cli.stdout), stderr: str(cli.stderr) };
+}
+
+/**
+ * POST /api/kaoyan/actions/<action>。失败时原样带回后端 error.code 与 error.message（CLI 原文），
+ * 调用方直接展示 message，不改写成笼统的失败文案。
+ */
+export async function postKaoyanAction<A extends KaoyanActionId>(action: A, body: KaoyanActionBody[A]): Promise<KaoyanActionResult> {
+  let response: Response;
+  try {
+    response = await fetch("/api/kaoyan/actions/" + action, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  } catch {
+    return { ok: false, status: 0, code: "NETWORK", message: "无法连接考研写回接口", cli: null };
+  }
+  const payload = rec(await readJson(response));
+  if (response.status === 200 && payload.ok === true && typeof payload.model === "object" && payload.model !== null) {
+    return { ok: true, model: readKaoyanModel(payload.model) };
+  }
+  const error = rec(payload.error);
+  const message = str(error.message);
+  return {
+    ok: false,
+    status: response.status,
+    code: str(error.code) || "HTTP_" + String(response.status),
+    message: message !== "" ? message : "写回请求失败（HTTP " + String(response.status) + "）",
+    cli: readCli(payload.cli),
+  };
+}

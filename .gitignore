@@ -59,3 +59,6 @@ Thumbs.db
 plan/ref/notion-ref.png
 plan/ref/notion-block-menu.png
 qa/compare-*.png
+
+# Desktop packaging output (Electron app dirs and portable zip)
+dist-pack/

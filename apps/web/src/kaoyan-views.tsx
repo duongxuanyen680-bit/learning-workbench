@@ -2,13 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import {
   fetchKaoyanModel,
   fetchKaoyanStatus,
+  postKaoyanAction,
   type KaoyanItem,
   type KaoyanLoad,
   type KaoyanModel,
   type KaoyanStatus,
   type KaoyanTask,
 } from "./kaoyan-api";
-import { entryFromItem, KaoyanDrawer, type KaoyanDrawerEntry } from "./kaoyan-drawer";
+import { entryFromItem, KaoyanDrawer, type KaoyanDrawerEntry, type KaoyanWriteContext } from "./kaoyan-drawer";
 
 type Picked = { status: "picked"; path: string } | { status: "cancelled" };
 type ConfigLoad =
@@ -66,6 +67,8 @@ type KaoyanData = {
   status: KaoyanStatus | null;
   refreshNotice: string | null;
   reload: () => Promise<void>;
+  /** 写回成功后直接用响应里的完整 model 替换当前视图数据。 */
+  applyModel: (model: KaoyanModel) => void;
 };
 
 let changeListeners = new Set<() => void>();
@@ -122,7 +125,12 @@ function useKaoyanData(): KaoyanData {
     return () => window.removeEventListener("focus", onFocus);
   }, []);
 
-  return { load, status, refreshNotice, reload };
+  const applyModel = useCallback((model: KaoyanModel) => {
+    setLoad({ kind: "ready", model });
+    setRefreshNotice(null);
+  }, []);
+
+  return { load, status, refreshNotice, reload, applyModel };
 }
 
 // ---------- 配置引导与设置卡片 ----------
@@ -274,7 +282,7 @@ export function KaoyanSettingsCard() {
 
   return (
     <div className="card ky-settings" data-ky-settings>
-      <h2>考研数据（只读）</h2>
+      <h2>考研数据（受控写回）</h2>
       <p className="note" role={status === null ? "status" : undefined} data-ky-settings-status>
         {summary}
       </p>
@@ -623,7 +631,7 @@ export function KaoyanWeaknessPage() {
 
 type SortKey = "default" | "date-desc" | "date-asc" | "title";
 
-function SkillsView({ model, hash }: { model: KaoyanModel; hash: string }) {
+function SkillsView({ model, hash, onModel }: { model: KaoyanModel; hash: string; onModel: (model: KaoyanModel) => void }) {
   const subjects = model.enabled_subjects;
   const memberFilter = membersFromHash(hash);
   const memberKey = memberFilter === null ? "" : memberFilter.members.join(",");
@@ -631,7 +639,8 @@ function SkillsView({ model, hash }: { model: KaoyanModel; hash: string }) {
   const [keyword, setKeyword] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
   const [sort, setSort] = useState<SortKey>("default");
-  const [entry, setEntry] = useState<KaoyanDrawerEntry | null>(null);
+  // 抽屉记住条目 id，写回后 model 更新时抽屉里的状态、版本随之更新。
+  const [open, setOpen] = useState<{ kind: "item"; id: string } | { kind: "entry"; entry: KaoyanDrawerEntry } | null>(null);
 
   const subjectOf = useMemo(() => {
     const map = new Map<string, string>();
@@ -644,7 +653,7 @@ function SkillsView({ model, hash }: { model: KaoyanModel; hash: string }) {
     if (memberFilter === null) return;
     const owner = memberFilter.members.map((id) => subjectOf.get(id)).find((subject) => subject !== undefined);
     if (owner !== undefined) setTab(owner);
-    setEntry(null);
+    setOpen(null);
   }, [memberKey]);
 
   const activeTab = subjects.includes(tab) ? tab : subjects[0] ?? "";
@@ -666,7 +675,18 @@ function SkillsView({ model, hash }: { model: KaoyanModel; hash: string }) {
     return filtered;
   }, [rows, keyword, statusFilter, sort, memberKey]);
 
-  const closeDrawer = useCallback(() => setEntry(null), []);
+  const closeDrawer = useCallback(() => setOpen(null), []);
+  const openWeekly = useCallback((entry: KaoyanDrawerEntry) => setOpen({ kind: "entry", entry }), []);
+
+  const openItem =
+    open?.kind === "item"
+      ? subjects.flatMap((subject) => model.tables[subject] ?? []).find((item) => item.id === open.id) ?? null
+      : null;
+  const entry = open?.kind === "entry" ? open.entry : openItem ? entryFromItem(openItem, labelOf(model, openItem.subject)) : null;
+  const write: KaoyanWriteContext | undefined =
+    openItem && ["vocab", "major", "reading"].includes(openItem.subject) && model.enabled_subjects.includes(openItem.subject)
+      ? { item: openItem, asOf: model.as_of, onWritten: onModel }
+      : undefined;
 
   return (
     <div className={"ky-skills" + (entry ? " has-drawer" : "")}>
@@ -739,7 +759,7 @@ function SkillsView({ model, hash }: { model: KaoyanModel; hash: string }) {
                     <button
                       type="button"
                       className="ky-row-button"
-                      onClick={() => setEntry(entryFromItem(row, labelOf(model, row.subject)))}
+                      onClick={() => setOpen({ kind: "item", id: row.id })}
                     >
                       {row.title}
                     </button>
@@ -753,18 +773,68 @@ function SkillsView({ model, hash }: { model: KaoyanModel; hash: string }) {
           </table>
           {visible.length === 0 ? <p className="note ky-empty">没有符合条件的条目</p> : null}
         </div>
-        <WeeklySection model={model} onOpen={setEntry} />
+        {activeTab === "politics" ? <PoliticsUpsertForm onModel={onModel} /> : null}
+        {activeTab === "math" ? <MathManifestForm onModel={onModel} /> : null}
+        <WeeklySection model={model} onOpen={openWeekly} onModel={onModel} />
       </div>
-      {entry ? <KaoyanDrawer entry={entry} onClose={closeDrawer} /> : null}
+      {entry ? <KaoyanDrawer entry={entry} onClose={closeDrawer} write={write} /> : null}
     </div>
   );
 }
 
-function WeeklySection({ model, onOpen }: { model: KaoyanModel; onOpen: (entry: KaoyanDrawerEntry) => void }) {
+type FormWriteState = { kind: "idle" } | { kind: "busy" } | { kind: "done"; text: string } | { kind: "failed"; text: string };
+
+function WriteFeedback({ state }: { state: FormWriteState }) {
+  if (state.kind === "busy") return <p role="status">正在写回</p>;
+  if (state.kind === "done") {
+    return (
+      <p role="status" data-ky-write-done>
+        {state.text}
+      </p>
+    );
+  }
+  if (state.kind === "failed") {
+    return (
+      <p role="alert" data-ky-write-error>
+        {state.text}
+      </p>
+    );
+  }
+  return null;
+}
+
+function WeeklySection({
+  model,
+  onOpen,
+  onModel,
+}: {
+  model: KaoyanModel;
+  onOpen: (entry: KaoyanDrawerEntry) => void;
+  onModel: (model: KaoyanModel) => void;
+}) {
   const weekly = model.weekly;
+  const [state, setState] = useState<FormWriteState>({ kind: "idle" });
+
+  async function build() {
+    setState({ kind: "busy" });
+    const result = await postKaoyanAction("weekly-build", {});
+    if (result.ok) {
+      onModel(result.model);
+      setState({ kind: "done", text: "已生成本周练习" });
+    } else {
+      setState({ kind: "failed", text: result.message });
+    }
+  }
+
   return (
     <section className="card ky-weekly" data-ky-weekly>
       <h2>周复盘</h2>
+      <div className="ky-write-actions">
+        <button type="button" className="ghost hit" disabled={state.kind === "busy"} data-ky-weekly-build onClick={() => void build()}>
+          生成本周练习
+        </button>
+        <WriteFeedback state={state} />
+      </div>
       <p className="note">
         冷却期 {weekly.cooldown_days} 天{weekly.status !== "ok" ? "，状态：" + weekly.status : ""}
       </p>
@@ -823,8 +893,173 @@ export function KaoyanSkillsPage({ hash }: { hash: string }) {
   const data = useKaoyanData();
   return (
     <KaoyanShell title="技能题库" data={data}>
-      {(model) => <SkillsView model={model} hash={hash} />}
+      {(model) => <SkillsView model={model} hash={hash} onModel={data.applyModel} />}
     </KaoyanShell>
   );
 }
 
+
+// ---------- 技能题库内的受控写回表单 ----------
+
+const POLITICS_FIELDS: { key: string; label: string; options?: string[]; type?: "date" | "number" }[] = [
+  { key: "batch_id", label: "批次 batch_id" },
+  { key: "source_version", label: "资料版本 source_version" },
+  { key: "source", label: "来源 source" },
+  { key: "source_chapter", label: "章节 source_chapter" },
+  { key: "subject", label: "科目 subject", options: ["马原", "毛中特", "新思想", "史纲", "思修法基", "时政"] },
+  { key: "qtype", label: "题型 qtype", options: ["单选", "多选"] },
+  { key: "question_no", label: "题号 question_no", type: "number" },
+  { key: "mapped_unit", label: "对应单元 mapped_unit" },
+  { key: "confirmed_concept", label: "确认考点 confirmed_concept" },
+  {
+    key: "performance",
+    label: "作答表现 performance",
+    options: ["单选误选", "多选漏选", "多选错选", "多选漏且错", "蒙对", "犹豫后对", "确定做对"],
+  },
+  { key: "root_cause", label: "根因 root_cause" },
+  { key: "my_answer", label: "我的答案 my_answer" },
+  { key: "correct_answer", label: "正确答案 correct_answer" },
+  { key: "lesson", label: "教训 lesson" },
+  { key: "seen_date", label: "作答日期 seen_date", type: "date" },
+  { key: "attempt_type", label: "作答类型 attempt_type", options: ["initial", "redo"] },
+  { key: "redo_status", label: "重做结果 redo_status（仅 redo）", options: ["", "重做已对", "重做仍错"] },
+  { key: "evidence_paths", label: "证据路径 evidence_paths" },
+];
+
+function PoliticsUpsertForm({ onModel }: { onModel: (model: KaoyanModel) => void }) {
+  // 下拉框显示的默认值就是提交值。
+  const [values, setValues] = useState<Record<string, string>>(() =>
+    Object.fromEntries(POLITICS_FIELDS.filter((field) => field.options).map((field) => [field.key, field.options?.[0] ?? ""])),
+  );
+  const [confirmed, setConfirmed] = useState(false);
+  const [state, setState] = useState<FormWriteState>({ kind: "idle" });
+
+  async function submit(event: { preventDefault: () => void }) {
+    event.preventDefault();
+    if (!confirmed) {
+      setState({ kind: "failed", text: "未确认的诊断不能写入" });
+      return;
+    }
+    const record: Record<string, unknown> = { confirmed: true };
+    for (const field of POLITICS_FIELDS) {
+      const value = (values[field.key] ?? "").trim();
+      if (value === "") continue;
+      record[field.key] = field.type === "number" && /^\d+$/.test(value) ? Number(value) : value;
+    }
+    setState({ kind: "busy" });
+    const result = await postKaoyanAction("politics-upsert", { records: [record] });
+    if (result.ok) {
+      onModel(result.model);
+      setState({ kind: "done", text: "已写入政治记录" });
+    } else {
+      // 失败保留用户输入。
+      setState({ kind: "failed", text: result.message });
+    }
+  }
+
+  const busy = state.kind === "busy";
+  return (
+    <form className="card ky-write" aria-label="政治诊断入库" data-ky-politics-form onSubmit={(event) => void submit(event)}>
+      <h2>政治诊断入库</h2>
+      <div className="ky-write-grid">
+        {POLITICS_FIELDS.map((field) => (
+          <label key={field.key} className="ky-write-field">
+            <span>{field.label}</span>
+            {field.options ? (
+              <select
+                value={values[field.key] ?? field.options[0]}
+                disabled={busy}
+                data-ky-pol={field.key}
+                onChange={(event) => {
+                  const value = event.currentTarget.value;
+                  setValues((prev) => ({ ...prev, [field.key]: value }));
+                }}
+              >
+                {field.options.map((option) => (
+                  <option key={option} value={option}>
+                    {option === "" ? "（空）" : option}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <input
+                type={field.type ?? "text"}
+                value={values[field.key] ?? ""}
+                disabled={busy}
+                data-ky-pol={field.key}
+                onChange={(event) => {
+                  const value = event.currentTarget.value;
+                  setValues((prev) => ({ ...prev, [field.key]: value }));
+                }}
+              />
+            )}
+          </label>
+        ))}
+      </div>
+      <label className="ky-check hit">
+        <input type="checkbox" checked={confirmed} disabled={busy} data-ky-pol-confirmed onChange={(event) => setConfirmed(event.currentTarget.checked)} />
+        我已确认这条诊断
+      </label>
+      <div className="ky-write-actions">
+        <button type="submit" className="ghost hit" disabled={busy} data-ky-pol-submit>
+          写入政治记录
+        </button>
+        <WriteFeedback state={state} />
+      </div>
+    </form>
+  );
+}
+
+function MathManifestForm({ onModel }: { onModel: (model: KaoyanModel) => void }) {
+  const [manifest, setManifest] = useState<{ name: string; value: unknown } | null>(null);
+  const [state, setState] = useState<FormWriteState>({ kind: "idle" });
+
+  async function pick(file: File | undefined) {
+    setManifest(null);
+    if (!file) return;
+    try {
+      const value: unknown = JSON.parse(await file.text());
+      setManifest({ name: file.name, value });
+      setState({ kind: "idle" });
+    } catch {
+      setState({ kind: "failed", text: "所选文件不是有效的 JSON：" + file.name });
+    }
+  }
+
+  async function submit() {
+    if (!manifest) return;
+    setState({ kind: "busy" });
+    // 只发送解析后的 JSON 内容，不发送本地路径。
+    const result = await postKaoyanAction("math-manifest", { manifest: manifest.value });
+    if (result.ok) {
+      onModel(result.model);
+      setState({ kind: "done", text: "已写回数学清单" });
+    } else {
+      setState({ kind: "failed", text: result.message });
+    }
+  }
+
+  const busy = state.kind === "busy";
+  return (
+    <section className="card ky-write" aria-label="数学清单写回" data-ky-math-form>
+      <h2>数学清单写回</h2>
+      <label className="ky-write-field">
+        <span>选择 manifest JSON 文件</span>
+        <input
+          type="file"
+          accept="application/json"
+          disabled={busy}
+          data-ky-math-file
+          onChange={(event) => void pick(event.currentTarget.files?.[0])}
+        />
+      </label>
+      {manifest ? <p className="note" data-ky-math-picked>已读取 {manifest.name}</p> : null}
+      <div className="ky-write-actions">
+        <button type="button" className="ghost hit" disabled={busy || manifest === null} data-ky-math-submit onClick={() => void submit()}>
+          提交数学清单
+        </button>
+        <WriteFeedback state={state} />
+      </div>
+    </section>
+  );
+}

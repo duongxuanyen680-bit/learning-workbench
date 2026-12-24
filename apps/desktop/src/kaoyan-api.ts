@@ -1,5 +1,6 @@
 import type { KaoyanConfigStore, KaoyanStatus } from "./kaoyan-config";
 import type { KaoyanBridge, KaoyanBridgeMethod, KaoyanBridgeResult } from "./kaoyan-bridge";
+import { parseActionRequest, runKaoyanAction } from "./kaoyan-actions";
 
 function jsonError(status: number, code: string, message: string): Response {
   return Response.json({ error: { code, message } }, { status });
@@ -10,12 +11,16 @@ export interface KaoyanServiceDeps {
   createBridge: () => KaoyanBridge;
 }
 
+const ACTIONS_PREFIX = "/api/kaoyan/actions/";
+
 /**
  * 舱 2 的运行时：当前数据目录的配置 + 对应的 Python 桥。
  * reload 先结束旧桥并等它退出，再读新目录的 kaoyan-config.json，因此切换目录不会串用旧进程。
+ * 只读请求与受控写回共用一条串行队列，写回 CLI 与随后的回读之间不会插入其他请求。
  */
 export class KaoyanService {
   private bridge: KaoyanBridge | null = null;
+  private queue: Promise<unknown> = Promise.resolve();
 
   constructor(private readonly deps: KaoyanServiceDeps) {}
 
@@ -27,12 +32,24 @@ export class KaoyanService {
     return this.bridge?.pid ?? null;
   }
 
+  private enqueue<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.queue.then(task, task);
+    this.queue = run.catch(() => undefined);
+    return run;
+  }
+
   async reload(dataDir: string): Promise<void> {
-    await this.close();
-    await this.deps.config.load(dataDir);
+    await this.enqueue(async () => {
+      await this.closeBridge();
+      await this.deps.config.load(dataDir);
+    });
   }
 
   async close(): Promise<void> {
+    await this.enqueue(() => this.closeBridge());
+  }
+
+  private async closeBridge(): Promise<void> {
     const active = this.bridge;
     this.bridge = null;
     if (active !== null) {
@@ -53,17 +70,50 @@ export class KaoyanService {
   }
 
   async status(): Promise<KaoyanStatus> {
-    const result = await this.call("inspect");
-    return result.state === "ok" ? { state: "ready", inspect: result.inspect } : result;
+    return this.enqueue(async () => {
+      const result = await this.call("inspect");
+      return result.state === "ok" ? { state: "ready", inspect: result.inspect } : result;
+    });
   }
 
   /** model 与 refresh 成功时返回模型；否则返回可展示的状态对象。 */
   async model(method: "model" | "refresh"): Promise<{ status: number; body: unknown }> {
+    return this.enqueue(() => this.modelNow(method));
+  }
+
+  private async modelNow(method: "model" | "refresh"): Promise<{ status: number; body: unknown }> {
     const result = await this.call(method);
     if (result.state === "ok") {
       return { status: 200, body: result.model };
     }
     return { status: 200, body: result };
+  }
+
+  /** 受控写回。segment 是 /api/kaoyan/actions/ 之后的路径段，body 是已解析的 JSON。 */
+  async action(segment: string, body: unknown): Promise<{ status: number; body: unknown }> {
+    const parsed = parseActionRequest(segment, body);
+    if (!parsed.ok) {
+      return { status: parsed.status, body: { error: { code: parsed.code, message: parsed.message } } };
+    }
+    return this.enqueue(async () => {
+      const loaded = this.deps.config.state;
+      if (loaded.kind === "unconfigured") {
+        return { status: 400, body: { error: { code: "UNCONFIGURED", message: "尚未配置 kaoyan-skills 的 profile.json" } } };
+      }
+      if (loaded.kind === "invalid") {
+        return { status: 400, body: { error: { code: "BAD_REQUEST", message: loaded.message } } };
+      }
+      this.bridge ??= this.deps.createBridge();
+      return runKaoyanAction(parsed, loaded.config, {
+        pythonBin: this.bridge.pythonOverride,
+        readback: async () => {
+          const result = await this.call("refresh");
+          if (result.state === "ok") return { state: "ok", model: result.model };
+          if (result.state === "python-missing") return { state: "python-missing", message: result.message };
+          return { state: "error", message: result.state === "error" ? result.message : "考研数据未配置" };
+        },
+      });
+    });
   }
 }
 
@@ -91,6 +141,20 @@ export function createKaoyanApiHandler(service: KaoyanService): (request: Reques
         return jsonError(405, "METHOD_NOT_ALLOWED", "Method not allowed");
       }
       const result = await service.model("refresh");
+      return Response.json(result.body, { status: result.status });
+    }
+
+    if (pathname.startsWith(ACTIONS_PREFIX)) {
+      if (request.method !== "POST") {
+        return jsonError(405, "METHOD_NOT_ALLOWED", "Method not allowed");
+      }
+      let body: unknown;
+      try {
+        body = await request.json();
+      } catch {
+        return jsonError(400, "BAD_REQUEST", "请求体不是合法 JSON");
+      }
+      const result = await service.action(pathname.slice(ACTIONS_PREFIX.length), body);
       return Response.json(result.body, { status: result.status });
     }
 

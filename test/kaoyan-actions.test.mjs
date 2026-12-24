@@ -1,0 +1,494 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import { chmod, cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { register } from "node:module";
+import { test } from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const KAOYAN_REPO = "/workspace/kaoyan-skills";
+const BRIDGE_PY = path.join(root, "apps", "desktop", "src", "kaoyan-bridge.py");
+const PY_ENV = { PYTHONDONTWRITEBYTECODE: "1", PYTHONUTF8: "1" };
+
+register(pathToFileURL(path.join(root, "scripts", "load-ts.mjs")));
+
+const { KaoyanConfigStore } = await import(pathToFileURL(path.join(root, "apps", "desktop", "src", "kaoyan-config.ts")).href);
+const { KaoyanBridge } = await import(pathToFileURL(path.join(root, "apps", "desktop", "src", "kaoyan-bridge.ts")).href);
+const { KaoyanService, createKaoyanApiHandler } = await import(
+  pathToFileURL(path.join(root, "apps", "desktop", "src", "kaoyan-api.ts")).href
+);
+
+const ACTIONS = ["vocab-grade", "major-feedback", "reading-redo", "politics-upsert", "math-manifest", "weekly-build"];
+
+async function treeSha256(dir) {
+  const out = {};
+  async function walk(current) {
+    for (const entry of await readdir(current, { withFileTypes: true })) {
+      const full = path.join(current, entry.name);
+      const rel = path.relative(dir, full);
+      if (entry.isDirectory()) {
+        out[rel + "/"] = "dir";
+        await walk(full);
+      } else if (entry.isSymbolicLink()) {
+        out[rel] = "symlink";
+      } else {
+        out[rel] = createHash("sha256").update(await readFile(full)).digest("hex");
+      }
+    }
+  }
+  await walk(dir);
+  return out;
+}
+
+async function fileSha(file) {
+  return createHash("sha256").update(await readFile(file)).digest("hex");
+}
+
+async function findPycache(dir) {
+  const hits = [];
+  async function walk(current) {
+    for (const entry of await readdir(current, { withFileTypes: true })) {
+      const full = path.join(current, entry.name);
+      if (entry.name === "__pycache__" || entry.name.endsWith(".pyc")) hits.push(full);
+      if (entry.isDirectory()) await walk(full);
+    }
+  }
+  await walk(dir);
+  return hits;
+}
+
+/** 种子工作区：politics 默认停用；种子 major store 缺 batches 字段，这里补成 CLI 认识的空表；成功路径前由调用方移除 vocab/.grade-pending。 */
+async function seedWorkspace(ws, enabled) {
+  await mkdir(ws, { recursive: true });
+  execFileSync(
+    "python3",
+    [
+      "-B",
+      "-c",
+      [
+        "import sys, json",
+        "sys.path.insert(0, sys.argv[1])",
+        "import test_dashboard as t",
+        "from pathlib import Path",
+        "ws = Path(sys.argv[2])",
+        "t.seed_full_workspace(ws)",
+        "p = ws / 'profile.json'",
+        "d = json.loads(p.read_text(encoding='utf-8'))",
+        "d['enabled_subjects'] = json.loads(sys.argv[3])",
+        "p.write_text(json.dumps(d, ensure_ascii=False, indent=2) + '\\n', encoding='utf-8')",
+        "s = ws / 'data' / 'major' / 'recite-store.json'",
+        "m = json.loads(s.read_text(encoding='utf-8'))",
+        "m.setdefault('batches', {})",
+        "s.write_text(json.dumps(m, ensure_ascii=False), encoding='utf-8')",
+      ].join("\n"),
+      path.join(KAOYAN_REPO, "skills", "kaoyan-dashboard", "scripts"),
+      ws,
+      JSON.stringify(enabled),
+    ],
+    { env: { ...process.env, ...PY_ENV }, cwd: path.dirname(ws), encoding: "utf8" },
+  );
+  return { workspace: ws, profilePath: path.join(ws, "profile.json") };
+}
+
+/** Python 包装器：记录 argv 与 PYTHONDONTWRITEBYTECODE，并可选安装 audit hook 记录对 TARGET 目录的访问。 */
+async function makePythonWrapper(dir, { audit }) {
+  const wrapper = path.join(dir, audit ? "audit-python.sh" : "log-python.sh");
+  const lines = ["import os, sys, json, runpy"];
+  lines.push(
+    "with open(os.environ['KAOYAN_ARGV_LOG'], 'a', encoding='utf-8') as fh:",
+    "    fh.write(json.dumps({'argv': sys.argv[1:], 'noB': os.environ.get('PYTHONDONTWRITEBYTECODE'), 'utf8': os.environ.get('PYTHONUTF8'), 'profile': os.environ.get('KAOYAN_PROFILE')}) + '\\n')",
+  );
+  if (audit) {
+    lines.push(
+      "LOG = os.environ['KAOYAN_AUDIT_LOG']",
+      "TARGET = os.path.realpath(os.environ['KAOYAN_DISABLED_DIR'])",
+      "def _hook(event, args):",
+      "    if event in ('open', 'os.listdir', 'os.scandir', 'os.mkdir', 'os.remove', 'os.rename', 'os.stat') and args:",
+      "        p = args[0]",
+      "        if isinstance(p, int) or p is None:",
+      "            return",
+      "        try:",
+      "            rp = os.path.realpath(os.fsdecode(p))",
+      "        except Exception:",
+      "            return",
+      "        if rp == TARGET or rp.startswith(TARGET + os.sep):",
+      "            with open(LOG, 'a', encoding='utf-8') as fh:",
+      "                fh.write(event + ' ' + rp + '\\n')",
+      "sys.addaudithook(_hook)",
+    );
+  }
+  lines.push(
+    "argv = sys.argv[1:]",
+    "while argv and argv[0].startswith('-'):",
+    "    argv = argv[1:]",
+    "sys.argv = argv",
+    "runpy.run_path(argv[0], run_name='__main__')",
+  );
+  const hook = lines.join("\n");
+  await writeFile(wrapper, "#!/bin/sh\nexec /usr/bin/python3 -B -c \"" + hook.replace(/"/g, '\\"') + "\" \"$@\"\n", "utf8");
+  await chmod(wrapper, 0o755);
+  return wrapper;
+}
+
+async function makeService(dataDir, profilePath, skillsRoot, bridgeOptions = {}) {
+  await mkdir(dataDir, { recursive: true });
+  if (profilePath !== null) {
+    await writeFile(path.join(dataDir, "kaoyan-config.json"), JSON.stringify({ profilePath, skillsRoot }), "utf8");
+  }
+  const config = new KaoyanConfigStore();
+  const service = new KaoyanService({ config, createBridge: () => new KaoyanBridge({ scriptPath: BRIDGE_PY, ...bridgeOptions }) });
+  await service.reload(dataDir);
+  return service;
+}
+
+async function post(handler, action, body, method = "POST") {
+  const response = await handler(
+    new Request("workbench://app/api/kaoyan/actions/" + action, {
+      method,
+      headers: { "content-type": "application/json" },
+      body: method === "POST" ? (typeof body === "string" ? body : JSON.stringify(body)) : undefined,
+    }),
+  );
+  return { status: response.status, body: await response.json() };
+}
+
+async function getModel(handler) {
+  const response = await handler(new Request("workbench://app/api/kaoyan/model"));
+  return response.json();
+}
+
+function mathManifest({ before, mastery }) {
+  const stable = "m3test|第3题";
+  const manifest = {
+    protocol: "kaoyan-math-write-manifest-v3",
+    batch_id: "m3-math-1",
+    operations: [
+      {
+        kind: "row",
+        stable_key: stable,
+        before,
+        expected: {
+          properties: {
+            题目: "M3 新题",
+            题号: "3",
+            题目标识: stable,
+            卷种: "数学二",
+            模块: "高等数学",
+            章节: "极限",
+            错误类型: "计算错误",
+            掌握等级: mastery,
+            "date:首次复盘:start": "2026-12-25",
+            "date:最近复盘:start": "2026-12-25",
+            复盘次数: 1,
+          },
+          body: "### 作答记录｜2026-12-25\n测试",
+        },
+      },
+    ],
+  };
+  manifest.manifest_hash = createHash("sha256")
+    .update(JSON.stringify(sortDeep(manifest)))
+    .digest("hex");
+  return manifest;
+}
+
+/** 与 Python json.dumps(sort_keys=True, separators=(',', ':'), ensure_ascii=False) 对齐：递归按键排序后紧凑序列化。 */
+function sortDeep(value) {
+  if (Array.isArray(value)) return value.map(sortDeep);
+  if (value !== null && typeof value === "object") {
+    return Object.fromEntries(
+      Object.keys(value)
+        .sort()
+        .map((k) => [k, sortDeep(value[k])]),
+    );
+  }
+  return value;
+}
+
+const POLITICS_RECORD = {
+  confirmed: true,
+  batch_id: "m3-pol-1",
+  source_version: "2027",
+  source: "自编习题集",
+  source_chapter: "第一章",
+  subject: "马原",
+  qtype: "单选",
+  mapped_unit: "导论",
+  confirmed_concept: "实践观",
+  performance: "单选误选",
+  root_cause: "概念混淆",
+  my_answer: "A",
+  correct_answer: "C",
+  lesson: "区分实践与认识",
+  seen_date: "2026-12-25",
+  attempt_type: "initial",
+  question_no: 2,
+  evidence_paths: "p.jpg",
+};
+
+test("舱 2 受控写回：六类成功、五类冲突拒绝且哈希不变、停用科目零访问、-B 与零 __pycache__", async () => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), "workbench-kaoyan-actions-"));
+  const services = [];
+  const repoBefore = await treeSha256(KAOYAN_REPO);
+  const savedEnv = {};
+  for (const key of ["KAOYAN_ARGV_LOG", "KAOYAN_AUDIT_LOG", "KAOYAN_DISABLED_DIR"]) savedEnv[key] = process.env[key];
+  try {
+    // skillsRoot 指向 kaoyan-skills 的临时副本，并删掉副本里已有的 __pycache__
+    const skillsRoot = path.join(tmp, "kaoyan-skills-copy");
+    await cp(KAOYAN_REPO, skillsRoot, { recursive: true });
+    for (const hit of await findPycache(skillsRoot)) await rm(hit, { recursive: true, force: true });
+    assert.deepEqual(await findPycache(skillsRoot), []);
+
+    const argvLog = path.join(tmp, "argv.log");
+    process.env.KAOYAN_ARGV_LOG = argvLog;
+    const logWrapper = await makePythonWrapper(tmp, { audit: false });
+
+    // ---------- 成功路径（politics 启用的夹具） ----------
+    const all = await seedWorkspace(path.join(tmp, "ws-all"), ["math", "vocab", "reading", "writing", "politics", "major"]);
+    await rm(path.join(all.workspace, "data", "vocab", ".grade-pending"), { recursive: true, force: true });
+    const svc = await makeService(path.join(tmp, "data-all"), all.profilePath, skillsRoot, { pythonBin: logWrapper });
+    services.push(svc);
+    const api = createKaoyanApiHandler(svc);
+    const ws = all.workspace;
+    const targets = {
+      "vocab-grade": [path.join(ws, "data", "vocab", "vocab.csv"), path.join(ws, "data", "vocab", "review_log.csv")],
+      "major-feedback": [path.join(ws, "data", "major", "recite-store.json")],
+      "reading-redo": [path.join(ws, "data", "reading", "errors.csv")],
+      "politics-upsert": [path.join(ws, "data", "politics", "data", "questions.csv")],
+      "math-manifest": [path.join(ws, "data", "math", "记录快照.json")],
+      "weekly-build": [path.join(ws, "weekly-reviews")],
+    };
+    const bodies = {
+      "vocab-grade": { records: [{ word: "obscure", result: "uncertain", session_id: "ui-1", phase: "first", quiz_type: "meaning", answer: "", expected: "", error_type: "" }] },
+      "major-feedback": { date: "2026-12-25", batch_id: "ui-major-1", entries: [{ id: "Q1", rating: "模糊", complete: true, expected_version: 2, issue: "", raw: "" }] },
+      "reading-redo": { exam: "en2", year: "2024", module: "新题型", unit: "新题型", variant: "多项对应", item: 41, status: "重做已对" },
+      "politics-upsert": { records: [POLITICS_RECORD] },
+      "math-manifest": { manifest: mathManifest({ before: null, mastery: "C｜被动理解" }) },
+      "weekly-build": { now: "2026-12-25" },
+    };
+    const succeeded = [];
+    for (const action of ACTIONS) {
+      const beforeFiles = await treeSha256(ws);
+      const hashBefore = (await getModel(api)).input_hash;
+      const res = await post(api, action, bodies[action]);
+      assert.equal(res.status, 200, action + " 应成功：" + JSON.stringify(res.body).slice(0, 600));
+      assert.equal(res.body.ok, true);
+      assert.equal(res.body.action, action);
+      assert.equal(res.body.cli.exitCode, 0);
+      const afterFiles = await treeSha256(ws);
+      for (const target of targets[action]) {
+        const rel = path.relative(ws, target);
+        if (action === "weekly-build") {
+          const added = Object.keys(afterFiles).filter((k) => k.startsWith("weekly-reviews/") && !(k in beforeFiles));
+          assert.ok(added.some((k) => k.endsWith(".md")) && added.some((k) => k.endsWith("manifest-2026-12-25.json")), "weekly 未生成新文件：" + JSON.stringify(added));
+        } else {
+          assert.notEqual(afterFiles[rel], beforeFiles[rel], action + " 未改变 " + rel);
+        }
+      }
+      assert.equal(typeof res.body.model.input_hash, "string");
+      assert.notEqual(res.body.model.input_hash, hashBefore, action + " 回读 input_hash 未变化");
+      assert.deepEqual(res.body.model, await getModel(api), action + " 回读模型与 GET model 不一致");
+      succeeded.push(action);
+    }
+    assert.deepEqual(succeeded, ACTIONS);
+    // weekly 输出落在 profile 的 weekly_output_dir，而不是临时 cwd
+    const weeklyFiles = await readdir(path.join(ws, "weekly-reviews"));
+    assert.ok(weeklyFiles.includes("weekly-review-2026-12-25.md"), JSON.stringify(weeklyFiles));
+
+    // 每次 Python 调用 argv 含 -B，环境含 PYTHONDONTWRITEBYTECODE=1 / PYTHONUTF8=1 / KAOYAN_PROFILE
+    const calls = readFileSync(argvLog, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+    assert.ok(calls.length >= ACTIONS.length, "argv 日志条数不足");
+    for (const call of calls) {
+      assert.equal(call.argv[0], "-B", "argv 第一项不是 -B：" + JSON.stringify(call.argv));
+      assert.equal(call.noB, "1");
+      assert.equal(call.utf8, "1");
+      assert.equal(call.profile, all.profilePath);
+    }
+    const cliScripts = calls.map((c) => path.relative(skillsRoot, c.argv[1])).filter((p) => !p.endsWith("kaoyan-bridge.py"));
+    assert.deepEqual(
+      [...new Set(cliScripts)].sort(),
+      [
+        "skills/kaoyan-major-recite/scripts/review.py",
+        "skills/kaoyan-math-review/scripts/local_store.py",
+        "skills/kaoyan-politics/scripts/politics.py",
+        "skills/kaoyan-reading/scripts/stats.py",
+        "skills/kaoyan-vocab/scripts/review.py",
+        "skills/kaoyan-weekly-review/scripts/weekly_review.py",
+      ],
+    );
+
+    // 方法与请求体边界
+    assert.equal((await post(api, "vocab-grade", {}, "GET")).status, 405);
+    assert.equal((await post(api, "no-such-action", {})).status, 404);
+    const badJson = await post(api, "vocab-grade", "{not json");
+    assert.equal(badJson.status, 400);
+    assert.equal(badJson.body.error.code, "BAD_REQUEST");
+    const missing = await post(api, "major-feedback", { batch_id: "x" });
+    assert.equal(missing.status, 400);
+    assert.equal(missing.body.error.code, "BAD_REQUEST");
+    // reading-redo：module / unit / item 缺失或为空 -> 400 BAD_REQUEST，且不启动 CLI
+    const readingFull = bodies["reading-redo"];
+    const readingBefore = await treeSha256(path.join(ws, "data", "reading"));
+    for (const key of ["module", "unit", "item"]) {
+      const partial = { ...readingFull };
+      delete partial[key];
+      const res = await post(api, "reading-redo", partial);
+      assert.equal(res.status, 400, "reading-redo 缺 " + key + "：" + JSON.stringify(res.body));
+      assert.equal(res.body.error.code, "BAD_REQUEST");
+    }
+    const emptyUnit = await post(api, "reading-redo", { ...readingFull, unit: "" });
+    assert.equal(emptyUnit.status, 400);
+    assert.equal(emptyUnit.body.error.code, "BAD_REQUEST");
+    assert.deepEqual(await treeSha256(path.join(ws, "data", "reading")), readingBefore);
+
+    // ---------- 冲突路径 ----------
+    const conflicts = [];
+    // 1. major 版本冲突
+    {
+      const store = path.join(ws, "data", "major", "recite-store.json");
+      const before = await fileSha(store);
+      const res = await post(api, "major-feedback", { date: "2026-12-25", batch_id: "ui-major-conflict", entries: [{ id: "Q1", rating: "模糊", complete: true, expected_version: 99, issue: "", raw: "" }] });
+      assert.equal(res.status, 409, JSON.stringify(res.body));
+      assert.equal(res.body.error.code, "VERSION_CONFLICT");
+      assert.match(res.body.error.message, /答案版本已变化/);
+      assert.equal(await fileSha(store), before);
+      conflicts.push("VERSION_CONFLICT");
+    }
+    // 2. vocab .grade-pending 锁冲突
+    {
+      const files = [path.join(ws, "data", "vocab", "vocab.csv"), path.join(ws, "data", "vocab", "review_log.csv")];
+      const before = await Promise.all(files.map(fileSha));
+      await mkdir(path.join(ws, "data", "vocab", ".grade-pending"));
+      const res = await post(api, "vocab-grade", bodies["vocab-grade"]);
+      assert.equal(res.status, 409, JSON.stringify(res.body));
+      assert.equal(res.body.error.code, "LOCK_CONFLICT");
+      assert.match(res.body.error.message, /存在未完成或正在执行的评分/);
+      assert.deepEqual(await Promise.all(files.map(fileSha)), before);
+      await rm(path.join(ws, "data", "vocab", ".grade-pending"), { recursive: true, force: true });
+      conflicts.push("LOCK_CONFLICT");
+    }
+    // 3. reading 目标记录数不是 1
+    {
+      const errors = path.join(ws, "data", "reading", "errors.csv");
+      const before = await fileSha(errors);
+      const res = await post(api, "reading-redo", { exam: "en1", year: "2020", module: "阅读", unit: "Text 1", item: 21, status: "重做已对" });
+      assert.equal(res.status, 409, JSON.stringify(res.body));
+      assert.equal(res.body.error.code, "RECORD_COUNT");
+      assert.match(res.body.error.message, /目标记录数量应为 1/);
+      assert.equal(await fileSha(errors), before);
+      conflicts.push("RECORD_COUNT");
+    }
+    // 4. politics 未确认
+    {
+      const dir = path.join(ws, "data", "politics");
+      const before = await treeSha256(dir);
+      const res = await post(api, "politics-upsert", { records: [{ ...POLITICS_RECORD, confirmed: false, question_no: 3 }] });
+      assert.equal(res.status, 400, JSON.stringify(res.body));
+      assert.equal(res.body.error.code, "NOT_CONFIRMED");
+      assert.match(res.body.error.message, /confirmed=true/);
+      assert.deepEqual(await treeSha256(dir), before);
+      conflicts.push("NOT_CONFIRMED");
+    }
+    // 5. math manifest 基线冲突 -> 409；manifest_hash 不匹配 -> CLI 拒绝，均不改文件
+    {
+      const dir = path.join(ws, "data", "math");
+      const before = await treeSha256(dir);
+      const conflict = mathManifest({ before: { properties: { 题目: "旧基线" }, body: "旧" }, mastery: "B｜主动复述" });
+      const res = await post(api, "math-manifest", { manifest: conflict });
+      assert.equal(res.status, 409, JSON.stringify(res.body));
+      assert.equal(res.body.error.code, "MANIFEST_CONFLICT");
+      assert.match(res.body.error.message, /CONFLICT:/);
+      assert.deepEqual(await treeSha256(dir), before);
+      const bad = mathManifest({ before: null, mastery: "C｜被动理解" });
+      bad.manifest_hash = "0".repeat(64);
+      const res2 = await post(api, "math-manifest", { manifest: bad });
+      assert.ok(res2.status === 409 || res2.status === 400, JSON.stringify(res2.body));
+      assert.match(res2.body.error.message, /manifest_hash 校验失败/);
+      assert.deepEqual(await treeSha256(dir), before);
+      conflicts.push("MANIFEST_CONFLICT");
+    }
+    assert.equal(conflicts.length, 5);
+
+    // 数学写锁被占用：local_store.py 等待 3 秒后以「无法获取本地错题库写锁」退出 -> 409 LOCK_CONFLICT
+    {
+      const dir = path.join(ws, "data", "math");
+      const lock = path.join(dir, ".store.lock");
+      const before = await treeSha256(dir);
+      // 锁内容为存活 PID 的 JSON（与 local_store.py 写入格式一致），否则会被当作陈旧锁回收
+      await writeFile(lock, JSON.stringify({ pid: process.pid, created: Math.round(Date.now()) / 1000 }) + "\n", "utf8");
+      try {
+        const res = await post(api, "math-manifest", bodies["math-manifest"]);
+        assert.equal(res.status, 409, JSON.stringify(res.body));
+        assert.equal(res.body.error.code, "LOCK_CONFLICT");
+        assert.match(res.body.error.message, /无法获取本地错题库写锁/);
+        assert.ok(res.body.cli && typeof res.body.cli.exitCode === "number", "错误响应缺少 cli 字段");
+        assert.notEqual(res.body.cli.exitCode, 0);
+        await rm(lock, { force: true });
+        assert.deepEqual(await treeSha256(dir), before, "数学写锁冲突后数学目录发生变化");
+      } finally {
+        await rm(lock, { force: true });
+      }
+    }
+
+    // ---------- 停用科目零访问 ----------
+    const off = await seedWorkspace(path.join(tmp, "ws-off"), ["math", "vocab", "reading", "writing", "major"]);
+    const disabledDir = path.join(off.workspace, "data", "politics");
+    const auditLog = path.join(tmp, "audit.log");
+    process.env.KAOYAN_AUDIT_LOG = auditLog;
+    process.env.KAOYAN_DISABLED_DIR = disabledDir;
+    const auditWrapper = await makePythonWrapper(tmp, { audit: true });
+    const offSvc = await makeService(path.join(tmp, "data-off"), off.profilePath, skillsRoot, { pythonBin: auditWrapper });
+    services.push(offSvc);
+    const offApi = createKaoyanApiHandler(offSvc);
+    const offBefore = await treeSha256(off.workspace);
+    const disabled = await post(offApi, "politics-upsert", { records: [POLITICS_RECORD] });
+    assert.equal(disabled.status, 403, JSON.stringify(disabled.body));
+    assert.equal(disabled.body.error.code, "SUBJECT_DISABLED");
+    // 只读请求也跑一遍，确认桥接同样不访问
+    await getModel(offApi);
+    const hits = existsSync(auditLog) ? readFileSync(auditLog, "utf8") : "";
+    assert.equal(hits, "", "停用的 politics 目录被访问：\n" + hits);
+    assert.deepEqual(await treeSha256(off.workspace), offBefore, "停用科目拒绝后夹具发生变化");
+    // 阳性对照：同一包装器在启用 politics 的夹具上写回，audit hook 必须记录到访问
+    const onSvc = await makeService(path.join(tmp, "data-on"), all.profilePath, skillsRoot, { pythonBin: auditWrapper });
+    services.push(onSvc);
+    process.env.KAOYAN_DISABLED_DIR = path.join(ws, "data", "politics");
+    const positive = await post(createKaoyanApiHandler(onSvc), "politics-upsert", { records: [{ ...POLITICS_RECORD, question_no: 5, confirmed_concept: "实践观二" }] });
+    assert.equal(positive.status, 200, JSON.stringify(positive.body).slice(0, 400));
+    assert.ok(readFileSync(auditLog, "utf8").includes(path.join(ws, "data", "politics")), "阳性对照未触发 audit hook，钩子无效");
+
+    // 未配置 -> 400 UNCONFIGURED
+    const unSvc = await makeService(path.join(tmp, "data-unconfigured"), null, skillsRoot);
+    services.push(unSvc);
+    for (const action of ACTIONS) {
+      const res = await post(createKaoyanApiHandler(unSvc), action, bodies[action]);
+      assert.equal(res.status, 400);
+      assert.equal(res.body.error.code, "UNCONFIGURED");
+    }
+    // Python 缺失 -> 400 PYTHON_MISSING
+    const noPy = await makeService(path.join(tmp, "data-nopy"), off.profilePath, skillsRoot, { pythonBin: path.join(tmp, "no-such-python") });
+    services.push(noPy);
+    const noPyRes = await post(createKaoyanApiHandler(noPy), "vocab-grade", bodies["vocab-grade"]);
+    // 停用科目之外的动作才会走到解释器；vocab 已启用
+    assert.equal(noPyRes.status, 400, JSON.stringify(noPyRes.body));
+    assert.equal(noPyRes.body.error.code, "PYTHON_MISSING");
+
+    for (const s of services) await s.close();
+    assert.deepEqual(await findPycache(skillsRoot), [], "副本 skillsRoot 新增了 __pycache__");
+    assert.deepEqual(await findPycache(tmp), [], "临时目录新增了 __pycache__");
+    assert.deepEqual(await treeSha256(KAOYAN_REPO), repoBefore, "/workspace/kaoyan-skills 发生变化");
+    const leftovers = (await readdir(os.tmpdir())).filter((n) => n.startsWith("workbench-kaoyan-action-"));
+    assert.deepEqual(leftovers, [], "临时输入目录未清理");
+  } finally {
+    for (const s of services) await s.close().catch(() => undefined);
+    for (const [key, value] of Object.entries(savedEnv)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await rm(tmp, { recursive: true, force: true });
+  }
+});
