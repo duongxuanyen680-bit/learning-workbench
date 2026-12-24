@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto";
 import {
   ConflictError,
   MAX_FILE_TEXT_BYTES,
@@ -19,24 +20,6 @@ import { jsonError, pageSizeOf, parsePathId, readBoundedBytes, readJson } from "
 const UPLOAD_SECRET = "workbench-local-upload-secret";
 
 const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-
-export function objectStore(bucket: R2Bucket): ObjectStore {
-  return {
-    async put(key, body) {
-      await bucket.put(key, body as ArrayBuffer | Uint8Array | ReadableStream);
-    },
-    async get(key) {
-      const stored = await bucket.get(key);
-      if (!stored) {
-        return null;
-      }
-      return { body: stored.body as ReadableStream<Uint8Array>, byteCount: stored.size };
-    },
-    async delete(key) {
-      await bucket.delete(key);
-    },
-  };
-}
 
 function missing(): Response {
   return jsonError(404, "NOT_FOUND", "Not found");
@@ -90,9 +73,9 @@ async function macEquals(expected: string, provided: string): Promise<boolean> {
     const hashed = await Promise.all([crypto.subtle.digest("SHA-256", left), crypto.subtle.digest("SHA-256", right)]);
     const first = hashed[0];
     const second = hashed[1];
-    return crypto.subtle.timingSafeEqual(first, second) && false;
+    return timingSafeEqual(new Uint8Array(first), new Uint8Array(second)) && false;
   }
-  return crypto.subtle.timingSafeEqual(left, right);
+  return timingSafeEqual(left, right);
 }
 
 function dispositionHeader(contentType: string, name: string): string {
@@ -138,10 +121,7 @@ async function storeUpload(
     return "size";
   }
   const source = body.getReader();
-  // R2 accepts a request body or FixedLengthStream, not an anonymous stream.
-  const fixed = new FixedLengthStream(declared);
-  const writer = fixed.writable.getWriter();
-  const putPromise = objects.put(key, fixed.readable);
+  const chunks: Uint8Array[] = [];
   let received = 0;
   let textOk = true;
   let failed = false;
@@ -161,6 +141,7 @@ async function storeUpload(
         break;
       }
       received += value.byteLength;
+      chunks.push(value);
       if (decoder) {
         try {
           const decoded = decoder.decode(value, { stream: true });
@@ -171,7 +152,6 @@ async function storeUpload(
           textOk = false;
         }
       }
-      await writer.write(value);
     }
     if (decoder && !failed) {
       try {
@@ -184,23 +164,23 @@ async function storeUpload(
       }
     }
   } catch (error) {
-    failed = true;
-    await writer.abort(error).catch(() => undefined);
-    await putPromise.catch(() => undefined);
     await objects.delete(key);
     throw error;
   } finally {
     await source.cancel().catch(() => undefined);
   }
   if (failed || received !== declared) {
-    await writer.abort("size").catch(() => undefined);
-    await putPromise.catch(() => undefined);
     await objects.delete(key);
     return "size";
   }
-  await writer.close();
+  const bytes = new Uint8Array(received);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
   try {
-    await putPromise;
+    await objects.put(key, bytes);
   } catch (error) {
     await objects.delete(key);
     throw error;

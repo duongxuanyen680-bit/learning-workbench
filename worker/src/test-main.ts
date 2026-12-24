@@ -1,6 +1,6 @@
 import { forUser, purgeExpiredPages } from "@workbench/dal";
 import { buildReviewSeed, type UserId } from "@workbench/domain";
-import { objectStore } from "./files";
+import { objectStore } from "./r2-object-store";
 import { handle } from "./handler";
 import { jsonError, mapError, pageSizeOf } from "./http";
 import { dangleReviewSubject, ensureTestUser, resetReviewFixture, resolveTestIdentity, resolveTestNow } from "./test-identity";

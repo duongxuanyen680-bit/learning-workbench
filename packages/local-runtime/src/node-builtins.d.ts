@@ -26,6 +26,30 @@ declare module "node:fs" {
   export function readFileSync(path: string, encoding: "utf8"): string;
 }
 
+declare module "node:fs/promises" {
+  interface FileHandle {
+    writeFile(data: Uint8Array): Promise<void>;
+    sync(): Promise<void>;
+    close(): Promise<void>;
+  }
+  export function open(path: string, flags: string): Promise<FileHandle>;
+  export function mkdir(path: string, options?: { recursive?: boolean }): Promise<string | undefined>;
+  export function readFile(path: string): Promise<Uint8Array<ArrayBuffer>>;
+  export function realpath(path: string): Promise<string>;
+  export function rename(oldPath: string, newPath: string): Promise<void>;
+  export function rm(path: string, options?: { force?: boolean; recursive?: boolean }): Promise<void>;
+  export function stat(path: string): Promise<{ isFile(): boolean }>;
+}
+
+declare module "node:crypto" {
+  export function randomUUID(): string;
+}
+
 declare module "node:path" {
   export function join(...parts: string[]): string;
+  export function dirname(path: string): string;
+  export function isAbsolute(path: string): boolean;
+  export function relative(from: string, to: string): string;
+  export function resolve(...parts: string[]): string;
+  export const sep: string;
 }

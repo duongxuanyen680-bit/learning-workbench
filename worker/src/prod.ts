@@ -1,5 +1,5 @@
 import { forUser, purgeExpiredPages } from "@workbench/dal";
-import { objectStore } from "./files";
+import { objectStore } from "./r2-object-store";
 import { handle } from "./handler";
 import { resolveIdentity } from "./identity";
 
