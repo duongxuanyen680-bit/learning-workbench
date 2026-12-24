@@ -2694,3 +2694,118 @@ dialog h2 {
     grid-template-columns: 1fr;
   }
 }
+
+/* 舱 2：考研只读视图、技能题库与详情抽屉（仅桌面端渲染） */
+.ky-sheet { max-width: 1080px; }
+.ky-stack { display: flex; flex-direction: column; gap: 16px; }
+.ky-board { margin-top: 0; }
+.ky-section-title { margin: 16px 0 0; font-size: 16px; }
+.ky-asof { display: flex; flex-wrap: wrap; gap: 16px; font-variant-numeric: tabular-nums; }
+.ky-days { color: var(--text); font-weight: 600; }
+.ky-num { font-variant-numeric: tabular-nums; }
+.ky-warnings { margin: 0 0 16px; padding: 0; list-style: none; }
+.ky-refresh-note { margin: 0 0 12px; }
+.ky-dot { display: inline-block; width: 8px; height: 8px; margin-right: 8px; border-radius: 999px; background: currentColor; vertical-align: middle; }
+.ky-tone-brown { color: var(--subject-brown); }
+.ky-tone-blue { color: var(--subject-blue); }
+.ky-tone-green { color: var(--subject-green); }
+.ky-tone-orange { color: var(--subject-orange); }
+.ky-tone-yellow { color: var(--subject-yellow); }
+.ky-tone-red { color: var(--subject-red); }
+.ky-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; }
+.ky-list li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; min-width: 0; }
+.ky-list .ky-dot { margin-right: 0; }
+.ky-member-link { color: var(--accent-ink); text-decoration: none; overflow-wrap: anywhere; }
+.ky-member-link:hover { text-decoration: underline; }
+.ky-headline { font-size: 16px; font-weight: 600; }
+.ky-lines { margin: 12px 0 0; display: flex; flex-direction: column; gap: 8px; }
+.ky-lines > div { display: flex; flex-wrap: wrap; gap: 8px; justify-content: space-between; }
+.ky-lines dt { color: var(--muted); font-size: 12px; }
+.ky-lines dd { margin: 0; font-size: 14px; overflow-wrap: anywhere; }
+.ky-stats { margin: 0 0 16px; display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 12px; }
+.ky-stats dt { color: var(--muted); font-size: 12px; }
+.ky-stats dd { margin: 0; font-size: 16px; font-weight: 600; }
+.ky-heat { display: grid; grid-auto-flow: column; grid-template-rows: repeat(7, 12px); grid-auto-columns: 12px; gap: 2px; overflow-x: auto; padding: 2px; }
+.ky-heat-cell { width: 12px; height: 12px; border-radius: 2px; background: var(--hover); }
+.ky-heat-1 { background: var(--line); }
+.ky-heat-2 { background: var(--muted); }
+.ky-heat-3 { background: var(--text); }
+.ky-series { display: flex; align-items: flex-end; gap: 2px; height: 64px; margin: 8px 0; }
+.ky-series-bar { flex: 1; min-height: 2px; background: currentColor; border-radius: 2px 2px 0 0; }
+.ky-weak-group { margin-top: 12px; }
+.ky-weak-group h3 { margin: 0 0 4px; font-size: 14px; font-weight: 600; }
+.ky-bars { margin: 8px 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 2px; }
+.ky-bar { display: grid; grid-template-columns: minmax(96px, 200px) 1fr auto; align-items: center; gap: 12px; padding: 8px; border-radius: 8px; color: var(--text); text-decoration: none; }
+.ky-bar:hover { background: var(--hover); }
+.ky-bar-label { overflow-wrap: anywhere; font-size: 14px; }
+.ky-bar-track { display: block; height: 8px; border-radius: 999px; background: var(--hover); overflow: hidden; }
+.ky-bar-fill { display: block; height: 100%; background: currentColor; border-radius: 999px; }
+.ky-bar-count { font-size: 12px; color: var(--muted); white-space: nowrap; }
+.ky-skills { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; }
+.ky-skills.has-drawer { grid-template-columns: minmax(0, 1fr) minmax(0, 420px); }
+.ky-skills-main { min-width: 0; display: flex; flex-direction: column; gap: 12px; }
+.ky-tabs { display: flex; flex-wrap: wrap; gap: 8px; }
+.ky-tab { min-height: 32px; padding: 4px 12px; border: 0; border-radius: 8px; background: transparent; font: inherit; font-size: 14px; cursor: pointer; }
+.ky-tab:hover { background: var(--hover); }
+.ky-tab.is-active { background: var(--hover); font-weight: 600; text-decoration: underline; text-underline-offset: 4px; }
+.ky-chip { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; padding: 4px 12px; border-radius: 999px; background: var(--hover); color: var(--muted); font-size: 12px; align-self: flex-start; }
+.ky-filters { display: flex; flex-wrap: wrap; gap: 8px; }
+.ky-filters input, .ky-filters select { min-height: 36px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--page); color: var(--text); font: inherit; font-size: 14px; max-width: 100%; }
+.ky-filters input { flex: 1 1 200px; }
+.ky-table-wrap { overflow-x: auto; border-radius: 12px; }
+.ky-table { width: 100%; border-collapse: collapse; font-size: 14px; }
+.ky-table th { text-align: left; color: var(--muted); font-weight: 400; font-size: 12px; padding: 8px; border-bottom: 1px solid var(--line); }
+.ky-table td { padding: 8px; border-bottom: 1px solid var(--line); vertical-align: top; overflow-wrap: anywhere; }
+.ky-table tbody tr:hover { background: var(--hover); }
+.ky-table td.ky-num { text-align: right; white-space: nowrap; }
+.ky-table th:last-child { text-align: right; }
+.ky-row-button { border: 0; padding: 0; background: transparent; color: var(--text); font: inherit; text-align: left; cursor: pointer; border-radius: 4px; overflow-wrap: anywhere; }
+.ky-row-button:hover { text-decoration: underline; }
+.ky-empty { padding: 16px 8px; text-align: center; }
+.ky-weekly h3 { margin: 12px 0 4px; font-size: 14px; }
+.ky-weekly-sheet { margin-top: 8px; }
+.ky-weekly-sheet summary { cursor: pointer; padding: 8px 0; border-radius: 8px; }
+.ky-weekly-sheet summary:hover { background: var(--hover); }
+.ky-drawer { position: sticky; top: 16px; max-height: calc(100vh - 96px); overflow: auto; padding: 16px; border-radius: 12px; background: var(--card); display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.ky-drawer-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.ky-drawer-titles { min-width: 0; }
+.ky-drawer-titles h2 { margin: 0; font-size: 16px; overflow-wrap: anywhere; }
+.ky-meta { margin: 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 8px; }
+.ky-drawer-tools { display: flex; gap: 8px; }
+.ky-drawer-tools button[aria-pressed="true"] { background: var(--hover); color: var(--text); font-weight: 600; }
+.ky-drawer-body { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.ky-drawer-body h3 { margin: 0 0 8px; font-size: 14px; }
+.ky-drawer-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.ky-drawer-foot p { margin: 0; }
+.ky-source { margin: 8px 0 0; padding: 12px; border-radius: 8px; background: var(--page); white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
+.ky-md { min-width: 0; overflow-wrap: anywhere; font-size: 15px; }
+.ky-md h1, .ky-md h2, .ky-md h3, .ky-md h4 { margin: 12px 0 8px; font-size: 16px; }
+.ky-md h3, .ky-md h4 { font-size: 15px; }
+.ky-md p { margin: 0 0 8px; }
+.ky-md blockquote { margin: 8px 0; padding: 4px 12px; border-left: 2px solid var(--line); color: var(--muted); }
+.ky-md pre { margin: 8px 0; padding: 12px; border-radius: 8px; background: var(--page); overflow-x: auto; font-size: 12px; }
+.ky-md code { font-size: 12px; }
+.ky-md-table { overflow-x: auto; margin: 8px 0; }
+.ky-md table { border-collapse: collapse; font-size: 14px; }
+.ky-md th, .ky-md td { padding: 6px 8px; border-bottom: 1px solid var(--line); text-align: left; }
+.ky-md-formula-block { overflow-x: auto; margin: 8px 0; }
+.ky-md-formula-error { display: inline-block; max-width: 100%; padding: 2px 8px; border-radius: 6px; background: var(--hover); color: var(--text); }
+div.ky-md-formula-error { display: block; padding: 8px 12px; }
+.ky-md-formula-error-label { color: var(--muted); font-size: 12px; margin-right: 4px; }
+.ky-md-formula-error code { user-select: all; overflow-wrap: anywhere; }
+.ky-config { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+.ky-config-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ky-path { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; min-width: 0; }
+.ky-settings-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.ky-setup h2 { margin-top: 0; }
+
+@media (max-width: 1000px) {
+  .ky-skills.has-drawer { grid-template-columns: minmax(0, 1fr); }
+  .ky-drawer { position: static; max-height: none; }
+}
+
+@media (max-width: 560px) {
+  .ky-bar { grid-template-columns: minmax(0, 1fr) auto; }
+  .ky-bar-track { grid-column: 1 / -1; }
+  .ky-lines > div { flex-direction: column; gap: 2px; }
+}
