@@ -1,0 +1,16 @@
+{
+  "name": "@workbench/local-runtime",
+  "private": true,
+  "version": "0.0.0",
+  "license": "UNLICENSED",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@cloudflare/workers-types": "4.20250718.0",
+    "@workbench/dal": "*",
+    "@workbench/domain": "*",
+    "@workbench/modules": "*"
+  }
+}

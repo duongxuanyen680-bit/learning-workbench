@@ -1,16 +1,27 @@
 import { forUser, purgeExpiredPages } from "@workbench/dal";
-import { buildReviewSeed, type UserId } from "@workbench/domain";
-import { objectStore } from "./files";
-import { handle } from "./handler";
-import { jsonError, mapError, pageSizeOf } from "./http";
-import { dangleReviewSubject, ensureTestUser, resetReviewFixture, resolveTestIdentity, resolveTestNow } from "./test-identity";
+import { buildReviewSeed, type ObjectStore, type UserId } from "@workbench/domain";
+import { handle } from "../../../worker/src/handler";
+import { jsonError, mapError, pageSizeOf } from "../../../worker/src/http";
+import {
+  dangleReviewSubject,
+  ensureTestUser,
+  resetReviewFixture,
+  resolveTestIdentity,
+  resolveTestNow,
+} from "../../../worker/src/test-identity";
+import type { FetchHandler } from "./http-node";
 
 const TEST_WORKSPACE = "/api/x-workbench-test-workspace";
 
-async function workspace(request: Request, env: Env, userId: UserId): Promise<Response> {
+export interface LocalHandlerDeps {
+  db: D1Database;
+  objects: ObjectStore;
+  assets: Pick<Fetcher, "fetch">;
+}
+
+async function workspace(request: Request, deps: LocalHandlerDeps, userId: UserId): Promise<Response> {
   const url = new URL(request.url);
-  const objects = objectStore(env.FILES);
-  const data = forUser(env.DB, userId, objects);
+  const data = forUser(deps.db, userId, deps.objects);
   const databaseId = url.searchParams.get("databaseId");
   if (databaseId !== null) {
     const page = await data.queryDatabase(databaseId, {
@@ -46,19 +57,22 @@ function dangleField(payload: unknown, key: string): string | null {
   return typeof value === "string" && value !== "" ? value : null;
 }
 
-// Test entry only. prod.ts does not import this file, so the production bundle cannot link it.
-export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+export function createTestHandler(deps: LocalHandlerDeps): FetchHandler {
+  return async (request: Request): Promise<Response> => {
     try {
-      const userId = resolveTestIdentity(request);
-      const now = resolveTestNow(request);
-      await ensureTestUser(env.DB, userId);
       const pathname = new URL(request.url).pathname;
+      const now = resolveTestNow(request);
+      if (pathname === "/__scheduled") {
+        await purgeExpiredPages(deps.db, deps.objects, now);
+        return new Response("Ran scheduled event", { status: 200 });
+      }
+      const userId = resolveTestIdentity(request);
+      await ensureTestUser(deps.db, userId);
       if (pathname === "/api/x-workbench-test-review-seed" && request.method === "GET") {
         return Response.json(buildReviewSeed());
       }
       if (pathname === "/api/x-workbench-test-review-reset" && request.method === "POST") {
-        await resetReviewFixture(env.DB, userId);
+        await resetReviewFixture(deps.db, userId);
         return Response.json({ reset: true });
       }
       if (pathname === "/api/x-workbench-test-review-dangle" && request.method === "POST") {
@@ -68,19 +82,21 @@ export default {
         if (itemId === null || subjectId === null) {
           return jsonError(400, "VALIDATION_ERROR", "Invalid dangle");
         }
-        const ok = await dangleReviewSubject(env.DB, userId, itemId, subjectId);
+        const ok = await dangleReviewSubject(deps.db, userId, itemId, subjectId);
         return ok ? Response.json({ dangled: true }) : jsonError(404, "NOT_FOUND", "Not found");
       }
       if (pathname === TEST_WORKSPACE) {
-        return await workspace(request, env, userId);
+        return await workspace(request, deps, userId);
       }
-      const objects = objectStore(env.FILES);
-      return await handle(request, env.ASSETS, userId, forUser(env.DB, userId, objects, () => now), objects);
+      return await handle(
+        request,
+        deps.assets,
+        userId,
+        forUser(deps.db, userId, deps.objects, () => now),
+        deps.objects,
+      );
     } catch (error) {
       return mapError(error);
     }
-  },
-  async scheduled(controller: ScheduledController, env: Env): Promise<void> {
-    await purgeExpiredPages(env.DB, objectStore(env.FILES), controller.scheduledTime);
-  },
-} satisfies ExportedHandler<Env>;
+  };
+}

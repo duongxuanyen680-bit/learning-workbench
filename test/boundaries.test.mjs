@@ -31,6 +31,8 @@ test("模块包不依赖数据层，SQL 只留在数据层和测试入口", () =
     path.join(root, "packages", "dal", "src", "index.ts"),
     path.join(root, "packages", "dal", "src", "pages.ts"),
     path.join(root, "worker", "src", "test-identity.ts"),
+    path.join(root, "packages", "local-runtime", "src", "sqlite-d1.ts"),
+    path.join(root, "packages", "local-runtime", "src", "migrate.ts"),
   ]);
   const files = [
     ...walk(path.join(root, "packages")),

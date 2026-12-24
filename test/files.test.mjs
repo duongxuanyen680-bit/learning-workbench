@@ -1,15 +1,13 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { unstable_dev } from "wrangler";
+import { startLocalWorker } from "../scripts/local-worker.mjs";
+import { applyLocalMigrations, queryLocalSql } from "../scripts/local-sql.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const workerDir = path.join(root, "worker");
-const wranglerBin = path.join(root, "node_modules", ".bin", "wrangler");
 const USER_A = "usr_test_a";
 const USER_B = "usr_test_b";
 const HEADER = "x-workbench-test-user";
@@ -18,7 +16,6 @@ const DAY = 24 * 60 * 60 * 1000;
 const PENDING_MS = 15 * 60 * 1000;
 const QUOTA = 5368709120;
 const DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
-const wranglerEnv = { ...process.env, CI: "1", WRANGLER_SEND_METRICS: "false" };
 
 const PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
@@ -60,20 +57,7 @@ function assertNoObjectKey(text) {
 }
 
 async function startWorker() {
-  return unstable_dev("src/test-main.ts", {
-    config: "wrangler.jsonc",
-    local: true,
-    persistTo: persistDir,
-    ip: "127.0.0.1",
-    inspectorPort: 0,
-    logLevel: "error",
-    experimental: {
-      disableExperimentalWarning: true,
-      testMode: true,
-      disableDevRegistry: true,
-      testScheduled: true,
-    },
-  });
+  return startLocalWorker({ persistDir });
 }
 
 async function restart() {
@@ -82,21 +66,7 @@ async function restart() {
 }
 
 function d1(sql) {
-  const stdout = execFileSync(wranglerBin, [
-    "d1",
-    "execute",
-    "workbench",
-    "--local",
-    "--persist-to",
-    persistDir,
-    "--json",
-    "--command",
-    sql,
-    "-c",
-    "wrangler.jsonc",
-  ], { cwd: workerDir, env: wranglerEnv, encoding: "utf8" });
-  const parsed = JSON.parse(stdout.slice(stdout.indexOf("[")));
-  return parsed[0].results;
+  return queryLocalSql(persistDir, sql);
 }
 
 async function send(user, pathname, options = {}) {
@@ -104,7 +74,7 @@ async function send(user, pathname, options = {}) {
   if (user) {
     headers.set(HEADER, user);
   }
-  const response = await worker.fetch(`http://127.0.0.1${pathname}`, {
+  const response = await fetch(`${worker.origin}${pathname}`, {
     method: options.method ?? "GET",
     headers,
     body: options.body,
@@ -117,7 +87,7 @@ async function sendRaw(user, pathname, options = {}) {
   if (user) {
     headers.set(HEADER, user);
   }
-  const response = await worker.fetch(`http://127.0.0.1${pathname}`, {
+  const response = await fetch(`${worker.origin}${pathname}`, {
     method: options.method ?? "GET",
     headers,
     body: options.body,
@@ -222,19 +192,8 @@ async function search(user, q) {
 describe("files", { concurrency: false }, () => {
   before(async () => {
     previousDir = process.cwd();
-    process.chdir(workerDir);
     persistDir = await mkdtemp(path.join(tmpdir(), "workbench-files-"));
-    execFileSync(wranglerBin, [
-      "d1",
-      "migrations",
-      "apply",
-      "workbench",
-      "--local",
-      "--persist-to",
-      persistDir,
-      "-c",
-      "wrangler.jsonc",
-    ], { cwd: workerDir, env: wranglerEnv, stdio: "pipe" });
+    applyLocalMigrations(persistDir);
     worker = await startWorker();
   });
 

@@ -1,19 +1,17 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { mkdtemp as mkdtempAsync, rm as rmAsync } from "node:fs/promises";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { unstable_dev } from "wrangler";
+import { startLocalWorker } from "../scripts/local-worker.mjs";
+import { applyLocalMigrations } from "../scripts/local-sql.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const workerDir = path.join(root, "worker");
-const wranglerBin = path.join(root, "node_modules", ".bin", "wrangler");
 const USER_A = "usr_test_a";
 const USER_B = "usr_test_b";
 const HEADER = "x-workbench-test-user";
-const wranglerEnv = { ...process.env, CI: "1", WRANGLER_SEND_METRICS: "false" };
 const PDF = Buffer.from("%PDF-1.1\n1 0 obj<</Type/Catalog>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n");
 const TXT = Buffer.from("plain");
 const WORD = "矿石全文";
@@ -38,20 +36,7 @@ function assertError(result, status, code) {
 }
 
 async function startWorker() {
-  return unstable_dev("src/test-main.ts", {
-    config: "wrangler.jsonc",
-    local: true,
-    persistTo: persistDir,
-    ip: "127.0.0.1",
-    inspectorPort: 0,
-    logLevel: "error",
-    experimental: {
-      disableExperimentalWarning: true,
-      testMode: true,
-      disableDevRegistry: true,
-      testScheduled: true,
-    },
-  });
+  return startLocalWorker({ persistDir });
 }
 
 async function send(user, pathname, options = {}) {
@@ -59,7 +44,7 @@ async function send(user, pathname, options = {}) {
   if (user) {
     headers.set(HEADER, user);
   }
-  const response = await worker.fetch(`http://127.0.0.1${pathname}`, {
+  const response = await fetch(`${worker.origin}${pathname}`, {
     method: options.method ?? "GET",
     headers,
     body: options.body,
@@ -108,13 +93,8 @@ async function searchHits(user, query) {
 describe("pdf text", { concurrency: false }, () => {
   before(async () => {
     previousDir = process.cwd();
-    process.chdir(workerDir);
     persistDir = await mkdtempAsync(path.join("/tmp", "workbench-pdf-text-"));
-    execFileSync(wranglerBin, ["d1", "migrations", "apply", "workbench", "--local", "--persist-to", persistDir, "-c", "wrangler.jsonc"], {
-      cwd: workerDir,
-      env: wranglerEnv,
-      stdio: "pipe",
-    });
+    applyLocalMigrations(persistDir);
     worker = await startWorker();
   });
 
@@ -236,16 +216,13 @@ describe("pdf text", { concurrency: false }, () => {
     }
     execFileSync("npm", ["run", "build", "-w", "@workbench/worker"], {
       cwd: root,
-      env: wranglerEnv,
       stdio: "pipe",
     });
-    const dist = path.join(root, "worker", "dist");
-    for (const file of readdirSync(dist)) {
-      const full = path.join(dist, file);
-      if (!statSync(full).isFile()) {
-        continue;
-      }
-      assert.equal(readFileSync(full, "utf8").toLowerCase().includes(needle), false, file);
+    const prodEntry = path.join(root, "packages", "local-runtime", "src", "prod-handler.ts");
+    const graph = productionGraph(prodEntry);
+    assert.ok(graph.includes(path.join(root, "worker", "src", "handler.ts")));
+    for (const file of graph) {
+      assert.equal(readFileSync(file, "utf8").toLowerCase().includes(needle), false, path.relative(root, file));
     }
     for (const file of walk(path.join(root, "worker", "src"))) {
       const lines = readFileSync(file, "utf8").split("\n");
@@ -266,6 +243,9 @@ function walk(dir, files = []) {
     if (entry === "node_modules" || entry === "dist" || entry === ".git" || entry === "qa") {
       continue;
     }
+    if (dir === root && (entry === "HANDOFF.md" || entry === "plan")) {
+      continue;
+    }
     const full = path.join(dir, entry);
     if (statSync(full).isDirectory()) {
       walk(full, files);
@@ -274,4 +254,50 @@ function walk(dir, files = []) {
     }
   }
   return files;
+}
+
+const workspaceEntries = {
+  "@workbench/dal": "packages/dal/src/index.ts",
+  "@workbench/domain": "packages/domain/src/index.ts",
+  "@workbench/modules": "packages/modules/registry.ts",
+};
+
+// 运行时 import / export ... from；`import type` / `export type` 编译后会被擦除，不计入。
+const importPattern = /\b(?:import|export)\s+(type\s+)?(?:[^;'"]*?\s+from\s+)?["']([^"']+)["']/g;
+
+function resolveSpecifier(fromFile, specifier) {
+  if (specifier.startsWith(".")) {
+    const base = path.resolve(path.dirname(fromFile), specifier);
+    for (const candidate of [base, `${base}.ts`, path.join(base, "index.ts")]) {
+      if (existsSync(candidate) && /\.tsx?$/.test(candidate)) {
+        return candidate;
+      }
+    }
+    throw new Error(`cannot resolve ${specifier} from ${path.relative(root, fromFile)}`);
+  }
+  const entry = workspaceEntries[specifier];
+  return entry ? path.join(root, entry) : null;
+}
+
+function productionGraph(entry) {
+  const seen = new Set();
+  const queue = [entry];
+  while (queue.length > 0) {
+    const file = queue.pop();
+    if (seen.has(file)) {
+      continue;
+    }
+    seen.add(file);
+    const text = readFileSync(file, "utf8");
+    for (const match of text.matchAll(importPattern)) {
+      if (match[1]) {
+        continue;
+      }
+      const resolved = resolveSpecifier(file, match[2]);
+      if (resolved) {
+        queue.push(resolved);
+      }
+    }
+  }
+  return [...seen];
 }

@@ -35,7 +35,7 @@ function readAccent(value: unknown) {
 
 export async function handle(
   request: Request,
-  assets: Fetcher,
+  assets: Pick<Fetcher, "fetch">,
   userId: UserId,
   data: UserData,
   objects: ObjectStore,
