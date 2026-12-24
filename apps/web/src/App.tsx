@@ -177,6 +177,170 @@ function Board({ label }: { label: string }) {
   );
 }
 
+type DesktopPickResult =
+  | { status: "switched"; dataDir: string }
+  | { status: "cancelled" }
+  | { status: "rejected"; message: string };
+
+interface DesktopDataDirState {
+  dataDir: string;
+  configured: boolean;
+}
+
+interface DesktopBridge {
+  available: true;
+  getDataDir(): Promise<DesktopDataDirState>;
+  confirmDefaultDataDir(): Promise<DesktopDataDirState>;
+  pickDataDir(): Promise<DesktopPickResult>;
+}
+
+declare global {
+  interface Window {
+    workbenchDesktop?: DesktopBridge;
+  }
+}
+
+function desktopBridge(): DesktopBridge | null {
+  const bridge = window.workbenchDesktop;
+  return bridge?.available === true ? bridge : null;
+}
+
+function DataDirFirstLaunch() {
+  const bridge = desktopBridge();
+  const [pending, setPending] = useState(false);
+  const [failed, setFailed] = useState<string | null>(null);
+  const ref = useRef<HTMLDialogElement>(null);
+
+  useEffect(() => {
+    if (!bridge) {
+      return;
+    }
+    let alive = true;
+    bridge.getDataDir().then(
+      (state) => {
+        if (alive && !state.configured) {
+          setPending(true);
+        }
+      },
+      () => undefined,
+    );
+    return () => {
+      alive = false;
+    };
+  }, [bridge]);
+
+  useEffect(() => {
+    if (pending) {
+      ref.current?.showModal();
+    }
+  }, [pending]);
+
+  if (!bridge || !pending) {
+    return null;
+  }
+
+  async function useDefault() {
+    if (!bridge) return;
+    setFailed(null);
+    try {
+      await bridge.confirmDefaultDataDir();
+      setPending(false);
+    } catch {
+      setFailed("没能保存数据目录");
+    }
+  }
+
+  async function pick() {
+    if (!bridge) return;
+    setFailed(null);
+    try {
+      const result = await bridge.pickDataDir();
+      if (result.status === "switched") {
+        setPending(false);
+      } else if (result.status === "rejected") {
+        setFailed(result.message);
+      }
+    } catch {
+      setFailed("没能更换数据目录");
+    }
+  }
+
+  return (
+    <dialog
+      ref={ref}
+      className="db-dialog data-dir-dialog"
+      aria-labelledby="data-dir-first-title"
+      onCancel={(event) => event.preventDefault()}
+    >
+      <h2 id="data-dir-first-title">选择数据目录</h2>
+      <p className="note">笔记、数据库和文件会保存在这个目录里。之后可以在设置里更换。</p>
+      {failed ? <p role="alert">{failed}</p> : null}
+      <div className="dialog-actions">
+        <button type="button" className="ghost hit" onClick={() => void pick()}>
+          选择其他目录
+        </button>
+        <button type="button" className="primary hit" onClick={() => void useDefault()}>
+          使用默认目录
+        </button>
+      </div>
+    </dialog>
+  );
+}
+
+function DataDirSettings() {
+  const bridge = desktopBridge();
+  const [dataDir, setDataDir] = useState<string | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!bridge) {
+      return;
+    }
+    let alive = true;
+    bridge.getDataDir().then(
+      (state) => {
+        if (alive) setDataDir(state.dataDir);
+      },
+      () => {
+        if (alive) setFailed("没能读取数据目录");
+      },
+    );
+    return () => {
+      alive = false;
+    };
+  }, [bridge]);
+
+  if (!bridge) {
+    return null;
+  }
+
+  async function change() {
+    if (!bridge) return;
+    setFailed(null);
+    try {
+      const result = await bridge.pickDataDir();
+      if (result.status === "switched") {
+        setDataDir(result.dataDir);
+      } else if (result.status === "rejected") {
+        setFailed(result.message);
+      }
+    } catch {
+      setFailed("没能更换数据目录");
+    }
+  }
+
+  return (
+    <div className="card data-dir" data-desktop-data-dir>
+      <h2>数据目录</h2>
+      {dataDir !== null ? <p className="data-dir-path">{dataDir}</p> : null}
+      {failed ? <p role="alert">{failed}</p> : null}
+      <button type="button" className="ghost hit" onClick={() => void change()}>
+        更换目录
+      </button>
+    </div>
+  );
+}
+
 function Settings({
   label,
   accent,
@@ -310,6 +474,7 @@ function Settings({
         </div>
       ) : null}
       <GoalSettings />
+      <DataDirSettings />
       </div>
     </div>
   );
@@ -535,6 +700,7 @@ export function App() {
   return (
     <PageProvider>
       <SearchHost />
+      <DataDirFirstLaunch />
       {page?.kind === "board" ? <ParticleField /> : null}
       <a
         className="skip"

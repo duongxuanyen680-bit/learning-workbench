@@ -1,8 +1,11 @@
-import { app, BrowserWindow, protocol } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, protocol, type IpcMainInvokeEvent } from "electron";
+import { resolve } from "node:path";
 import { openLocalRuntime, type LocalRuntime } from "@workbench/local-runtime";
+import { readDataDir, validateDataDir, writeDataDir, type DataDirState } from "./data-dir";
 import { resolveDesktopPaths } from "./paths";
 import {
   WORKBENCH_ENTRY_URL,
+  WORKBENCH_ORIGIN,
   installWorkbenchProtocol,
   isAllowedNavigationUrl,
   registerWorkbenchScheme,
@@ -11,7 +14,44 @@ import {
 
 registerWorkbenchScheme(protocol);
 
+export type PickDataDirResult =
+  | { status: "switched"; dataDir: string }
+  | { status: "cancelled" }
+  | { status: "rejected"; message: string };
+
 let runtime: LocalRuntime | null = null;
+let userDataDir = "";
+let dataDirState: DataDirState = { dataDir: "", configured: false };
+let switching: Promise<unknown> = Promise.resolve();
+let quitReady = false;
+
+function openRuntime(dataDir: string): Promise<LocalRuntime> {
+  const paths = resolveDesktopPaths(userDataDir, dataDir);
+  return openLocalRuntime({
+    dataDir: paths.dataDir,
+    assetsDir: paths.assetsDir,
+    migrationsDir: paths.migrationsDir,
+    mode: "prod",
+    sqliteFileName: "workbench.sqlite",
+  });
+}
+
+/** 协议在启动时只安装一次，请求总是转给当前 runtime。 */
+function currentRuntimeFetch(request: Request): Promise<Response> {
+  const active = runtime;
+  if (active === null) {
+    return Promise.resolve(new Response("Service Unavailable", { status: 503 }));
+  }
+  return active.fetch(request);
+}
+
+async function closeRuntime(): Promise<void> {
+  const active = runtime;
+  runtime = null;
+  if (active !== null) {
+    await active.close();
+  }
+}
 
 function createMainWindow(preloadPath: string): BrowserWindow {
   const win = new BrowserWindow({
@@ -38,6 +78,93 @@ function createMainWindow(preloadPath: string): BrowserWindow {
   return win;
 }
 
+function isTrustedSender(event: IpcMainInvokeEvent): boolean {
+  const frame = event.senderFrame;
+  if (frame === null || frame.parent !== null) {
+    return false;
+  }
+  // 自定义协议在 Node 的 URL.origin 里是 "null"，所以按协议与主机判断。
+  try {
+    const url = new URL(frame.url);
+    return url.protocol === "workbench:" && url.host === "app";
+  } catch {
+    return false;
+  }
+}
+
+/** 串行执行切换，避免并发切换交错关闭或打开 runtime。 */
+function enqueueSwitch<T>(task: () => Promise<T>): Promise<T> {
+  const next = switching.then(task, task);
+  switching = next.catch(() => undefined);
+  return next;
+}
+
+/** 关掉当前 runtime，写入新指针，用新目录重开，再重载窗口。旧目录数据留在原处。 */
+async function switchDataDir(nextDir: string, sender: BrowserWindow | null): Promise<DataDirState> {
+  const previous = dataDirState;
+  if (nextDir !== previous.dataDir) {
+    await closeRuntime();
+    try {
+      runtime = await openRuntime(nextDir);
+    } catch (error) {
+      runtime = await openRuntime(previous.dataDir);
+      throw error;
+    }
+  }
+  try {
+    await writeDataDir(userDataDir, nextDir);
+  } catch (error) {
+    if (nextDir !== previous.dataDir) {
+      await closeRuntime();
+      runtime = await openRuntime(previous.dataDir);
+    }
+    throw error;
+  }
+  dataDirState = { dataDir: nextDir, configured: true };
+  if (nextDir !== previous.dataDir && sender !== null && !sender.isDestroyed()) {
+    void sender.loadURL(WORKBENCH_ENTRY_URL);
+  }
+  return dataDirState;
+}
+
+function registerDataDirIpc(): void {
+  ipcMain.handle("workbench:data-dir:get", (event): DataDirState => {
+    if (!isTrustedSender(event)) {
+      throw new Error("Forbidden sender");
+    }
+    return dataDirState;
+  });
+
+  ipcMain.handle("workbench:data-dir:default", (event): Promise<DataDirState> => {
+    if (!isTrustedSender(event)) {
+      throw new Error("Forbidden sender");
+    }
+    const sender = BrowserWindow.fromWebContents(event.sender);
+    return enqueueSwitch(() => switchDataDir(resolve(userDataDir), sender));
+  });
+
+  ipcMain.handle("workbench:data-dir:pick", async (event): Promise<PickDataDirResult> => {
+    if (!isTrustedSender(event)) {
+      throw new Error("Forbidden sender");
+    }
+    const sender = BrowserWindow.fromWebContents(event.sender);
+    const options = { properties: ["openDirectory" as const, "createDirectory" as const] };
+    const picked = sender === null
+      ? await dialog.showOpenDialog(options)
+      : await dialog.showOpenDialog(sender, options);
+    const chosen = picked.filePaths[0];
+    if (picked.canceled || chosen === undefined) {
+      return { status: "cancelled" };
+    }
+    const valid = await validateDataDir(chosen);
+    if (valid === null) {
+      return { status: "rejected", message: "所选位置不是可用的目录" };
+    }
+    const state = await enqueueSwitch(() => switchDataDir(valid, sender));
+    return { status: "switched", dataDir: state.dataDir };
+  });
+}
+
 const logApiOrigin = process.env.WORKBENCH_LOG_API_ORIGIN === "1"
   ? (observation: ApiOriginObservation): void => {
       process.stdout.write(`WORKBENCH_API_ORIGIN:${JSON.stringify(observation)}\n`);
@@ -48,29 +175,32 @@ app.on("window-all-closed", () => {
   app.quit();
 });
 
-app.on("will-quit", () => {
-  if (runtime !== null) {
-    const active = runtime;
-    runtime = null;
-    void active.close();
+app.on("before-quit", (event) => {
+  if (quitReady) {
+    return;
   }
+  event.preventDefault();
+  void switching
+    .then(() => closeRuntime())
+    .catch(() => undefined)
+    .finally(() => {
+      quitReady = true;
+      app.quit();
+    });
 });
 
 void app.whenReady().then(async () => {
-  const paths = resolveDesktopPaths(app.getPath("userData"));
-  runtime = await openLocalRuntime({
-    dataDir: paths.dataDir,
-    assetsDir: paths.assetsDir,
-    migrationsDir: paths.migrationsDir,
-    mode: "prod",
-    sqliteFileName: "workbench.sqlite",
-  });
-  installWorkbenchProtocol(protocol, runtime.fetch, logApiOrigin);
-  createMainWindow(paths.preloadPath);
+  userDataDir = resolve(app.getPath("userData"));
+  dataDirState = await readDataDir(userDataDir);
+  runtime = await openRuntime(dataDirState.dataDir);
+  installWorkbenchProtocol(protocol, currentRuntimeFetch, logApiOrigin);
+  registerDataDirIpc();
+  const { preloadPath } = resolveDesktopPaths(userDataDir);
+  createMainWindow(preloadPath);
 
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) {
-      createMainWindow(paths.preloadPath);
+      createMainWindow(preloadPath);
     }
   });
 });
