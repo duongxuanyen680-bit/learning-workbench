@@ -2,6 +2,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { KaoyanInspect } from "./kaoyan-config";
+import { resolvePythonBin } from "./kaoyan-actions";
 
 export type KaoyanBridgeMethod = "inspect" | "model" | "refresh";
 
@@ -45,20 +46,25 @@ function defaultScriptPath(): string {
 
 /** 单个常驻 Python 子进程，按行收发 JSON，请求串行。绑定一个 skillsRoot（决定 PYTHONPATH）。 */
 export class KaoyanBridge {
-  private readonly pythonBin: string;
+  private readonly pythonBin: string | undefined;
   private readonly scriptPath: string;
   private readonly timeoutMs: number;
   private child: ChildProcessWithoutNullStreams | null = null;
   private exited: Promise<void> = Promise.resolve();
   private skillsRoot = "";
+  private profilePath = "";
   private queue: Promise<unknown> = Promise.resolve();
   private closed = false;
 
   constructor(options: KaoyanBridgeOptions = {}) {
-    const envBin = process.env.WORKBENCH_KAOYAN_PYTHON?.trim();
-    this.pythonBin = options.pythonBin ?? (envBin ? envBin : "python3");
+    this.pythonBin = options.pythonBin;
     this.scriptPath = options.scriptPath ?? defaultScriptPath();
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  }
+
+  /** 调用方显式指定的解释器（测试用）；未指定时由 resolvePythonBin 决定。 */
+  get pythonOverride(): string | undefined {
+    return this.pythonBin;
   }
 
   /** 当前子进程 PID，未运行时为 null。 */
@@ -83,6 +89,7 @@ export class KaoyanBridge {
       await this.stopChild();
     }
     this.skillsRoot = config.skillsRoot;
+    this.profilePath = config.profilePath;
     try {
       return await this.runOnce(method, config.profilePath);
     } catch (error) {
@@ -118,23 +125,25 @@ export class KaoyanBridge {
     return { state: "ok", inspect: response.inspect, model: response.model ?? null };
   }
 
-  private startChild(): Promise<ChildProcessWithoutNullStreams> {
+  private async startChild(): Promise<ChildProcessWithoutNullStreams> {
+    const pythonBin = await resolvePythonBin(this.pythonBin);
     return new Promise((resolve, reject) => {
       const env: NodeJS.ProcessEnv = {
         ...process.env,
         PYTHONUTF8: "1",
         PYTHONDONTWRITEBYTECODE: "1",
         PYTHONPATH: join(this.skillsRoot, "skills", "kaoyan-dashboard", "scripts"),
+        KAOYAN_PROFILE: this.profilePath,
       };
       let child: ChildProcessWithoutNullStreams;
       try {
-        child = spawn(this.pythonBin, ["-B", this.scriptPath], {
+        child = spawn(pythonBin, ["-B", this.scriptPath], {
           env,
           stdio: ["pipe", "pipe", "pipe"],
           windowsHide: true,
         });
       } catch (error) {
-        reject(spawnFailure(error, this.pythonBin));
+        reject(spawnFailure(error, pythonBin));
         return;
       }
       let settled = false;
@@ -144,7 +153,7 @@ export class KaoyanBridge {
       child.once("error", (error) => {
         if (!settled) {
           settled = true;
-          reject(spawnFailure(error, this.pythonBin));
+          reject(spawnFailure(error, pythonBin));
         }
       });
       child.once("spawn", () => {
