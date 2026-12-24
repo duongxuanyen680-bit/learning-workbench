@@ -330,6 +330,20 @@ test("舱 2 受控写回：六类成功、五类冲突拒绝且哈希不变、�
     const missing = await post(api, "major-feedback", { batch_id: "x" });
     assert.equal(missing.status, 400);
     assert.equal(missing.body.error.code, "BAD_REQUEST");
+    // reading-redo：module / unit / item 缺失或为空 -> 400 BAD_REQUEST，且不启动 CLI
+    const readingFull = bodies["reading-redo"];
+    const readingBefore = await treeSha256(path.join(ws, "data", "reading"));
+    for (const key of ["module", "unit", "item"]) {
+      const partial = { ...readingFull };
+      delete partial[key];
+      const res = await post(api, "reading-redo", partial);
+      assert.equal(res.status, 400, "reading-redo 缺 " + key + "：" + JSON.stringify(res.body));
+      assert.equal(res.body.error.code, "BAD_REQUEST");
+    }
+    const emptyUnit = await post(api, "reading-redo", { ...readingFull, unit: "" });
+    assert.equal(emptyUnit.status, 400);
+    assert.equal(emptyUnit.body.error.code, "BAD_REQUEST");
+    assert.deepEqual(await treeSha256(path.join(ws, "data", "reading")), readingBefore);
 
     // ---------- 冲突路径 ----------
     const conflicts = [];
@@ -398,6 +412,27 @@ test("舱 2 受控写回：六类成功、五类冲突拒绝且哈希不变、�
       conflicts.push("MANIFEST_CONFLICT");
     }
     assert.equal(conflicts.length, 5);
+
+    // 数学写锁被占用：local_store.py 等待 3 秒后以「无法获取本地错题库写锁」退出 -> 409 LOCK_CONFLICT
+    {
+      const dir = path.join(ws, "data", "math");
+      const lock = path.join(dir, ".store.lock");
+      const before = await treeSha256(dir);
+      // 锁内容为存活 PID 的 JSON（与 local_store.py 写入格式一致），否则会被当作陈旧锁回收
+      await writeFile(lock, JSON.stringify({ pid: process.pid, created: Math.round(Date.now()) / 1000 }) + "\n", "utf8");
+      try {
+        const res = await post(api, "math-manifest", bodies["math-manifest"]);
+        assert.equal(res.status, 409, JSON.stringify(res.body));
+        assert.equal(res.body.error.code, "LOCK_CONFLICT");
+        assert.match(res.body.error.message, /无法获取本地错题库写锁/);
+        assert.ok(res.body.cli && typeof res.body.cli.exitCode === "number", "错误响应缺少 cli 字段");
+        assert.notEqual(res.body.cli.exitCode, 0);
+        await rm(lock, { force: true });
+        assert.deepEqual(await treeSha256(dir), before, "数学写锁冲突后数学目录发生变化");
+      } finally {
+        await rm(lock, { force: true });
+      }
+    }
 
     // ---------- 停用科目零访问 ----------
     const off = await seedWorkspace(path.join(tmp, "ws-off"), ["math", "vocab", "reading", "writing", "major"]);

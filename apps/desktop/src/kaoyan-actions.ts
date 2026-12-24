@@ -131,8 +131,9 @@ export function parseActionRequest(segment: string, body: unknown): ParsedAction
       return { ok: true, action, body };
     }
     case "reading-redo": {
-      if (!nonEmptyString(body.year)) {
-        return bad("year 必须是非空字符串或数字");
+      const yearIsNumber = typeof body.year === "number" && Number.isInteger(body.year);
+      if (!nonEmptyString(body.year) && !yearIsNumber) {
+        return bad("year 必须是非空字符串或整数");
       }
       if (typeof body.status !== "string" || !READING_STATUSES.includes(body.status)) {
         return bad("status 必须是 " + READING_STATUSES.join("、"));
@@ -140,16 +141,17 @@ export function parseActionRequest(segment: string, body: unknown): ParsedAction
       if (body.exam !== undefined && (typeof body.exam !== "string" || !READING_EXAMS.includes(body.exam))) {
         return bad("exam 必须是 en1、en2 或 待确认");
       }
-      if (body.module !== undefined && (typeof body.module !== "string" || !READING_MODULES.includes(body.module))) {
-        return bad("module 必须是 " + READING_MODULES.join("、"));
+      if (typeof body.module !== "string" || !READING_MODULES.includes(body.module)) {
+        return bad("module 必填，且必须是 " + READING_MODULES.join("、"));
       }
-      for (const key of ["unit", "variant"]) {
-        if (body[key] !== undefined && typeof body[key] !== "string") {
-          return bad(key + " 必须是字符串");
-        }
+      if (!nonEmptyString(body.unit)) {
+        return bad("unit 必填，且必须是非空字符串");
       }
-      if (body.item !== undefined && !(typeof body.item === "number" && Number.isInteger(body.item))) {
-        return bad("item 必须是整数");
+      if (body.variant !== undefined && typeof body.variant !== "string") {
+        return bad("variant 必须是字符串");
+      }
+      if (!(typeof body.item === "number" && Number.isInteger(body.item))) {
+        return bad("item 必填，且必须是整数");
       }
       return { ok: true, action, body: { ...body, year: String(body.year) } };
     }
@@ -251,7 +253,7 @@ export function mapCliFailure(result: CliInvocation): { status: number; code: st
   const text = (result.stderr.trim() || result.stdout.trim()) || "CLI 退出码 " + result.exitCode;
   const both = result.stderr + "\n" + result.stdout;
   if (both.includes("答案版本已变化")) return { status: 409, code: "VERSION_CONFLICT", message: text };
-  if (both.includes("无法获取写锁") || both.includes("存在未完成或正在执行的评分")) {
+  if (/无法获取[^：:\n]*写锁/.test(both) || both.includes("存在未完成或正在执行的评分")) {
     return { status: 409, code: "LOCK_CONFLICT", message: text };
   }
   if (both.includes("目标记录数量应为 1")) return { status: 409, code: "RECORD_COUNT", message: text };

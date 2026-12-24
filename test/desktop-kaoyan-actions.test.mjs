@@ -65,6 +65,19 @@ async function waitForShell(page) {
   await page.locator("nav.side").waitFor({ timeout: 15000 });
 }
 
+async function findPycache(dir) {
+  const hits = [];
+  async function walk(current) {
+    for (const entry of await readdir(current, { withFileTypes: true })) {
+      const full = path.join(current, entry.name);
+      if (entry.name === "__pycache__" || entry.name.endsWith(".pyc")) hits.push(full);
+      if (entry.isDirectory()) await walk(full);
+    }
+  }
+  await walk(dir);
+  return hits;
+}
+
 async function treeSha256(dir) {
   const out = {};
   async function walk(current) {
@@ -201,6 +214,8 @@ test("桌面端舱 2 写回：主框六条 actions 可达、未配置 400 UNCONF
     const fixture = await seedWorkspace(path.join(tmp, "ws"));
     const skillsRoot = path.join(tmp, "kaoyan-skills-copy");
     await cp(KAOYAN_REPO, skillsRoot, { recursive: true });
+    for (const hit of await findPycache(skillsRoot)) await rm(hit, { recursive: true, force: true });
+    assert.deepEqual(await findPycache(skillsRoot), []);
 
     // 1. 未配置：六条 actions 在合法 Origin 下到达处理器并返回 400 UNCONFIGURED
     const userU = path.join(tmp, "user-unconfigured");
@@ -298,6 +313,7 @@ test("桌面端舱 2 写回：主框六条 actions 可达、未配置 400 UNCONF
     await session.close();
     await until(async () => ownBridges().length === 0, "退出后仍有桥接进程");
     await until(async () => ownElectron().length === 0, "退出后仍有 Electron 进程");
+    assert.deepEqual(await findPycache(skillsRoot), [], "副本 skillsRoot 新增了 __pycache__");
     assert.deepEqual(await treeSha256(KAOYAN_REPO), repoBefore, "/workspace/kaoyan-skills 发生变化");
   } finally {
     for (const s of sessions) {
