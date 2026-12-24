@@ -58,6 +58,7 @@ export async function handleWorkbenchRequest(
   runtimeFetch: (req: Request) => Promise<Response>,
   onApiOrigin?: (observation: ApiOriginObservation) => void,
   desktopApiFetch?: (req: Request) => Promise<Response>,
+  kaoyanApiFetch?: (req: Request) => Promise<Response>,
 ): Promise<Response> {
   let url: URL;
   try {
@@ -92,6 +93,12 @@ export async function handleWorkbenchRequest(
     ) {
       return desktopApiFetch(request);
     }
+    if (
+      kaoyanApiFetch !== undefined &&
+      (url.pathname === "/api/kaoyan" || url.pathname.startsWith("/api/kaoyan/"))
+    ) {
+      return kaoyanApiFetch(request);
+    }
     return runtimeFetch(request);
   }
 
@@ -103,8 +110,9 @@ export function installWorkbenchProtocol(
   runtimeFetch: (req: Request) => Promise<Response>,
   onApiOrigin?: (observation: ApiOriginObservation) => void,
   desktopApiFetch?: (req: Request) => Promise<Response>,
+  kaoyanApiFetch?: (req: Request) => Promise<Response>,
 ): void {
   electronProtocol.handle(WORKBENCH_SCHEME, (request) =>
-    handleWorkbenchRequest(request, runtimeFetch, onApiOrigin, desktopApiFetch),
+    handleWorkbenchRequest(request, runtimeFetch, onApiOrigin, desktopApiFetch, kaoyanApiFetch),
   );
 }

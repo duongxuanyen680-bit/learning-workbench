@@ -13,6 +13,7 @@ export const pages = [
   { id: "trash", hash: "trash", label: "垃圾箱", nav: false, kind: "trash" },
   { id: "files", hash: "files", label: "资料库", nav: false, kind: "files" },
   { id: "html", hash: "html", label: "展台", nav: false, kind: "html" },
+  { id: "skills", hash: "skills", label: "技能题库", nav: false, kind: "skills" },
   { id: "fault", hash: "fault", label: "故障", nav: false, kind: "fault" },
 ] as const;
 
@@ -23,7 +24,7 @@ export function pageFromHash(hash: string): ShellPage | null {
   if (name.startsWith("/")) {
     name = name.slice(1);
   }
-  const head = name.split("/")[0] ?? "";
+  const head = (name.split("/")[0] ?? "").split("?")[0] ?? "";
   try {
     name = decodeURIComponent(head);
   } catch {

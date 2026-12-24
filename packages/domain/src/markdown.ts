@@ -186,7 +186,8 @@ function renderLeaf(block: MarkdownSourceBlock): string {
     return "---";
   }
   if (block.type === "mathBlock") {
-    return typeof block.content === "string" ? block.content : "";
+    const latex = typeof block.content === "string" ? block.content : "";
+    return "$$\n" + latex + "\n$$";
   }
   if (block.type === "databaseBlock") {
     return "数据库";
@@ -250,6 +251,14 @@ function renderNode(node: unknown): string {
       return `[${inner}](${href})`;
     }
     return inner;
+  }
+  if (record.type === "mathInline") {
+    const props = record.props;
+    const formula =
+      typeof props === "object" && props !== null && !Array.isArray(props) && typeof (props as Record<string, unknown>).formula === "string"
+        ? (props as Record<string, unknown>).formula
+        : "";
+    return "$" + formula + "$";
   }
   if (record.type === "pageMention") {
     const props = record.props;
@@ -321,6 +330,21 @@ function parseBlocks(body: string): MarkdownDraft[] {
         }),
       );
       continue;
+    }
+    if (line === "$$") {
+      const close = lines.indexOf("$$", index + 1);
+      if (close !== -1) {
+        blocks.push(
+          take({
+            type: "paragraph",
+            props: {},
+            content: parseInline(lines.slice(index + 1, close).join("\n")),
+            children: [],
+          }),
+        );
+        index = close + 1;
+        continue;
+      }
     }
     if (line === "---") {
       blocks.push(take({ type: "divider", props: {}, content: null, children: [] }));

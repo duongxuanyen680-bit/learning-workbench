@@ -5,6 +5,7 @@ import { clearAccent, loadAccent, loadModules, saveAccent, setModuleEnabled, typ
 import { FilesPage } from "./files";
 import { HtmlStandPage } from "./html-stand";
 import { LibraryPage, PageProvider, SidebarPages, TrashPage } from "./materials";
+import { KaoyanSettingsCard, KaoyanSkillsPage, KaoyanTodayPage, KaoyanTrendsPage, KaoyanWeaknessPage } from "./kaoyan-views";
 import { hrefFor, libraryPageId, pageFromHash, pages, reviewSubjectFilter, type ShellPage } from "./nav";
 import { GoalSettings, ReviewRows, SubjectLibrary } from "./subjects";
 import { ParticleField } from "./particles";
@@ -21,6 +22,7 @@ const ICONS: Record<string, string> = {
   files: "M4 7h6l2 2h8v9H4Z",
   subjects: "M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16M8 12h8",
   html: "M4 5h16v14H4Z M8 9l-2 3 2 3 M16 9l2 3-2 3 M13 8l-2 8",
+  skills: "M5 4h14v16H5ZM9 9h6M9 13h6M9 17h3",
 };
 
 const DEMO_CARDS = [
@@ -488,6 +490,7 @@ function Settings({
       ) : null}
       <GoalSettings />
       <DataDirSettings />
+      {desktopBridge() ? <KaoyanSettingsCard /> : null}
       </div>
     </div>
   );
@@ -527,7 +530,15 @@ function PageView({
     return desktopBridge() ? <HtmlStandPage /> : <MissingPage />;
   }
   if (page.kind === "empty") {
+    if (desktopBridge()) {
+      if (page.id === "today") return <KaoyanTodayPage />;
+      if (page.id === "trend") return <KaoyanTrendsPage />;
+      if (page.id === "weak") return <KaoyanWeaknessPage />;
+    }
     return <EmptyView page={page} />;
+  }
+  if (page.kind === "skills") {
+    return desktopBridge() ? <KaoyanSkillsPage hash={hash} /> : <MissingPage />;
   }
   if (page.kind === "subjects") {
     return <SubjectLibrary />;
@@ -713,6 +724,7 @@ export function App() {
 
   const settings = pages.find((item) => item.id === "settings");
   const htmlStand = desktopBridge() ? pages.find((item) => item.id === "html") : undefined;
+  const skillsBank = desktopBridge() ? pages.find((item) => item.id === "skills") : undefined;
 
   return (
     <PageProvider>
@@ -786,6 +798,12 @@ export function App() {
               <a href={hrefFor(htmlStand)} aria-current={linkCurrent(htmlStand, page, hash) ? "page" : undefined}>
                 <Icon id={htmlStand.id} />
                 {htmlStand.label}
+              </a>
+            ) : null}
+            {skillsBank ? (
+              <a href={hrefFor(skillsBank)} aria-current={linkCurrent(skillsBank, page, hash) ? "page" : undefined}>
+                <Icon id={skillsBank.id} />
+                {skillsBank.label}
               </a>
             ) : null}
             <div className="side-foot">

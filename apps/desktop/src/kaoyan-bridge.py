@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+"""舱 2 只读桥接：stdin 一行一个 JSON 请求，stdout 一行一个 JSON 响应。
+
+只调用 dashboard_core 的 resolve_config 与 collect_data，从不调用会写 HTML 的 build_dashboard。
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+
+
+def summarize(model: dict[str, Any], input_hash: str) -> dict[str, Any]:
+    """与 dashboard.py inspect --format json 完全相同的摘要。"""
+    return {
+        "workspace": model["workspace_name"],
+        "as_of": model["as_of"],
+        "enabled_subjects": model["enabled_subjects"],
+        "subject_status": model["subject_status"],
+        "counts": {s: len(rows) for s, rows in model["tables"].items()},
+        "weekly_sheets": len(model["weekly"]["sheets"]),
+        "quality_warnings": model["quality_warnings"],
+        "input_hash": input_hash,
+    }
+
+
+def handle(request: Any) -> dict[str, Any]:
+    if not isinstance(request, dict):
+        return {"ok": False, "error": "请求必须是 JSON 对象"}
+    method = request.get("method")
+    if method not in ("inspect", "model", "refresh"):
+        return {"ok": False, "error": f"未知方法：{method!r}"}
+    profile_path = request.get("profilePath")
+    if not isinstance(profile_path, str) or not profile_path:
+        return {"ok": False, "error": "缺少 profilePath"}
+
+    from dashboard_core.builder import BuildError, collect_data
+    from dashboard_core.config import ConfigError, resolve_config
+
+    try:
+        cfg = resolve_config(config_path=profile_path)
+        model, input_hash = collect_data(cfg)
+    except (ConfigError, BuildError, OSError, ValueError, KeyError, TypeError) as exc:
+        return {"ok": False, "error": str(exc)}
+    if method == "inspect":
+        return {"ok": True, "inspect": summarize(model, input_hash)}
+    return {"ok": True, "inspect": summarize(model, input_hash), "model": model}
+
+
+def main() -> int:
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
+    for line in sys.stdin:
+        if not line.strip():
+            continue
+        try:
+            request = json.loads(line)
+        except json.JSONDecodeError as exc:
+            response: dict[str, Any] = {"ok": False, "error": f"请求不是合法 JSON：{exc}"}
+        else:
+            response = handle(request)
+            if isinstance(request, dict) and "id" in request:
+                response["id"] = request["id"]
+        try:
+            text = json.dumps(response, ensure_ascii=False, allow_nan=False)
+        except (TypeError, ValueError) as exc:
+            text = json.dumps({"ok": False, "error": f"结果无法序列化：{exc}", "id": response.get("id")}, ensure_ascii=False)
+        sys.stdout.write(text + "\n")
+        sys.stdout.flush()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

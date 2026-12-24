@@ -4,6 +4,9 @@ import { openLocalRuntime, type LocalRuntime } from "@workbench/local-runtime";
 import { readDataDir, validateDataDir, writeDataDir, type DataDirState } from "./data-dir";
 import { createDesktopApiHandler } from "./desktop-api";
 import { HtmlRegistryStore } from "./html-registry";
+import { createKaoyanApiHandler, KaoyanService } from "./kaoyan-api";
+import { KaoyanBridge } from "./kaoyan-bridge";
+import { KaoyanConfigStore, type KaoyanConfigLoad } from "./kaoyan-config";
 import {
   LOCAL_HTML_SCHEME_PRIVILEGE,
   extractLocalHtmlEntryId,
@@ -34,12 +37,20 @@ export type RevealHtmlResult =
   | { status: "revealed"; path: string }
   | { status: "not-found" };
 
+export type SaveKaoyanConfigResult =
+  | { status: "saved"; config: { profilePath: string; skillsRoot: string } }
+  | { status: "rejected"; message: string };
+
 let runtime: LocalRuntime | null = null;
 let userDataDir = "";
 let dataDirState: DataDirState = { dataDir: "", configured: false };
 let switching: Promise<unknown> = Promise.resolve();
 let quitReady = false;
 const htmlRegistry = new HtmlRegistryStore();
+const kaoyan = new KaoyanService({
+  config: new KaoyanConfigStore(),
+  createBridge: () => new KaoyanBridge(),
+});
 
 function openRuntime(dataDir: string): Promise<LocalRuntime> {
   const paths = resolveDesktopPaths(userDataDir, dataDir);
@@ -67,6 +78,7 @@ async function closeRuntime(): Promise<void> {
   if (active !== null) {
     await active.close();
   }
+  await kaoyan.close();
 }
 
 interface NavigationFrame {
@@ -165,6 +177,7 @@ async function switchDataDir(nextDir: string, sender: BrowserWindow | null): Pro
       runtime = await openRuntime(nextDir);
     } catch (error) {
       runtime = await openRuntime(previous.dataDir);
+      await kaoyan.reload(previous.dataDir);
       throw error;
     }
   }
@@ -174,12 +187,14 @@ async function switchDataDir(nextDir: string, sender: BrowserWindow | null): Pro
     if (nextDir !== previous.dataDir) {
       await closeRuntime();
       runtime = await openRuntime(previous.dataDir);
+      await kaoyan.reload(previous.dataDir);
     }
     throw error;
   }
   dataDirState = { dataDir: nextDir, configured: true };
   if (nextDir !== previous.dataDir) {
     await htmlRegistry.load(nextDir);
+    await kaoyan.reload(nextDir);
     if (sender !== null && !sender.isDestroyed()) {
       void sender.loadURL(WORKBENCH_ENTRY_URL);
     }
@@ -187,7 +202,75 @@ async function switchDataDir(nextDir: string, sender: BrowserWindow | null): Pro
   return dataDirState;
 }
 
+async function pickKaoyanPath(
+  event: IpcMainInvokeEvent,
+  kind: "profile" | "skills-root",
+): Promise<PickHtmlPathResult> {
+  const sender = BrowserWindow.fromWebContents(event.sender);
+  const options = kind === "profile"
+    ? {
+        properties: ["openFile" as const],
+        filters: [{ name: "profile.json", extensions: ["json"] }],
+      }
+    : { properties: ["openDirectory" as const] };
+  const picked = sender === null
+    ? await dialog.showOpenDialog(options)
+    : await dialog.showOpenDialog(sender, options);
+  const chosen = picked.filePaths[0];
+  if (picked.canceled || chosen === undefined) {
+    return { status: "cancelled" };
+  }
+  return { status: "picked", path: chosen };
+}
+
 function registerDesktopIpc(): void {
+  ipcMain.handle("workbench:kaoyan:pick-profile", (event): Promise<PickHtmlPathResult> => {
+    if (!isTrustedSender(event)) {
+      throw new Error("Forbidden sender");
+    }
+    return pickKaoyanPath(event, "profile");
+  });
+
+  ipcMain.handle("workbench:kaoyan:pick-skills-root", (event): Promise<PickHtmlPathResult> => {
+    if (!isTrustedSender(event)) {
+      throw new Error("Forbidden sender");
+    }
+    return pickKaoyanPath(event, "skills-root");
+  });
+
+  ipcMain.handle("workbench:kaoyan:config:get", (event): KaoyanConfigLoad => {
+    if (!isTrustedSender(event)) {
+      throw new Error("Forbidden sender");
+    }
+    return kaoyan.config.state;
+  });
+
+  // 保存即用户确认：校验通过后写入当前数据目录，并结束旧桥，下次请求按新配置启动。
+  ipcMain.handle("workbench:kaoyan:config:save", (event, input: unknown): Promise<SaveKaoyanConfigResult> => {
+    if (!isTrustedSender(event)) {
+      throw new Error("Forbidden sender");
+    }
+    return enqueueSwitch(async () => {
+      const saved = await kaoyan.config.save(input);
+      if (!saved.ok) {
+        return { status: "rejected", message: saved.message };
+      }
+      await kaoyan.close();
+      return { status: "saved", config: saved.config };
+    });
+  });
+
+  ipcMain.handle("workbench:kaoyan:config:clear", (event): Promise<{ status: "cleared" }> => {
+    if (!isTrustedSender(event)) {
+      throw new Error("Forbidden sender");
+    }
+    return enqueueSwitch(async () => {
+      await kaoyan.config.clear();
+      await kaoyan.close();
+      return { status: "cleared" };
+    });
+  });
+
   ipcMain.handle("workbench:data-dir:get", (event): DataDirState => {
     if (!isTrustedSender(event)) {
       throw new Error("Forbidden sender");
@@ -303,9 +386,11 @@ void app.whenReady().then(async () => {
   userDataDir = resolve(app.getPath("userData"));
   dataDirState = await readDataDir(userDataDir);
   await htmlRegistry.load(dataDirState.dataDir);
+  await kaoyan.reload(dataDirState.dataDir);
   runtime = await openRuntime(dataDirState.dataDir);
   const desktopApiFetch = createDesktopApiHandler(htmlRegistry);
-  installWorkbenchProtocol(protocol, currentRuntimeFetch, logApiOrigin, desktopApiFetch);
+  const kaoyanApiFetch = createKaoyanApiHandler(kaoyan);
+  installWorkbenchProtocol(protocol, currentRuntimeFetch, logApiOrigin, desktopApiFetch, kaoyanApiFetch);
   installLocalHtmlProtocol(protocol, (id) => htmlRegistry.get(id));
   registerDesktopIpc();
   const { preloadPath } = resolveDesktopPaths(userDataDir);

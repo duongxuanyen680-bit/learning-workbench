@@ -10,5 +10,11 @@ contextBridge.exposeInMainWorld(
     pickHtmlFile: () => ipcRenderer.invoke("workbench:html:pick-file"),
     pickHtmlDirectory: () => ipcRenderer.invoke("workbench:html:pick-dir"),
     revealHtmlEntry: (id: string) => ipcRenderer.invoke("workbench:html:reveal", id),
+    pickKaoyanProfile: () => ipcRenderer.invoke("workbench:kaoyan:pick-profile"),
+    pickKaoyanSkillsRoot: () => ipcRenderer.invoke("workbench:kaoyan:pick-skills-root"),
+    getKaoyanConfig: () => ipcRenderer.invoke("workbench:kaoyan:config:get"),
+    saveKaoyanConfig: (config: { profilePath: string; skillsRoot: string }) =>
+      ipcRenderer.invoke("workbench:kaoyan:config:save", config),
+    clearKaoyanConfig: () => ipcRenderer.invoke("workbench:kaoyan:config:clear"),
   }),
 );
