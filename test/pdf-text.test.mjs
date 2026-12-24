@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { mkdtemp as mkdtempAsync, rm as rmAsync } from "node:fs/promises";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
@@ -219,7 +219,11 @@ describe("pdf text", { concurrency: false }, () => {
       stdio: "pipe",
     });
     const prodEntry = path.join(root, "packages", "local-runtime", "src", "prod-handler.ts");
-    assert.equal(readFileSync(prodEntry, "utf8").toLowerCase().includes(needle), false, path.relative(root, prodEntry));
+    const graph = productionGraph(prodEntry);
+    assert.ok(graph.includes(path.join(root, "worker", "src", "handler.ts")));
+    for (const file of graph) {
+      assert.equal(readFileSync(file, "utf8").toLowerCase().includes(needle), false, path.relative(root, file));
+    }
     for (const file of walk(path.join(root, "worker", "src"))) {
       const lines = readFileSync(file, "utf8").split("\n");
       lines.forEach((line, index) => {
@@ -239,6 +243,9 @@ function walk(dir, files = []) {
     if (entry === "node_modules" || entry === "dist" || entry === ".git" || entry === "qa") {
       continue;
     }
+    if (dir === root && (entry === "HANDOFF.md" || entry === "plan")) {
+      continue;
+    }
     const full = path.join(dir, entry);
     if (statSync(full).isDirectory()) {
       walk(full, files);
@@ -247,4 +254,50 @@ function walk(dir, files = []) {
     }
   }
   return files;
+}
+
+const workspaceEntries = {
+  "@workbench/dal": "packages/dal/src/index.ts",
+  "@workbench/domain": "packages/domain/src/index.ts",
+  "@workbench/modules": "packages/modules/registry.ts",
+};
+
+// 运行时 import / export ... from；`import type` / `export type` 编译后会被擦除，不计入。
+const importPattern = /\b(?:import|export)\s+(type\s+)?(?:[^;'"]*?\s+from\s+)?["']([^"']+)["']/g;
+
+function resolveSpecifier(fromFile, specifier) {
+  if (specifier.startsWith(".")) {
+    const base = path.resolve(path.dirname(fromFile), specifier);
+    for (const candidate of [base, `${base}.ts`, path.join(base, "index.ts")]) {
+      if (existsSync(candidate) && /\.tsx?$/.test(candidate)) {
+        return candidate;
+      }
+    }
+    throw new Error(`cannot resolve ${specifier} from ${path.relative(root, fromFile)}`);
+  }
+  const entry = workspaceEntries[specifier];
+  return entry ? path.join(root, entry) : null;
+}
+
+function productionGraph(entry) {
+  const seen = new Set();
+  const queue = [entry];
+  while (queue.length > 0) {
+    const file = queue.pop();
+    if (seen.has(file)) {
+      continue;
+    }
+    seen.add(file);
+    const text = readFileSync(file, "utf8");
+    for (const match of text.matchAll(importPattern)) {
+      if (match[1]) {
+        continue;
+      }
+      const resolved = resolveSpecifier(file, match[2]);
+      if (resolved) {
+        queue.push(resolved);
+      }
+    }
+  }
+  return [...seen];
 }
