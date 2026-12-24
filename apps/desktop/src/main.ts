@@ -6,6 +6,7 @@ import { createDesktopApiHandler } from "./desktop-api";
 import { HtmlRegistryStore } from "./html-registry";
 import {
   LOCAL_HTML_SCHEME_PRIVILEGE,
+  extractLocalHtmlEntryId,
   installLocalHtmlProtocol,
   isAllowedSubframeNavigationUrl,
 } from "./local-html-protocol";
@@ -87,7 +88,7 @@ function createMainWindow(preloadPath: string): BrowserWindow {
   const guardNavigation = (details: {
     url: string;
     isMainFrame: boolean;
-    frame: { url: string } | null;
+    frame: { url: string; parent: { url: string } | null } | null;
     preventDefault(): void;
   }): void => {
     if (details.isMainFrame) {
@@ -96,8 +97,11 @@ function createMainWindow(preloadPath: string): BrowserWindow {
       }
       return;
     }
-    const currentUrl = details.frame?.url;
-    if (!isAllowedSubframeNavigationUrl(details.url, (id) => htmlRegistry.has(id), currentUrl)) {
+    // 空白或尚未加载的子框以父框所在的 local-html 登记项为准，嵌套框不能借 about:blank 跳到别的登记项。
+    const frame = details.frame;
+    const currentId = frame === null ? null : extractLocalHtmlEntryId(frame.url);
+    const anchorUrl = currentId === null ? frame?.parent?.url : frame?.url;
+    if (!isAllowedSubframeNavigationUrl(details.url, (id) => htmlRegistry.has(id), anchorUrl)) {
       details.preventDefault();
     }
   };
