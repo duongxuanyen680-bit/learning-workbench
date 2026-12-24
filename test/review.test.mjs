@@ -1,20 +1,17 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { unstable_dev } from "wrangler";
+import { applyLocalMigrations, queryLocalSql } from "../scripts/local-sql.mjs";
+import { startLocalWorker } from "../scripts/local-worker.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const workerDir = path.join(root, "worker");
-const wranglerBin = path.join(root, "node_modules", ".bin", "wrangler");
 const USER_A = "usr_test_a";
 const HEADER = "x-workbench-test-user";
 const CLOCK = "x-workbench-test-now";
 const OFFSET = 8 * 60 * 60 * 1000;
-const wranglerEnv = { ...process.env, CI: "1", WRANGLER_SEND_METRICS: "false" };
 const FIELDS = ["kind", "intervalDays", "dueOn", "status", "source", "subjectId"];
 const DEFAULT_LADDER = [1, 2, 4, 7, 15, 30];
 const LABELS = {
@@ -51,20 +48,7 @@ function stamp(ms) {
 }
 
 async function startWorker() {
-  return unstable_dev("src/test-main.ts", {
-    config: "wrangler.jsonc",
-    local: true,
-    persistTo: persistDir,
-    ip: "127.0.0.1",
-    inspectorPort: 0,
-    logLevel: "error",
-    experimental: {
-      disableExperimentalWarning: true,
-      testMode: true,
-      disableDevRegistry: true,
-      testScheduled: true,
-    },
-  });
+  return startLocalWorker({ persistDir });
 }
 
 async function send(user, pathname, options = {}) {
@@ -72,7 +56,7 @@ async function send(user, pathname, options = {}) {
   if (user) {
     headers.set(HEADER, user);
   }
-  const response = await worker.fetch(`http://127.0.0.1${pathname}`, {
+  const response = await fetch(`${worker.origin}${pathname}`, {
     method: options.method ?? "GET",
     headers,
     body: options.body,
@@ -102,24 +86,12 @@ async function patchLibrary(user, ms, patch) {
 }
 
 function plantSeedSubjects(user) {
-  execFileSync(
-    wranglerBin,
-    [
-      "d1",
-      "execute",
-      "workbench",
-      "--local",
-      "--persist-to",
-      persistDir,
-      "-c",
-      "wrangler.jsonc",
-      "--command",
-      `INSERT OR IGNORE INTO review_subjects (user_id, id, name, name_key, color_seq, color, created_at) VALUES
-        ('${user}', 'subj_seed_1', '种子一', '种子一', 0, NULL, 1),
-        ('${user}', 'subj_seed_2', '种子二', '种子二', 1, NULL, 2),
-        ('${user}', 'subj_seed_3', '种子三', '种子三', 2, NULL, 3)`,
-    ],
-    { cwd: workerDir, env: wranglerEnv, stdio: "pipe" },
+  queryLocalSql(
+    persistDir,
+    `INSERT OR IGNORE INTO review_subjects (user_id, id, name, name_key, color_seq, color, created_at) VALUES
+      ('${user}', 'subj_seed_1', '种子一', '种子一', 0, NULL, 1),
+      ('${user}', 'subj_seed_2', '种子二', '种子二', 1, NULL, 2),
+      ('${user}', 'subj_seed_3', '种子三', '种子三', 2, NULL, 3)`,
   );
 }
 
@@ -195,13 +167,8 @@ async function queueOf(user, ms) {
 describe("review", { concurrency: false }, () => {
   before(async () => {
     previousDir = process.cwd();
-    process.chdir(workerDir);
     persistDir = await mkdtemp(path.join(tmpdir(), "workbench-review-"));
-    execFileSync(
-      wranglerBin,
-      ["d1", "migrations", "apply", "workbench", "--local", "--persist-to", persistDir, "-c", "wrangler.jsonc"],
-      { cwd: workerDir, env: wranglerEnv, stdio: "pipe" },
-    );
+    applyLocalMigrations(persistDir);
     worker = await startWorker();
   });
 

@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 await register(pathToFileURL(path.join(root, "scripts", "load-ts.mjs")).href, import.meta.url);
-const { createFsObjectStore, createAssetsFetcher } = await import("@workbench/local-runtime");
+const { createFsObjectStore, createAssetsFetcher, openLocalRuntime } = await import("@workbench/local-runtime");
 
 let dir;
 let blobs;
@@ -281,4 +281,74 @@ test("assets：对真实 apps/web/dist 提供 / 与构建产物", async (t) => {
   assert.match(script.headers.get("content-type"), /^text\/javascript/);
   const cmap = (await readdir(path.join(dist, "pdfjs", "cmaps"))).find((name) => name.endsWith(".bcmap"));
   assert.equal((await fetcher.fetch(`http://127.0.0.1/pdfjs/cmaps/${cmap}`)).status, 200);
+});
+
+test("storeUpload：复用同一 Uint8Array 缓冲区的流不会被后续分片覆盖", async () => {
+  const runtimeDir = await mkdtemp(path.join(tmpdir(), "workbench-upload-reuse-"));
+  const assetsDir = path.join(runtimeDir, "assets");
+  await mkdir(assetsDir, { recursive: true });
+  const runtime = await openLocalRuntime({
+    dataDir: runtimeDir,
+    assetsDir,
+    migrationsDir: path.join(root, "worker", "migrations"),
+    mode: "test",
+  });
+  try {
+    const reserveRes = await runtime.fetch(
+      new Request("http://127.0.0.1/api/files", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-workbench-test-user": "usr_test_a",
+        },
+        body: JSON.stringify({
+          contentType: "text/plain",
+          byteCount: 12,
+          name: "reuse.txt",
+        }),
+      }),
+    );
+    assert.equal(reserveRes.status, 201, await reserveRes.clone().text());
+    const reserved = await reserveRes.json();
+
+    const shared = new Uint8Array(4);
+    const parts = [
+      new TextEncoder().encode("AAAA"),
+      new TextEncoder().encode("BBBB"),
+      new TextEncoder().encode("CCCC"),
+    ];
+    let index = 0;
+    const reusedStream = new ReadableStream({
+      pull(controller) {
+        if (index >= parts.length) {
+          controller.close();
+          return;
+        }
+        shared.set(parts[index]);
+        index += 1;
+        controller.enqueue(shared);
+      },
+    }, { highWaterMark: 0 });
+
+    const uploadRes = await runtime.fetch(
+      new Request(`http://127.0.0.1${reserved.uploadPath}`, {
+        method: "PUT",
+        headers: { "x-workbench-test-user": "usr_test_a" },
+        body: reusedStream,
+        duplex: "half",
+      }),
+    );
+    assert.equal(uploadRes.status, 200, await uploadRes.clone().text());
+
+    const downloadRes = await runtime.fetch(
+      new Request(`http://127.0.0.1/api/files/${reserved.id}/content`, {
+        headers: { "x-workbench-test-user": "usr_test_a" },
+      }),
+    );
+    assert.equal(downloadRes.status, 200);
+    assert.equal(await downloadRes.text(), "AAAABBBBCCCC");
+  } finally {
+    await runtime.close();
+    await rm(runtimeDir, { recursive: true, force: true });
+  }
 });

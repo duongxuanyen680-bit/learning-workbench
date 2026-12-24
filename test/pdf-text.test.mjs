@@ -5,11 +5,10 @@ import { mkdtemp as mkdtempAsync, rm as rmAsync } from "node:fs/promises";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { unstable_dev } from "wrangler";
+import { startLocalWorker } from "../scripts/local-worker.mjs";
+import { applyLocalMigrations } from "../scripts/local-sql.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const workerDir = path.join(root, "worker");
-const wranglerBin = path.join(root, "node_modules", ".bin", "wrangler");
 const USER_A = "usr_test_a";
 const USER_B = "usr_test_b";
 const HEADER = "x-workbench-test-user";
@@ -38,20 +37,7 @@ function assertError(result, status, code) {
 }
 
 async function startWorker() {
-  return unstable_dev("src/test-main.ts", {
-    config: "wrangler.jsonc",
-    local: true,
-    persistTo: persistDir,
-    ip: "127.0.0.1",
-    inspectorPort: 0,
-    logLevel: "error",
-    experimental: {
-      disableExperimentalWarning: true,
-      testMode: true,
-      disableDevRegistry: true,
-      testScheduled: true,
-    },
-  });
+  return startLocalWorker({ persistDir });
 }
 
 async function send(user, pathname, options = {}) {
@@ -59,7 +45,7 @@ async function send(user, pathname, options = {}) {
   if (user) {
     headers.set(HEADER, user);
   }
-  const response = await worker.fetch(`http://127.0.0.1${pathname}`, {
+  const response = await fetch(`${worker.origin}${pathname}`, {
     method: options.method ?? "GET",
     headers,
     body: options.body,
@@ -108,13 +94,8 @@ async function searchHits(user, query) {
 describe("pdf text", { concurrency: false }, () => {
   before(async () => {
     previousDir = process.cwd();
-    process.chdir(workerDir);
     persistDir = await mkdtempAsync(path.join("/tmp", "workbench-pdf-text-"));
-    execFileSync(wranglerBin, ["d1", "migrations", "apply", "workbench", "--local", "--persist-to", persistDir, "-c", "wrangler.jsonc"], {
-      cwd: workerDir,
-      env: wranglerEnv,
-      stdio: "pipe",
-    });
+    applyLocalMigrations(persistDir);
     worker = await startWorker();
   });
 

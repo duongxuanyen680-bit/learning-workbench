@@ -141,7 +141,7 @@ async function storeUpload(
         break;
       }
       received += value.byteLength;
-      chunks.push(value);
+      chunks.push(Uint8Array.from(value));
       if (decoder) {
         try {
           const decoded = decoder.decode(value, { stream: true });

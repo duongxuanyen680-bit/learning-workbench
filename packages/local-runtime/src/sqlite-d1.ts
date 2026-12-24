@@ -47,16 +47,33 @@ function plainRow(row: SqliteRow): Record<string, unknown> {
   return { ...row };
 }
 
-function hasStatement(handle: DatabaseSync, sql: string): boolean {
-  try {
-    handle.prepare(sql);
-    return true;
-  } catch (error) {
-    if (error instanceof Error && error.message === "The SQL query contains no statements.") {
-      return false;
+function hasRemainingSql(rest: string): boolean {
+  let i = 0;
+  while (i < rest.length) {
+    const ch = rest[i];
+    if (ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === ";") {
+      i += 1;
+      continue;
     }
-    throw error;
+    if (ch === "-" && rest[i + 1] === "-") {
+      const nl = rest.indexOf("\n", i + 2);
+      if (nl === -1) {
+        return false;
+      }
+      i = nl + 1;
+      continue;
+    }
+    if (ch === "/" && rest[i + 1] === "*") {
+      const end = rest.indexOf("*/", i + 2);
+      if (end === -1) {
+        return true;
+      }
+      i = end + 2;
+      continue;
+    }
+    return true;
   }
+  return false;
 }
 
 function isBoundStatement(statement: D1PreparedStatement): statement is BoundStatement {
@@ -165,7 +182,7 @@ export function querySqlite(sqlitePath: string, sql: string): Record<string, unk
     const prepared = handle.prepare(sql);
     // prepare 只编译第一条语句；其后若还有语句，整段交给 exec 执行，避免后续语句被静默丢弃。
     const rest = sql.slice(prepared.sourceSQL.length);
-    if (!hasStatement(handle, rest)) {
+    if (!hasRemainingSql(rest)) {
       if (prepared.columns().length > 0) {
         return prepared.all().map(plainRow);
       }

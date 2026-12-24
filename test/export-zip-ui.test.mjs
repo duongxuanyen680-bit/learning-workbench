@@ -1,16 +1,14 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { launchBrowser } from "../scripts/browser.mjs";
+import { queryLocalSql } from "../scripts/local-sql.mjs";
 import { startLocalWorker } from "../scripts/local-worker.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const shotDir = path.join(root, "qa");
-const workerDir = path.join(root, "worker");
-const wranglerBin = path.join(root, "node_modules", ".bin", "wrangler");
 const LIMIT_BYTES = 20 * 1024 * 1024;
 
 let server;
@@ -145,22 +143,7 @@ describe("工作区导出界面", { concurrency: false }, () => {
     const put = await fetch(`${server.origin}${uploadPath}`, { method: "PUT", body: payload });
     assert.equal(put.status, 200, await put.text());
     await server.pause();
-    execFileSync(
-      wranglerBin,
-      [
-        "d1",
-        "execute",
-        "workbench",
-        "--local",
-        "--persist-to",
-        server.persistDir,
-        "--command",
-        `UPDATE files SET byte_count = ${LIMIT_BYTES + 1} WHERE user_id = 'usr_default' AND id = '${fileId}'`,
-        "-c",
-        "wrangler.jsonc",
-      ],
-      { cwd: workerDir, env: { ...process.env, CI: "1", WRANGLER_SEND_METRICS: "false" }, stdio: "pipe" },
-    );
+    queryLocalSql(server.persistDir, `UPDATE files SET byte_count = ${LIMIT_BYTES + 1} WHERE user_id = 'usr_default' AND id = '${fileId}'`);
     await server.resume();
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
     try {

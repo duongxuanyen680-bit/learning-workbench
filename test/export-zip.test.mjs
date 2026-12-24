@@ -1,21 +1,18 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { unstable_dev } from "wrangler";
+import { startLocalWorker } from "../scripts/local-worker.mjs";
+import { applyLocalMigrations, queryLocalSql } from "../scripts/local-sql.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const workerDir = path.join(root, "worker");
-const wranglerBin = path.join(root, "node_modules", ".bin", "wrangler");
 const USER_A = "usr_test_a";
 const USER_B = "usr_test_b";
 const HEADER = "x-workbench-test-user";
 const LIMIT_BYTES = 20 * 1024 * 1024;
-const wranglerEnv = { ...process.env, CI: "1", WRANGLER_SEND_METRICS: "false" };
 const NOTE_NAME = "导出说明.txt";
 const RAW_NAME = `../secret/${"n".repeat(90)}.txt`;
 
@@ -41,19 +38,7 @@ function assertError(result, status, code, message) {
 }
 
 async function startWorker() {
-  return unstable_dev("src/test-main.ts", {
-    config: "wrangler.jsonc",
-    local: true,
-    persistTo: persistDir,
-    ip: "127.0.0.1",
-    inspectorPort: 0,
-    logLevel: "error",
-    experimental: {
-      disableExperimentalWarning: true,
-      testMode: true,
-      disableDevRegistry: true,
-    },
-  });
+  return startLocalWorker({ persistDir });
 }
 
 async function restart() {
@@ -62,13 +47,7 @@ async function restart() {
 }
 
 function d1(sql) {
-  const stdout = execFileSync(
-    wranglerBin,
-    ["d1", "execute", "workbench", "--local", "--persist-to", persistDir, "--json", "--command", sql, "-c", "wrangler.jsonc"],
-    { cwd: workerDir, env: wranglerEnv, encoding: "utf8" },
-  );
-  const parsed = JSON.parse(stdout.slice(stdout.indexOf("[")));
-  return parsed[0].results;
+  return queryLocalSql(persistDir, sql);
 }
 
 async function send(user, pathname, options = {}) {
@@ -76,7 +55,7 @@ async function send(user, pathname, options = {}) {
   if (user) {
     headers.set(HEADER, user);
   }
-  const response = await worker.fetch(`http://127.0.0.1${pathname}`, {
+  const response = await fetch(`${worker.origin}${pathname}`, {
     method: options.method ?? "GET",
     headers,
     body: options.body,
@@ -201,13 +180,8 @@ function namesInclude(map, needle) {
 describe("workspace zip export", { concurrency: false }, () => {
   before(async () => {
     previousDir = process.cwd();
-    process.chdir(workerDir);
     persistDir = await mkdtemp(path.join(tmpdir(), "workbench-zip-"));
-    execFileSync(
-      wranglerBin,
-      ["d1", "migrations", "apply", "workbench", "--local", "--persist-to", persistDir, "-c", "wrangler.jsonc"],
-      { cwd: workerDir, env: wranglerEnv, stdio: "pipe" },
-    );
+    applyLocalMigrations(persistDir);
     worker = await startWorker();
   });
 

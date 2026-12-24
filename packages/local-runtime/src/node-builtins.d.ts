@@ -43,6 +43,7 @@ declare module "node:fs/promises" {
 
 declare module "node:crypto" {
   export function randomUUID(): string;
+  export function timingSafeEqual(a: ArrayBufferView, b: ArrayBufferView): boolean;
 }
 
 declare module "node:path" {
@@ -52,4 +53,54 @@ declare module "node:path" {
   export function relative(from: string, to: string): string;
   export function resolve(...parts: string[]): string;
   export const sep: string;
+}
+
+declare module "node:http" {
+  export interface AddressInfo {
+    address: string;
+    family: string;
+    port: number;
+  }
+
+  export interface IncomingMessage {
+    readonly method?: string;
+    readonly url?: string;
+    readonly headers: Record<string, string | string[] | undefined>;
+    readonly complete: boolean;
+    readonly destroyed: boolean;
+    pause(): this;
+    resume(): this;
+    destroy(error?: Error): this;
+    on(event: "data", listener: (chunk: Uint8Array) => void): this;
+    on(event: "end" | "close" | "aborted", listener: () => void): this;
+    on(event: "error", listener: (error: Error) => void): this;
+    off(event: string, listener: (...args: never[]) => void): this;
+  }
+
+  export interface ServerResponse {
+    statusCode: number;
+    readonly headersSent: boolean;
+    readonly writableEnded: boolean;
+    readonly destroyed: boolean;
+    setHeader(name: string, value: string | readonly string[]): this;
+    write(chunk: Uint8Array | string): boolean;
+    end(chunk?: Uint8Array | string): this;
+    destroy(error?: Error): this;
+    once(event: "drain" | "close", listener: () => void): this;
+    on(event: "close", listener: () => void): this;
+    off(event: string, listener: (...args: never[]) => void): this;
+  }
+
+  export interface Server {
+    listen(port: number, host: string, listeningListener?: () => void): this;
+    address(): string | AddressInfo | null;
+    close(callback?: (error?: Error) => void): this;
+    closeAllConnections?(): void;
+    once(event: "error", listener: (error: Error) => void): this;
+    off(event: string, listener: (...args: never[]) => void): this;
+  }
+
+  export function createServer(
+    listener: (req: IncomingMessage, res: ServerResponse) => void,
+  ): Server;
 }

@@ -6,18 +6,17 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { unstable_dev } from "wrangler";
+import { applyLocalMigrations, queryLocalSql } from "../scripts/local-sql.mjs";
+import { startLocalWorker } from "../scripts/local-worker.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 await register(pathToFileURL(path.join(root, "scripts", "load-ts.mjs")).href, import.meta.url);
 const workerDir = path.join(root, "worker");
-const wranglerBin = path.join(root, "node_modules", ".bin", "wrangler");
 const migrationPath = path.join(workerDir, "migrations", "0016_subjects.sql");
 const USER_A = "usr_test_a";
 const USER_B = "usr_test_b";
 const HEADER = "x-workbench-test-user";
 const CLOCK = "x-workbench-test-now";
-const wranglerEnv = { ...process.env, CI: "1", WRANGLER_SEND_METRICS: "false" };
 const COLOR_KEYS = ["brown", "red", "orange", "yellow", "green", "blue"];
 
 function body(result) {
@@ -52,32 +51,15 @@ async function expectCode(run, code) {
 }
 
 function applyMigrations(persistDir) {
-  execFileSync(
-    wranglerBin,
-    ["d1", "migrations", "apply", "workbench", "--local", "--persist-to", persistDir, "-c", "wrangler.jsonc"],
-    { cwd: workerDir, env: wranglerEnv, stdio: "pipe" },
-  );
+  applyLocalMigrations(persistDir);
 }
 
 function sql(persistDir, command) {
-  const out = execFileSync(
-    wranglerBin,
-    ["d1", "execute", "workbench", "--local", "--persist-to", persistDir, "-c", "wrangler.jsonc", "--json", "--command", command],
-    { cwd: workerDir, env: wranglerEnv, encoding: "utf8" },
-  );
-  const parsed = JSON.parse(out);
-  const entry = Array.isArray(parsed) ? parsed[0] : parsed;
-  return entry.results ?? [];
+  return queryLocalSql(persistDir, command);
 }
 
 async function sqlFile(persistDir, text) {
-  const file = path.join(persistDir, "statement.sql");
-  await writeFile(file, text);
-  execFileSync(
-    wranglerBin,
-    ["d1", "execute", "workbench", "--local", "--persist-to", persistDir, "-c", "wrangler.jsonc", "--file", file],
-    { cwd: workerDir, env: wranglerEnv, stdio: "pipe" },
-  );
+  queryLocalSql(persistDir, text);
 }
 
 describe("subject domain", { concurrency: false }, () => {
@@ -218,16 +200,8 @@ describe("subject migration", { concurrency: false }, () => {
       const counter = sql(persistDir, "SELECT next_subject_color_seq AS seq FROM users WHERE id = 'usr_default'");
       assert.equal(counter[0].seq, 3);
       process.chdir(workerDir);
-      worker = await unstable_dev("src/test-main.ts", {
-        config: "wrangler.jsonc",
-        local: true,
-        persistTo: persistDir,
-        ip: "127.0.0.1",
-        inspectorPort: 0,
-        logLevel: "error",
-        experimental: { disableExperimentalWarning: true, testMode: true, disableDevRegistry: true },
-      });
-      const response = await worker.fetch("http://127.0.0.1/api/review/subjects", {
+      worker = await startLocalWorker({ persistDir });
+      const response = await fetch(`${worker.origin}/api/review/subjects`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ name: "丁" }),
@@ -307,19 +281,7 @@ describe("subject api", { concurrency: false }, () => {
   }
 
   async function startWorker() {
-    return unstable_dev("src/test-main.ts", {
-      config: "wrangler.jsonc",
-      local: true,
-      persistTo: persistDir,
-      ip: "127.0.0.1",
-      inspectorPort: 0,
-      logLevel: "error",
-      experimental: {
-        disableExperimentalWarning: true,
-        testMode: true,
-        disableDevRegistry: true,
-      },
-    });
+    return startLocalWorker({ persistDir });
   }
 
   async function send(user, pathname, options = {}) {
@@ -330,7 +292,7 @@ describe("subject api", { concurrency: false }, () => {
     if (options.body) {
       headers.set("content-type", "application/json");
     }
-    const response = await worker.fetch(`http://127.0.0.1${pathname}`, {
+    const response = await fetch(`${worker.origin}${pathname}`, {
       method: options.method ?? "GET",
       headers,
       body: options.body,
