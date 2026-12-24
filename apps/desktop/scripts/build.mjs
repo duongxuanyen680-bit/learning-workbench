@@ -1,4 +1,4 @@
-import { mkdir } from "node:fs/promises";
+import { copyFile, mkdir } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
@@ -29,3 +29,5 @@ await Promise.all([
     external: ["electron"],
   }),
 ]);
+
+await copyFile(path.join(desktopRoot, "src", "kaoyan-bridge.py"), path.join(distDir, "kaoyan-bridge.py"));
