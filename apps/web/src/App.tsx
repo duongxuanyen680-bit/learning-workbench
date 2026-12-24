@@ -3,6 +3,7 @@ import { Component, Fragment, useEffect, useRef, useState, type ReactNode } from
 import { ACCENT_PRESETS, paintAccent } from "./accent";
 import { clearAccent, loadAccent, loadModules, saveAccent, setModuleEnabled, type ModuleView } from "./api";
 import { FilesPage } from "./files";
+import { HtmlStandPage } from "./html-stand";
 import { LibraryPage, PageProvider, SidebarPages, TrashPage } from "./materials";
 import { hrefFor, libraryPageId, pageFromHash, pages, reviewSubjectFilter, type ShellPage } from "./nav";
 import { GoalSettings, ReviewRows, SubjectLibrary } from "./subjects";
@@ -19,6 +20,7 @@ const ICONS: Record<string, string> = {
   trash: "M5 7h14M9 7V5h6v2M8 7l1 13h6l1-13",
   files: "M4 7h6l2 2h8v9H4Z",
   subjects: "M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16M8 12h8",
+  html: "M4 5h16v14H4Z M8 9l-2 3 2 3 M16 9l2 3-2 3 M13 8l-2 8",
 };
 
 const DEMO_CARDS = [
@@ -187,11 +189,22 @@ interface DesktopDataDirState {
   configured: boolean;
 }
 
+type DesktopPickHtmlResult =
+  | { status: "picked"; path: string }
+  | { status: "cancelled" };
+
+type DesktopRevealHtmlResult =
+  | { status: "revealed"; path: string }
+  | { status: "not-found" };
+
 interface DesktopBridge {
   available: true;
   getDataDir(): Promise<DesktopDataDirState>;
   confirmDefaultDataDir(): Promise<DesktopDataDirState>;
   pickDataDir(): Promise<DesktopPickResult>;
+  pickHtmlFile(): Promise<DesktopPickHtmlResult>;
+  pickHtmlDirectory(): Promise<DesktopPickHtmlResult>;
+  revealHtmlEntry(id: string): Promise<DesktopRevealHtmlResult>;
 }
 
 declare global {
@@ -510,6 +523,9 @@ function PageView({
   if (page.kind === "files") {
     return <FilesPage hash={hash} />;
   }
+  if (page.kind === "html") {
+    return desktopBridge() ? <HtmlStandPage /> : <MissingPage />;
+  }
   if (page.kind === "empty") {
     return <EmptyView page={page} />;
   }
@@ -696,6 +712,7 @@ export function App() {
   }, [open, narrow]);
 
   const settings = pages.find((item) => item.id === "settings");
+  const htmlStand = desktopBridge() ? pages.find((item) => item.id === "html") : undefined;
 
   return (
     <PageProvider>
@@ -765,6 +782,12 @@ export function App() {
                   ) : null}
                 </Fragment>
               ))}
+            {htmlStand ? (
+              <a href={hrefFor(htmlStand)} aria-current={linkCurrent(htmlStand, page, hash) ? "page" : undefined}>
+                <Icon id={htmlStand.id} />
+                {htmlStand.label}
+              </a>
+            ) : null}
             <div className="side-foot">
               <button
                 type="button"

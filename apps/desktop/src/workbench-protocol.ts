@@ -1,9 +1,20 @@
-import type { Protocol } from "electron";
+import type { CustomScheme, Protocol } from "electron";
 
 export const WORKBENCH_SCHEME = "workbench";
 export const WORKBENCH_HOST = "app";
 export const WORKBENCH_ORIGIN = `${WORKBENCH_SCHEME}://${WORKBENCH_HOST}`;
 export const WORKBENCH_ENTRY_URL = `${WORKBENCH_ORIGIN}/`;
+
+export const WORKBENCH_SCHEME_PRIVILEGE: CustomScheme = {
+  scheme: WORKBENCH_SCHEME,
+  privileges: {
+    standard: true,
+    secure: true,
+    supportFetchAPI: true,
+    corsEnabled: true,
+    stream: true,
+  },
+};
 
 export type WorkbenchProtocolRequest = Request & {
   readonly initiatorOrigin?: string;
@@ -39,24 +50,14 @@ export function isAllowedNavigationUrl(targetUrl: string): boolean {
 }
 
 export function registerWorkbenchScheme(electronProtocol: Protocol): void {
-  electronProtocol.registerSchemesAsPrivileged([
-    {
-      scheme: WORKBENCH_SCHEME,
-      privileges: {
-        standard: true,
-        secure: true,
-        supportFetchAPI: true,
-        corsEnabled: true,
-        stream: true,
-      },
-    },
-  ]);
+  electronProtocol.registerSchemesAsPrivileged([WORKBENCH_SCHEME_PRIVILEGE]);
 }
 
 export async function handleWorkbenchRequest(
   request: WorkbenchProtocolRequest,
   runtimeFetch: (req: Request) => Promise<Response>,
   onApiOrigin?: (observation: ApiOriginObservation) => void,
+  desktopApiFetch?: (req: Request) => Promise<Response>,
 ): Promise<Response> {
   let url: URL;
   try {
@@ -85,6 +86,12 @@ export async function handleWorkbenchRequest(
         { status: 403 },
       );
     }
+    if (
+      desktopApiFetch !== undefined &&
+      (url.pathname === "/api/desktop" || url.pathname.startsWith("/api/desktop/"))
+    ) {
+      return desktopApiFetch(request);
+    }
     return runtimeFetch(request);
   }
 
@@ -95,8 +102,9 @@ export function installWorkbenchProtocol(
   electronProtocol: Protocol,
   runtimeFetch: (req: Request) => Promise<Response>,
   onApiOrigin?: (observation: ApiOriginObservation) => void,
+  desktopApiFetch?: (req: Request) => Promise<Response>,
 ): void {
   electronProtocol.handle(WORKBENCH_SCHEME, (request) =>
-    handleWorkbenchRequest(request, runtimeFetch, onApiOrigin),
+    handleWorkbenchRequest(request, runtimeFetch, onApiOrigin, desktopApiFetch),
   );
 }

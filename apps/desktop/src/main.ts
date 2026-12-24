@@ -1,29 +1,44 @@
-import { app, BrowserWindow, dialog, ipcMain, protocol, type IpcMainInvokeEvent } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, protocol, shell, type IpcMainInvokeEvent } from "electron";
 import { resolve } from "node:path";
 import { openLocalRuntime, type LocalRuntime } from "@workbench/local-runtime";
 import { readDataDir, validateDataDir, writeDataDir, type DataDirState } from "./data-dir";
+import { createDesktopApiHandler } from "./desktop-api";
+import { HtmlRegistryStore } from "./html-registry";
+import {
+  LOCAL_HTML_SCHEME_PRIVILEGE,
+  installLocalHtmlProtocol,
+  isAllowedSubframeNavigationUrl,
+} from "./local-html-protocol";
 import { resolveDesktopPaths } from "./paths";
 import {
   WORKBENCH_ENTRY_URL,
-  WORKBENCH_ORIGIN,
+  WORKBENCH_SCHEME_PRIVILEGE,
   installWorkbenchProtocol,
   isAllowedNavigationUrl,
-  registerWorkbenchScheme,
   type ApiOriginObservation,
 } from "./workbench-protocol";
 
-registerWorkbenchScheme(protocol);
+protocol.registerSchemesAsPrivileged([WORKBENCH_SCHEME_PRIVILEGE, LOCAL_HTML_SCHEME_PRIVILEGE]);
 
 export type PickDataDirResult =
   | { status: "switched"; dataDir: string }
   | { status: "cancelled" }
   | { status: "rejected"; message: string };
 
+export type PickHtmlPathResult =
+  | { status: "picked"; path: string }
+  | { status: "cancelled" };
+
+export type RevealHtmlResult =
+  | { status: "revealed"; path: string }
+  | { status: "not-found" };
+
 let runtime: LocalRuntime | null = null;
 let userDataDir = "";
 let dataDirState: DataDirState = { dataDir: "", configured: false };
 let switching: Promise<unknown> = Promise.resolve();
 let quitReady = false;
+const htmlRegistry = new HtmlRegistryStore();
 
 function openRuntime(dataDir: string): Promise<LocalRuntime> {
   const paths = resolveDesktopPaths(userDataDir, dataDir);
@@ -68,11 +83,28 @@ function createMainWindow(preloadPath: string): BrowserWindow {
   });
 
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-  win.webContents.on("will-navigate", (event, targetUrl) => {
-    if (!isAllowedNavigationUrl(targetUrl)) {
-      event.preventDefault();
+
+  const guardNavigation = (details: {
+    url: string;
+    isMainFrame: boolean;
+    frame: { url: string } | null;
+    preventDefault(): void;
+  }): void => {
+    if (details.isMainFrame) {
+      if (!isAllowedNavigationUrl(details.url)) {
+        details.preventDefault();
+      }
+      return;
     }
-  });
+    const currentUrl = details.frame?.url;
+    if (!isAllowedSubframeNavigationUrl(details.url, (id) => htmlRegistry.has(id), currentUrl)) {
+      details.preventDefault();
+    }
+  };
+
+  win.webContents.on("will-navigate", guardNavigation);
+  win.webContents.on("will-frame-navigate", guardNavigation);
+  win.webContents.on("will-redirect", guardNavigation);
 
   void win.loadURL(WORKBENCH_ENTRY_URL);
   return win;
@@ -121,13 +153,16 @@ async function switchDataDir(nextDir: string, sender: BrowserWindow | null): Pro
     throw error;
   }
   dataDirState = { dataDir: nextDir, configured: true };
-  if (nextDir !== previous.dataDir && sender !== null && !sender.isDestroyed()) {
-    void sender.loadURL(WORKBENCH_ENTRY_URL);
+  if (nextDir !== previous.dataDir) {
+    await htmlRegistry.load(nextDir);
+    if (sender !== null && !sender.isDestroyed()) {
+      void sender.loadURL(WORKBENCH_ENTRY_URL);
+    }
   }
   return dataDirState;
 }
 
-function registerDataDirIpc(): void {
+function registerDesktopIpc(): void {
   ipcMain.handle("workbench:data-dir:get", (event): DataDirState => {
     if (!isTrustedSender(event)) {
       throw new Error("Forbidden sender");
@@ -163,6 +198,56 @@ function registerDataDirIpc(): void {
     const state = await enqueueSwitch(() => switchDataDir(valid, sender));
     return { status: "switched", dataDir: state.dataDir };
   });
+
+  ipcMain.handle("workbench:html:pick-file", async (event): Promise<PickHtmlPathResult> => {
+    if (!isTrustedSender(event)) {
+      throw new Error("Forbidden sender");
+    }
+    const sender = BrowserWindow.fromWebContents(event.sender);
+    const options = {
+      properties: ["openFile" as const],
+      filters: [{ name: "HTML 文件", extensions: ["html", "htm"] }],
+    };
+    const picked = sender === null
+      ? await dialog.showOpenDialog(options)
+      : await dialog.showOpenDialog(sender, options);
+    const chosen = picked.filePaths[0];
+    if (picked.canceled || chosen === undefined) {
+      return { status: "cancelled" };
+    }
+    return { status: "picked", path: chosen };
+  });
+
+  ipcMain.handle("workbench:html:pick-dir", async (event): Promise<PickHtmlPathResult> => {
+    if (!isTrustedSender(event)) {
+      throw new Error("Forbidden sender");
+    }
+    const sender = BrowserWindow.fromWebContents(event.sender);
+    const options = { properties: ["openDirectory" as const] };
+    const picked = sender === null
+      ? await dialog.showOpenDialog(options)
+      : await dialog.showOpenDialog(sender, options);
+    const chosen = picked.filePaths[0];
+    if (picked.canceled || chosen === undefined) {
+      return { status: "cancelled" };
+    }
+    return { status: "picked", path: chosen };
+  });
+
+  ipcMain.handle("workbench:html:reveal", (event, rawId: unknown): RevealHtmlResult => {
+    if (!isTrustedSender(event)) {
+      throw new Error("Forbidden sender");
+    }
+    if (typeof rawId !== "string" || rawId.trim() === "") {
+      return { status: "not-found" };
+    }
+    const entry = htmlRegistry.get(rawId);
+    if (entry === null) {
+      return { status: "not-found" };
+    }
+    shell.showItemInFolder(entry.path);
+    return { status: "revealed", path: entry.path };
+  });
 }
 
 const logApiOrigin = process.env.WORKBENCH_LOG_API_ORIGIN === "1"
@@ -192,9 +277,12 @@ app.on("before-quit", (event) => {
 void app.whenReady().then(async () => {
   userDataDir = resolve(app.getPath("userData"));
   dataDirState = await readDataDir(userDataDir);
+  await htmlRegistry.load(dataDirState.dataDir);
   runtime = await openRuntime(dataDirState.dataDir);
-  installWorkbenchProtocol(protocol, currentRuntimeFetch, logApiOrigin);
-  registerDataDirIpc();
+  const desktopApiFetch = createDesktopApiHandler(htmlRegistry);
+  installWorkbenchProtocol(protocol, currentRuntimeFetch, logApiOrigin, desktopApiFetch);
+  installLocalHtmlProtocol(protocol, (id) => htmlRegistry.get(id));
+  registerDesktopIpc();
   const { preloadPath } = resolveDesktopPaths(userDataDir);
   createMainWindow(preloadPath);
 
