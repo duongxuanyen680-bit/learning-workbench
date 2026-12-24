@@ -503,6 +503,30 @@ test("硬验收 3+4：点击打开三份本地 HTML 且相对资源生效，展�
       false,
       "驾驶舱内嵌套的 about:blank 子框不应跳到复习计划登记项",
     );
+
+    // 两层嵌套 about:blank：内层 about:blank 沿父框链仍归属驾驶舱，不能跳到复习计划登记项
+    await cockpitFrame.evaluate(() => {
+      const outer = document.createElement("iframe");
+      outer.id = "nested-blank-outer";
+      document.body.appendChild(outer);
+    });
+    const outerHandle = await cockpitFrame.locator("#nested-blank-outer").elementHandle();
+    const outerFrame = await outerHandle.contentFrame();
+    assert.ok(outerFrame, "外层 about:blank 子框应存在");
+    assert.equal(outerFrame.url(), "about:blank");
+    await outerFrame.evaluate((target) => {
+      const inner = document.createElement("iframe");
+      inner.id = "nested-blank-inner";
+      document.body.appendChild(inner);
+      inner.src = target;
+    }, `local-html://${planId}/复习计划.html`);
+    await page.waitForTimeout(1000);
+    t.diagnostic("两层嵌套后的框: " + JSON.stringify(page.frames().map((frame) => frame.url())));
+    assert.equal(
+      page.frames().some((frame) => frame.url().startsWith(`local-html://${planId}/`)),
+      false,
+      "驾驶舱内两层嵌套的 about:blank 子框不应跳到复习计划登记项",
+    );
     await clickEntry(planId);
     await until(async () => {
       const frame = findLocalHtmlFrame(page, planId);

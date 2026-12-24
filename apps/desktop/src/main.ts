@@ -69,6 +69,23 @@ async function closeRuntime(): Promise<void> {
   }
 }
 
+interface NavigationFrame {
+  url: string;
+  parent: NavigationFrame | null;
+}
+
+/** 从子框自身沿父框链向上，返回遇到的第一个 local-html:// 框的 URL；整条链都不是 local-html（如主框直接挂的展台框）则返回 undefined。 */
+function findLocalHtmlOwnerUrl(frame: NavigationFrame): string | undefined {
+  const seen = new Set<NavigationFrame>();
+  for (let current: NavigationFrame | null = frame; current !== null && !seen.has(current); current = current.parent) {
+    seen.add(current);
+    if (extractLocalHtmlEntryId(current.url) !== null) {
+      return current.url;
+    }
+  }
+  return undefined;
+}
+
 function createMainWindow(preloadPath: string): BrowserWindow {
   const win = new BrowserWindow({
     width: 1280,
@@ -88,19 +105,23 @@ function createMainWindow(preloadPath: string): BrowserWindow {
   const guardNavigation = (details: {
     url: string;
     isMainFrame: boolean;
-    frame: { url: string; parent: { url: string } | null } | null;
+    frame: NavigationFrame | null;
     preventDefault(): void;
   }): void => {
+    // 框已销毁或拿不到时无法判断归属，一律拒绝。
+    const frame = details.frame;
+    if (frame == null) {
+      details.preventDefault();
+      return;
+    }
     if (details.isMainFrame) {
       if (!isAllowedNavigationUrl(details.url)) {
         details.preventDefault();
       }
       return;
     }
-    // 空白或尚未加载的子框以父框所在的 local-html 登记项为准，嵌套框不能借 about:blank 跳到别的登记项。
-    const frame = details.frame;
-    const currentId = frame === null ? null : extractLocalHtmlEntryId(frame.url);
-    const anchorUrl = currentId === null ? frame?.parent?.url : frame?.url;
+    // 空白或尚未加载的子框沿父框链向上找第一个 local-html 登记项作为归属，多层嵌套 about:blank 也不能跳到别的登记项。
+    const anchorUrl = findLocalHtmlOwnerUrl(frame);
     if (!isAllowedSubframeNavigationUrl(details.url, (id) => htmlRegistry.has(id), anchorUrl)) {
       details.preventDefault();
     }
