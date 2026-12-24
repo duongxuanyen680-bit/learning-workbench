@@ -1,0 +1,192 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+import { launchDesktopSession } from "../scripts/desktop-session.mjs";
+
+async function until(check, message, ms = 15000) {
+  const deadline = performance.now() + ms;
+  let last = null;
+  while (performance.now() < deadline) {
+    try {
+      if (await check()) {
+        return;
+      }
+    } catch (error) {
+      last = error;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  throw new Error(last ? message + ": " + last : message);
+}
+
+function api(page, pathname, init = {}) {
+  return page.evaluate(
+    async ({ pathname, init }) => {
+      const response = await fetch(pathname, init);
+      const text = await response.text();
+      let body = null;
+      try {
+        body = text ? JSON.parse(text) : null;
+      } catch {
+        body = null;
+      }
+      return { status: response.status, body, text };
+    },
+    { pathname, init },
+  );
+}
+
+function jsonInit(method, body) {
+  return { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) };
+}
+
+async function waitForShell(page) {
+  await page.locator("nav.side").waitFor({ timeout: 15000 });
+}
+
+async function dismissFirstLaunchIfPresent(page) {
+  const dialog = page.getByRole("dialog", { name: "选择数据目录" });
+  try {
+    await dialog.waitFor({ timeout: 3000 });
+    await dialog.getByRole("button", { name: "使用默认目录", exact: true }).click();
+    await dialog.waitFor({ state: "detached", timeout: 15000 });
+  } catch {
+    // already configured
+  }
+}
+
+async function listPages(page) {
+  const result = await api(page, "/api/pages");
+  assert.equal(result.status, 200, result.text);
+  return result.body.pages ?? result.body.items ?? result.body;
+}
+
+async function findPageId(page, title) {
+  let id = null;
+  await until(async () => {
+    const found = (await listPages(page)).find((item) => item.title === title);
+    id = found?.id ?? null;
+    return id !== null;
+  }, "页面已保存: " + title);
+  return id;
+}
+
+/** 在窗口里用界面新建笔记并输入正文。 */
+async function createNoteInUi(page, title, body) {
+  await page.locator('nav a[href="#/library"]').click();
+  await page.getByRole("button", { name: "新建页面", exact: true }).click();
+  const titleInput = page.getByLabel("页面标题");
+  await titleInput.waitFor({ timeout: 15000 });
+  await titleInput.fill(title);
+  await titleInput.press("Enter").catch(() => undefined);
+  await page.locator(".bn-editor").waitFor({ timeout: 15000 });
+  await page.locator(".bn-editor").click();
+  await page.keyboard.type(body);
+  await until(async () => (await page.locator(".bn-editor").innerText()).includes(body), "正文写入编辑器");
+  await titleInput.blur();
+  const id = await findPageId(page, title);
+  await until(async () => {
+    const blocks = await api(page, "/api/pages/" + id + "/blocks");
+    return blocks.status === 200 && blocks.text.includes(body);
+  }, "正文已保存: " + body);
+  return id;
+}
+
+async function snapshotDir(dir) {
+  const out = {};
+  async function walk(current, prefix) {
+    let entries;
+    try {
+      entries = await readdir(current, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const full = path.join(current, entry.name);
+      if (entry.isDirectory()) {
+        await walk(full, prefix + entry.name + "/");
+      } else {
+        out[prefix + entry.name] = createHash("sha256").update(await readFile(full)).digest("hex");
+      }
+    }
+  }
+  await walk(dir, "");
+  return out;
+}
+
+function assertNoBom(bytes, label) {
+  assert.notEqual(bytes[0], 0xef, label + " 不应带 BOM");
+}
+
+test("桌面窗口：笔记与数据库 2 秒内镜像到 mirror/，再编辑自动更新；切目录后旧目录镜像不再变化", async () => {
+  const dirA = await mkdtemp(path.join(os.tmpdir(), "workbench-mirror-desk-a-"));
+  const dirB = await mkdtemp(path.join(os.tmpdir(), "workbench-mirror-desk-b-"));
+  let session = null;
+  try {
+    session = await launchDesktopSession({ userDataDir: dirA });
+    let page = session.page;
+    await waitForShell(page);
+    await dismissFirstLaunchIfPresent(page);
+
+    const noteId = await createNoteInUi(page, "镜像笔记甲", "第一版正文 MIRRORONE");
+    const host = await api(page, "/api/pages", jsonInit("POST", { title: "镜像库宿主", icon: null, parentId: null }));
+    assert.equal(host.status, 201, host.text);
+    const database = await api(page, "/api/databases", jsonInit("POST", { pageId: host.body.id, placement: "page" }));
+    assert.equal(database.status, 201, database.text);
+    const dbId = database.body.id;
+
+    const mdA = path.join(dirA, "mirror", "pages", noteId + ".md");
+    const csvA = path.join(dirA, "mirror", "databases", dbId + ".csv");
+    await until(async () => (await readFile(mdA, "utf8")).includes("第一版正文 MIRRORONE"), "mirror 未在 2 秒内写入笔记", 2000);
+    await until(() => existsSync(csvA), "mirror 未在 2 秒内写入数据库", 2000);
+    const mdBytes = await readFile(mdA);
+    assertNoBom(mdBytes, "mirror md");
+    assert.equal(mdBytes.toString("utf8").startsWith("# 镜像笔记甲"), true);
+    assertNoBom(await readFile(csvA), "mirror csv");
+
+    // 窗口内再次编辑正文
+    await page.locator(".bn-editor").click();
+    await page.keyboard.press("Control+End");
+    await page.keyboard.type(" 第二版追加 MIRRORTWO");
+    await until(async () => {
+      const blocks = await api(page, "/api/pages/" + noteId + "/blocks");
+      return blocks.status === 200 && blocks.text.includes("MIRRORTWO");
+    }, "第二次编辑已保存");
+    await until(async () => (await readFile(mdA, "utf8")).includes("MIRRORTWO"), "再次编辑后 mirror 未自动更新", 2000);
+    assert.equal((await readFile(mdA, "utf8")).includes("MIRRORONE"), true);
+
+    // 切到目录 B
+    await session.app.evaluate(({ dialog }, stub) => {
+      dialog.showOpenDialog = async () => stub;
+    }, { canceled: false, filePaths: [dirB] });
+    await page.evaluate(() => {
+      window.location.hash = "#/settings";
+    });
+    await page.getByRole("heading", { level: 1, name: "设置", exact: true }).waitFor({ timeout: 15000 });
+    const beforeA = await snapshotDir(path.join(dirA, "mirror"));
+    const navigated = page.waitForEvent("framenavigated", { predicate: (frame) => frame === page.mainFrame(), timeout: 15000 });
+    await page.getByRole("button", { name: "更换目录", exact: true }).click();
+    await navigated;
+    await page.waitForLoadState("domcontentloaded");
+    await waitForShell(page);
+    page = session.page;
+
+    const noteB = await createNoteInUi(page, "镜像笔记乙", "乙目录正文 MIRRORBBB");
+    const mdB = path.join(dirB, "mirror", "pages", noteB + ".md");
+    await until(async () => (await readFile(mdB, "utf8")).includes("MIRRORBBB"), "B 的 mirror 未写入乙目录笔记", 2000);
+    assertNoBom(await readFile(mdB), "B mirror md");
+    await page.waitForTimeout(1000);
+    assert.deepEqual(await snapshotDir(path.join(dirA, "mirror")), beforeA, "切换后 A 的 mirror 不应再变化");
+    assert.equal(existsSync(path.join(dirB, "mirror", "pages", noteId + ".md")), false, "B 不应出现 A 的笔记");
+  } finally {
+    if (session !== null) {
+      await session.close();
+    }
+    await rm(dirA, { recursive: true, force: true }).catch(() => undefined);
+    await rm(dirB, { recursive: true, force: true }).catch(() => undefined);
+  }
+});

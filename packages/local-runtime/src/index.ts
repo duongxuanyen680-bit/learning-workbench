@@ -1,9 +1,12 @@
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { createAssetsFetcher } from "./assets";
+import { forUser } from "@workbench/dal";
+import { DEFAULT_USER_ID } from "@workbench/domain";
 import { createFsObjectStore } from "./fs-object-store";
 import { startHttpServer, type FetchHandler, type LocalHttpServer, type StartHttpServerOptions } from "./http-node";
 import { applyMigrations } from "./migrate";
+import { createMirrorWriter } from "./mirror";
 import { createProdHandler, type ProdHandler } from "./prod-handler";
 import { openSqliteD1, querySqlite, type SqliteD1 } from "./sqlite-d1";
 import { createTestHandler, type LocalHandlerDeps } from "./test-handler";
@@ -15,6 +18,10 @@ export { createAssetsFetcher };
 export { startHttpServer, type FetchHandler, type LocalHttpServer, type StartHttpServerOptions };
 export { createTestHandler, type LocalHandlerDeps };
 export { createProdHandler, type ProdHandler };
+
+export { createMirrorWriter, type MirrorWriter, type MirrorWriterOptions } from "./mirror";
+
+const WRITE_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
 export interface LocalRuntimeOptions {
   dataDir: string;
@@ -46,9 +53,22 @@ export async function openLocalRuntime(options: LocalRuntimeOptions): Promise<Lo
     objects: createFsObjectStore(blobsDir),
     assets: createAssetsFetcher(options.assetsDir),
   };
-  const fetch = options.mode === "test"
+  const mirror = options.mode === "prod"
+    ? createMirrorWriter({
+        dataDir: options.dataDir,
+        data: forUser(db, DEFAULT_USER_ID, deps.objects),
+      })
+    : null;
+  const handler = options.mode === "test"
     ? createTestHandler(deps)
     : createProdHandler(deps).fetch;
+  const fetch = async (request: Request): Promise<Response> => {
+    const response = await handler(request);
+    if (mirror !== null && response.ok && WRITE_METHODS.has(request.method.toUpperCase())) {
+      mirror.schedule();
+    }
+    return response;
+  };
 
   let closed = false;
   return {
@@ -59,6 +79,9 @@ export async function openLocalRuntime(options: LocalRuntimeOptions): Promise<Lo
         return;
       }
       closed = true;
+      if (mirror !== null) {
+        await mirror.close();
+      }
       db.close();
     },
   };
