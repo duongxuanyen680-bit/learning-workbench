@@ -12,6 +12,7 @@ export const pages = [
   { id: "review", hash: "review", label: "复习", nav: false, kind: "review" },
   { id: "trash", hash: "trash", label: "垃圾箱", nav: false, kind: "trash" },
   { id: "files", hash: "files", label: "资料库", nav: false, kind: "files" },
+  { id: "html", hash: "html", label: "展台", nav: false, kind: "html" },
   { id: "fault", hash: "fault", label: "故障", nav: false, kind: "fault" },
 ] as const;
 

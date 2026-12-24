@@ -1,4 +1,6 @@
-import { DatabaseSync, type SqliteRow, type SqliteValue, type StatementSync } from "node:sqlite";
+import { DatabaseSync, type StatementSync } from "node:sqlite";
+
+type SqliteValue = null | number | bigint | string | Uint8Array;
 
 export type SqliteD1 = D1Database & {
   close(): void;
@@ -43,7 +45,7 @@ function toSqliteValue(value: unknown): SqliteValue {
   throw new TypeError("Cannot bind " + typeof value + " to a SQLite parameter");
 }
 
-function plainRow(row: SqliteRow): Record<string, unknown> {
+function plainRow(row: Record<string, unknown>): Record<string, unknown> {
   return { ...row };
 }
 

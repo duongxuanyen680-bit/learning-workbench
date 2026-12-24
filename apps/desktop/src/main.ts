@@ -1,0 +1,319 @@
+import { app, BrowserWindow, dialog, ipcMain, protocol, shell, type IpcMainInvokeEvent } from "electron";
+import { resolve } from "node:path";
+import { openLocalRuntime, type LocalRuntime } from "@workbench/local-runtime";
+import { readDataDir, validateDataDir, writeDataDir, type DataDirState } from "./data-dir";
+import { createDesktopApiHandler } from "./desktop-api";
+import { HtmlRegistryStore } from "./html-registry";
+import {
+  LOCAL_HTML_SCHEME_PRIVILEGE,
+  extractLocalHtmlEntryId,
+  installLocalHtmlProtocol,
+  isAllowedSubframeNavigationUrl,
+} from "./local-html-protocol";
+import { resolveDesktopPaths } from "./paths";
+import {
+  WORKBENCH_ENTRY_URL,
+  WORKBENCH_SCHEME_PRIVILEGE,
+  installWorkbenchProtocol,
+  isAllowedNavigationUrl,
+  type ApiOriginObservation,
+} from "./workbench-protocol";
+
+protocol.registerSchemesAsPrivileged([WORKBENCH_SCHEME_PRIVILEGE, LOCAL_HTML_SCHEME_PRIVILEGE]);
+
+export type PickDataDirResult =
+  | { status: "switched"; dataDir: string }
+  | { status: "cancelled" }
+  | { status: "rejected"; message: string };
+
+export type PickHtmlPathResult =
+  | { status: "picked"; path: string }
+  | { status: "cancelled" };
+
+export type RevealHtmlResult =
+  | { status: "revealed"; path: string }
+  | { status: "not-found" };
+
+let runtime: LocalRuntime | null = null;
+let userDataDir = "";
+let dataDirState: DataDirState = { dataDir: "", configured: false };
+let switching: Promise<unknown> = Promise.resolve();
+let quitReady = false;
+const htmlRegistry = new HtmlRegistryStore();
+
+function openRuntime(dataDir: string): Promise<LocalRuntime> {
+  const paths = resolveDesktopPaths(userDataDir, dataDir);
+  return openLocalRuntime({
+    dataDir: paths.dataDir,
+    assetsDir: paths.assetsDir,
+    migrationsDir: paths.migrationsDir,
+    mode: "prod",
+    sqliteFileName: "workbench.sqlite",
+  });
+}
+
+/** 协议在启动时只安装一次，请求总是转给当前 runtime。 */
+function currentRuntimeFetch(request: Request): Promise<Response> {
+  const active = runtime;
+  if (active === null) {
+    return Promise.resolve(new Response("Service Unavailable", { status: 503 }));
+  }
+  return active.fetch(request);
+}
+
+async function closeRuntime(): Promise<void> {
+  const active = runtime;
+  runtime = null;
+  if (active !== null) {
+    await active.close();
+  }
+}
+
+interface NavigationFrame {
+  url: string;
+  parent: NavigationFrame | null;
+}
+
+/** 从子框自身沿父框链向上，返回遇到的第一个 local-html:// 框的 URL；整条链都不是 local-html（如主框直接挂的展台框）则返回 undefined。 */
+function findLocalHtmlOwnerUrl(frame: NavigationFrame): string | undefined {
+  const seen = new Set<NavigationFrame>();
+  for (let current: NavigationFrame | null = frame; current !== null && !seen.has(current); current = current.parent) {
+    seen.add(current);
+    if (extractLocalHtmlEntryId(current.url) !== null) {
+      return current.url;
+    }
+  }
+  return undefined;
+}
+
+function createMainWindow(preloadPath: string): BrowserWindow {
+  const win = new BrowserWindow({
+    width: 1280,
+    height: 800,
+    show: true,
+    webPreferences: {
+      preload: preloadPath,
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      webSecurity: true,
+    },
+  });
+
+  win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+
+  const guardNavigation = (details: {
+    url: string;
+    isMainFrame: boolean;
+    frame: NavigationFrame | null;
+    preventDefault(): void;
+  }): void => {
+    // 框已销毁或拿不到时无法判断归属，一律拒绝。
+    const frame = details.frame;
+    if (frame == null) {
+      details.preventDefault();
+      return;
+    }
+    if (details.isMainFrame) {
+      if (!isAllowedNavigationUrl(details.url)) {
+        details.preventDefault();
+      }
+      return;
+    }
+    // 空白或尚未加载的子框沿父框链向上找第一个 local-html 登记项作为归属，多层嵌套 about:blank 也不能跳到别的登记项。
+    const anchorUrl = findLocalHtmlOwnerUrl(frame);
+    if (!isAllowedSubframeNavigationUrl(details.url, (id) => htmlRegistry.has(id), anchorUrl)) {
+      details.preventDefault();
+    }
+  };
+
+  win.webContents.on("will-navigate", guardNavigation);
+  win.webContents.on("will-frame-navigate", guardNavigation);
+  win.webContents.on("will-redirect", guardNavigation);
+
+  void win.loadURL(WORKBENCH_ENTRY_URL);
+  return win;
+}
+
+function isTrustedSender(event: IpcMainInvokeEvent): boolean {
+  const frame = event.senderFrame;
+  if (frame === null || frame.parent !== null) {
+    return false;
+  }
+  // 自定义协议在 Node 的 URL.origin 里是 "null"，所以按协议与主机判断。
+  try {
+    const url = new URL(frame.url);
+    return url.protocol === "workbench:" && url.host === "app";
+  } catch {
+    return false;
+  }
+}
+
+/** 串行执行切换，避免并发切换交错关闭或打开 runtime。 */
+function enqueueSwitch<T>(task: () => Promise<T>): Promise<T> {
+  const next = switching.then(task, task);
+  switching = next.catch(() => undefined);
+  return next;
+}
+
+/** 关掉当前 runtime，写入新指针，用新目录重开，再重载窗口。旧目录数据留在原处。 */
+async function switchDataDir(nextDir: string, sender: BrowserWindow | null): Promise<DataDirState> {
+  const previous = dataDirState;
+  if (nextDir !== previous.dataDir) {
+    await closeRuntime();
+    try {
+      runtime = await openRuntime(nextDir);
+    } catch (error) {
+      runtime = await openRuntime(previous.dataDir);
+      throw error;
+    }
+  }
+  try {
+    await writeDataDir(userDataDir, nextDir);
+  } catch (error) {
+    if (nextDir !== previous.dataDir) {
+      await closeRuntime();
+      runtime = await openRuntime(previous.dataDir);
+    }
+    throw error;
+  }
+  dataDirState = { dataDir: nextDir, configured: true };
+  if (nextDir !== previous.dataDir) {
+    await htmlRegistry.load(nextDir);
+    if (sender !== null && !sender.isDestroyed()) {
+      void sender.loadURL(WORKBENCH_ENTRY_URL);
+    }
+  }
+  return dataDirState;
+}
+
+function registerDesktopIpc(): void {
+  ipcMain.handle("workbench:data-dir:get", (event): DataDirState => {
+    if (!isTrustedSender(event)) {
+      throw new Error("Forbidden sender");
+    }
+    return dataDirState;
+  });
+
+  ipcMain.handle("workbench:data-dir:default", (event): Promise<DataDirState> => {
+    if (!isTrustedSender(event)) {
+      throw new Error("Forbidden sender");
+    }
+    const sender = BrowserWindow.fromWebContents(event.sender);
+    return enqueueSwitch(() => switchDataDir(resolve(userDataDir), sender));
+  });
+
+  ipcMain.handle("workbench:data-dir:pick", async (event): Promise<PickDataDirResult> => {
+    if (!isTrustedSender(event)) {
+      throw new Error("Forbidden sender");
+    }
+    const sender = BrowserWindow.fromWebContents(event.sender);
+    const options = { properties: ["openDirectory" as const, "createDirectory" as const] };
+    const picked = sender === null
+      ? await dialog.showOpenDialog(options)
+      : await dialog.showOpenDialog(sender, options);
+    const chosen = picked.filePaths[0];
+    if (picked.canceled || chosen === undefined) {
+      return { status: "cancelled" };
+    }
+    const valid = await validateDataDir(chosen);
+    if (valid === null) {
+      return { status: "rejected", message: "所选位置不是可用的目录" };
+    }
+    const state = await enqueueSwitch(() => switchDataDir(valid, sender));
+    return { status: "switched", dataDir: state.dataDir };
+  });
+
+  ipcMain.handle("workbench:html:pick-file", async (event): Promise<PickHtmlPathResult> => {
+    if (!isTrustedSender(event)) {
+      throw new Error("Forbidden sender");
+    }
+    const sender = BrowserWindow.fromWebContents(event.sender);
+    const options = {
+      properties: ["openFile" as const],
+      filters: [{ name: "HTML 文件", extensions: ["html", "htm"] }],
+    };
+    const picked = sender === null
+      ? await dialog.showOpenDialog(options)
+      : await dialog.showOpenDialog(sender, options);
+    const chosen = picked.filePaths[0];
+    if (picked.canceled || chosen === undefined) {
+      return { status: "cancelled" };
+    }
+    return { status: "picked", path: chosen };
+  });
+
+  ipcMain.handle("workbench:html:pick-dir", async (event): Promise<PickHtmlPathResult> => {
+    if (!isTrustedSender(event)) {
+      throw new Error("Forbidden sender");
+    }
+    const sender = BrowserWindow.fromWebContents(event.sender);
+    const options = { properties: ["openDirectory" as const] };
+    const picked = sender === null
+      ? await dialog.showOpenDialog(options)
+      : await dialog.showOpenDialog(sender, options);
+    const chosen = picked.filePaths[0];
+    if (picked.canceled || chosen === undefined) {
+      return { status: "cancelled" };
+    }
+    return { status: "picked", path: chosen };
+  });
+
+  ipcMain.handle("workbench:html:reveal", (event, rawId: unknown): RevealHtmlResult => {
+    if (!isTrustedSender(event)) {
+      throw new Error("Forbidden sender");
+    }
+    if (typeof rawId !== "string" || rawId.trim() === "") {
+      return { status: "not-found" };
+    }
+    const entry = htmlRegistry.get(rawId);
+    if (entry === null) {
+      return { status: "not-found" };
+    }
+    shell.showItemInFolder(entry.path);
+    return { status: "revealed", path: entry.path };
+  });
+}
+
+const logApiOrigin = process.env.WORKBENCH_LOG_API_ORIGIN === "1"
+  ? (observation: ApiOriginObservation): void => {
+      process.stdout.write(`WORKBENCH_API_ORIGIN:${JSON.stringify(observation)}\n`);
+    }
+  : undefined;
+
+app.on("window-all-closed", () => {
+  app.quit();
+});
+
+app.on("before-quit", (event) => {
+  if (quitReady) {
+    return;
+  }
+  event.preventDefault();
+  void switching
+    .then(() => closeRuntime())
+    .catch(() => undefined)
+    .finally(() => {
+      quitReady = true;
+      app.quit();
+    });
+});
+
+void app.whenReady().then(async () => {
+  userDataDir = resolve(app.getPath("userData"));
+  dataDirState = await readDataDir(userDataDir);
+  await htmlRegistry.load(dataDirState.dataDir);
+  runtime = await openRuntime(dataDirState.dataDir);
+  const desktopApiFetch = createDesktopApiHandler(htmlRegistry);
+  installWorkbenchProtocol(protocol, currentRuntimeFetch, logApiOrigin, desktopApiFetch);
+  installLocalHtmlProtocol(protocol, (id) => htmlRegistry.get(id));
+  registerDesktopIpc();
+  const { preloadPath } = resolveDesktopPaths(userDataDir);
+  createMainWindow(preloadPath);
+
+  app.on("activate", () => {
+    if (BrowserWindow.getAllWindows().length === 0) {
+      createMainWindow(preloadPath);
+    }
+  });
+});
