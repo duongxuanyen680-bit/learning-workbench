@@ -5,7 +5,7 @@
   "license": "UNLICENSED",
   "type": "module",
   "engines": {
-    "node": ">=20.19.2"
+    "node": ">=24"
   },
   "workspaces": [
     "apps/*",
@@ -13,14 +13,13 @@
     "packages/*"
   ],
   "scripts": {
-    "build": "npm run typecheck && npm run build -w @workbench/web && npm run build -w @workbench/worker",
+    "build": "npm run typecheck && npm run build -w @workbench/web && tsc -p packages/local-runtime --noEmit",
     "typecheck": "tsc -p packages/domain --noEmit && tsc -p packages/dal --noEmit && tsc -p packages/modules --noEmit && tsc -p packages/local-runtime --noEmit && tsc -p apps/web --noEmit && tsc -p worker --noEmit",
-    "test": "node scripts/check-licenses.mjs && npm run build -w @workbench/web && node --require ./scripts/patch-dev-stop.cjs --test --test-concurrency=1 test/*.test.mjs",
+    "test": "node scripts/check-licenses.mjs && npm run build -w @workbench/web && node --test --test-concurrency=1 test/*.test.mjs",
     "check-licenses": "node scripts/check-licenses.mjs"
   },
   "devDependencies": {
     "playwright": "^1.55.0",
-    "typescript": "^5.6.3",
-    "wrangler": "3.114.17"
+    "typescript": "^5.6.3"
   }
 }

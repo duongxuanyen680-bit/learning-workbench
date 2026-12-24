@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, readFile, rm, unlink, writeFile } from "node:fs/promises";
 import { register } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -220,11 +220,13 @@ describe("subject migration", { concurrency: false }, () => {
 
   test("迁移报告记下复习行和复习记录的悬空数，且不改这两张表", async () => {
     const persistDir = await mkdtemp(path.join(tmpdir(), "workbench-subject-dangle-"));
-    const held = path.join(persistDir, "0016_subjects.sql");
+    // 同目录暂存，避免 persistDir 在 /tmp 时跨盘 rename 报 EXDEV。
+    const held = `${migrationPath}.held`;
     let moved = false;
     try {
-      await rename(migrationPath, held);
+      await copyFile(migrationPath, held);
       moved = true;
+      await unlink(migrationPath);
       applyMigrations(persistDir);
       await sqlFile(
         persistDir,
@@ -242,7 +244,8 @@ describe("subject migration", { concurrency: false }, () => {
            1, 2, 'learning', '2026-10-27', '2026-10-28', NULL, 'sess_old'
          );`,
       );
-      await rename(held, migrationPath);
+      await copyFile(held, migrationPath);
+      await unlink(held);
       moved = false;
       applyMigrations(persistDir);
       const report = sql(persistDir, "SELECT dangling_items, dangling_logs FROM review_subject_migration_report");
@@ -263,7 +266,8 @@ describe("subject migration", { concurrency: false }, () => {
       assert.deepEqual(logs, [{ id: "log_old", subject_id: "subj_old" }]);
     } finally {
       if (moved) {
-        await rename(held, migrationPath).catch(() => undefined);
+        await copyFile(held, migrationPath).catch(() => undefined);
+        await unlink(held).catch(() => undefined);
       }
       await rm(persistDir, { recursive: true, force: true });
     }

@@ -12,7 +12,6 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const USER_A = "usr_test_a";
 const USER_B = "usr_test_b";
 const HEADER = "x-workbench-test-user";
-const wranglerEnv = { ...process.env, CI: "1", WRANGLER_SEND_METRICS: "false" };
 const PDF = Buffer.from("%PDF-1.1\n1 0 obj<</Type/Catalog>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n");
 const TXT = Buffer.from("plain");
 const WORD = "矿石全文";
@@ -217,17 +216,10 @@ describe("pdf text", { concurrency: false }, () => {
     }
     execFileSync("npm", ["run", "build", "-w", "@workbench/worker"], {
       cwd: root,
-      env: wranglerEnv,
       stdio: "pipe",
     });
-    const dist = path.join(root, "worker", "dist");
-    for (const file of readdirSync(dist)) {
-      const full = path.join(dist, file);
-      if (!statSync(full).isFile()) {
-        continue;
-      }
-      assert.equal(readFileSync(full, "utf8").toLowerCase().includes(needle), false, file);
-    }
+    const prodEntry = path.join(root, "packages", "local-runtime", "src", "prod-handler.ts");
+    assert.equal(readFileSync(prodEntry, "utf8").toLowerCase().includes(needle), false, path.relative(root, prodEntry));
     for (const file of walk(path.join(root, "worker", "src"))) {
       const lines = readFileSync(file, "utf8").split("\n");
       lines.forEach((line, index) => {
