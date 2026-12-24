@@ -178,3 +178,23 @@ test("querySqlite 可执行写入并返回空数组", async () => {
   assert.deepEqual(querySqlite(file, "UPDATE users SET created_at = 8 WHERE id = 'usr_changes'"), []);
   assert.deepEqual(querySqlite(file, "SELECT created_at FROM users WHERE id = 'usr_changes'"), [{ created_at: 8 }]);
 });
+
+test("querySqlite 多语句脚本逐条执行，单语句查询仍返回行", async () => {
+  const file = path.join(dir, "multi.sqlite");
+  querySqlite(file, "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT);");
+  const script = [
+    "-- 种子数据",
+    "INSERT INTO items (name) VALUES ('甲;一');",
+    "INSERT INTO items (name) VALUES ('乙');",
+    "/* 末尾注释 */",
+    "",
+  ].join("\n");
+  assert.deepEqual(querySqlite(file, script), []);
+  assert.deepEqual(querySqlite(file, "SELECT name FROM items ORDER BY id;  "), [{ name: "甲;一" }, { name: "乙" }]);
+  assert.deepEqual(
+    querySqlite(file, "INSERT INTO items (name) VALUES ('丙') RETURNING name; -- 写入并返回"),
+    [{ name: "丙" }],
+  );
+  assert.deepEqual(querySqlite(file, "UPDATE items SET name = name WHERE id = 1; DELETE FROM items WHERE id = 2;"), []);
+  assert.deepEqual(querySqlite(file, "SELECT id FROM items ORDER BY id"), [{ id: 1 }, { id: 3 }]);
+});

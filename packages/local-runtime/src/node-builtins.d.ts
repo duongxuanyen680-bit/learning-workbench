@@ -9,6 +9,7 @@ declare module "node:sqlite" {
     get(...params: SqliteValue[]): SqliteRow | undefined;
     run(...params: SqliteValue[]): { changes: number | bigint; lastInsertRowid: number | bigint };
     columns(): { name: string | null }[];
+    readonly sourceSQL: string;
   }
 
   export class DatabaseSync {

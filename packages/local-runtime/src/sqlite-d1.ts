@@ -47,6 +47,18 @@ function plainRow(row: SqliteRow): Record<string, unknown> {
   return { ...row };
 }
 
+function hasStatement(handle: DatabaseSync, sql: string): boolean {
+  try {
+    handle.prepare(sql);
+    return true;
+  } catch (error) {
+    if (error instanceof Error && error.message === "The SQL query contains no statements.") {
+      return false;
+    }
+    throw error;
+  }
+}
+
 function isBoundStatement(statement: D1PreparedStatement): statement is BoundStatement {
   return "sql" in statement && "params" in statement;
 }
@@ -151,10 +163,16 @@ export function querySqlite(sqlitePath: string, sql: string): Record<string, unk
   try {
     handle.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
     const prepared = handle.prepare(sql);
-    if (prepared.columns().length > 0) {
-      return prepared.all().map(plainRow);
+    // prepare 只编译第一条语句；其后若还有语句，整段交给 exec 执行，避免后续语句被静默丢弃。
+    const rest = sql.slice(prepared.sourceSQL.length);
+    if (!hasStatement(handle, rest)) {
+      if (prepared.columns().length > 0) {
+        return prepared.all().map(plainRow);
+      }
+      prepared.run();
+      return [];
     }
-    prepared.run();
+    handle.exec(sql);
     return [];
   } finally {
     handle.close();
