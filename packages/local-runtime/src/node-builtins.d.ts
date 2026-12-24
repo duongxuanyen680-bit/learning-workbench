@@ -1,0 +1,30 @@
+// 仓库未安装 @types/node，这里只声明 local-runtime 用到的 Node 内建接口。
+
+declare module "node:sqlite" {
+  export type SqliteValue = null | number | bigint | string | Uint8Array;
+  export type SqliteRow = Record<string, SqliteValue>;
+
+  export class StatementSync {
+    all(...params: SqliteValue[]): SqliteRow[];
+    get(...params: SqliteValue[]): SqliteRow | undefined;
+    run(...params: SqliteValue[]): { changes: number | bigint; lastInsertRowid: number | bigint };
+    columns(): { name: string | null }[];
+  }
+
+  export class DatabaseSync {
+    constructor(path: string);
+    readonly isTransaction: boolean;
+    exec(sql: string): void;
+    prepare(sql: string): StatementSync;
+    close(): void;
+  }
+}
+
+declare module "node:fs" {
+  export function readdirSync(path: string): string[];
+  export function readFileSync(path: string, encoding: "utf8"): string;
+}
+
+declare module "node:path" {
+  export function join(...parts: string[]): string;
+}
