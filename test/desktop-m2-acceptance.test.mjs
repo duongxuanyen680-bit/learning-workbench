@@ -332,6 +332,9 @@ test("M2 硬验收 1+2+5：舱 2 与 CLI 逐项一致、全树 SHA-256 零变化
   const ownBridges = () => processesMatching("kaoyan-bridge.py").filter((pid) => !baselineBridges.has(pid));
   try {
     const fixture = await createKaoyanFixture(tmp);
+    // 硬验收 2：SHA-256 基线必须在 cliInspect、启动桌面与任何舱 2 读取之前采集
+    const fixtureBefore = await treeSha256(fixture.workspace);
+    const repoBefore = await treeSha256(KAOYAN_REPO);
     const expected = cliInspect(fixture.profilePath);
     assert.equal(expected.enabled_subjects.includes("politics"), false);
     const auditLog = path.join(tmp, "audit.log");
@@ -362,9 +365,6 @@ test("M2 硬验收 1+2+5：舱 2 与 CLI 逐项一致、全树 SHA-256 零变化
     assert.deepEqual(model.quality_warnings, expected.quality_warnings);
     assert.equal(model.weekly.sheets.length, expected.weekly_sheets, "周复盘份数应与 CLI weekly_sheets 一致");
     const enabled = expected.enabled_subjects;
-
-    const fixtureBefore = await treeSha256(fixture.workspace);
-    const repoBefore = await treeSha256(KAOYAN_REPO);
 
     // 硬验收 1：四个视图渲染启用科目、告警，且不出现停用的政治
     const seen = {};
@@ -694,11 +694,16 @@ test("M2 硬验收 4：保存不阻塞、mirror 2 秒内更新且无 BOM、切�
     // 界面新建笔记，再通过保存接口写入块级公式并计时
     const noteId = await createNoteInUi(page, "M2 验收笔记", "验收正文 M2ACCEPT");
     const mdA = path.join(dirA, "mirror", "pages", noteId + ".md");
+    // 先等上一轮镜像把新建笔记落盘，再静置超过防抖窗口，确保没有在途导出
+    await until(async () => existsSync(mdA) && (await readFile(mdA, "utf8")).includes("验收正文 M2ACCEPT"), "新建笔记未镜像", 5000);
+    await page.waitForTimeout(1000);
+    assert.equal((await readFile(mdA, "utf8")).includes("\\int_0^1"), false, "保存前镜像不应已含新公式");
     const save = await timedApi(page, "/api/pages/" + noteId + "/blocks", jsonInit("PUT", {
       upserts: [{ id: "m2-accept-math", parentBlockId: null, sortKey: "a1", type: "mathBlock", props: {}, content: "\\int_0^1 x^2\\,dx", baseVersion: null }],
       deletes: [],
     }));
     const mirroredAtReturn = existsSync(mdA) && (await readFile(mdA, "utf8")).includes("\\int_0^1");
+    assert.equal(mirroredAtReturn, false, "保存返回时镜像已含新公式，保存疑似等待了镜像写入");
     assert.equal(save.status, 200, save.text);
     await until(async () => (await readFile(mdA, "utf8")).includes("\\int_0^1"), "块级公式未在 2 秒内镜像", 2000);
 
@@ -707,9 +712,15 @@ test("M2 硬验收 4：保存不阻塞、mirror 2 秒内更新且无 BOM、切�
     const database = await api(page, "/api/databases", jsonInit("POST", { pageId: host.body.id, placement: "page" }));
     assert.equal(database.status, 201, database.text);
     const dbId = database.body.id;
-    const rowSave = await timedApi(page, "/api/databases/" + dbId + "/rows", jsonInit("POST", { title: "验收行甲" }));
-    assert.equal(rowSave.status, 201, rowSave.text);
     const csvA = path.join(dirA, "mirror", "databases", dbId + ".csv");
+    // 同样先等建库这一轮镜像落盘并静置，再新增行
+    await until(async () => existsSync(csvA), "新建数据库未镜像", 5000);
+    await page.waitForTimeout(1000);
+    assert.equal((await readFile(csvA, "utf8")).includes("验收行甲"), false, "新增前镜像不应已含新行");
+    const rowSave = await timedApi(page, "/api/databases/" + dbId + "/rows", jsonInit("POST", { title: "验收行甲" }));
+    const dbMirroredAtReturn = existsSync(csvA) && (await readFile(csvA, "utf8")).includes("验收行甲");
+    assert.equal(dbMirroredAtReturn, false, "新增行返回时镜像已含新行，写入疑似等待了镜像");
+    assert.equal(rowSave.status, 201, rowSave.text);
     await until(async () => existsSync(csvA) && (await readFile(csvA, "utf8")).includes("验收行甲"), "数据库未在 2 秒内镜像", 2000);
 
     const mdText = await readFile(mdA, "utf8");
@@ -718,7 +729,7 @@ test("M2 硬验收 4：保存不阻塞、mirror 2 秒内更新且无 BOM、切�
     const lines = mdText.split("\n").map((line) => line.trim());
     const open = lines.indexOf("$$");
     assert.ok(open >= 0 && lines[open + 1] === "\\int_0^1 x^2\\,dx" && lines[open + 2] === "$$", "mathBlock 应为独立三行 $$：\n" + mdText);
-    t.diagnostic("硬验收 4：保存块接口 " + save.ms.toFixed(1) + " ms，新增数据库行 " + rowSave.ms.toFixed(1) + " ms；保存返回时公式已镜像=" + mirroredAtReturn);
+    t.diagnostic("硬验收 4：保存块接口 " + save.ms.toFixed(1) + " ms，新增数据库行 " + rowSave.ms.toFixed(1) + " ms；保存返回时公式已镜像=" + mirroredAtReturn + "，新增行返回时已镜像=" + dbMirroredAtReturn);
     assert.ok(save.ms < 400, "保存接口耗时 " + save.ms + " ms，疑似等待镜像写入");
     assert.ok(rowSave.ms < 400, "数据库写入耗时 " + rowSave.ms + " ms，疑似等待镜像写入");
 
