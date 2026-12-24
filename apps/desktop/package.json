@@ -1,0 +1,19 @@
+{
+  "name": "@workbench/desktop",
+  "private": true,
+  "version": "0.0.0",
+  "license": "UNLICENSED",
+  "type": "module",
+  "main": "./dist/main.mjs",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "start": "electron ."
+  },
+  "dependencies": {
+    "@workbench/local-runtime": "*"
+  },
+  "devDependencies": {
+    "electron": "45.8.2",
+    "esbuild": "0.25.12"
+  }
+}

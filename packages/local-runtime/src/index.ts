@@ -21,6 +21,7 @@ export interface LocalRuntimeOptions {
   assetsDir: string;
   migrationsDir: string;
   mode: "test" | "prod";
+  sqliteFileName?: string;
 }
 
 export interface LocalRuntime {
@@ -32,7 +33,7 @@ export interface LocalRuntime {
 export async function openLocalRuntime(options: LocalRuntimeOptions): Promise<LocalRuntime> {
   const blobsDir = join(options.dataDir, "blobs");
   await mkdir(blobsDir, { recursive: true });
-  const sqlitePath = join(options.dataDir, "main.sqlite");
+  const sqlitePath = join(options.dataDir, options.sqliteFileName ?? "main.sqlite");
   const db = openSqliteD1(sqlitePath);
   try {
     applyMigrations(db, options.migrationsDir);
