@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, protocol, shell, type IpcMainInvokeEvent } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, protocol, session, shell, type IpcMainInvokeEvent } from "electron";
 import { resolve } from "node:path";
 import { openLocalRuntime, type LocalRuntime } from "@workbench/local-runtime";
 import { readDataDir, validateDataDir, writeDataDir, type DataDirState } from "./data-dir";
@@ -42,6 +42,8 @@ export type SaveKaoyanConfigResult =
   | { status: "rejected"; message: string };
 
 let runtime: LocalRuntime | null = null;
+let mainWindow: BrowserWindow | null = null;
+let mainPreloadPath = "";
 let userDataDir = "";
 let dataDirState: DataDirState = { dataDir: "", configured: false };
 let switching: Promise<unknown> = Promise.resolve();
@@ -99,6 +101,7 @@ function findLocalHtmlOwnerUrl(frame: NavigationFrame): string | undefined {
 }
 
 function createMainWindow(preloadPath: string): BrowserWindow {
+  mainPreloadPath = preloadPath;
   const win = new BrowserWindow({
     width: 1280,
     height: 800,
@@ -143,8 +146,64 @@ function createMainWindow(preloadPath: string): BrowserWindow {
   win.webContents.on("will-frame-navigate", guardNavigation);
   win.webContents.on("will-redirect", guardNavigation);
 
+  win.on("closed", () => {
+    if (mainWindow === win) {
+      mainWindow = null;
+    }
+  });
+
   void win.loadURL(WORKBENCH_ENTRY_URL);
+  mainWindow = win;
   return win;
+}
+
+function isLocalHtmlOrigin(value: string | undefined): boolean {
+  return typeof value === "string" && value.startsWith("local-html://");
+}
+
+/** 请求是否来自舱 3：initiator/referrer 为 local-html，或请求框及其父框链上出现 local-html（覆盖嵌套 about:blank）。 */
+function isRequestFromLocalHtml(details: {
+  frame?: NavigationFrame | null;
+  initiatorOrigin?: string;
+  referrer: string;
+}): boolean {
+  if (isLocalHtmlOrigin(details.initiatorOrigin) || isLocalHtmlOrigin(details.referrer)) {
+    return true;
+  }
+  const frame = details.frame;
+  return frame != null && findLocalHtmlOwnerUrl(frame) !== undefined;
+}
+
+function isExternalHttpUrl(rawUrl: string): boolean {
+  try {
+    const protocolName = new URL(rawUrl).protocol;
+    return protocolName === "http:" || protocolName === "https:";
+  } catch {
+    return false;
+  }
+}
+
+function installLocalHtmlNetworkBlock(): void {
+  session.defaultSession.webRequest.onBeforeRequest((details, callback) => {
+    const cancel = isExternalHttpUrl(details.url) && isRequestFromLocalHtml(details);
+    callback({ cancel });
+  });
+}
+
+/** 次实例请求唤回主窗口：最小化则还原，再显示并聚焦；窗口已关闭则重建。 */
+function revealMainWindow(): void {
+  const win = mainWindow;
+  if (win !== null && !win.isDestroyed()) {
+    if (win.isMinimized()) {
+      win.restore();
+    }
+    win.show();
+    win.focus();
+    return;
+  }
+  if (mainPreloadPath !== "" && app.isReady()) {
+    createMainWindow(mainPreloadPath);
+  }
 }
 
 function isTrustedSender(event: IpcMainInvokeEvent): boolean {
@@ -402,7 +461,21 @@ app.on("before-quit", (event) => {
     });
 });
 
+// Electron 启动时已应用 --user-data-dir，锁按最终 userData 目录划分。
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  quitReady = true;
+  app.quit();
+} else {
+  app.on("second-instance", () => {
+    revealMainWindow();
+  });
+}
+
 void app.whenReady().then(async () => {
+  if (!gotSingleInstanceLock) {
+    return;
+  }
   userDataDir = resolve(app.getPath("userData"));
   dataDirState = await readDataDir(userDataDir);
   await htmlRegistry.load(dataDirState.dataDir);
@@ -412,6 +485,7 @@ void app.whenReady().then(async () => {
   const kaoyanApiFetch = createKaoyanApiHandler(kaoyan);
   installWorkbenchProtocol(protocol, currentRuntimeFetch, logApiOrigin, desktopApiFetch, kaoyanApiFetch);
   installLocalHtmlProtocol(protocol, (id) => htmlRegistry.get(id));
+  installLocalHtmlNetworkBlock();
   registerDesktopIpc();
   const { preloadPath } = resolveDesktopPaths(userDataDir);
   createMainWindow(preloadPath);

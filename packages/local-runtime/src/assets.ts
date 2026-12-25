@@ -23,6 +23,12 @@ const MIME_BY_EXTENSION: Record<string, string> = {
   ttf: "font/ttf",
   otf: "font/otf",
   pdf: "application/pdf",
+  avif: "image/avif",
+  mp3: "audio/mpeg",
+  wav: "audio/wav",
+  ogg: "audio/ogg",
+  mp4: "video/mp4",
+  webm: "video/webm",
 };
 
 function mimeOf(file: string): string {

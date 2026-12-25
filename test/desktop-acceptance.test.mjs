@@ -476,10 +476,12 @@ test("硬验收 3+4：点击打开三份本地 HTML 且相对资源生效，展�
       assert.equal(res.ok, false, `${key} 必须失败: ${JSON.stringify(res)}`);
       assert.ok(res.status === 403 || res.status === "FETCH_THREW", `${key} 状态异常: ${res.status}`);
     }
-    for (const key of ["dotdot", "encodedDotdot", "encodedDotdotSlash", "symlinkEscape"]) {
+    for (const key of ["dotdot", "encodedDotdot", "encodedDotdotSlash"]) {
       assert.equal(report[key].status, 404, `${key} 应为 404: ${JSON.stringify(report[key])}`);
       assert.equal(report[key].leaked, false, `${key} 泄露了根外内容`);
     }
+    assert.equal(report.symlinkEscape.status, 403, `symlinkEscape（.txt）应为 403: ${JSON.stringify(report.symlinkEscape)}`);
+    assert.equal(report.symlinkEscape.leaked, false, "symlinkEscape 泄露了根外内容");
     assert.equal(report.postLocalHtml.status, 405, "对 local-html 发 POST 应为 405");
     assert.equal(report.crossEntry.ok, false, `A 不应读到 B 的文件: ${JSON.stringify(report.crossEntry)}`);
     assert.equal(report.crossEntry.leaked, false);
