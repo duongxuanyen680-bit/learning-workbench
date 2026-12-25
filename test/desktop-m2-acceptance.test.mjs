@@ -722,6 +722,14 @@ test("M2 硬验收 4：保存不阻塞、mirror 2 秒内更新且无 BOM、切�
     assert.equal(dbMirroredAtReturn, false, "新增行返回时镜像已含新行，写入疑似等待了镜像");
     assert.equal(rowSave.status, 201, rowSave.text);
     await until(async () => existsSync(csvA) && (await readFile(csvA, "utf8")).includes("验收行甲"), "数据库未在 2 秒内镜像", 2000);
+    const rowId = JSON.parse(rowSave.text).id;
+    const rowMdA = path.join(dirA, "mirror", "databases", dbId, "rows", rowId + ".md");
+    await until(() => existsSync(rowMdA), "数据库行正文未镜像到 rows/", 2000);
+    assertNoBom(await readFile(rowMdA), "数据库行正文 mirror");
+    assertNoBom(await readFile(path.join(dirA, "mirror", "README.md")), "mirror README");
+    const mirrorIndex = JSON.parse(await readFile(path.join(dirA, "mirror", "index.json"), "utf8"));
+    const dbMirror = mirrorIndex.databases.find((entry) => entry.id === dbId);
+    assert.ok(dbMirror && dbMirror.rows.some((r) => r.id === rowId && r.title === "验收行甲"), JSON.stringify(mirrorIndex));
 
     const mdText = await readFile(mdA, "utf8");
     assertNoBom(await readFile(mdA), "笔记 mirror");

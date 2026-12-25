@@ -6,7 +6,7 @@ import { createDesktopApiHandler } from "./desktop-api";
 import { HtmlRegistryStore } from "./html-registry";
 import { createKaoyanApiHandler, KaoyanService } from "./kaoyan-api";
 import { KaoyanBridge } from "./kaoyan-bridge";
-import { KaoyanConfigStore, type KaoyanConfigLoad } from "./kaoyan-config";
+import { KaoyanConfigStore, type KaoyanConfig, type KaoyanConfigLoad } from "./kaoyan-config";
 import {
   LOCAL_HTML_SCHEME_PRIVILEGE,
   extractLocalHtmlEntryId,
@@ -38,7 +38,7 @@ export type RevealHtmlResult =
   | { status: "not-found" };
 
 export type SaveKaoyanConfigResult =
-  | { status: "saved"; config: { profilePath: string; skillsRoot: string } }
+  | { status: "saved"; config: KaoyanConfig }
   | { status: "rejected"; message: string };
 
 let runtime: LocalRuntime | null = null;
@@ -204,15 +204,28 @@ async function switchDataDir(nextDir: string, sender: BrowserWindow | null): Pro
 
 async function pickKaoyanPath(
   event: IpcMainInvokeEvent,
-  kind: "profile" | "skills-root",
+  kind: "profile" | "skills-root" | "python",
 ): Promise<PickHtmlPathResult> {
   const sender = BrowserWindow.fromWebContents(event.sender);
-  const options = kind === "profile"
-    ? {
-        properties: ["openFile" as const],
-        filters: [{ name: "profile.json", extensions: ["json"] }],
-      }
-    : { properties: ["openDirectory" as const] };
+  const options =
+    kind === "profile"
+      ? {
+          properties: ["openFile" as const],
+          filters: [{ name: "profile.json", extensions: ["json"] }],
+        }
+      : kind === "python"
+        ? {
+            properties: ["openFile" as const],
+            ...(process.platform === "win32"
+              ? {
+                  filters: [
+                    { name: "Python", extensions: ["exe", "bat", "cmd"] },
+                    { name: "All Files", extensions: ["*"] },
+                  ],
+                }
+              : {}),
+          }
+        : { properties: ["openDirectory" as const] };
   const picked = sender === null
     ? await dialog.showOpenDialog(options)
     : await dialog.showOpenDialog(sender, options);
@@ -236,6 +249,13 @@ function registerDesktopIpc(): void {
       throw new Error("Forbidden sender");
     }
     return pickKaoyanPath(event, "skills-root");
+  });
+
+  ipcMain.handle("workbench:kaoyan:pick-python", (event): Promise<PickHtmlPathResult> => {
+    if (!isTrustedSender(event)) {
+      throw new Error("Forbidden sender");
+    }
+    return pickKaoyanPath(event, "python");
   });
 
   ipcMain.handle("workbench:kaoyan:config:get", (event): KaoyanConfigLoad => {

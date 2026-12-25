@@ -264,7 +264,7 @@ test("MirrorWriter：400ms 内连续 schedule 合并；导出进行中的新请�
     let version = 0;
     let failNext = false;
     const data = {
-      async exportWorkspace() {
+      async listPageTree() {
         calls += 1;
         const snapshot = version;
         await sleep(150);
@@ -272,7 +272,22 @@ test("MirrorWriter：400ms 内连续 schedule 合并；导出进行中的新请�
           failNext = false;
           throw new Error("模拟导出失败");
         }
-        return [{ name: "导出说明.txt", text: "" }, { name: "pages/p1.md", text: "v" + snapshot }];
+        return {
+          items: [{ id: "p1", parentId: null, title: "单飞页 v" + snapshot, icon: null, isFavorite: false, createdAt: "", updatedAt: "", version: snapshot }],
+          nextCursor: null,
+        };
+      },
+      async pageMarkdown(id) {
+        return { markdown: "v" + version, filename: id + ".md" };
+      },
+      async listVisibleDatabases() {
+        return { items: [], nextCursor: null };
+      },
+      async databaseCsv() {
+        return null;
+      },
+      async queryDatabase() {
+        return { items: [], nextCursor: null };
       },
     };
     const writer = createMirrorWriter({ dataDir, data });
@@ -321,6 +336,109 @@ test("MirrorWriter：400ms 内连续 schedule 合并；导出进行中的新请�
     writer.schedule();
     await sleep(600);
     assert.equal((await readdir(path.join(dataDir, "mirror", "pages"))).length, 1);
+  } finally {
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("mirror：205 个普通页面全量分页镜像不触发 200 条上限，同时 exportWorkspace 云端上限保持不变", async () => {
+  const dataDir = await makeDataDir("workbench-mirror-205-");
+  const runtime = await openRuntime(dataDir, "prod");
+  try {
+    const ids = [];
+    for (let i = 1; i <= 205; i += 1) {
+      const id = await createPage(runtime, "大库笔记-" + i);
+      ids.push(id);
+    }
+    await runtime.close();
+
+    const pagesDir = path.join(dataDir, "mirror", "pages");
+    const files = (await readdir(pagesDir)).filter((name) => name.endsWith(".md"));
+    assert.equal(files.length, 205, "205 个普通页面必须全部落盘到 mirror/pages/");
+    for (const id of [ids[0], ids[100], ids[204]]) {
+      const md = await readFile(path.join(pagesDir, id + ".md"), "utf8");
+      assert.ok(md.includes("大库笔记-"), md);
+    }
+
+    const readme = await readFile(path.join(dataDir, "mirror", "README.md"), "utf8");
+    assert.ok(readme.includes("只读镜像"), readme);
+    assert.ok(readme.includes("index.json"), readme);
+
+    const index = JSON.parse(await readFile(path.join(dataDir, "mirror", "index.json"), "utf8"));
+    assert.equal(index.pages.length, 205);
+    const hit = index.pages.find((entry) => entry.title === "大库笔记-205");
+    assert.deepEqual(hit, { id: ids[204], title: "大库笔记-205", path: "pages/" + ids[204] + ".md" });
+
+    // 确认云端 exportWorkspace 仍维持 200 条上限
+    const reopened = await openRuntime(dataDir, "prod");
+    try {
+      const exported = await call(reopened, "POST", "/api/account/export", { includeFiles: false });
+      assert.equal(exported.status, 400, "超过 200 条时云端导出仍应拒绝：" + exported.text);
+      assert.ok(exported.text.includes("Export is too large") || exported.text.includes("too large"), exported.text);
+    } finally {
+      await reopened.close();
+    }
+  } finally {
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("mirror：数据库行正文落盘到 databases/<dbId>/rows/<rowId>.md、index.json 可按标题检索、删行后清理旧文件", async () => {
+  const dataDir = await makeDataDir("workbench-mirror-db-rows-");
+  const runtime = await openRuntime(dataDir, "prod");
+  try {
+    const hostId = await createPage(runtime, "行正文宿主库");
+    const createdDb = await call(runtime, "POST", "/api/databases", { pageId: hostId, placement: "page" });
+    assert.equal(createdDb.status, 201, createdDb.text);
+    const dbId = createdDb.body.id;
+
+    const row1 = await call(runtime, "POST", "/api/databases/" + dbId + "/rows", { title: "错题行甲" });
+    const row2 = await call(runtime, "POST", "/api/databases/" + dbId + "/rows", { title: "错题行乙" });
+    assert.equal(row1.status, 201, row1.text);
+    assert.equal(row2.status, 201, row2.text);
+    await putBlocks(runtime, row1.body.id, [
+      block({ id: "r1-b1", content: "行甲正文：拉格朗日中值定理" }),
+      block({ id: "r1-b2", sortKey: "a1", type: "mathBlock", content: "f(b)-f(a)=f'(\\xi)(b-a)" }),
+    ]);
+    await putBlocks(runtime, row2.body.id, [block({ id: "r2-b1", content: "行乙正文：泰勒展开" })]);
+
+    const row1Md = path.join(dataDir, "mirror", "databases", dbId, "rows", row1.body.id + ".md");
+    const row2Md = path.join(dataDir, "mirror", "databases", dbId, "rows", row2.body.id + ".md");
+    await until(
+      async () => existsSync(row1Md) && (await readFile(row1Md, "utf8")).includes("拉格朗日中值定理"),
+      "行甲正文未镜像到 rows/",
+      3000,
+    );
+    await until(
+      async () => existsSync(row2Md) && (await readFile(row2Md, "utf8")).includes("泰勒展开"),
+      "行乙正文未镜像到 rows/",
+      3000,
+    );
+    assert.equal(existsSync(path.join(dataDir, "mirror", "pages", row1.body.id + ".md")), false, "数据库行不应放进 pages/");
+
+    const index = JSON.parse(await readFile(path.join(dataDir, "mirror", "index.json"), "utf8"));
+    const dbEntry = index.databases.find((entry) => entry.id === dbId);
+    assert.ok(dbEntry, "index.json 应包含该数据库");
+    assert.equal(dbEntry.csv, "databases/" + dbId + ".csv");
+    const row1Index = dbEntry.rows.find((r) => r.title === "错题行甲");
+    assert.deepEqual(row1Index, {
+      id: row1.body.id,
+      title: "错题行甲",
+      path: "databases/" + dbId + "/rows/" + row1.body.id + ".md",
+    });
+
+    // 删除行甲，验证旧 .md 消失
+    const deleted1 = await call(runtime, "DELETE", "/api/databases/" + dbId + "/rows/" + row1.body.id);
+    assert.equal(deleted1.status, 200, deleted1.text);
+    await until(() => !existsSync(row1Md), "删行后旧行 .md 未被清理", 3000);
+    assert.equal(existsSync(row2Md), true, "未删的行乙应保留");
+
+    // 删除行乙，验证空 rows/ 目录随之清理
+    const deleted2 = await call(runtime, "DELETE", "/api/databases/" + dbId + "/rows/" + row2.body.id);
+    assert.equal(deleted2.status, 200, deleted2.text);
+    await until(() => !existsSync(path.join(dataDir, "mirror", "databases", dbId)), "全部删行后空数据库行目录应清理", 3000);
+
+    await runtime.close();
   } finally {
     await rm(dataDir, { recursive: true, force: true });
   }

@@ -2750,7 +2750,8 @@ dialog h2 {
 .ky-tab.is-active { background: var(--hover); font-weight: 600; text-decoration: underline; text-underline-offset: 4px; }
 .ky-chip { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; padding: 4px 12px; border-radius: 999px; background: var(--hover); color: var(--muted); font-size: 12px; align-self: flex-start; }
 .ky-filters { display: flex; flex-wrap: wrap; gap: 8px; }
-.ky-filters input, .ky-filters select { min-height: 36px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--page); color: var(--text); font: inherit; font-size: 14px; max-width: 100%; }
+.ky-filters input, .ky-filters select, .ky-config-input { min-height: 36px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--page); color: var(--text); font: inherit; font-size: 14px; max-width: 100%; }
+.ky-config-input { flex: 1 1 220px; min-width: 0; }
 .ky-filters input { flex: 1 1 200px; }
 .ky-table-wrap { overflow-x: auto; border-radius: 12px; }
 .ky-table { width: 100%; border-collapse: collapse; font-size: 14px; }

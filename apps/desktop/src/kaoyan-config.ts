@@ -8,6 +8,7 @@ export const KAOYAN_BUILDER_RELATIVE = join("skills", "kaoyan-dashboard", "scrip
 export interface KaoyanConfig {
   profilePath: string;
   skillsRoot: string;
+  pythonPath?: string;
 }
 
 export interface KaoyanInspect {
@@ -62,7 +63,7 @@ export async function validateKaoyanConfig(input: unknown): Promise<{ config: Ka
   if (!isRecord(input)) {
     return { message: "考研配置必须是 JSON 对象" };
   }
-  const { profilePath, skillsRoot } = input;
+  const { profilePath, skillsRoot, pythonPath } = input;
   if (typeof profilePath !== "string" || !isAbsolute(profilePath)) {
     return { message: "profilePath 必须是绝对路径" };
   }
@@ -78,7 +79,28 @@ export async function validateKaoyanConfig(input: unknown): Promise<{ config: Ka
   if (!(await isFile(join(skillsRoot, KAOYAN_BUILDER_RELATIVE)))) {
     return { message: `所选目录不是完整的 kaoyan-skills（缺少 ${KAOYAN_BUILDER_RELATIVE}）：${skillsRoot}` };
   }
-  return { config: { profilePath: resolve(profilePath), skillsRoot: resolve(skillsRoot) } };
+  let resolvedPython: string | undefined;
+  if (pythonPath !== undefined && pythonPath !== null) {
+    if (typeof pythonPath !== "string") {
+      return { message: "pythonPath 必须是字符串" };
+    }
+    const trimmed = pythonPath.trim();
+    if (trimmed !== "") {
+      if (!isAbsolute(trimmed)) {
+        return { message: "pythonPath 必须是绝对路径" };
+      }
+      if (!(await isFile(trimmed))) {
+        return { message: `自定义 Python 不存在或不是文件：${trimmed}` };
+      }
+      resolvedPython = resolve(trimmed);
+    }
+  }
+  const config: KaoyanConfig = {
+    profilePath: resolve(profilePath),
+    skillsRoot: resolve(skillsRoot),
+    ...(resolvedPython === undefined ? {} : { pythonPath: resolvedPython }),
+  };
+  return { config };
 }
 
 export async function readKaoyanConfig(dataDir: string): Promise<KaoyanConfigLoad> {
