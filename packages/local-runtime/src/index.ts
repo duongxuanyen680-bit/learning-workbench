@@ -33,6 +33,7 @@ export interface LocalRuntimeOptions {
 
 export interface LocalRuntime {
   fetch(request: Request): Promise<Response>;
+  runScheduled(now?: number): Promise<void>;
   close(): Promise<void>;
   sqlitePath: string;
 }
@@ -59,9 +60,8 @@ export async function openLocalRuntime(options: LocalRuntimeOptions): Promise<Lo
         data: forUser(db, DEFAULT_USER_ID, deps.objects),
       })
     : null;
-  const handler = options.mode === "test"
-    ? createTestHandler(deps)
-    : createProdHandler(deps).fetch;
+  const prod = options.mode === "prod" ? createProdHandler(deps) : null;
+  const handler = prod !== null ? prod.fetch : createTestHandler(deps);
   const fetch = async (request: Request): Promise<Response> => {
     const response = await handler(request);
     if (mirror !== null && response.ok && WRITE_METHODS.has(request.method.toUpperCase())) {
@@ -74,6 +74,12 @@ export async function openLocalRuntime(options: LocalRuntimeOptions): Promise<Lo
   return {
     fetch,
     sqlitePath,
+    async runScheduled(now?: number) {
+      if (closed || prod === null) {
+        return;
+      }
+      await prod.runScheduled(now);
+    },
     async close() {
       if (closed) {
         return;

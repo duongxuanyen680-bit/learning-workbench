@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { constants } from "node:fs";
-import { access, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { access, lstat, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
@@ -120,6 +120,9 @@ export function parseActionRequest(segment: string, body: unknown): ParsedAction
       if (!nonEmptyString(body.batch_id)) {
         return bad("batch_id 必须是非空字符串");
       }
+      if (body.plan_id !== undefined && !nonEmptyString(body.plan_id)) {
+        return bad("plan_id 必须是非空字符串");
+      }
       if (!Array.isArray(body.entries) || body.entries.length === 0) {
         return bad("entries 必须是非空数组");
       }
@@ -214,6 +217,7 @@ export function buildCliArgv(
         op: "feedback",
         date: body.date,
         batch_id: body.batch_id,
+        ...(typeof body.plan_id === "string" && body.plan_id.trim() !== "" ? { plan_id: body.plan_id.trim() } : {}),
         entries: body.entries,
       };
       return { argv: [scriptPath, "--input", context.inputPath], input: JSON.stringify(request) };
@@ -282,18 +286,36 @@ export function invalidatePythonLaunchCache(): void {
   pythonLaunchCache.clear();
 }
 
-async function isNonEmptyExecutable(filePath: string, platform: NodeJS.Platform): Promise<boolean> {
+const WINDOWS_BATCH_RE = /\.(bat|cmd)$/i;
+
+export async function isExecutableCandidate(filePath: string, platform: NodeJS.Platform): Promise<boolean> {
+  if (platform === "win32" && WINDOWS_BATCH_RE.test(filePath)) {
+    return false;
+  }
   try {
     const info = await stat(filePath);
     if (!info.isFile() || info.size === 0) return false;
     await access(filePath, platform === "win32" ? constants.F_OK : constants.X_OK);
     return true;
-  } catch {
+  } catch (error) {
+    // Windows 10/11 商店版 Python 的 WindowsApps App Execution Alias 调用 stat() 会抛 EACCES，
+    // 但 lstat() 为符号链接/重解析点且 access(F_OK) 可通过、直接 spawn 可正常运行；交给 probePython 实跑判定。
+    if (platform === "win32" && isRecord(error) && (error.code === "EACCES" || error.code === "EPERM")) {
+      try {
+        const link = await lstat(filePath);
+        if (link.isSymbolicLink() || link.isFile()) {
+          await access(filePath, constants.F_OK);
+          return true;
+        }
+      } catch {
+        return false;
+      }
+    }
     return false;
   }
 }
 
-function probePython(
+export function probePython(
   command: string,
   prefixArgs: readonly string[],
   env: NodeJS.ProcessEnv,
@@ -336,8 +358,8 @@ async function findCandidatesOnPath(
   platform: NodeJS.Platform,
   env: NodeJS.ProcessEnv,
 ): Promise<string[]> {
-  const dirs = (env.PATH ?? "").split(delimiter).filter((dir) => dir !== "");
-  const extensions = platform === "win32" ? ["", ".exe", ".bat", ".cmd"] : [""];
+  const dirs = (env.PATH ?? env.Path ?? "").split(delimiter).filter((dir) => dir !== "");
+  const extensions = platform === "win32" ? [".exe", ""] : [""];
   const matches: string[] = [];
   const seen = new Set<string>();
   for (const dir of dirs) {
@@ -345,7 +367,7 @@ async function findCandidatesOnPath(
       const fullPath = join(dir, name + ext);
       if (seen.has(fullPath)) continue;
       seen.add(fullPath);
-      if (await isNonEmptyExecutable(fullPath, platform)) {
+      if (await isExecutableCandidate(fullPath, platform)) {
         matches.push(fullPath);
       }
     }
@@ -357,6 +379,7 @@ async function findCandidatesOnPath(
  * 只读桥与写回 CLI 共用的解释器解析：
  * 优先级：explicit（测试覆盖）> configuredPath（自定义路径）> WORKBENCH_KAOYAN_PYTHON > PATH 真实探活。
  * explicit 与 WORKBENCH_KAOYAN_PYTHON 跳过 -c 探活以兼容测试 audit 包装器。
+ * 仅缓存成功结果，避免中途安装 Python 后刷新仍命中失败缓存。
  */
 export async function resolvePythonLaunch(input: ResolvePythonOptions = {}): Promise<PythonLaunch> {
   const platform = input.platform ?? process.platform;
@@ -364,7 +387,8 @@ export async function resolvePythonLaunch(input: ResolvePythonOptions = {}): Pro
   const explicit = input.explicit?.trim() ?? "";
   const configuredPath = input.configuredPath?.trim() ?? "";
   const envBin = env.WORKBENCH_KAOYAN_PYTHON?.trim() ?? "";
-  const cacheKey = JSON.stringify([platform, explicit, configuredPath, envBin, env.PATH ?? ""]);
+  const pathVar = env.PATH ?? env.Path ?? "";
+  const cacheKey = JSON.stringify([platform, explicit, configuredPath, envBin, pathVar]);
   const cached = pythonLaunchCache.get(cacheKey);
   if (cached !== undefined) {
     return cached;
@@ -374,14 +398,21 @@ export async function resolvePythonLaunch(input: ResolvePythonOptions = {}): Pro
   if (explicit !== "") {
     result = { ok: true, command: explicit, prefixArgs: [] };
   } else if (configuredPath !== "") {
-    const valid =
-      (await isNonEmptyExecutable(configuredPath, platform)) && (await probePython(configuredPath, [], env));
-    result = valid
-      ? { ok: true, command: configuredPath, prefixArgs: [] }
-      : {
-          ok: false,
-          message: `自定义 Python 路径不可用（需要 Python 3.10+）：${configuredPath}。${PYTHON_MISSING_HINT}`,
-        };
+    if (platform === "win32" && WINDOWS_BATCH_RE.test(configuredPath)) {
+      result = {
+        ok: false,
+        message: `Windows 下不支持直接启动 .bat 或 .cmd 包装脚本，请选择真实的 python.exe：${configuredPath}。${PYTHON_MISSING_HINT}`,
+      };
+    } else {
+      const valid =
+        (await isExecutableCandidate(configuredPath, platform)) && (await probePython(configuredPath, [], env));
+      result = valid
+        ? { ok: true, command: configuredPath, prefixArgs: [] }
+        : {
+            ok: false,
+            message: `自定义 Python 路径不可用（需要 Python 3.10+）：${configuredPath}。${PYTHON_MISSING_HINT}`,
+          };
+    }
   } else if (envBin !== "") {
     result = { ok: true, command: envBin, prefixArgs: [] };
   } else {
@@ -414,7 +445,9 @@ export async function resolvePythonLaunch(input: ResolvePythonOptions = {}): Pro
       };
   }
 
-  pythonLaunchCache.set(cacheKey, result);
+  if (result.ok) {
+    pythonLaunchCache.set(cacheKey, result);
+  }
   return result;
 }
 
@@ -475,17 +508,32 @@ function runCli(
   options: { cwd: string; profilePath: string },
 ): Promise<CliInvocation | { missing: string }> {
   return new Promise((resolvePromise) => {
-    const child = spawn(launch.command, [...launch.prefixArgs, "-B", ...argv], {
-      cwd: options.cwd,
-      env: {
-        ...process.env,
-        PYTHONDONTWRITEBYTECODE: "1",
-        PYTHONUTF8: "1",
-        KAOYAN_PROFILE: options.profilePath,
-      },
-      stdio: ["ignore", "pipe", "pipe"],
-      windowsHide: true,
-    });
+    let child;
+    try {
+      child = spawn(launch.command, [...launch.prefixArgs, "-B", ...argv], {
+        cwd: options.cwd,
+        env: {
+          ...process.env,
+          PYTHONDONTWRITEBYTECODE: "1",
+          PYTHONUTF8: "1",
+          KAOYAN_PROFILE: options.profilePath,
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
+      });
+    } catch (error) {
+      const code = isRecord(error) ? error.code : undefined;
+      if (code === "ENOENT") {
+        resolvePromise({ missing: "未找到 Python 解释器：" + launch.command });
+      } else {
+        resolvePromise({
+          exitCode: -1,
+          stdout: "",
+          stderr: "无法启动 Python 解释器：" + (error instanceof Error ? error.message : String(error)),
+        });
+      }
+      return;
+    }
     let stdout = "";
     let stderr = "";
     child.stdout.setEncoding("utf8");

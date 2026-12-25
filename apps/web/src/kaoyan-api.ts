@@ -403,10 +403,29 @@ function loadFromBody(status: number, body: unknown): KaoyanLoad {
   return { kind: "ready", model: readKaoyanModel(body) };
 }
 
+export type KaoyanRefreshLoad = KaoyanLoad | { kind: "unchanged" };
+
 export async function fetchKaoyanModel(refresh = false): Promise<KaoyanLoad> {
   try {
     const response = await fetch(refresh ? "/api/kaoyan/refresh" : "/api/kaoyan/model", refresh ? { method: "POST" } : undefined);
     return loadFromBody(response.status, await readJson(response));
+  } catch {
+    return { kind: "error", message: "无法连接考研只读接口" };
+  }
+}
+
+export async function refreshKaoyanModelIfChanged(knownHash: string): Promise<KaoyanRefreshLoad> {
+  try {
+    const response = await fetch("/api/kaoyan/refresh", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ knownHash }),
+    });
+    const body = await readJson(response);
+    if (response.status === 200 && rec(body).unchanged === true) {
+      return { kind: "unchanged" };
+    }
+    return loadFromBody(response.status, body);
   } catch {
     return { kind: "error", message: "无法连接考研只读接口" };
   }
@@ -650,6 +669,7 @@ export type KaoyanActionBody = {
   "major-feedback": {
     date: string;
     batch_id: string;
+    plan_id?: string;
     entries: { id: string; rating: string; complete: boolean; expected_version: number; issue: string; raw: string }[];
   };
   "reading-redo": {

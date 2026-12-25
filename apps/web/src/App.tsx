@@ -203,7 +203,7 @@ interface DesktopBridge {
   available: true;
   getDataDir(): Promise<DesktopDataDirState>;
   confirmDefaultDataDir(): Promise<DesktopDataDirState>;
-  pickDataDir(): Promise<DesktopPickResult>;
+  pickDataDir(options?: { migrate?: boolean }): Promise<DesktopPickResult>;
   pickHtmlFile(): Promise<DesktopPickHtmlResult>;
   pickHtmlDirectory(): Promise<DesktopPickHtmlResult>;
   revealHtmlEntry(id: string): Promise<DesktopRevealHtmlResult>;
@@ -306,6 +306,7 @@ function DataDirSettings() {
   const bridge = desktopBridge();
   const [dataDir, setDataDir] = useState<string | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     if (!bridge) {
@@ -329,18 +330,21 @@ function DataDirSettings() {
     return null;
   }
 
-  async function change() {
-    if (!bridge) return;
+  async function change(migrate: boolean) {
+    if (!bridge || busy) return;
     setFailed(null);
+    setBusy(true);
     try {
-      const result = await bridge.pickDataDir();
+      const result = migrate ? await bridge.pickDataDir({ migrate: true }) : await bridge.pickDataDir();
       if (result.status === "switched") {
         setDataDir(result.dataDir);
       } else if (result.status === "rejected") {
         setFailed(result.message);
       }
     } catch {
-      setFailed("没能更换数据目录");
+      setFailed(migrate ? "没能迁移数据目录" : "没能更换数据目录");
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -349,9 +353,14 @@ function DataDirSettings() {
       <h2>数据目录</h2>
       {dataDir !== null ? <p className="data-dir-path">{dataDir}</p> : null}
       {failed ? <p role="alert">{failed}</p> : null}
-      <button type="button" className="ghost hit" onClick={() => void change()}>
-        更换目录
-      </button>
+      <div className="ky-settings-actions">
+        <button type="button" className="ghost hit" disabled={busy} onClick={() => void change(false)}>
+          更换目录
+        </button>
+        <button type="button" className="ghost hit" disabled={busy} onClick={() => void change(true)}>
+          迁移并更换目录
+        </button>
+      </div>
     </div>
   );
 }

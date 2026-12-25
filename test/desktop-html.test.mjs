@@ -70,20 +70,36 @@ function findLocalHtmlFrame(page, entryId) {
   return page.frames().find((frame) => frame.url().startsWith(`local-html://${entryId}/`)) ?? null;
 }
 
+async function tryFileSymlink(target, linkPath) {
+  try {
+    await symlink(target, linkPath);
+    return true;
+  } catch (error) {
+    if (process.platform === "win32" && (error?.code === "EPERM" || error?.code === "EACCES")) {
+      return false;
+    }
+    throw error;
+  }
+}
+
 test("html-registry 与 local-html 协议边界：损坏容错、越界 404、POST 405、A/B 隔离与子框导航限制", async () => {
   const tmp = await mkdtemp(path.join(os.tmpdir(), "workbench-html-unit-"));
   const dataDir = path.join(tmp, "data");
   const dirA = path.join(tmp, "stand-a");
   const dirB = path.join(tmp, "stand-b");
+  const outsideDir = path.join(tmp, "outside");
   const secretPath = path.join(tmp, "outside-secret.txt");
   try {
     await mkdir(dataDir, { recursive: true });
     await mkdir(dirA, { recursive: true });
     await mkdir(dirB, { recursive: true });
+    await mkdir(outsideDir, { recursive: true });
     await writeFile(secretPath, SECRET_MARKER, "utf8");
+    await writeFile(path.join(outsideDir, "escape-allowed.css"), SECRET_MARKER, "utf8");
     await copyFile(path.join(fixturesDir, "dashboard.html"), path.join(dirA, "dashboard.html"));
     await copyFile(path.join(fixturesDir, "stamp.js"), path.join(dirA, "stamp.js"));
-    await symlink(secretPath, path.join(dirA, "escape.txt"));
+    await tryFileSymlink(secretPath, path.join(dirA, "escape.txt"));
+    await symlink(outsideDir, path.join(dirA, "escape-link-dir"), process.platform === "win32" ? "junction" : "dir");
     await copyFile(path.join(fixturesDir, "plan.html"), path.join(dirB, "plan.html"));
 
     // 缺失与损坏清单容错
@@ -116,11 +132,10 @@ test("html-registry 与 local-html 协议边界：损坏容错、越界 404、PO
     );
     assert.equal(postRes.status, 405);
 
-    // 越界路径 -> 404 且正文不含外部机密
     for (const badPath of [
-      "/../outside-secret.txt",
-      "/%2e%2e/outside-secret.txt",
       "/%2e%2e%2foutside-secret.txt",
+      "/%2e%2e/outside-secret.html",
+      "/../outside-secret.html",
       "/plan.html", // 属于 B，不在 A 目录
     ]) {
       const res = await handleLocalHtmlRequest(new Request(`local-html://${entryA.id}${badPath}`), lookup);
@@ -128,11 +143,28 @@ test("html-registry 与 local-html 协议边界：损坏容错、越界 404、PO
       const text = await res.text();
       assert.equal(text.includes(SECRET_MARKER), false, `leaked secret on ${badPath}`);
     }
+    for (const normalizedTxtPath of ["/../outside-secret.txt", "/%2e%2e/outside-secret.txt"]) {
+      const normalizedTxt = await handleLocalHtmlRequest(
+        new Request(`local-html://${entryA.id}${normalizedTxtPath}`),
+        lookup,
+      );
+      assert.equal(normalizedTxt.status, 403, `URL-normalized ${normalizedTxtPath} must be 403 by extension allowlist`);
+      assert.equal((await normalizedTxt.text()).includes(SECRET_MARKER), false);
+    }
 
-    // 符号链接逃逸指向 .txt（非白名单后缀）-> 403 且正文不含外部机密
     const escapeRes = await handleLocalHtmlRequest(new Request(`local-html://${entryA.id}/escape.txt`), lookup);
     assert.equal(escapeRes.status, 403, "escape.txt must be rejected by extension allowlist");
     assert.equal((await escapeRes.text()).includes(SECRET_MARKER), false);
+
+    const missingDisallowed = await handleLocalHtmlRequest(new Request(`local-html://${entryA.id}/definitely-missing.txt`), lookup);
+    assert.equal(missingDisallowed.status, 403, "non-existent disallowed extension must also return 403 (zero existence oracle)");
+
+    const junctionEscape = await handleLocalHtmlRequest(
+      new Request(`local-html://${entryA.id}/escape-link-dir/escape-allowed.css`),
+      lookup,
+    );
+    assert.equal(junctionEscape.status, 404, "directory symlink/junction escape must return 404");
+    assert.equal((await junctionEscape.text()).includes(SECRET_MARKER), false);
 
     // 正常文件读取 -> 200
     const okRes = await handleLocalHtmlRequest(new Request(`local-html://${entryA.id}/stamp.js`), lookup);
@@ -187,7 +219,7 @@ test("桌面端舱 3 展台：登记、相对脚本/CSS、跨源隔离、分组�
     const cockpitFile = path.join(cockpitDir, "考研驾驶舱.html");
     await copyFile(path.join(fixturesDir, "dashboard.html"), cockpitFile);
     await copyFile(path.join(fixturesDir, "stamp.js"), path.join(cockpitDir, "stamp.js"));
-    await symlink(secretPath, path.join(cockpitDir, "escape.txt"));
+    await tryFileSymlink(secretPath, path.join(cockpitDir, "escape.txt"));
 
     const planFile = path.join(planDir, "plan.html");
     await copyFile(path.join(fixturesDir, "plan.html"), planFile);
@@ -283,7 +315,9 @@ test("桌面端舱 3 展台：登记、相对脚本/CSS、跨源隔离、分组�
         }),
         apiDesktop: await probeFetch("workbench://app/api/desktop/html-registry"),
         dotdot: await probeFetch("../outside-secret.txt"),
+        dotdotAllowed: await probeFetch("../outside-secret.html"),
         encodedDotdot: await probeFetch("/%2e%2e/outside-secret.txt"),
+        encodedSlashDotdot: await probeFetch("/%2e%2e%2foutside-secret.txt"),
         symlinkEscape: await probeFetch("./escape.txt"),
         postLocalHtml: await probeFetch("./stamp.js", { method: "POST" }),
       };
@@ -297,6 +331,11 @@ test("桌面端舱 3 展台：登记、相对脚本/CSS、跨源隔离、分组�
       assert.ok(res.status === 403 || res.status === "FETCH_THREW", `${key} unexpected status: ${res.status}`);
     }
     for (const key of ["dotdot", "encodedDotdot"]) {
+      const res = isolationReport[key];
+      assert.equal(res.status, 403, `${key} (URL-normalized .txt) must return 403, got ${JSON.stringify(res)}`);
+      assert.equal(res.leaked, false, `${key} leaked secret marker`);
+    }
+    for (const key of ["dotdotAllowed", "encodedSlashDotdot"]) {
       const res = isolationReport[key];
       assert.equal(res.status, 404, `${key} must return 404, got ${JSON.stringify(res)}`);
       assert.equal(res.leaked, false, `${key} leaked secret marker`);
@@ -483,7 +522,7 @@ const EXPECTED_CSP = [
   "media-src 'self' data: blob:",
   "connect-src 'self' data: blob:",
   "worker-src 'self' blob:",
-  "frame-src 'self' about: data: blob:",
+  "frame-src 'self' about: blob:",
   "object-src 'none'",
   "base-uri 'self'",
   "form-action 'self'",
@@ -523,7 +562,7 @@ function probeFromFrame(frame, base) {
       }
     };
     const out = {};
-    for (const rel of ["./page.html", "./ok.css", "./ok.js", "./ok.png", "./.env", "./secret.txt", "./data.json", "./tool.py", "./db.sqlite", "./README", "./escape-allowed.css", "./../outside/escape-allowed.css"]) {
+    for (const rel of ["./page.html", "./ok.css", "./ok.js", "./ok.png", "./.env", "./secret.txt", "./data.json", "./tool.py", "./db.sqlite", "./README", "./missing-file.txt", "./escape-allowed.css", "./escape-dir/escape-allowed.css", "./../outside/escape-allowed.css"]) {
       out[rel] = await probe(rel);
     }
     return out;
@@ -577,7 +616,8 @@ test("B1.2 舱 3：local-html 离线 CSP、单文件/目录后缀白名单、展
       await writeFile(path.join(dir, "tool.py"), "SIBLING_SECRET", "utf8");
       await writeFile(path.join(dir, "db.sqlite"), "SIBLING_SECRET", "utf8");
       await writeFile(path.join(dir, "README"), "SIBLING_SECRET", "utf8");
-      await symlink(path.join(outsideDir, "escape-allowed.css"), path.join(dir, "escape-allowed.css"));
+      await tryFileSymlink(path.join(outsideDir, "escape-allowed.css"), path.join(dir, "escape-allowed.css"));
+      await symlink(outsideDir, path.join(dir, "escape-dir"), process.platform === "win32" ? "junction" : "dir");
     }
 
     session = await launchDesktopSession({ userDataDir });
@@ -612,7 +652,7 @@ test("B1.2 舱 3：local-html 离线 CSP、单文件/目录后缀白名单、展
         assert.equal(report[rel].status, 200, label + " " + rel + " should be 200: " + JSON.stringify(report[rel]));
       }
       assert.equal(report["./page.html"].csp, EXPECTED_CSP, label + ": CSP header mismatch");
-      for (const rel of ["./.env", "./secret.txt", "./data.json", "./tool.py", "./db.sqlite", "./README"]) {
+      for (const rel of ["./.env", "./secret.txt", "./data.json", "./tool.py", "./db.sqlite", "./README", "./missing-file.txt"]) {
         assert.equal(report[rel].status, 403, label + " " + rel + " should be 403: " + JSON.stringify(report[rel]));
         assert.equal(report[rel].leaked, false, label + " " + rel + " leaked sibling secret");
         assert.equal(report[rel].csp, EXPECTED_CSP, label + " " + rel + ": 403 response missing CSP");
@@ -620,6 +660,8 @@ test("B1.2 舱 3：local-html 离线 CSP、单文件/目录后缀白名单、展
       assert.equal(report["./../outside/escape-allowed.css"].status, 404, label + ": traversal must stay 404");
       assert.equal(report["./escape-allowed.css"].status, 404, label + ": symlink escape with allowed extension must stay 404: " + JSON.stringify(report["./escape-allowed.css"]));
       assert.equal(report["./escape-allowed.css"].leaked, false, label + ": symlink escape leaked");
+      assert.equal(report["./escape-dir/escape-allowed.css"].status, 404, label + ": directory symlink/junction escape must stay 404");
+      assert.equal(report["./escape-dir/escape-allowed.css"].leaked, false, label + ": directory symlink/junction escape leaked");
     }
 
     // 出站拦截：展台页面本身 + 嵌套 about:blank 子框
@@ -653,10 +695,25 @@ test("B1.2 舱 3：local-html 离线 CSP、单文件/目录后缀白名单、展
         } catch {
           xhrResult = "threw";
         }
-        return { fetchResult, imgResult, xhrResult };
+        let wsResult;
+        try {
+          wsResult = await new Promise((resolve) => {
+            const ws = new WebSocket(base.replace(/^http:/, "ws:") + "/ws");
+            ws.onopen = () => {
+              ws.close();
+              resolve("open");
+            };
+            ws.onerror = () => resolve("error");
+            setTimeout(() => resolve("timeout"), 3000);
+          });
+        } catch {
+          wsResult = "threw";
+        }
+        return { fetchResult, imgResult, xhrResult, wsResult };
       }, externalBase);
       t.diagnostic(label + " 出站结果: " + JSON.stringify(result));
       assert.notEqual(result.imgResult, "load", label + ": external img must not load");
+      assert.notEqual(result.wsResult, "open", label + ": external ws must not connect");
       return result;
     };
 

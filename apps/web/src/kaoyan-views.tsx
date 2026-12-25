@@ -3,6 +3,7 @@ import {
   fetchKaoyanModel,
   fetchKaoyanStatus,
   postKaoyanAction,
+  refreshKaoyanModelIfChanged,
   type KaoyanItem,
   type KaoyanLoad,
   type KaoyanModel,
@@ -70,7 +71,6 @@ function membersFromHash(hash: string): { members: string[]; label: string } | n
 
 type KaoyanData = {
   load: KaoyanLoad | null;
-  status: KaoyanStatus | null;
   refreshNotice: string | null;
   reload: () => Promise<void>;
   /** 写回成功后直接用响应里的完整 model 替换当前视图数据。 */
@@ -83,16 +83,18 @@ function notifyKaoyanChanged(): void {
   for (const listener of changeListeners) listener();
 }
 
+const FOCUS_REFRESH_COOLDOWN_MS = 3_000;
+
 function useKaoyanData(): KaoyanData {
   const [load, setLoad] = useState<KaoyanLoad | null>(null);
-  const [status, setStatus] = useState<KaoyanStatus | null>(null);
   const [refreshNotice, setRefreshNotice] = useState<string | null>(null);
   const loadRef = useRef<KaoyanLoad | null>(null);
+  const lastFetchedAt = useRef<number>(0);
   loadRef.current = load;
 
   const reload = useCallback(async () => {
-    const [nextStatus, nextLoad] = await Promise.all([fetchKaoyanStatus(), fetchKaoyanModel(false)]);
-    setStatus(nextStatus);
+    const nextLoad = await fetchKaoyanModel(false);
+    lastFetchedAt.current = Date.now();
     setLoad(nextLoad);
     setRefreshNotice(null);
   }, []);
@@ -109,12 +111,17 @@ function useKaoyanData(): KaoyanData {
   useEffect(() => {
     let busy = false;
     const onFocus = () => {
-      if (busy || loadRef.current?.kind !== "ready") return;
+      const current = loadRef.current;
+      if (busy || current?.kind !== "ready") return;
+      if (Date.now() - lastFetchedAt.current < FOCUS_REFRESH_COOLDOWN_MS) return;
       busy = true;
-      fetchKaoyanModel(true).then(
+      lastFetchedAt.current = Date.now();
+      refreshKaoyanModelIfChanged(current.model.input_hash).then(
         (next) => {
           busy = false;
-          if (next.kind === "ready") {
+          if (next.kind === "unchanged") {
+            setRefreshNotice(null);
+          } else if (next.kind === "ready") {
             setLoad(next);
             setRefreshNotice(null);
           } else {
@@ -132,11 +139,12 @@ function useKaoyanData(): KaoyanData {
   }, []);
 
   const applyModel = useCallback((model: KaoyanModel) => {
+    lastFetchedAt.current = Date.now();
     setLoad({ kind: "ready", model });
     setRefreshNotice(null);
   }, []);
 
-  return { load, status, refreshNotice, reload, applyModel };
+  return { load, refreshNotice, reload, applyModel };
 }
 
 // ---------- 配置引导与设置卡片 ----------
@@ -678,6 +686,21 @@ export function KaoyanWeaknessPage() {
 
 type SortKey = "default" | "date-desc" | "date-asc" | "title";
 
+function majorPlanIdFor(model: KaoyanModel, item: KaoyanItem): string | undefined {
+  if (item.subject !== "major") return undefined;
+  const qid = item.fields.qid;
+  if (!qid) return undefined;
+  const suffix = "-" + qid;
+  for (const task of model.today.plan) {
+    if (task.subject !== "major" || !task.members.includes(item.id)) continue;
+    if (task.id.startsWith("plan-major-") && task.id.endsWith(suffix)) {
+      const extracted = task.id.slice("plan-major-".length, task.id.length - suffix.length);
+      if (extracted !== "") return extracted;
+    }
+  }
+  return undefined;
+}
+
 function SkillsView({ model, hash, onModel }: { model: KaoyanModel; hash: string; onModel: (model: KaoyanModel) => void }) {
   const subjects = model.enabled_subjects;
   const memberFilter = membersFromHash(hash);
@@ -732,7 +755,7 @@ function SkillsView({ model, hash, onModel }: { model: KaoyanModel; hash: string
   const entry = open?.kind === "entry" ? open.entry : openItem ? entryFromItem(openItem, labelOf(model, openItem.subject)) : null;
   const write: KaoyanWriteContext | undefined =
     openItem && ["vocab", "major", "reading"].includes(openItem.subject) && model.enabled_subjects.includes(openItem.subject)
-      ? { item: openItem, asOf: model.as_of, onWritten: onModel }
+      ? { item: openItem, asOf: model.as_of, planId: majorPlanIdFor(model, openItem), onWritten: onModel }
       : undefined;
 
   return (

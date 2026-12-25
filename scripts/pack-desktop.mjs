@@ -29,6 +29,38 @@ function requirePath(target, hint) {
   if (!existsSync(target)) throw new Error(`缺少 ${path.relative(repoRoot, target)}，请先运行 npm run build（${hint}）`);
 }
 
+const KEEP_LOCALES = new Set(["zh-CN.pak", "en-US.pak"]);
+const KATEX_LEGACY_FONT_RE = /^KaTeX_.*\.(?:ttf|woff)$/i;
+const KATEX_LEGACY_SRC_RE = /,\s*url\([^)]*KaTeX_[^)]*\.(?:woff|ttf)\)\s*format\(["']?(?:woff|truetype)["']?\)/gi;
+
+async function slimKatexFonts(webDir) {
+  const assetsDir = path.join(webDir, "assets");
+  if (!existsSync(assetsDir)) return;
+  for (const entry of await readdir(assetsDir, { withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    const full = path.join(assetsDir, entry.name);
+    if (KATEX_LEGACY_FONT_RE.test(entry.name)) {
+      await rm(full, { force: true });
+    } else if (entry.name.endsWith(".css")) {
+      const css = await readFile(full, "utf8");
+      const trimmed = css.replace(KATEX_LEGACY_SRC_RE, "");
+      if (trimmed !== css) {
+        await writeFile(full, trimmed, "utf8");
+      }
+    }
+  }
+}
+
+async function slimLocales(appDir) {
+  const localesDir = path.join(appDir, "locales");
+  if (!existsSync(localesDir)) return;
+  for (const entry of await readdir(localesDir, { withFileTypes: true })) {
+    if (entry.isFile() && !KEEP_LOCALES.has(entry.name)) {
+      await rm(path.join(localesDir, entry.name), { force: true });
+    }
+  }
+}
+
 /** 组装 resources/app 的内容：只放程序与静态资源，不放 node_modules、Python、kaoyan-skills 或任何用户数据。 */
 async function stageApp(stageDir) {
   const desktopDist = path.join(repoRoot, "apps", "desktop", "dist");
@@ -43,6 +75,7 @@ async function stageApp(stageDir) {
     await cp(path.join(desktopDist, name), path.join(stageDir, "dist", name));
   }
   await cp(webDist, path.join(stageDir, "web"), { recursive: true });
+  await slimKatexFonts(path.join(stageDir, "web"));
   await cp(migrations, path.join(stageDir, "migrations"), { recursive: true });
 
   const rootManifest = JSON.parse(await readFile(path.join(repoRoot, "package.json"), "utf8"));
@@ -94,11 +127,14 @@ async function main() {
     const manifestPath = path.join(appDir, "resources", "app", "package.json");
     const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
     await writeFile(manifestPath, `${JSON.stringify({ ...manifest, private: true }, null, 2)}\n`);
+    await slimLocales(appDir);
     console.log(`应用目录：${appDir}（${mb(await dirSize(appDir))}）`);
     if (options.platform === "win32") {
       const zipPath = makePortableZip(appDir, path.join(outDir, `${APP_NAME}-win32-${options.arch}-portable`));
       console.log(`便携 zip：${zipPath}（${mb((await stat(zipPath)).size)}）`);
-      console.log("WINDOWS_RUNTIME_NOT_EXECUTED：win32-x64 产物只在本 Linux 盒做结构校验，未在 Windows 上运行。");
+      if (process.platform !== "win32") {
+        console.log("WINDOWS_RUNTIME_NOT_EXECUTED：win32-x64 产物只在本非 Windows 环境做结构校验，未在 Windows 上运行。");
+      }
     }
   } finally {
     await rm(stageDir, { recursive: true, force: true });

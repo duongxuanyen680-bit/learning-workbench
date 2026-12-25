@@ -7,10 +7,15 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { launchDesktopSession } from "../scripts/desktop-session.mjs";
+import { launchDesktopSession, listProcesses, resolveKaoyanRepo, resolvePythonBin } from "../scripts/desktop-session.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const KAOYAN_REPO = "/workspace/kaoyan-skills";
+const KAOYAN_REPO = resolveKaoyanRepo();
+const PYTHON_BIN = resolvePythonBin();
+const REAL_PYTHON_EXE = execFileSync(PYTHON_BIN, ["-B", "-c", "import sys; print(sys.executable)"], {
+  encoding: "utf8",
+  env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1", PYTHONUTF8: "1" },
+}).trim();
 const DASHBOARD_SCRIPTS = path.join(KAOYAN_REPO, "skills", "kaoyan-dashboard", "scripts");
 const PY_ENV = { PYTHONDONTWRITEBYTECODE: "1", PYTHONUTF8: "1" };
 const BAD_FORMULA = "\\badcmd{x";
@@ -74,7 +79,7 @@ async function createKaoyanFixture(baseDir) {
   const ws = path.join(baseDir, "kaoyan-ws");
   await mkdir(ws, { recursive: true });
   execFileSync(
-    "python3",
+    PYTHON_BIN,
     [
       "-B",
       "-c",
@@ -124,12 +129,7 @@ async function treeSha256(dir) {
 }
 
 function processesMatching(needle) {
-  const output = execFileSync("ps", ["-eo", "pid=,args="], { encoding: "utf8" });
-  return output
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => line.includes(needle) && !line.includes("ps -eo"))
-    .map((line) => Number(line.split(/\s+/)[0]));
+  return listProcesses(needle).map((item) => item.pid);
 }
 
 async function overflow(page) {
@@ -334,11 +334,11 @@ test("桌面舱 2 界面：未配置引导、四视图、薄弱点下钻、KaTeX
     await settingsCard.getByRole("button", { name: "保存配置", exact: true }).click();
     await settingsCard.getByRole("alert").waitFor({ timeout: 15000 });
     assert.ok((await settingsCard.getByRole("alert").innerText()).includes("绝对路径"));
-    await pyInput.fill("/usr/bin/python3");
+    await pyInput.fill(REAL_PYTHON_EXE);
     await settingsCard.getByRole("button", { name: "保存配置", exact: true }).click();
     await until(async () => {
       const cfg = JSON.parse(await readFile(path.join(dataA, "kaoyan-config.json"), "utf8"));
-      return cfg.pythonPath === "/usr/bin/python3";
+      return typeof cfg.pythonPath === "string" && cfg.pythonPath.toLowerCase() === REAL_PYTHON_EXE.toLowerCase();
     }, "自定义 Python 路径应写入 kaoyan-config.json");
     await settingsCard.getByRole("button", { name: "清空", exact: true }).click();
     await settingsCard.getByRole("button", { name: "保存配置", exact: true }).click();

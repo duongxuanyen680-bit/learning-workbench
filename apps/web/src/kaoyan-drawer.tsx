@@ -23,6 +23,7 @@ type Mode = "rendered" | "source";
 export type KaoyanWriteContext = {
   item: KaoyanItem;
   asOf: string;
+  planId?: string;
   onWritten: (model: KaoyanModel) => void;
 };
 
@@ -39,6 +40,7 @@ const VOCAB_GRADES: { label: string; result: VocabResult }[] = [
   { label: "模糊", result: "uncertain" },
   { label: "不会", result: "missed" },
 ];
+const VOCAB_ERROR_TYPES = ["", "形近词", "义近混淆", "一词多义", "熟词僻义", "搭配", "发音"];
 const MAJOR_RATINGS = ["熟练", "模糊", "有问题", "忘记"];
 const READING_STATUSES = ["重做已对", "重做仍错", "未重做"];
 
@@ -58,21 +60,32 @@ function DrawerWrite({ write }: { write: KaoyanWriteContext }) {
   const { item } = write;
   const [state, setState] = useState<WriteState>({ kind: "idle" });
   const [complete, setComplete] = useState(true);
+  const [vocabPhase, setVocabPhase] = useState<"first" | "repair">("first");
+  const [vocabErrorType, setVocabErrorType] = useState("");
+  const [majorIssue, setMajorIssue] = useState("");
   const sessionRef = useRef("");
 
-  // 同一抽屉打开期间 session_id 保持稳定；换条目时重置。
+  // 同一轮次内 session_id 保持稳定以支持首轮错后立刻回炉；换条目时重置。
   useEffect(() => {
     sessionRef.current = newId("ui-vocab");
     setState({ kind: "idle" });
     setComplete(true);
+    setVocabPhase("first");
+    setVocabErrorType("");
+    setMajorIssue("");
   }, [item.id]);
 
-  async function run(label: string, request: () => ReturnType<typeof postKaoyanAction>) {
+  async function run(
+    label: string,
+    request: () => ReturnType<typeof postKaoyanAction>,
+    onSuccess?: () => string | void,
+  ) {
     setState({ kind: "busy" });
     const result = await request();
     if (result.ok) {
       write.onWritten(result.model);
-      setState({ kind: "done", text: "已写回：" + label });
+      const customText = onSuccess?.();
+      setState({ kind: "done", text: customText ?? "已写回：" + label });
     } else {
       setState({ kind: "failed", text: result.message });
     }
@@ -80,6 +93,7 @@ function DrawerWrite({ write }: { write: KaoyanWriteContext }) {
 
   const busy = state.kind === "busy";
   let controls = null;
+  let extras = null;
   if (item.subject === "vocab") {
     controls = VOCAB_GRADES.map((grade) => (
       <button
@@ -88,28 +102,67 @@ function DrawerWrite({ write }: { write: KaoyanWriteContext }) {
         className="ghost hit"
         disabled={busy}
         data-ky-write-vocab={grade.result}
-        onClick={() =>
-          void run(grade.label, () =>
-            postKaoyanAction("vocab-grade", {
-              records: [
-                {
-                  word: item.title,
-                  result: grade.result,
-                  session_id: sessionRef.current,
-                  phase: "first",
-                  quiz_type: "meaning",
-                  answer: "",
-                  expected: "",
-                  error_type: "",
-                },
-              ],
-            }),
-          )
-        }
+        onClick={() => {
+          const currentPhase = vocabPhase;
+          const currentSession = sessionRef.current;
+          const currentErrorType = vocabErrorType;
+          void run(
+            grade.label,
+            () =>
+              postKaoyanAction("vocab-grade", {
+                records: [
+                  {
+                    word: item.title,
+                    result: grade.result,
+                    session_id: currentSession,
+                    phase: currentPhase,
+                    quiz_type: "meaning",
+                    answer: "",
+                    expected: "",
+                    error_type: currentErrorType,
+                  },
+                ],
+              }),
+            () => {
+              if (currentPhase === "first" && (grade.result === "uncertain" || grade.result === "missed")) {
+                setVocabPhase("repair");
+                return "已写回：" + grade.label + "（可继续回炉重测）";
+              }
+              sessionRef.current = newId("ui-vocab");
+              setVocabPhase("first");
+              setVocabErrorType("");
+              return currentPhase === "repair" ? "已写回：回炉" + grade.label : "已写回：" + grade.label;
+            },
+          );
+        }}
       >
-        {grade.label}
+        {vocabPhase === "repair" ? "回炉" + grade.label : grade.label}
       </button>
     ));
+    extras = (
+      <>
+        {vocabPhase === "repair" ? (
+          <p className="note" data-ky-vocab-phase="repair">
+            当前阶段：回炉重测（同一轮次）
+          </p>
+        ) : null}
+        <label className="ky-write-field">
+          <span>错因类型（可选）</span>
+          <select
+            value={vocabErrorType}
+            disabled={busy}
+            data-ky-vocab-error-type
+            onChange={(event) => setVocabErrorType(event.currentTarget.value)}
+          >
+            {VOCAB_ERROR_TYPES.map((option) => (
+              <option key={option} value={option}>
+                {option === "" ? "（不填）" : option}
+              </option>
+            ))}
+          </select>
+        </label>
+      </>
+    );
   } else if (item.subject === "major" && item.fields.qid) {
     const version = Number(item.fields.version);
     controls = (
@@ -121,59 +174,108 @@ function DrawerWrite({ write }: { write: KaoyanWriteContext }) {
             className="ghost hit"
             disabled={busy || !Number.isInteger(version)}
             data-ky-write-major={rating}
-            onClick={() =>
-              void run(rating, () =>
-                postKaoyanAction("major-feedback", {
-                  date: /^\d{4}-\d{2}-\d{2}$/.test(write.asOf) ? write.asOf : todayIso(),
-                  batch_id: newId("ui-major"),
-                  entries: [{ id: item.fields.qid ?? "", rating, complete, expected_version: version, issue: "", raw: "" }],
-                }),
-              )
-            }
+            onClick={() => {
+              const trimmedIssue = majorIssue.trim();
+              void run(
+                rating,
+                () =>
+                  postKaoyanAction("major-feedback", {
+                    date: /^\d{4}-\d{2}-\d{2}$/.test(write.asOf) ? write.asOf : todayIso(),
+                    batch_id: newId("ui-major"),
+                    ...(write.planId ? { plan_id: write.planId } : {}),
+                    entries: [
+                      {
+                        id: item.fields.qid ?? "",
+                        rating,
+                        complete,
+                        expected_version: version,
+                        issue: trimmedIssue,
+                        raw: "",
+                      },
+                    ],
+                  }),
+                () => {
+                  setMajorIssue("");
+                },
+              );
+            }}
           >
             {rating}
           </button>
         ))}
         <label className="ky-check hit">
-          <input type="checkbox" checked={complete} disabled={busy} onChange={(event) => setComplete(event.currentTarget.checked)} data-ky-major-complete />
+          <input
+            type="checkbox"
+            checked={complete}
+            disabled={busy}
+            onChange={(event) => setComplete(event.currentTarget.checked)}
+            data-ky-major-complete
+          />
           整题完成
         </label>
       </>
     );
+    extras = (
+      <label className="ky-write-field">
+        <span>卡点备注（可选）</span>
+        <input
+          type="text"
+          value={majorIssue}
+          disabled={busy}
+          placeholder="记录模糊或遗忘的关键点"
+          data-ky-major-issue
+          onChange={(event) => setMajorIssue(event.currentTarget.value)}
+        />
+      </label>
+    );
   } else if (item.subject === "reading" && item.fields.item_no) {
-    controls = READING_STATUSES.map((status) => (
-      <button
-        key={status}
-        type="button"
-        className="ghost hit"
-        disabled={busy}
-        data-ky-write-reading={status}
-        onClick={() =>
-          void run(status, () =>
-            postKaoyanAction("reading-redo", {
-              ...(item.fields.exam ? { exam: item.fields.exam } : {}),
-              year: item.fields.year ?? "",
-              module: item.fields.module ?? "",
-              unit: item.fields.unit ?? "",
-              variant: item.fields.variant ?? "",
-              item: Number(item.fields.item_no),
-              status,
-            }),
-          )
-        }
-      >
-        {status}
-      </button>
-    ));
+    const rawItemNo = item.fields.item_no.trim();
+    const parsedItemNo = /^\d+$/.test(rawItemNo) ? Number(rawItemNo) : NaN;
+    const validItemNo = Number.isSafeInteger(parsedItemNo) && parsedItemNo > 0;
+    if (validItemNo) {
+      controls = READING_STATUSES.map((status) => (
+        <button
+          key={status}
+          type="button"
+          className="ghost hit"
+          disabled={busy}
+          data-ky-write-reading={status}
+          onClick={() =>
+            void run(status, () =>
+              postKaoyanAction("reading-redo", {
+                ...(item.fields.exam ? { exam: item.fields.exam } : {}),
+                year: item.fields.year ?? "",
+                module: item.fields.module ?? "",
+                unit: item.fields.unit ?? "",
+                variant: item.fields.variant ?? "",
+                item: parsedItemNo,
+                status,
+              }),
+            )
+          }
+        >
+          {status}
+        </button>
+      ));
+    } else {
+      extras = (
+        <p className="note" data-ky-reading-unsupported>
+          题号「{rawItemNo}」不是单一整数，暂不支持快捷重做写回。
+        </p>
+      );
+    }
   }
-  if (controls === null) return null;
+  if (controls === null && extras === null) return null;
 
   return (
     <section className="ky-write" aria-label="受控写回" data-ky-write={item.subject}>
       <h3>写回</h3>
-      <div className="ky-write-actions" role="group" aria-label="写回操作">
-        {controls}
-      </div>
+      {controls !== null ? (
+        <div className="ky-write-actions" role="group" aria-label="写回操作">
+          {controls}
+        </div>
+      ) : null}
+      {extras}
       {busy ? <p role="status">正在写回</p> : null}
       {state.kind === "done" ? (
         <p role="status" data-ky-write-done>

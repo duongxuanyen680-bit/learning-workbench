@@ -7,9 +7,13 @@ import { resolvePythonLaunch } from "./kaoyan-actions";
 export type KaoyanBridgeMethod = "inspect" | "model" | "refresh";
 
 export type KaoyanBridgeResult =
-  | { state: "ok"; inspect: KaoyanInspect; model: unknown }
+  | { state: "ok"; inspect: KaoyanInspect; model: unknown; unchanged: boolean }
   | { state: "python-missing"; message: string }
   | { state: "error"; message: string };
+
+export interface KaoyanBridgeRequestOptions {
+  knownHash?: string;
+}
 
 export interface KaoyanBridgeOptions {
   /** Python 可执行文件，默认走 resolvePythonLaunch。测试可用不存在的路径模拟未安装。 */
@@ -21,6 +25,7 @@ export interface KaoyanBridgeOptions {
 
 interface BridgeResponse {
   ok: boolean;
+  unchanged?: boolean;
   inspect?: KaoyanInspect;
   model?: unknown;
   error?: string;
@@ -109,13 +114,21 @@ export class KaoyanBridge {
     return this.child?.pid ?? null;
   }
 
-  request(method: KaoyanBridgeMethod, config: KaoyanConfig): Promise<KaoyanBridgeResult> {
-    const run = this.queue.then(() => this.runWithRecovery(method, config));
+  request(
+    method: KaoyanBridgeMethod,
+    config: KaoyanConfig,
+    options?: KaoyanBridgeRequestOptions,
+  ): Promise<KaoyanBridgeResult> {
+    const run = this.queue.then(() => this.runWithRecovery(method, config, options));
     this.queue = run.catch(() => undefined);
     return run;
   }
 
-  private async runWithRecovery(method: KaoyanBridgeMethod, config: KaoyanConfig): Promise<KaoyanBridgeResult> {
+  private async runWithRecovery(
+    method: KaoyanBridgeMethod,
+    config: KaoyanConfig,
+    options?: KaoyanBridgeRequestOptions,
+  ): Promise<KaoyanBridgeResult> {
     if (this.closed) {
       return { state: "error", message: "考研桥接已关闭" };
     }
@@ -126,7 +139,7 @@ export class KaoyanBridge {
     this.profilePath = config.profilePath;
     this.pythonPath = config.pythonPath;
     try {
-      return await this.runOnce(method, config.profilePath);
+      return await this.runOnce(method, config.profilePath, options?.knownHash);
     } catch (error) {
       if (error instanceof PythonMissingError) {
         return { state: "python-missing", message: error.message };
@@ -138,7 +151,7 @@ export class KaoyanBridge {
       await this.stopChild();
     }
     try {
-      return await this.runOnce(method, config.profilePath);
+      return await this.runOnce(method, config.profilePath, options?.knownHash);
     } catch (error) {
       if (error instanceof PythonMissingError) {
         return { state: "python-missing", message: error.message };
@@ -148,16 +161,29 @@ export class KaoyanBridge {
     }
   }
 
-  private async runOnce(method: KaoyanBridgeMethod, profilePath: string): Promise<KaoyanBridgeResult> {
+  private async runOnce(
+    method: KaoyanBridgeMethod,
+    profilePath: string,
+    knownHash?: string,
+  ): Promise<KaoyanBridgeResult> {
     const child = this.child ?? (await this.startChild());
-    const response = await this.exchange(child, this.childStderr, { method, profilePath });
+    const payload: Record<string, unknown> = { method, profilePath };
+    if (typeof knownHash === "string" && knownHash !== "") {
+      payload.knownHash = knownHash;
+    }
+    const response = await this.exchange(child, this.childStderr, payload);
     if (!response.ok) {
       return { state: "error", message: response.error ?? "考研数据读取失败" };
     }
     if (response.inspect === undefined) {
       return { state: "error", message: "考研桥接响应缺少 inspect" };
     }
-    return { state: "ok", inspect: response.inspect, model: response.model ?? null };
+    return {
+      state: "ok",
+      inspect: response.inspect,
+      model: response.model ?? null,
+      unchanged: response.unchanged === true,
+    };
   }
 
   private async startChild(): Promise<ChildProcessWithoutNullStreams> {
@@ -246,6 +272,7 @@ export class KaoyanBridge {
           }
           resolve({
             ok: parsed.ok,
+            unchanged: parsed.unchanged === true,
             inspect: isRecord(parsed.inspect) ? (parsed.inspect as unknown as KaoyanInspect) : undefined,
             model: parsed.model,
             error: typeof parsed.error === "string" ? parsed.error : undefined,
@@ -274,7 +301,6 @@ export class KaoyanBridge {
     });
   }
 
-  /** 关闭 stdin，等待退出；超时则 SIGTERM，再超时则 SIGKILL。 */
   private async stopChild(): Promise<void> {
     const child = this.child;
     if (child === null) {
@@ -284,6 +310,21 @@ export class KaoyanBridge {
     child.stdin.end();
     if (await settledWithin(exited, STOP_GRACE_MS)) {
       return;
+    }
+    if (process.platform === "win32" && child.pid !== undefined) {
+      // Windows venv 启动器（PEP 397）会派生子 python.exe，单独 kill 父进程会留下孤儿进程。
+      try {
+        const killer = spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
+          stdio: "ignore",
+          windowsHide: true,
+        });
+        killer.once("error", () => child.kill("SIGKILL"));
+      } catch {
+        child.kill("SIGKILL");
+      }
+      if (await settledWithin(exited, STOP_GRACE_MS)) {
+        return;
+      }
     }
     child.kill("SIGTERM");
     if (await settledWithin(exited, STOP_GRACE_MS)) {

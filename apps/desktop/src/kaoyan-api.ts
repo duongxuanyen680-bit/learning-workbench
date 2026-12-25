@@ -6,6 +6,29 @@ function jsonError(status: number, code: string, message: string): Response {
   return Response.json({ error: { code, message } }, { status });
 }
 
+async function readOptionalKnownHash(request: Request, url: URL): Promise<string | undefined> {
+  const fromQuery = url.searchParams.get("knownHash")?.trim();
+  if (fromQuery) {
+    return fromQuery;
+  }
+  const text = await request.text();
+  if (text.trim() === "") {
+    return undefined;
+  }
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+      const raw = (parsed as Record<string, unknown>).knownHash;
+      if (typeof raw === "string" && raw.trim() !== "") {
+        return raw.trim();
+      }
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
 export interface KaoyanServiceDeps {
   config: KaoyanConfigStore;
   createBridge: () => KaoyanBridge;
@@ -58,7 +81,10 @@ export class KaoyanService {
     }
   }
 
-  private async call(method: KaoyanBridgeMethod): Promise<KaoyanBridgeResult | KaoyanStatus> {
+  private async call(
+    method: KaoyanBridgeMethod,
+    options?: { knownHash?: string },
+  ): Promise<KaoyanBridgeResult | KaoyanStatus> {
     const loaded = this.deps.config.state;
     if (loaded.kind === "unconfigured") {
       return { state: "unconfigured" };
@@ -67,7 +93,7 @@ export class KaoyanService {
       return { state: "error", message: loaded.message };
     }
     this.bridge ??= this.deps.createBridge();
-    return this.bridge.request(method, loaded.config);
+    return this.bridge.request(method, loaded.config, options);
   }
 
   async status(): Promise<KaoyanStatus> {
@@ -77,14 +103,23 @@ export class KaoyanService {
     });
   }
 
-  /** model 与 refresh 成功时返回模型；否则返回可展示的状态对象。 */
-  async model(method: "model" | "refresh"): Promise<{ status: number; body: unknown }> {
-    return this.enqueue(() => this.modelNow(method));
+  /** model 与 refresh 成功时返回模型；命中 knownHash 时仅返回 { unchanged: true, inspect } 跳过整包传输。 */
+  async model(
+    method: "model" | "refresh",
+    options?: { knownHash?: string },
+  ): Promise<{ status: number; body: unknown }> {
+    return this.enqueue(() => this.modelNow(method, options));
   }
 
-  private async modelNow(method: "model" | "refresh"): Promise<{ status: number; body: unknown }> {
-    const result = await this.call(method);
+  private async modelNow(
+    method: "model" | "refresh",
+    options?: { knownHash?: string },
+  ): Promise<{ status: number; body: unknown }> {
+    const result = await this.call(method, options);
     if (result.state === "ok") {
+      if (result.unchanged) {
+        return { status: 200, body: { unchanged: true, inspect: result.inspect } };
+      }
       return { status: 200, body: result.model };
     }
     return { status: 200, body: result };
@@ -120,7 +155,8 @@ export class KaoyanService {
 
 export function createKaoyanApiHandler(service: KaoyanService): (request: Request) => Promise<Response> {
   return async (request: Request): Promise<Response> => {
-    const { pathname } = new URL(request.url);
+    const url = new URL(request.url);
+    const { pathname } = url;
 
     if (pathname === "/api/kaoyan/status") {
       if (request.method !== "GET") {
@@ -133,7 +169,8 @@ export function createKaoyanApiHandler(service: KaoyanService): (request: Reques
       if (request.method !== "GET") {
         return jsonError(405, "METHOD_NOT_ALLOWED", "Method not allowed");
       }
-      const result = await service.model("model");
+      const knownHash = url.searchParams.get("knownHash")?.trim() || undefined;
+      const result = await service.model("model", knownHash ? { knownHash } : undefined);
       return Response.json(result.body, { status: result.status });
     }
 
@@ -141,7 +178,8 @@ export function createKaoyanApiHandler(service: KaoyanService): (request: Reques
       if (request.method !== "POST") {
         return jsonError(405, "METHOD_NOT_ALLOWED", "Method not allowed");
       }
-      const result = await service.model("refresh");
+      const knownHash = await readOptionalKnownHash(request, url);
+      const result = await service.model("refresh", knownHash ? { knownHash } : undefined);
       return Response.json(result.body, { status: result.status });
     }
 

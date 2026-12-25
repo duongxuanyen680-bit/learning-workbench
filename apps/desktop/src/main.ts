@@ -1,7 +1,19 @@
-import { app, BrowserWindow, dialog, ipcMain, protocol, session, shell, type IpcMainInvokeEvent } from "electron";
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  Menu,
+  protocol,
+  screen,
+  session,
+  shell,
+  type IpcMainInvokeEvent,
+  type MenuItemConstructorOptions,
+} from "electron";
 import { resolve } from "node:path";
 import { openLocalRuntime, type LocalRuntime } from "@workbench/local-runtime";
-import { readDataDir, validateDataDir, writeDataDir, type DataDirState } from "./data-dir";
+import { migrateDataDir, readDataDir, validateDataDir, writeDataDir, type DataDirState } from "./data-dir";
 import { createDesktopApiHandler } from "./desktop-api";
 import { HtmlRegistryStore } from "./html-registry";
 import { createKaoyanApiHandler, KaoyanService } from "./kaoyan-api";
@@ -14,6 +26,12 @@ import {
   isAllowedSubframeNavigationUrl,
 } from "./local-html-protocol";
 import { resolveDesktopPaths } from "./paths";
+import {
+  readWindowState,
+  sanitizeWindowBounds,
+  writeWindowState,
+  type WindowState,
+} from "./window-state";
 import {
   WORKBENCH_ENTRY_URL,
   WORKBENCH_SCHEME_PRIVILEGE,
@@ -46,13 +64,56 @@ let mainWindow: BrowserWindow | null = null;
 let mainPreloadPath = "";
 let userDataDir = "";
 let dataDirState: DataDirState = { dataDir: "", configured: false };
+let lastWindowState: WindowState | null = null;
+let windowStateTimer: ReturnType<typeof setTimeout> | null = null;
+let windowStateSave: Promise<void> = Promise.resolve();
+let scheduledInitTimer: ReturnType<typeof setTimeout> | null = null;
+let scheduledLoopTimer: ReturnType<typeof setInterval> | null = null;
 let switching: Promise<unknown> = Promise.resolve();
 let quitReady = false;
+
+const SCHEDULED_INITIAL_DELAY_MS = 10_000;
+const SCHEDULED_INTERVAL_MS = 24 * 60 * 60 * 1000;
+const WINDOW_STATE_DEBOUNCE_MS = 300;
 const htmlRegistry = new HtmlRegistryStore();
 const kaoyan = new KaoyanService({
   config: new KaoyanConfigStore(),
   createBridge: () => new KaoyanBridge(),
 });
+
+function clearScheduledPurge(): void {
+  if (scheduledInitTimer !== null) {
+    clearTimeout(scheduledInitTimer);
+    scheduledInitTimer = null;
+  }
+  if (scheduledLoopTimer !== null) {
+    clearInterval(scheduledLoopTimer);
+    scheduledLoopTimer = null;
+  }
+}
+
+function runScheduledPurge(): void {
+  const active = runtime;
+  if (active === null) {
+    return;
+  }
+  void active.runScheduled().catch((error) => {
+    console.error("[scheduled] 清理过期废纸篓失败", error);
+  });
+}
+
+function startScheduledPurge(): void {
+  clearScheduledPurge();
+  scheduledInitTimer = setTimeout(() => {
+    scheduledInitTimer = null;
+    runScheduledPurge();
+  }, SCHEDULED_INITIAL_DELAY_MS);
+  scheduledInitTimer.unref();
+  scheduledLoopTimer = setInterval(() => {
+    runScheduledPurge();
+  }, SCHEDULED_INTERVAL_MS);
+  scheduledLoopTimer.unref();
+}
 
 function openRuntime(dataDir: string): Promise<LocalRuntime> {
   const paths = resolveDesktopPaths(userDataDir, dataDir);
@@ -75,12 +136,89 @@ function currentRuntimeFetch(request: Request): Promise<Response> {
 }
 
 async function closeRuntime(): Promise<void> {
+  clearScheduledPurge();
   const active = runtime;
   runtime = null;
   if (active !== null) {
     await active.close();
   }
   await kaoyan.close();
+}
+
+function installApplicationMenu(): void {
+  const template: MenuItemConstructorOptions[] = [
+    {
+      label: "文件",
+      submenu: [{ label: "退出", role: "quit" }],
+    },
+    {
+      label: "编辑",
+      submenu: [
+        { label: "撤销", role: "undo" },
+        { label: "重做", role: "redo" },
+        { type: "separator" },
+        { label: "剪切", role: "cut" },
+        { label: "复制", role: "copy" },
+        { label: "粘贴", role: "paste" },
+        { label: "全选", role: "selectAll" },
+      ],
+    },
+    {
+      label: "视图",
+      submenu: [
+        { label: "刷新", role: "reload" },
+        { type: "separator" },
+        { label: "重置缩放", role: "resetZoom" },
+        { label: "放大", role: "zoomIn" },
+        { label: "缩小", role: "zoomOut" },
+        { type: "separator" },
+        { label: "切换全屏", role: "togglefullscreen" },
+      ],
+    },
+    {
+      label: "窗口",
+      submenu: [
+        { label: "最小化", role: "minimize" },
+        { label: "关闭", role: "close" },
+      ],
+    },
+  ];
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
+function captureWindowState(win: BrowserWindow): WindowState {
+  const bounds = win.getNormalBounds();
+  return {
+    width: bounds.width,
+    height: bounds.height,
+    x: bounds.x,
+    y: bounds.y,
+    maximized: win.isMaximized(),
+  };
+}
+
+function queueWindowStateSave(state: WindowState): void {
+  lastWindowState = state;
+  if (userDataDir === "") {
+    return;
+  }
+  const targetDir = userDataDir;
+  windowStateSave = windowStateSave
+    .then(() => writeWindowState(targetDir, state))
+    .catch(() => undefined);
+}
+
+function scheduleWindowStateSave(win: BrowserWindow): void {
+  if (windowStateTimer !== null) {
+    clearTimeout(windowStateTimer);
+  }
+  windowStateTimer = setTimeout(() => {
+    windowStateTimer = null;
+    if (!win.isDestroyed()) {
+      queueWindowStateSave(captureWindowState(win));
+    }
+  }, WINDOW_STATE_DEBOUNCE_MS);
+  windowStateTimer.unref();
 }
 
 interface NavigationFrame {
@@ -102,9 +240,15 @@ function findLocalHtmlOwnerUrl(frame: NavigationFrame): string | undefined {
 
 function createMainWindow(preloadPath: string): BrowserWindow {
   mainPreloadPath = preloadPath;
+  const workAreas = screen.getAllDisplays().map((display) => display.workArea);
+  const initialBounds = sanitizeWindowBounds(lastWindowState, workAreas);
   const win = new BrowserWindow({
-    width: 1280,
-    height: 800,
+    width: initialBounds.width,
+    height: initialBounds.height,
+    ...(initialBounds.x !== undefined && initialBounds.y !== undefined
+      ? { x: initialBounds.x, y: initialBounds.y }
+      : {}),
+    autoHideMenuBar: process.platform === "win32",
     show: true,
     webPreferences: {
       preload: preloadPath,
@@ -115,7 +259,21 @@ function createMainWindow(preloadPath: string): BrowserWindow {
     },
   });
 
-  win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  if (initialBounds.maximized) {
+    win.maximize();
+  }
+
+  win.webContents.setWindowOpenHandler((details) => {
+    if (
+      process.env.WORKBENCH_DISABLE_EXTERNAL_OPEN !== "1" &&
+      isExternalHttpUrl(details.url) &&
+      !isLocalHtmlOrigin(details.referrer.url) &&
+      isAllowedNavigationUrl(win.webContents.getURL())
+    ) {
+      void shell.openExternal(details.url);
+    }
+    return { action: "deny" };
+  });
 
   const guardNavigation = (details: {
     url: string;
@@ -145,6 +303,20 @@ function createMainWindow(preloadPath: string): BrowserWindow {
   win.webContents.on("will-navigate", guardNavigation);
   win.webContents.on("will-frame-navigate", guardNavigation);
   win.webContents.on("will-redirect", guardNavigation);
+
+  win.on("resize", () => scheduleWindowStateSave(win));
+  win.on("move", () => scheduleWindowStateSave(win));
+  win.on("maximize", () => scheduleWindowStateSave(win));
+  win.on("unmaximize", () => scheduleWindowStateSave(win));
+  win.on("close", () => {
+    if (windowStateTimer !== null) {
+      clearTimeout(windowStateTimer);
+      windowStateTimer = null;
+    }
+    if (!win.isDestroyed()) {
+      queueWindowStateSave(captureWindowState(win));
+    }
+  });
 
   win.on("closed", () => {
     if (mainWindow === win) {
@@ -183,9 +355,23 @@ function isExternalHttpUrl(rawUrl: string): boolean {
   }
 }
 
+function isExternalNetworkUrl(rawUrl: string): boolean {
+  try {
+    const protocolName = new URL(rawUrl).protocol;
+    return (
+      protocolName === "http:" ||
+      protocolName === "https:" ||
+      protocolName === "ws:" ||
+      protocolName === "wss:"
+    );
+  } catch {
+    return false;
+  }
+}
+
 function installLocalHtmlNetworkBlock(): void {
   session.defaultSession.webRequest.onBeforeRequest((details, callback) => {
-    const cancel = isExternalHttpUrl(details.url) && isRequestFromLocalHtml(details);
+    const cancel = isExternalNetworkUrl(details.url) && isRequestFromLocalHtml(details);
     callback({ cancel });
   });
 }
@@ -227,15 +413,33 @@ function enqueueSwitch<T>(task: () => Promise<T>): Promise<T> {
   return next;
 }
 
-/** 关掉当前 runtime，写入新指针，用新目录重开，再重载窗口。旧目录数据留在原处。 */
-async function switchDataDir(nextDir: string, sender: BrowserWindow | null): Promise<DataDirState> {
+async function switchDataDir(
+  nextDir: string,
+  sender: BrowserWindow | null,
+  options?: { migrate?: boolean },
+): Promise<DataDirState> {
   const previous = dataDirState;
+  const migrate = options?.migrate === true;
+  if (migrate && nextDir === previous.dataDir) {
+    throw new Error("目标目录与当前数据目录相同");
+  }
   if (nextDir !== previous.dataDir) {
     await closeRuntime();
+    if (migrate) {
+      const migrated = await migrateDataDir(previous.dataDir, nextDir);
+      if (!migrated.ok) {
+        runtime = await openRuntime(previous.dataDir);
+        startScheduledPurge();
+        await kaoyan.reload(previous.dataDir);
+        throw new Error(migrated.message);
+      }
+    }
     try {
       runtime = await openRuntime(nextDir);
+      startScheduledPurge();
     } catch (error) {
       runtime = await openRuntime(previous.dataDir);
+      startScheduledPurge();
       await kaoyan.reload(previous.dataDir);
       throw error;
     }
@@ -246,6 +450,7 @@ async function switchDataDir(nextDir: string, sender: BrowserWindow | null): Pro
     if (nextDir !== previous.dataDir) {
       await closeRuntime();
       runtime = await openRuntime(previous.dataDir);
+      startScheduledPurge();
       await kaoyan.reload(previous.dataDir);
     }
     throw error;
@@ -278,7 +483,7 @@ async function pickKaoyanPath(
             ...(process.platform === "win32"
               ? {
                   filters: [
-                    { name: "Python", extensions: ["exe", "bat", "cmd"] },
+                    { name: "Python", extensions: ["exe"] },
                     { name: "All Files", extensions: ["*"] },
                   ],
                 }
@@ -365,10 +570,14 @@ function registerDesktopIpc(): void {
     return enqueueSwitch(() => switchDataDir(resolve(userDataDir), sender));
   });
 
-  ipcMain.handle("workbench:data-dir:pick", async (event): Promise<PickDataDirResult> => {
+  ipcMain.handle("workbench:data-dir:pick", async (event, rawOptions?: unknown): Promise<PickDataDirResult> => {
     if (!isTrustedSender(event)) {
       throw new Error("Forbidden sender");
     }
+    const migrate =
+      typeof rawOptions === "object" &&
+      rawOptions !== null &&
+      (rawOptions as { migrate?: unknown }).migrate === true;
     const sender = BrowserWindow.fromWebContents(event.sender);
     const options = { properties: ["openDirectory" as const, "createDirectory" as const] };
     const picked = sender === null
@@ -382,8 +591,17 @@ function registerDesktopIpc(): void {
     if (valid === null) {
       return { status: "rejected", message: "所选位置不是可用的目录" };
     }
-    const state = await enqueueSwitch(() => switchDataDir(valid, sender));
-    return { status: "switched", dataDir: state.dataDir };
+    try {
+      const state = await enqueueSwitch(() => switchDataDir(valid, sender, { migrate }));
+      return { status: "switched", dataDir: state.dataDir };
+    } catch (error) {
+      const message = error instanceof Error && error.message.trim() !== ""
+        ? error.message
+        : migrate
+          ? "没能迁移数据目录"
+          : "没能更换数据目录";
+      return { status: "rejected", message };
+    }
   });
 
   ipcMain.handle("workbench:html:pick-file", async (event): Promise<PickHtmlPathResult> => {
@@ -453,6 +671,7 @@ app.on("before-quit", (event) => {
   }
   event.preventDefault();
   void switching
+    .then(() => windowStateSave)
     .then(() => closeRuntime())
     .catch(() => undefined)
     .finally(() => {
@@ -478,14 +697,17 @@ void app.whenReady().then(async () => {
   }
   userDataDir = resolve(app.getPath("userData"));
   dataDirState = await readDataDir(userDataDir);
+  lastWindowState = await readWindowState(userDataDir);
   await htmlRegistry.load(dataDirState.dataDir);
   await kaoyan.reload(dataDirState.dataDir);
   runtime = await openRuntime(dataDirState.dataDir);
+  startScheduledPurge();
   const desktopApiFetch = createDesktopApiHandler(htmlRegistry);
   const kaoyanApiFetch = createKaoyanApiHandler(kaoyan);
   installWorkbenchProtocol(protocol, currentRuntimeFetch, logApiOrigin, desktopApiFetch, kaoyanApiFetch);
   installLocalHtmlProtocol(protocol, (id) => htmlRegistry.get(id));
   installLocalHtmlNetworkBlock();
+  installApplicationMenu();
   registerDesktopIpc();
   const { preloadPath } = resolveDesktopPaths(userDataDir);
   createMainWindow(preloadPath);

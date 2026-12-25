@@ -1,6 +1,4 @@
 import type { CustomScheme, Protocol } from "electron";
-import { lstat } from "node:fs/promises";
-import { resolve } from "node:path";
 import { createAssetsFetcher } from "@workbench/local-runtime";
 import { whitelistRootOf, type HtmlEntry } from "./html-registry";
 
@@ -27,7 +25,7 @@ export const LOCAL_HTML_CSP = [
   "media-src 'self' data: blob:",
   "connect-src 'self' data: blob:",
   "worker-src 'self' blob:",
-  "frame-src 'self' about: data: blob:",
+  "frame-src 'self' about: blob:",
   "object-src 'none'",
   "base-uri 'self'",
   "form-action 'self'",
@@ -104,18 +102,9 @@ function extensionOf(relativePath: string): string {
   return dot <= 0 ? "" : name.slice(dot).toLowerCase();
 }
 
-async function pathEntryExists(target: string): Promise<boolean> {
-  try {
-    await lstat(target);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function isAllowedLocalHtmlPath(pathname: string): boolean {
+function hasDisallowedExtension(pathname: string): boolean {
   const relativePath = safeRelativePath(pathname);
-  return relativePath === null || LOCAL_HTML_ALLOWED_EXTENSIONS.has(extensionOf(relativePath));
+  return relativePath !== null && !LOCAL_HTML_ALLOWED_EXTENSIONS.has(extensionOf(relativePath));
 }
 
 export function extractLocalHtmlEntryId(rawUrl: string): string | null {
@@ -188,13 +177,8 @@ async function resolveLocalHtmlRequest(
     return methodNotAllowed();
   }
 
-  // 路径非法时不在这里判定，继续交给 fetcher 按原有沙箱规则返回 404。
-  // 非白名单后缀：路径上存在文件或符号链接（含指向根外的符号链接）返回 403；不存在则仍交给 fetcher 返回 404。
-  if (!isAllowedLocalHtmlPath(url.pathname)) {
-    const relativePath = safeRelativePath(url.pathname);
-    if (relativePath !== null && (await pathEntryExists(resolve(whitelistRootOf(entry), relativePath)))) {
-      return extensionForbidden();
-    }
+  if (hasDisallowedExtension(url.pathname)) {
+    return extensionForbidden();
   }
 
   const fetcher = createAssetsFetcher(whitelistRootOf(entry));

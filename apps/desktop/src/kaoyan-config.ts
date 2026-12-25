@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
+import { isExecutableCandidate } from "./kaoyan-actions";
 
 export const KAOYAN_CONFIG_FILE = "kaoyan-config.json";
 export const KAOYAN_BUILDER_RELATIVE = join("skills", "kaoyan-dashboard", "scripts", "dashboard_core", "builder.py");
@@ -89,8 +90,11 @@ export async function validateKaoyanConfig(input: unknown): Promise<{ config: Ka
       if (!isAbsolute(trimmed)) {
         return { message: "pythonPath 必须是绝对路径" };
       }
-      if (!(await isFile(trimmed))) {
-        return { message: `自定义 Python 不存在或不是文件：${trimmed}` };
+      if (process.platform === "win32" && /\.(bat|cmd)$/i.test(trimmed)) {
+        return { message: `Windows 下不支持直接启动 .bat 或 .cmd 包装脚本，请选择真实的 python.exe：${trimmed}` };
+      }
+      if (!(await isExecutableCandidate(trimmed, process.platform))) {
+        return { message: `自定义 Python 不存在或不可执行：${trimmed}` };
       }
       resolvedPython = resolve(trimmed);
     }

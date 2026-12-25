@@ -9,8 +9,15 @@ import { register } from "node:module";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { resolveKaoyanRepo, resolvePythonBin } from "../scripts/desktop-session.mjs";
+
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const KAOYAN_REPO = "/workspace/kaoyan-skills";
+const KAOYAN_REPO = resolveKaoyanRepo();
+const PYTHON_BIN = resolvePythonBin();
+const REAL_PYTHON_EXE = execFileSync(PYTHON_BIN, ["-B", "-c", "import sys; print(sys.executable)"], {
+  encoding: "utf8",
+  env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1", PYTHONUTF8: "1" },
+}).trim();
 const BRIDGE_PY = path.join(root, "apps", "desktop", "src", "kaoyan-bridge.py");
 const PY_ENV = { PYTHONDONTWRITEBYTECODE: "1", PYTHONUTF8: "1" };
 
@@ -29,7 +36,7 @@ async function treeSha256(dir) {
   async function walk(current) {
     for (const entry of await readdir(current, { withFileTypes: true })) {
       const full = path.join(current, entry.name);
-      const rel = path.relative(dir, full);
+      const rel = path.relative(dir, full).replace(/\\/g, "/");
       if (entry.isDirectory()) {
         out[rel + "/"] = "dir";
         await walk(full);
@@ -65,7 +72,7 @@ async function findPycache(dir) {
 async function seedWorkspace(ws, enabled) {
   await mkdir(ws, { recursive: true });
   execFileSync(
-    "python3",
+    PYTHON_BIN,
     [
       "-B",
       "-c",
@@ -96,6 +103,41 @@ async function seedWorkspace(ws, enabled) {
 
 /** Python 包装器：记录 argv 与 PYTHONDONTWRITEBYTECODE，并可选安装 audit hook 记录对 TARGET 目录的访问。 */
 async function makePythonWrapper(dir, { audit }) {
+  if (process.platform === "win32") {
+    const hookDir = path.join(dir, audit ? "audit-site" : "log-site");
+    await mkdir(hookDir, { recursive: true });
+    const lines = [
+      "import os, sys, json",
+      "if sys.argv and sys.argv[0] != '-c' and os.environ.get('KAOYAN_ARGV_LOG'):",
+      "    with open(os.environ['KAOYAN_ARGV_LOG'], 'a', encoding='utf-8') as fh:",
+      "        argv = (['-B'] if sys.flags.dont_write_bytecode else []) + list(sys.argv)",
+      "        fh.write(json.dumps({'argv': argv, 'noB': os.environ.get('PYTHONDONTWRITEBYTECODE'), 'utf8': os.environ.get('PYTHONUTF8'), 'profile': os.environ.get('KAOYAN_PROFILE')}) + '\\n')",
+    ];
+    if (audit) {
+      lines.push(
+        "LOG = os.environ.get('KAOYAN_AUDIT_LOG', '')",
+        "TARGET_RAW = os.environ.get('KAOYAN_DISABLED_DIR', '')",
+        "TARGET = os.path.realpath(TARGET_RAW) if TARGET_RAW else ''",
+        "def _hook(event, args):",
+        "    if not LOG or not TARGET:",
+        "        return",
+        "    if event in ('open', 'os.listdir', 'os.scandir', 'os.mkdir', 'os.remove', 'os.rename', 'os.stat') and args:",
+        "        p = args[0]",
+        "        if isinstance(p, int) or p is None:",
+        "            return",
+        "        try:",
+        "            rp = os.path.realpath(os.fsdecode(p))",
+        "        except Exception:",
+        "            return",
+        "        if rp.lower() == TARGET.lower() or rp.lower().startswith(TARGET.lower() + os.sep):",
+        "            with open(LOG, 'a', encoding='utf-8') as fh:",
+        "                fh.write(event + ' ' + rp + '\\n')",
+        "sys.addaudithook(_hook)",
+      );
+    }
+    await writeFile(path.join(hookDir, "sitecustomize.py"), lines.join("\n") + "\n", "utf8");
+    return { pythonBin: REAL_PYTHON_EXE, siteDir: hookDir };
+  }
   const wrapper = path.join(dir, audit ? "audit-python.sh" : "log-python.sh");
   const lines = ["import os, sys, json, runpy"];
   lines.push(
@@ -131,7 +173,7 @@ async function makePythonWrapper(dir, { audit }) {
   const hook = lines.join("\n");
   await writeFile(wrapper, "#!/bin/sh\nexec /usr/bin/python3 -B -c \"" + hook.replace(/"/g, '\\"') + "\" \"$@\"\n", "utf8");
   await chmod(wrapper, 0o755);
-  return wrapper;
+  return { pythonBin: wrapper, siteDir: null };
 }
 
 async function makeService(dataDir, profilePath, skillsRoot, bridgeOptions = {}) {
@@ -235,7 +277,16 @@ test("舱 2 受控写回：六类成功、五类冲突拒绝且哈希不变、�
   const services = [];
   const repoBefore = await treeSha256(KAOYAN_REPO);
   const savedEnv = {};
-  for (const key of ["KAOYAN_ARGV_LOG", "KAOYAN_AUDIT_LOG", "KAOYAN_DISABLED_DIR"]) savedEnv[key] = process.env[key];
+  for (const key of ["KAOYAN_ARGV_LOG", "KAOYAN_AUDIT_LOG", "KAOYAN_DISABLED_DIR", "PYTHONPATH"]) savedEnv[key] = process.env[key];
+  const applySiteDir = (siteDir) => {
+    if (siteDir !== null) {
+      process.env.PYTHONPATH = savedEnv.PYTHONPATH ? `${siteDir}${path.delimiter}${savedEnv.PYTHONPATH}` : siteDir;
+    } else if (savedEnv.PYTHONPATH === undefined) {
+      delete process.env.PYTHONPATH;
+    } else {
+      process.env.PYTHONPATH = savedEnv.PYTHONPATH;
+    }
+  };
   try {
     // skillsRoot 指向 kaoyan-skills 的临时副本，并删掉副本里已有的 __pycache__
     const skillsRoot = path.join(tmp, "kaoyan-skills-copy");
@@ -246,11 +297,12 @@ test("舱 2 受控写回：六类成功、五类冲突拒绝且哈希不变、�
     const argvLog = path.join(tmp, "argv.log");
     process.env.KAOYAN_ARGV_LOG = argvLog;
     const logWrapper = await makePythonWrapper(tmp, { audit: false });
+    applySiteDir(logWrapper.siteDir);
 
     // ---------- 成功路径（politics 启用的夹具） ----------
     const all = await seedWorkspace(path.join(tmp, "ws-all"), ["math", "vocab", "reading", "writing", "politics", "major"]);
     await rm(path.join(all.workspace, "data", "vocab", ".grade-pending"), { recursive: true, force: true });
-    const svc = await makeService(path.join(tmp, "data-all"), all.profilePath, skillsRoot, { pythonBin: logWrapper });
+    const svc = await makeService(path.join(tmp, "data-all"), all.profilePath, skillsRoot, { pythonBin: logWrapper.pythonBin });
     services.push(svc);
     const api = createKaoyanApiHandler(svc);
     const ws = all.workspace;
@@ -281,7 +333,7 @@ test("舱 2 受控写回：六类成功、五类冲突拒绝且哈希不变、�
       assert.equal(res.body.cli.exitCode, 0);
       const afterFiles = await treeSha256(ws);
       for (const target of targets[action]) {
-        const rel = path.relative(ws, target);
+        const rel = path.relative(ws, target).replace(/\\/g, "/");
         if (action === "weekly-build") {
           const added = Object.keys(afterFiles).filter((k) => k.startsWith("weekly-reviews/") && !(k in beforeFiles));
           assert.ok(added.some((k) => k.endsWith(".md")) && added.some((k) => k.endsWith("manifest-2026-12-25.json")), "weekly 未生成新文件：" + JSON.stringify(added));
@@ -308,7 +360,9 @@ test("舱 2 受控写回：六类成功、五类冲突拒绝且哈希不变、�
       assert.equal(call.utf8, "1");
       assert.equal(call.profile, all.profilePath);
     }
-    const cliScripts = calls.map((c) => path.relative(skillsRoot, c.argv[1])).filter((p) => !p.endsWith("kaoyan-bridge.py"));
+    const cliScripts = calls
+      .map((c) => path.relative(skillsRoot, c.argv[1]).replace(/\\/g, "/"))
+      .filter((p) => !p.endsWith("kaoyan-bridge.py"));
     assert.deepEqual(
       [...new Set(cliScripts)].sort(),
       [
@@ -441,7 +495,8 @@ test("舱 2 受控写回：六类成功、五类冲突拒绝且哈希不变、�
     process.env.KAOYAN_AUDIT_LOG = auditLog;
     process.env.KAOYAN_DISABLED_DIR = disabledDir;
     const auditWrapper = await makePythonWrapper(tmp, { audit: true });
-    const offSvc = await makeService(path.join(tmp, "data-off"), off.profilePath, skillsRoot, { pythonBin: auditWrapper });
+    applySiteDir(auditWrapper.siteDir);
+    const offSvc = await makeService(path.join(tmp, "data-off"), off.profilePath, skillsRoot, { pythonBin: auditWrapper.pythonBin });
     services.push(offSvc);
     const offApi = createKaoyanApiHandler(offSvc);
     const offBefore = await treeSha256(off.workspace);
@@ -454,12 +509,12 @@ test("舱 2 受控写回：六类成功、五类冲突拒绝且哈希不变、�
     assert.equal(hits, "", "停用的 politics 目录被访问：\n" + hits);
     assert.deepEqual(await treeSha256(off.workspace), offBefore, "停用科目拒绝后夹具发生变化");
     // 阳性对照：同一包装器在启用 politics 的夹具上写回，audit hook 必须记录到访问
-    const onSvc = await makeService(path.join(tmp, "data-on"), all.profilePath, skillsRoot, { pythonBin: auditWrapper });
+    const onSvc = await makeService(path.join(tmp, "data-on"), all.profilePath, skillsRoot, { pythonBin: auditWrapper.pythonBin });
     services.push(onSvc);
     process.env.KAOYAN_DISABLED_DIR = path.join(ws, "data", "politics");
     const positive = await post(createKaoyanApiHandler(onSvc), "politics-upsert", { records: [{ ...POLITICS_RECORD, question_no: 5, confirmed_concept: "实践观二" }] });
     assert.equal(positive.status, 200, JSON.stringify(positive.body).slice(0, 400));
-    assert.ok(readFileSync(auditLog, "utf8").includes(path.join(ws, "data", "politics")), "阳性对照未触发 audit hook，钩子无效");
+    assert.ok(readFileSync(auditLog, "utf8").toLowerCase().includes(path.join(ws, "data", "politics").toLowerCase()), "阳性对照未触发 audit hook，钩子无效");
 
     // 未配置 -> 400 UNCONFIGURED
     const unSvc = await makeService(path.join(tmp, "data-unconfigured"), null, skillsRoot);
@@ -499,9 +554,14 @@ test("P0-1：受控写回共用 resolvePythonLaunch（坏自定义路径返 400 
   try {
     const ws = path.join(tmp, "ws");
     const seeded = await seedWorkspace(ws, ["math", "vocab", "reading", "writing", "politics", "major"]);
-    const badPy = path.join(tmp, "bad-python");
-    await writeFile(badPy, "#!/bin/sh\nexit 9009\n", "utf8");
-    await chmod(badPy, 0o755);
+    let badPy;
+    if (process.platform === "win32") {
+      badPy = process.execPath;
+    } else {
+      badPy = path.join(tmp, "bad-python");
+      await writeFile(badPy, "#!/bin/sh\nexit 9009\n", "utf8");
+      await chmod(badPy, 0o755);
+    }
 
     const dataDir = path.join(tmp, "data");
     await mkdir(dataDir, { recursive: true });
@@ -526,7 +586,7 @@ test("P0-1：受控写回共用 resolvePythonLaunch（坏自定义路径返 400 
     });
     assert.equal(res.status, 400, JSON.stringify(res.body));
     assert.equal(res.body.error.code, "PYTHON_MISSING");
-    assert.ok(res.body.error.message.includes(badPy), res.body.error.message);
+    assert.ok(res.body.error.message.toLowerCase().includes(badPy.toLowerCase()), res.body.error.message);
   } finally {
     for (const s of services) await s.close().catch(() => undefined);
     await rm(tmp, { recursive: true, force: true });

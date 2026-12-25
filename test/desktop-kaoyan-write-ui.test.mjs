@@ -6,10 +6,11 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { launchDesktopSession } from "../scripts/desktop-session.mjs";
+import { launchDesktopSession, listProcesses, resolveKaoyanRepo, resolvePythonBin } from "../scripts/desktop-session.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const KAOYAN_REPO = "/workspace/kaoyan-skills";
+const KAOYAN_REPO = resolveKaoyanRepo();
+const PYTHON_BIN = resolvePythonBin();
 const DASHBOARD_SCRIPTS = path.join(KAOYAN_REPO, "skills", "kaoyan-dashboard", "scripts");
 const PY_ENV = { PYTHONDONTWRITEBYTECODE: "1", PYTHONUTF8: "1" };
 const ALL = ["math", "vocab", "reading", "writing", "politics", "major"];
@@ -111,18 +112,13 @@ async function findPycache(dir) {
 }
 
 function processes(pattern) {
-  const output = execFileSync("ps", ["-eo", "pid=,args="], { encoding: "utf8" });
-  return output
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => line.includes(pattern) && !line.includes("ps -eo"))
-    .map((line) => ({ pid: Number(line.split(/\s+/)[0]), line }));
+  return listProcesses(pattern);
 }
 
 async function seedWorkspace(ws, enabled) {
   await mkdir(ws, { recursive: true });
   execFileSync(
-    "python3",
+    PYTHON_BIN,
     [
       "-B",
       "-c",

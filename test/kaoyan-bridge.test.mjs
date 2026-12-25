@@ -9,8 +9,15 @@ import { register } from "node:module";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { resolveKaoyanRepo, resolvePythonBin } from "../scripts/desktop-session.mjs";
+
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const KAOYAN_REPO = "/workspace/kaoyan-skills";
+const KAOYAN_REPO = resolveKaoyanRepo();
+const PYTHON_BIN = resolvePythonBin();
+const REAL_PYTHON_EXE = execFileSync(PYTHON_BIN, ["-B", "-c", "import sys; print(sys.executable)"], {
+  encoding: "utf8",
+  env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1", PYTHONUTF8: "1" },
+}).trim();
 const DASHBOARD_PY = path.join(KAOYAN_REPO, "skills", "kaoyan-dashboard", "scripts", "dashboard.py");
 const BRIDGE_PY = path.join(root, "apps", "desktop", "src", "kaoyan-bridge.py");
 const PY_ENV = { PYTHONDONTWRITEBYTECODE: "1", PYTHONUTF8: "1" };
@@ -31,7 +38,7 @@ export async function createKaoyanFixture(baseDir) {
   const ws = path.join(baseDir, "kaoyan-ws");
   await mkdir(ws, { recursive: true });
   execFileSync(
-    "python3",
+    PYTHON_BIN,
     [
       "-B",
       "-c",
@@ -77,7 +84,7 @@ export async function treeSha256(dir) {
 }
 
 export function cliInspect(profilePath) {
-  const stdout = execFileSync("python3", ["-B", DASHBOARD_PY, "inspect", "--config", profilePath, "--format", "json"], {
+  const stdout = execFileSync(PYTHON_BIN, ["-B", DASHBOARD_PY, "inspect", "--config", profilePath, "--format", "json"], {
     env: { ...process.env, ...PY_ENV },
     encoding: "utf8",
   });
@@ -222,10 +229,9 @@ test("舱 2 桥接：inspect 逐项一致、禁用科目零访问、降级、崩
     assert.equal(missingStatus.body.state, "python-missing", JSON.stringify(missingStatus.body));
     assert.equal((await call(missingApi, "/api/kaoyan/refresh", "POST")).body.state, "python-missing");
 
-    // 禁用科目零访问：用 audit hook 包装的 Python 运行桥接
     const auditLog = path.join(tmp, "audit.log");
-    const wrapper = path.join(tmp, "audit-python.sh");
-    const hook = [
+    const auditBridgeScript = path.join(tmp, "audit-bridge.py");
+    const hookScript = [
       "import os, sys, runpy",
       "LOG = os.environ['KAOYAN_AUDIT_LOG']",
       "TARGET = os.path.realpath(os.environ['KAOYAN_DISABLED_DIR'])",
@@ -238,21 +244,16 @@ test("舱 2 桥接：inspect 逐项一致、禁用科目零访问、降级、崩
       "            rp = os.path.realpath(os.fsdecode(p))",
       "        except Exception:",
       "            return",
-      "        if rp == TARGET or rp.startswith(TARGET + os.sep):",
+      "        if rp.lower() == TARGET.lower() or rp.lower().startswith(TARGET.lower() + os.sep):",
       "            with open(LOG, 'a', encoding='utf-8') as fh:",
       "                fh.write(event + ' ' + rp + '\\n')",
       "sys.addaudithook(_hook)",
-      "argv = sys.argv[1:]",
-      "while argv and argv[0].startswith('-'):",
-      "    argv = argv[1:]",
-      "sys.argv = argv",
-      "runpy.run_path(argv[0], run_name='__main__')",
+      `runpy.run_path(${JSON.stringify(BRIDGE_PY)}, run_name='__main__')`,
     ].join("\n");
-    await writeFile(wrapper, "#!/bin/sh\nexec /usr/bin/python3 -c \"" + hook.replace(/"/g, '\\"') + "\" \"$@\"\n", "utf8");
-    await chmod(wrapper, 0o755);
+    await writeFile(auditBridgeScript, hookScript + "\n", "utf8");
     process.env.KAOYAN_AUDIT_LOG = auditLog;
     process.env.KAOYAN_DISABLED_DIR = fixture.disabledDir;
-    const audited = await makeService(dataDir, { pythonBin: wrapper });
+    const audited = await makeService(dataDir, { scriptPath: auditBridgeScript });
     services.push(audited);
     const auditedApi = createKaoyanApiHandler(audited);
     const auditedStatus = await call(auditedApi, "/api/kaoyan/status");
@@ -270,11 +271,11 @@ test("舱 2 桥接：inspect 逐项一致、禁用科目零访问、降级、崩
     await writeFile(path.join(controlDir, "kaoyan-config.json"), JSON.stringify({ profilePath: allEnabled, skillsRoot: KAOYAN_REPO }), "utf8");
     const hitsBeforeControl = existsSync(auditLog) ? readFileSync(auditLog, "utf8") : "";
     assert.equal(hitsBeforeControl, "", "禁用科目目录被访问：\n" + hitsBeforeControl);
-    const control = await makeService(controlDir, { pythonBin: wrapper });
+    const control = await makeService(controlDir, { scriptPath: auditBridgeScript });
     services.push(control);
     assert.equal((await call(createKaoyanApiHandler(control), "/api/kaoyan/status")).body.state, "ready");
     const controlHits = readFileSync(auditLog, "utf8");
-    assert.ok(controlHits.includes(fixture.disabledDir), "阳性对照未触发 audit hook，钩子无效");
+    assert.ok(controlHits.toLowerCase().includes(fixture.disabledDir.toLowerCase()), "阳性对照未触发 audit hook，钩子无效");
     await rm(allEnabled);
 
     // close() 后子进程退出
@@ -312,54 +313,77 @@ test("P0-1：Python 真实探活、Windows 候选顺序与 py -3、自定义路�
       return file;
     };
 
-    // 1) PATH 中先出现 0 字节桩、再出现退出码 9009、再出现旧版本模拟，最后才是可用 python3
-    const dZero = path.join(tmp, "bin-zero");
-    const d9009 = path.join(tmp, "bin-9009");
-    const dOld = path.join(tmp, "bin-old");
-    const dGood = path.join(tmp, "bin-good");
-    await mkdir(dZero, { recursive: true });
-    await writeFile(path.join(dZero, "python3"), "", "utf8");
-    await chmod(path.join(dZero, "python3"), 0o755);
-    await makeScript(d9009, "python3", "#!/bin/sh\nexit 9009\n");
-    await makeScript(dOld, "python3", "#!/bin/sh\nexit 1\n");
-    const goodPy = await makeScript(dGood, "python3", "#!/bin/sh\nexec /usr/bin/python3 \"$@\"\n");
+    let goodPy;
+    let badCustom;
+    if (process.platform === "win32") {
+      const dZero = path.join(tmp, "bin-zero");
+      const dBat = path.join(tmp, "bin-bat");
+      await mkdir(dZero, { recursive: true });
+      await mkdir(dBat, { recursive: true });
+      await writeFile(path.join(dZero, "python.exe"), "", "utf8");
+      await writeFile(path.join(dBat, "python.bat"), "@echo off\r\nexit /b 0\r\n", "utf8");
+      const realPyDir = path.dirname(REAL_PYTHON_EXE);
+      invalidatePythonLaunchCache();
+      const resolved = await resolvePythonLaunch({
+        platform: "win32",
+        env: { PATH: [dZero, dBat, realPyDir].join(path.delimiter) },
+      });
+      assert.equal(resolved.ok, true, JSON.stringify(resolved));
+      assert.equal(resolved.command.toLowerCase(), REAL_PYTHON_EXE.toLowerCase());
+      goodPy = REAL_PYTHON_EXE;
+      badCustom = process.execPath;
+    } else {
+      // 1) PATH 中先出现 0 字节桩、再出现退出码 9009、再出现旧版本模拟，最后才是可用 python3
+      const dZero = path.join(tmp, "bin-zero");
+      const d9009 = path.join(tmp, "bin-9009");
+      const dOld = path.join(tmp, "bin-old");
+      const dGood = path.join(tmp, "bin-good");
+      await mkdir(dZero, { recursive: true });
+      await writeFile(path.join(dZero, "python3"), "", "utf8");
+      await chmod(path.join(dZero, "python3"), 0o755);
+      await makeScript(d9009, "python3", "#!/bin/sh\nexit 9009\n");
+      await makeScript(dOld, "python3", "#!/bin/sh\nexit 1\n");
+      goodPy = await makeScript(dGood, "python3", "#!/bin/sh\nexec /usr/bin/python3 \"$@\"\n");
 
-    invalidatePythonLaunchCache();
-    const resolved = await resolvePythonLaunch({
-      platform: "linux",
-      env: { PATH: [dZero, d9009, dOld, dGood].join(path.delimiter) },
-    });
-    assert.deepEqual(resolved, { ok: true, command: goodPy, prefixArgs: [] });
+      invalidatePythonLaunchCache();
+      const resolved = await resolvePythonLaunch({
+        platform: "linux",
+        env: { PATH: [dZero, d9009, dOld, dGood].join(path.delimiter) },
+      });
+      assert.deepEqual(resolved, { ok: true, command: goodPy, prefixArgs: [] });
 
-    // 2) Windows 候选顺序：python -> py -3 -> python3；python 失败时命中 py 且带 prefixArgs: ["-3"]
-    const dWin = path.join(tmp, "bin-win");
-    await makeScript(dWin, "python", "#!/bin/sh\nexit 9009\n");
-    const winPyLauncher = await makeScript(
-      dWin,
-      "py",
-      "#!/bin/sh\nif [ \"$1\" != \"-3\" ]; then exit 2; fi\nshift\nexec /usr/bin/python3 \"$@\"\n",
-    );
-    await makeScript(dWin, "python3", "#!/bin/sh\nexec /usr/bin/python3 \"$@\"\n");
-    invalidatePythonLaunchCache();
-    const winResolved = await resolvePythonLaunch({
-      platform: "win32",
-      env: { PATH: dWin },
-    });
-    assert.deepEqual(winResolved, { ok: true, command: winPyLauncher, prefixArgs: ["-3"] });
+      // 2) Windows 候选顺序：python -> py -3 -> python3；python 失败时命中 py 且带 prefixArgs: ["-3"]
+      const dWin = path.join(tmp, "bin-win");
+      await makeScript(dWin, "python", "#!/bin/sh\nexit 9009\n");
+      const winPyLauncher = await makeScript(
+        dWin,
+        "py",
+        "#!/bin/sh\nif [ \"$1\" != \"-3\" ]; then exit 2; fi\nshift\nexec /usr/bin/python3 \"$@\"\n",
+      );
+      await makeScript(dWin, "python3", "#!/bin/sh\nexec /usr/bin/python3 \"$@\"\n");
+      invalidatePythonLaunchCache();
+      const winResolved = await resolvePythonLaunch({
+        platform: "win32",
+        env: { PATH: dWin },
+      });
+      assert.deepEqual(winResolved, { ok: true, command: winPyLauncher, prefixArgs: ["-3"] });
 
-    // 3) 缓存命中与失效：删除 goodPy 后未清缓存仍命中缓存；清缓存后重新探活失败
-    const dCache = path.join(tmp, "bin-cache");
-    const cachePy = await makeScript(dCache, "python3", "#!/bin/sh\nexec /usr/bin/python3 \"$@\"\n");
-    invalidatePythonLaunchCache();
-    const first = await resolvePythonLaunch({ platform: "linux", env: { PATH: dCache } });
-    assert.equal(first.ok, true);
-    await rm(cachePy);
-    const cached = await resolvePythonLaunch({ platform: "linux", env: { PATH: dCache } });
-    assert.deepEqual(cached, first, "未失效前应命中缓存");
-    invalidatePythonLaunchCache();
-    const afterInvalidate = await resolvePythonLaunch({ platform: "linux", env: { PATH: dCache } });
-    assert.equal(afterInvalidate.ok, false);
-    assert.ok(afterInvalidate.message.includes("3.10+"), afterInvalidate.message);
+      // 3) 缓存命中与失效：删除 goodPy 后未清缓存仍命中缓存；清缓存后重新探活失败
+      const dCache = path.join(tmp, "bin-cache");
+      const cachePy = await makeScript(dCache, "python3", "#!/bin/sh\nexec /usr/bin/python3 \"$@\"\n");
+      invalidatePythonLaunchCache();
+      const first = await resolvePythonLaunch({ platform: "linux", env: { PATH: dCache } });
+      assert.equal(first.ok, true);
+      await rm(cachePy);
+      const cached = await resolvePythonLaunch({ platform: "linux", env: { PATH: dCache } });
+      assert.deepEqual(cached, first, "未失效前应命中缓存");
+      invalidatePythonLaunchCache();
+      const afterInvalidate = await resolvePythonLaunch({ platform: "linux", env: { PATH: dCache } });
+      assert.equal(afterInvalidate.ok, false);
+      assert.ok(afterInvalidate.message.includes("3.10+"), afterInvalidate.message);
+
+      badCustom = await makeScript(path.join(tmp, "custom"), "bad-py", "#!/bin/sh\nexit 9009\n");
+    }
 
     // 4) 自定义 pythonPath 配置校验、旧配置兼容、失败不回落自动探测、清空回到自动探测
     const dataDir = path.join(tmp, "data-custom");
@@ -386,7 +410,6 @@ test("P0-1：Python 真实探活、Windows 候选顺序与 py -3、自定义路�
     assert.equal(store.state.config.pythonPath, undefined);
 
     // 保存一个坏的自定义路径（存在但探活失败），桥接应报 python-missing 且绝不回落 PATH
-    const badCustom = await makeScript(path.join(tmp, "custom"), "bad-py", "#!/bin/sh\nexit 9009\n");
     const savedBad = await store.save({
       profilePath: fixture.profilePath,
       skillsRoot: KAOYAN_REPO,
@@ -398,7 +421,7 @@ test("P0-1：Python 真实探活、Windows 候选顺序与 py -3、自定义路�
     invalidatePythonLaunchCache();
     const badStatus = await svc.status();
     assert.equal(badStatus.state, "python-missing", JSON.stringify(badStatus));
-    assert.ok(badStatus.message.includes(badCustom), badStatus.message);
+    assert.ok(badStatus.message.toLowerCase().includes(badCustom.toLowerCase()), badStatus.message);
 
     // 换成可用的自定义路径，保存后清缓存并成功就绪
     const savedGood = await store.save({

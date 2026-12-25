@@ -6,11 +6,12 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { launchDesktopSession } from "../scripts/desktop-session.mjs";
+import { launchDesktopSession, listProcesses, resolveKaoyanRepo, resolvePythonBin } from "../scripts/desktop-session.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const fixturesDir = path.join(root, "test", "fixtures", "html-stand");
-const KAOYAN_REPO = "/workspace/kaoyan-skills";
+const KAOYAN_REPO = resolveKaoyanRepo();
+const PYTHON_BIN = resolvePythonBin();
 const DASHBOARD_PY = path.join(KAOYAN_REPO, "skills", "kaoyan-dashboard", "scripts", "dashboard.py");
 const PY_ENV = { PYTHONDONTWRITEBYTECODE: "1", PYTHONUTF8: "1" };
 
@@ -66,7 +67,7 @@ async function createKaoyanFixture(baseDir) {
   const ws = path.join(baseDir, "kaoyan-ws");
   await mkdir(ws, { recursive: true });
   execFileSync(
-    "python3",
+    PYTHON_BIN,
     [
       "-B",
       "-c",
@@ -113,7 +114,7 @@ async function treeSha256(dir) {
 
 function cliInspect(profilePath) {
   return JSON.parse(
-    execFileSync("python3", ["-B", DASHBOARD_PY, "inspect", "--config", profilePath, "--format", "json"], {
+    execFileSync(PYTHON_BIN, ["-B", DASHBOARD_PY, "inspect", "--config", profilePath, "--format", "json"], {
       env: { ...process.env, ...PY_ENV },
       encoding: "utf8",
     }),
@@ -122,12 +123,7 @@ function cliInspect(profilePath) {
 
 /** 系统里所有命令行含 kaoyan-bridge.py 的进程。 */
 function bridgeProcesses() {
-  const output = execFileSync("ps", ["-eo", "pid=,args="], { encoding: "utf8" });
-  return output
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => line.includes("kaoyan-bridge.py") && !line.includes("ps -eo"))
-    .map((line) => ({ pid: Number(line.split(/\s+/)[0]), line }));
+  return listProcesses("kaoyan-bridge.py");
 }
 
 function pidAlive(pid) {
@@ -228,8 +224,11 @@ test("桌面端舱 2：未配置与 Python 缺失降级、inspect 一致、local
     assert.equal(refreshed.body.input_hash, expected.input_hash);
 
     const bridgesA = ownBridges();
-    assert.equal(bridgesA.length, 1, "目录 A 应恰有一个桥接进程：" + JSON.stringify(bridgesA));
-    const pidA = bridgesA[0].pid;
+    const pidSetA = new Set(bridgesA.map((p) => p.pid));
+    // Windows venv 启动器（PEP 397）会衍生一个底层 python.exe 子进程，按根进程计数应恰为 1。
+    const rootBridgesA = bridgesA.filter((p) => !pidSetA.has(p.ppid));
+    assert.equal(rootBridgesA.length, 1, "目录 A 应恰有一个桥接根进程：" + JSON.stringify(bridgesA));
+    const pidsA = bridgesA.map((p) => p.pid);
 
     // 4. 舱 3 local-html iframe 请求 /api/kaoyan/* 得到 403
     const standDir = path.join(tmp, "stand");
@@ -292,7 +291,7 @@ test("桌面端舱 2：未配置与 Python 缺失降级、inspect 一致、local
     await waitForShell(page);
     const statusB = await api(page, "/api/kaoyan/status");
     assert.deepEqual(statusB.body, { state: "unconfigured" }, statusB.text);
-    await until(async () => !pidAlive(pidA), "切换目录后 A 的桥接进程仍在");
+    await until(async () => pidsA.every((pid) => !pidAlive(pid)), "切换目录后 A 的桥接进程仍在");
     assert.deepEqual(ownBridges(), []);
     assert.equal((await api(page, "/api/pages")).status, 200);
 

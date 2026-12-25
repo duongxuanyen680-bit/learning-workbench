@@ -4,7 +4,7 @@ import path from "node:path";
 import { register } from "node:module";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { launchDesktopSession, probeProductListeningPorts } from "../scripts/desktop-session.mjs";
+import { electronBinary, launchDesktopSession, probeProductListeningPorts } from "../scripts/desktop-session.mjs";
 import { TEXT_WORD, textPdf } from "../scripts/pdf-text-fixture.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -293,7 +293,6 @@ test("B1.2 单实例锁：同一 --user-data-dir 的第二实例快速退出且�
   const os = await import("node:os");
   const { DatabaseSync } = await import("node:sqlite");
   const desktopDir = path.join(root, "apps", "desktop");
-  const electronBinary = path.join(root, "node_modules", "electron", "dist", "electron");
   const tmp = await mkdtemp(path.join(os.tmpdir(), "workbench-single-instance-"));
   const dirA = path.join(tmp, "user-a");
   const dirB = path.join(tmp, "user-b");

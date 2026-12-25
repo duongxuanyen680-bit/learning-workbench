@@ -7,6 +7,12 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { _electron as electron } from "playwright";
+import {
+  collectProcessTree,
+  queryListeningPortsForPids,
+  resolvePythonBin,
+  stopProcessTree,
+} from "../scripts/desktop-session.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const packRoot = path.join(root, "dist-pack");
@@ -14,9 +20,10 @@ const linuxDir = path.join(packRoot, "workbench-linux-x64");
 const winDir = path.join(packRoot, "workbench-win32-x64");
 const winZip = path.join(packRoot, "workbench-win32-x64-portable.zip");
 const migrationCount = readdirSync(path.join(root, "worker", "migrations")).filter((name) => name.endsWith(".sql")).length;
+const rootVersion = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")).version;
 
 function cleanEnv(extra = {}) {
-  const env = { ...process.env, ...extra };
+  const env = { WORKBENCH_DISABLE_EXTERNAL_OPEN: "1", ...process.env, ...extra };
   delete env.ELECTRON_RUN_AS_NODE;
   return env;
 }
@@ -57,6 +64,20 @@ function assertAppLayout(appDir) {
   const manifest = JSON.parse(readFileSync(path.join(app, "package.json"), "utf8"));
   assert.equal(manifest.main, "dist/main.mjs");
   assert.equal(manifest.type, "module");
+  assert.equal(manifest.version, rootVersion);
+  assert.notEqual(manifest.version, "0.0.0");
+
+  const localesDir = path.join(appDir, "locales");
+  assert.ok(existsSync(localesDir), "缺少 locales 目录");
+  assert.deepEqual(readdirSync(localesDir).sort(), ["en-US.pak", "zh-CN.pak"]);
+
+  const assets = readdirSync(path.join(app, "web", "assets"));
+  assert.ok(assets.some((name) => /^KaTeX_.*\.woff2$/i.test(name)), "应保留 KaTeX .woff2 字体");
+  assert.deepEqual(
+    assets.filter((name) => /^KaTeX_.*\.(?:ttf|woff)$/i.test(name)),
+    [],
+    "不应打包冗余的 KaTeX .ttf/.woff 字体",
+  );
 
   const bridge = readFileSync(path.join(app, "dist", "kaoyan-bridge.py"), "utf8");
   assert.match(bridge, /collect_data/);
@@ -82,34 +103,9 @@ function assertAppLayout(appDir) {
   }
 }
 
-function descendants(rootPid) {
-  const rows = execFileSync("ps", ["-eo", "pid=,ppid="], { encoding: "utf8" })
-    .split(/\r?\n/)
-    .map((line) => line.trim().split(/\s+/).map(Number))
-    .filter(([pid, ppid]) => Number.isInteger(pid) && Number.isInteger(ppid));
-  const seen = new Set([rootPid]);
-  const queue = [rootPid];
-  while (queue.length > 0) {
-    const current = queue.shift();
-    for (const [pid, ppid] of rows) {
-      if (ppid === current && !seen.has(pid)) {
-        seen.add(pid);
-        queue.push(pid);
-      }
-    }
-  }
-  return [...seen];
-}
-
-test("Linux 打包产物结构完整，且不含 node_modules、Python、kaoyan-skills 或开发机路径", () => {
-  requireArtifact(path.join(linuxDir, "workbench"), "npm run pack:linux");
-  assert.ok(statSync(path.join(linuxDir, "workbench")).mode & 0o111, "workbench 应可执行");
-  assertAppLayout(linuxDir);
-});
-
-test("Linux 打包产物冷启动：窗口渲染侧栏，数据落在临时 --user-data-dir，重启后仍在", async (t) => {
-  const binary = path.join(linuxDir, "workbench");
-  requireArtifact(binary, "npm run pack:linux");
+async function runPackColdStart(t, appDir, binaryName, label) {
+  const binary = path.join(appDir, binaryName);
+  requireArtifact(binary, process.platform === "win32" ? "npm run pack:win" : "npm run pack:linux");
   const userDataDir = await mkdtemp(path.join(os.tmpdir(), "workbench-pack-cold-"));
   const sqlite = path.join(userDataDir, "workbench.sqlite");
   try {
@@ -124,7 +120,7 @@ test("Linux 打包产物冷启动：窗口渲染侧栏，数据落在临时 --us
       const page = await app.firstWindow();
       await page.locator("nav.side").waitFor({ timeout: 30000 });
       const elapsed = Date.now() - started;
-      t.diagnostic(`Linux 打包冷启动到侧栏出现：${elapsed}ms`);
+      t.diagnostic(`${label} 打包冷启动到侧栏出现：${elapsed}ms`);
       assert.ok(elapsed < 30000, `冷启动超过 30000ms：${elapsed}ms`);
       assert.equal(page.url(), "workbench://app/");
       assert.match(await page.title(), /学习工作台/);
@@ -147,16 +143,16 @@ test("Linux 打包产物冷启动：窗口渲染侧栏，数据落在临时 --us
     } finally {
       await app.close();
     }
-    assert.ok(!existsSync(path.join(linuxDir, "workbench.sqlite")), "打包根目录不应出现 workbench.sqlite");
-    assert.deepEqual(walk(linuxDir).filter((file) => /\.sqlite/.test(file)), []);
+    assert.ok(!existsSync(path.join(appDir, "workbench.sqlite")), "打包根目录不应出现 workbench.sqlite");
+    assert.deepEqual(walk(appDir).filter((file) => /\.sqlite/.test(file)), []);
   } finally {
-    await rm(userDataDir, { recursive: true, force: true });
+    await rm(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
-});
+}
 
-test("Linux 打包产物运行时不监听任何业务 TCP 端口", async (t) => {
-  const binary = path.join(linuxDir, "workbench");
-  requireArtifact(binary, "npm run pack:linux");
+async function runPackZeroPorts(t, appDir, binaryName) {
+  const binary = path.join(appDir, binaryName);
+  requireArtifact(binary, process.platform === "win32" ? "npm run pack:win" : "npm run pack:linux");
   const userDataDir = await mkdtemp(path.join(os.tmpdir(), "workbench-pack-noport-"));
   const child = spawn(binary, ["--no-sandbox", `--user-data-dir=${userDataDir}`], {
     cwd: os.tmpdir(),
@@ -177,43 +173,67 @@ test("Linux 打包产物运行时不监听任何业务 TCP 端口", async (t) =>
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
     await new Promise((resolve) => setTimeout(resolve, 1200));
-    const pids = descendants(child.pid);
-    const ss = execFileSync("ss", ["-ltnp"], { encoding: "utf8" });
-    const patterns = pids.map((pid) => new RegExp(`\\bpid=${pid}\\b`));
-    const listening = ss.split(/\r?\n/).filter((line) => patterns.some((pattern) => pattern.test(line)));
+    const pids = collectProcessTree(child.pid);
+    const { listeningLines } = queryListeningPortsForPids(pids);
     t.diagnostic(`打包产物进程树 PID：${pids.join(", ")}`);
     assert.ok(pids.length >= 1);
-    assert.deepEqual(listening, [], `检测到意外监听端口：${listening.join("; ")}`);
+    assert.deepEqual(listeningLines, [], `检测到意外监听端口：${listeningLines.join("; ")}`);
   } finally {
-    for (const pid of descendants(child.pid)) {
-      try {
-        process.kill(pid, "SIGTERM");
-      } catch {
-        // 已退出
-      }
-    }
-    await new Promise((resolve) => setTimeout(resolve, 500));
-    await rm(userDataDir, { recursive: true, force: true });
+    await stopProcessTree(child, () => (child.pid ? collectProcessTree(child.pid) : []));
+    await rm(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
+}
+
+const nativeAppDir = process.platform === "win32" ? winDir : linuxDir;
+const nativeBinary = process.platform === "win32" ? "workbench.exe" : "workbench";
+const nativeLabel = process.platform === "win32" ? "Windows" : "Linux";
+
+test(`${nativeLabel} 打包产物结构完整，且不含 node_modules、Python、kaoyan-skills 或开发机路径`, () => {
+  requireArtifact(path.join(nativeAppDir, nativeBinary), process.platform === "win32" ? "npm run pack:win" : "npm run pack:linux");
+  if (process.platform !== "win32") {
+    assert.ok(statSync(path.join(nativeAppDir, nativeBinary)).mode & 0o111, "workbench 应可执行");
+  }
+  assertAppLayout(nativeAppDir);
 });
 
-test("win32-x64 打包产物结构：workbench.exe 为 PE 文件，布局与迁移齐全", (t) => {
+test(`${nativeLabel} 打包产物冷启动：窗口渲染侧栏，数据落在临时 --user-data-dir，重启后仍在`, async (t) => {
+  await runPackColdStart(t, nativeAppDir, nativeBinary, nativeLabel);
+});
+
+test(`${nativeLabel} 打包产物运行时不监听任何业务 TCP 端口`, async (t) => {
+  await runPackZeroPorts(t, nativeAppDir, nativeBinary);
+});
+
+test("win32-x64 打包产物结构：workbench.exe 为 PE 文件，布局、语言包裁剪与字体裁剪齐全", (t) => {
   const exe = path.join(winDir, "workbench.exe");
   requireArtifact(exe, "npm run pack:win");
   assert.equal(readFileSync(exe).subarray(0, 2).toString("latin1"), "MZ");
   assertAppLayout(winDir);
-  t.diagnostic("WINDOWS_RUNTIME_NOT_EXECUTED：win32-x64 产物仅做结构校验，未在 Windows 上运行。");
-  console.log("WINDOWS_RUNTIME_NOT_EXECUTED");
+  if (process.platform !== "win32") {
+    t.diagnostic("WINDOWS_RUNTIME_NOT_EXECUTED：win32-x64 产物仅做结构校验，未在 Windows 上运行。");
+    console.log("WINDOWS_RUNTIME_NOT_EXECUTED");
+  }
 });
 
 test("win32-x64 便携 zip 可由 zipfile 列出 workbench.exe 与 resources/app", () => {
   requireArtifact(winZip, "npm run pack:win");
-  const names = JSON.parse(execFileSync("python3", ["-B", "-c", "import json, sys, zipfile; print(json.dumps(zipfile.ZipFile(sys.argv[1]).namelist()))", winZip], {
+  const names = JSON.parse(execFileSync(resolvePythonBin(), ["-B", "-c", "import json, sys, zipfile; print(json.dumps(zipfile.ZipFile(sys.argv[1]).namelist()))", winZip], {
     encoding: "utf8",
     env: cleanEnv({ PYTHONDONTWRITEBYTECODE: "1" }),
   }));
-  for (const name of ["workbench.exe", "resources/app/package.json", "resources/app/dist/main.mjs", "resources/app/dist/kaoyan-bridge.py", "resources/app/web/index.html", "resources/app/migrations/0017_review_item_created_at.sql"]) {
+  for (const name of [
+    "workbench.exe",
+    "locales/zh-CN.pak",
+    "locales/en-US.pak",
+    "resources/app/package.json",
+    "resources/app/dist/main.mjs",
+    "resources/app/dist/kaoyan-bridge.py",
+    "resources/app/web/index.html",
+    "resources/app/migrations/0017_review_item_created_at.sql",
+  ]) {
     assert.ok(names.includes(name), `zip 缺少 ${name}`);
   }
+  assert.ok(!names.some((name) => /^locales\/(?!zh-CN\.pak$|en-US\.pak$).+\.pak$/i.test(name)), "zip 包含多余的 locales 文件");
+  assert.ok(!names.some((name) => /KaTeX_.*\.(?:ttf|woff)$/i.test(name)), "zip 包含多余的 KaTeX .ttf/.woff 字体");
   assert.ok(!names.some((name) => /kaoyan-skills|node_modules|\.sqlite$/i.test(name)));
 });

@@ -39,6 +39,8 @@ def handle(request: Any) -> dict[str, Any]:
     profile_path = request.get("profilePath")
     if not isinstance(profile_path, str) or not profile_path:
         return {"ok": False, "error": "缺少 profilePath"}
+    known_hash = request.get("knownHash")
+    known = known_hash if isinstance(known_hash, str) and known_hash != "" else None
 
     from dashboard_core.builder import BuildError, collect_data
     from dashboard_core.config import ConfigError, resolve_config
@@ -48,9 +50,12 @@ def handle(request: Any) -> dict[str, Any]:
         model, input_hash = collect_data(cfg)
     except (ConfigError, BuildError, OSError, ValueError, KeyError, TypeError) as exc:
         return {"ok": False, "error": str(exc)}
+    summary = summarize(model, input_hash)
     if method == "inspect":
-        return {"ok": True, "inspect": summarize(model, input_hash)}
-    return {"ok": True, "inspect": summarize(model, input_hash), "model": model}
+        return {"ok": True, "inspect": summary}
+    if known is not None and known == input_hash:
+        return {"ok": True, "unchanged": True, "inspect": summary}
+    return {"ok": True, "unchanged": False, "inspect": summary, "model": model}
 
 
 def main() -> int:
