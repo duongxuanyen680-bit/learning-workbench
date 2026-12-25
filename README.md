@@ -1,98 +1,237 @@
-# 学习工作台
+<div align="center">
 
-学习工作台是基于 Electron、React 19、BlockNote 与 Node 24 内置 `node:sqlite` 构建的本地原生学习软件。应用在本地直接运行全部后端与存储逻辑，不启动本地监听端口，不依赖云端部署。
+# 学习工作台（Learning Workbench）
 
-## 三舱架构
+把个人笔记、多维数据库、PDF 资料库、本地 HTML 复习展台，与 [kaoyan-skills](https://github.com/duongxuanyen680-bit/kaoyan-skills) 的考研 AI 刷题流收进同一个离线桌面窗口。
 
-主进程通过私有协议将三类学习场景隔离在同一窗口内。
+本地 SQLite 直连，不依赖网页与云账号，不开启本地监听端口，学习数据完全留在你自己的电脑里。
 
-| 区域 | 路由 | 能力与存储方式 |
-| --- | --- | --- |
-| 舱 1 笔记与数据库 | `#/`、`#/library`、`#/files`、`#/trash`、`#/subjects`、`#/review` | 提供 BlockNote 块编辑器、关系型数据库、公式列、PDF 内嵌阅读与中文全文检索。数据写入本地 `workbench.sqlite` 与 `blobs/`，防抖同步只读 `mirror/` 中的 Markdown 与 CSV 快照。启动后与每 24 小时自动清理超过 30 天的废纸篓内容。 |
-| 舱 2 考研数据看板 | `#/today`、`#/trend`、`#/weak`、`#/skills` | 通过常驻 Python 只读桥 `kaoyan-bridge.py` 读取外部 `kaoyan-skills` 工作区，支持 `knownHash` 增量短路，展示今日计划、趋势热力图、薄弱点下钻与 KaTeX 题解抽屉。六类受控写回全部经白名单 CLI 执行并在写后回读模型。未安装 Python 或未配置工作区时自动降级，不影响其余两舱。 |
-| 舱 3 本地 HTML 展台 | `#/html` | 登记本地单个 HTML 文件或目录，在 `local-html://<id>/...` 私有协议与 `sandbox="allow-scripts allow-same-origin allow-downloads"` 沙箱内展示。支持分组、收藏置顶、搜索、刷新、窗口内全屏与在文件管理器中定位源文件。 |
+[![Version](https://img.shields.io/badge/Version-0.1.0-1f1f1f.svg)](#快速上手)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux-0078d4.svg)](#快速上手)
+[![Storage](https://img.shields.io/badge/Storage-Local%20SQLite%20%2B%20Markdown%20Mirror-2ea44f.svg)](#数据主权与隐私安全)
+[![Companion](https://img.shields.io/badge/Companion-kaoyan--skills%2015%20Skills-orange.svg)](https://github.com/duongxuanyen680-bit/kaoyan-skills)
 
-## 安全与数据目录
+</div>
 
-应用在桌面运行时遵循以下边界。
+**学习工作台**是 [kaoyan-skills](https://github.com/duongxuanyen680-bit/kaoyan-skills) 的配套本地桌面客户端，也可以作为独立的离线学习笔记与资料管理软件使用。
 
-- 主进程不监听任何业务 TCP 端口。前后端通信全部走 `workbench://app` 私有协议，并按 `initiatorOrigin` 校验发起源。
-- 舱 3 强制附加离线 CSP `frame-src 'self' about: blob:`，对非白名单文件后缀统一返回 `403` 且不暴露磁盘存在性，拦截跨登记项访问、路径穿越、符号链接逃逸及所有出站 `http:`、`https:`、`ws:`、`wss:` 请求。
-- 窗口通过 `setWindowOpenHandler` 拒绝新开 Electron 窗口。主框架发起的 `http:` 与 `https:` 外链交由系统默认浏览器打开，禁止 `local-html://` 子框与非 `http:` 或 `https:` 协议外跳。
-- 单实例锁按 `--user-data-dir` 划分。重复启动同一数据目录会唤回已有主窗口，不同目录可并行运行。
-- 用户数据默认存放在 Electron `userData` 目录，Windows 路径为 `%APPDATA%\workbench`。目录指针保存在 `desktop-settings.json`，窗口尺寸与位置独立保存在 `window-state.json`。在**设置**页面可直接切换目录，或点击**迁移并更换目录**将现有数据库、附件与登记表非破坏性复制到空目录。
+如果你已经在 Codex、Antigravity、Claude Code 或 Cursor 中使用 [kaoyan-skills](https://github.com/duongxuanyen680-bit/kaoyan-skills) 批改错题、拆解真题并生成本地台账，打开学习工作台即可在一个桌面窗口里查看今日任务、趋势热力图、薄弱点下钻与 KaTeX 题解抽屉，并直接完成背词评分、专业课背诵打卡、阅读重做标记与周练卷生成。
 
-## 仓库结构
+---
 
-下表列出当前分支的主要目录与文档。
+## 目录
 
-| 路径 | 说明 |
-| --- | --- |
-| `apps/desktop/` | Electron 主进程、预加载脚本、`workbench://` 与 `local-html://` 协议处理器、窗口状态、数据目录迁移、Python 桥接与受控写回执行器。 |
-| `apps/web/` | React 19、BlockNote、KaTeX 与 `pdfjs-dist` 前端源码。 |
-| `packages/local-runtime/` | 基于 Node 24 `node:sqlite` 的 `SqliteD1Adapter`、迁移器、`FsObjectStore`、静态资源加载器与 `mirror/` 只读镜像生成器。 |
-| `packages/domain/`、`packages/dal/`、`packages/modules/` | 共享类型校验、持久化访问层与模块注册表。 |
-| `worker/src/`、`worker/migrations/` | 复用的接口路由处理逻辑与 17 份 SQLite 迁移脚本。运行 `git ls-files "worker/migrations/*.sql"` 可核对清单。 |
-| `scripts/` | 许可证检查、设计规范检查、对比度检查、桌面端测试会话与便携打包脚本。 |
-| `test/` | 基于 `node:test` 与 Playwright 的接口、界面、桌面安全与打包验收测试，共 58 个测试文件。运行 `git ls-files "test/*.test.mjs"` 可核对清单。 |
-| `docs/` | [本地桌面版蓝图](docs/BLUEPRINT-LOCAL-DESKTOP-V2.md) 与 [Windows 打包说明](docs/WINDOWS-PACKAGING.md)。 |
-| `DESIGN.md`、`AGENTS.md` | 界面设计规范与仓库协作约束。 |
+- [与 kaoyan-skills 如何配合](#与-kaoyan-skills-如何配合)
+- [三大工作区](#三大工作区)
+- [快速上手](#快速上手)
+- [典型日常使用流](#典型日常使用流)
+- [数据主权与隐私安全](#数据主权与隐私安全)
+- [常见问题](#常见问题)
+- [从源码运行与打包](#从源码运行与打包)
 
-## 开发与测试
+---
 
-开始前安装 Node.js 24，版本定义见 `.nvmrc`。如需运行舱 2 考研看板或生成 Windows 便携压缩包，本机还需安装 Python 3.10 或更高版本。
+## 与 kaoyan-skills 如何配合
 
-在仓库根目录安装依赖。Windows PowerShell 如限制执行 `npm.ps1`，将命令中的 `npm` 替换为 `npm.cmd`。
+[kaoyan-skills](https://github.com/duongxuanyen680-bit/kaoyan-skills) 负责在 AI 对话里完成**深度思考与批改**（验算数学草稿、定位英语错因、批改作文、拆解命题规律），并把记录写入你的本地数据目录。**学习工作台**负责在桌面窗口里完成**日常浏览、高频写回与长期知识沉淀**，两者共享同一份 `profile.json` 与本地台账，互不覆盖。
 
-```sh
-npm ci
-node node_modules/electron/install.js
+```mermaid
+flowchart LR
+  subgraph AI["AI 客户端 + kaoyan-skills（15 个本地技能）"]
+    S1["深度复盘与讲题：数学验算、英语精析、作文批改、命题拆解"]
+    S2["本地台账目录 my-kaoyan-data（profile.json、CSV、JSON、MD）"]
+    S1 --> S2
+  end
+
+  subgraph APP["学习工作台（离线 Electron 桌面窗口，零监听端口）"]
+    C2["舱 2 · 考研数据看板（今日、趋势、薄弱点、题库与六类写回）"]
+    C1["舱 1 · 个人笔记与数据库（BlockNote、多维表、PDF 与 mirror）"]
+    C3["舱 3 · 本地 HTML 展台（离线沙箱浏览复习网页与交互卡片）"]
+    C2 -- "一键复制到我的笔记" --> C1
+  end
+
+  S2 -- "常驻 Python 只读桥与 knownHash 增量刷新" --> C2
+  C2 -- "经 kaoyan-skills 原生白名单 CLI 受控写回" --> S2
+  S2 -. "可选登记离线网页" .-> C3
 ```
 
-若 `npm ci` 已下载 Electron 二进制文件，跳过第二条命令。
+### 只用单文件看板与搭配学习工作台的区别
 
-启动桌面端开发环境与运行静态门禁使用以下命令。
+`kaoyan-skills` 自带的 `kaoyan-dashboard` 会生成单文件只读网页 `views/dashboard.html`，适合零依赖快速查看。搭配学习工作台后，高频操作不再需要切回终端或浏览器多标签页。
+
+| 使用场景 | 仅用 `dashboard.html` 或对话窗口 | 搭配学习工作台桌面客户端 |
+| --- | --- | --- |
+| 日常背词与背诵打卡 | 需要回到 AI 对话或手动跑 CLI 命令 | 在题解抽屉里直接点击评分、选错因、触发首轮后回炉重测并自动写回 |
+| 错题查看与复盘 | 只读预览，想长期整理需要手动复制 | 内置 KaTeX 排版与「渲染 / 源码」切换，一键将错题复制到舱 1 个人笔记 |
+| 笔记、表格与 PDF 管理 | 需要另装 Notion、Obsidian 或 PDF 阅读器 | 同一个窗口内置块编辑器、关系型数据库、公式列与中文 PDF 全文检索 |
+| 本地 HTML 复习网页 | 浏览器标签页散落，打开未知 HTML 存在风险 | 舱 3 展台支持分组、收藏、全屏查阅，并在断网沙箱中严格隔离 |
+| 数据更新方式 | 每次改动后需要重新生成整份 HTML | 窗口切换回来自动按 `knownHash` 检测变动，未变化时跳过重载 |
+
+---
+
+## 三大工作区
+
+学习工作台将三类高频学习场景隔离在同一个简洁界面中，左侧栏一键切换。
+
+### 舱 1 · 个人笔记、多维数据库与 PDF 资料库
+
+适合沉淀长期知识体系、课程笔记、公式卡片与电子讲义，不依赖考研科目配置。
+
+- **块级笔记编辑器**：基于 BlockNote，支持多级页面树、拖拽排序、行内与块级 KaTeX 数学公式、反向链接、页面模板、历史版本快照与一键恢复。
+- **类 Notion 多维数据库**：支持表格与看板视图、条件筛选与排序、公式列、单向或双向关联列、CSV 导入导出以及整库 ZIP 导出。
+- **PDF 内嵌阅读与检索**：拖拽 PDF 即刻内嵌渲染，自动提取中文文本，输入关键词可直接定位到对应文档。
+- **30 天废纸篓保护**：误删页面保留 30 天可随时还原，到期后应用自动清理过期记录与附件，避免磁盘膨胀。
+
+### 舱 2 · 考研数据看板与受控写回
+
+直连你的 [kaoyan-skills](https://github.com/duongxuanyen680-bit/kaoyan-skills) 数据目录，按 `profile.json` 中的启用科目自动裁剪视图，未启用的科目目录永不读取。
+
+- **四个核心视图**：**今天**（考试倒计时、今日复习清单与各科概览）、**趋势**（20 周学习足迹热力图与近期变化）、**薄弱点**（按科目与错因汇总的条形图，点击直接筛选明细）与**技能题库**（分科检索与 KaTeX 抽屉详情）。
+- **六类高频受控写回**（全部通过 `kaoyan-skills` 原生白名单脚本执行并写后回读，不绕过锁与校验）：
+  1. **英语难词（`kaoyan-vocab`）**：可选错因分类（形近词、义近混淆、熟词僻义、搭配等），点击「掌握 / 模糊 / 不会」写回；首轮不熟自动进入同轮次回炉重测。
+  2. **专业课背诵（`kaoyan-major-recite`）**：提交「熟练 / 模糊 / 有问题 / 忘记」与问题描述，自动关联当日计划并校验答案版本，防止多人或并发覆盖。
+  3. **英语阅读重做（`kaoyan-reading`）**：一键更新「重做已对 / 重做仍错 / 未重做」，对非单题区间记录自动提示保护。
+  4. **政治错题录入（`kaoyan-politics`）**：支持直接录入已确认的诊断记录，未勾选确认时禁止写入。
+  5. **数学清单写回（`kaoyan-math-review`）**：选择 `manifest` 清单文件一键提交，自动核验清单哈希与文件写锁。
+  6. **本周练习生成（`kaoyan-weekly-review`）**：一键生成防剧透周复盘练习卷并立即展示在列表中。
+- **一键转入个人笔记**：任意题解抽屉点击**复制到我的笔记**，即可保留标题、正文与数学公式块，转存为舱 1 的可编辑笔记。
+
+### 舱 3 · 本地 HTML 离线展台
+
+适合收纳各种自制或 AI 生成的本地 HTML 学习资料（例如知识图谱、复习计划页、公式速查表、交互背诵卡片或 `kaoyan-dashboard` 导出的离线页）。
+
+- 支持登记单个 `.html` 文件或整个目录，自动列出目录内所有子页面。
+- 支持自定义分组、收藏置顶、关键词搜索、一键刷新、窗口内全屏阅读以及在系统文件管理器中快速定位源文件。
+- 每个登记项运行在独立私有协议源（`local-html://<id>/`）和受限沙箱下，页面内联脚本与相对路径样式正常生效，同时彻底阻断联网外泄和跨目录读取。
+
+---
+
+## 快速上手
+
+### 第一步：启动学习工作台
+
+- **使用 Windows 绿色便携包（免安装）**：将 `workbench-win32-x64-portable.zip` 解压到任意文件夹，双击 `workbench.exe` 启动（如需自行从源码打包，见文末[从源码运行与打包](#从源码运行与打包)）。
+- **选择数据目录**：首次打开时会弹出「选择数据目录」提示。点击**使用默认目录**（Windows 默认位于 `%APPDATA%\workbench`），或点击**选择其他目录**把笔记库放到你习惯的硬盘位置。之后随时可在**设置**页面更换或迁移目录。
+
+> 如果你只使用个人笔记、数据库、PDF 阅读与本地 HTML 展台，做到第一步就已经可以开始使用，不需要安装 Python 或配置第二步。
+
+### 第二步：连接 kaoyan-skills（考研用户推荐）
+
+只需三步即可把 [kaoyan-skills](https://github.com/duongxuanyen680-bit/kaoyan-skills) 接入舱 2 看板。
+
+1. **确认本机环境**：安装 Python 3.10 或更高版本（支持官网安装版、虚拟环境及 Microsoft Store 商店版）。
+2. **初始化你的考研数据目录**：按 [kaoyan-skills 快速开始](https://github.com/duongxuanyen680-bit/kaoyan-skills#快速开始) 克隆技能仓库，并在仓库**外部**初始化个人数据目录（以下以数一、英一、408 为例，数学二 / 数学三 / 英语二 / 文科组合请按需替换参数）：
+
+   ```bash
+   git clone https://github.com/duongxuanyen680-bit/kaoyan-skills.git
+   python -B kaoyan-skills/scripts/init_workspace.py --dir ./my-kaoyan-data \
+     --subjects math,vocab,reading,writing,politics,major \
+     --math-exam 数学一 --english-exam en1 --major-name 408 --with-dashboard --set-default
+   ```
+
+3. **在学习工作台中绑定路径**：打开左侧**设置**，找到**考研数据（受控写回）**卡片并填写：
+   - **`profile.json` 路径**：选择刚才生成的 `my-kaoyan-data/profile.json`。
+   - **`kaoyan-skills` 仓库目录**：选择克隆下来的 `kaoyan-skills` 根目录。
+   - **自定义 Python 路径（可选）**：默认留空会自动探测本机 Python；若使用特定虚拟环境或 Conda，可手动选择具体的 `python.exe`。
+   - 点击**保存配置**。左侧的**今天**、**趋势**、**薄弱点**与**技能题库**会立即加载你的学习数据。
+
+### 第三步：把本地 HTML 资料收进展台（可选）
+
+1. 在左侧栏点击**展台**。
+2. 点击右上角**登记文件**（单个 `.html`）或**登记目录**（多页面文件夹）。
+3. 按需填写分组或点击**收藏**置顶，点击**全屏**进入沉浸式阅读。
+
+---
+
+## 典型日常使用流
+
+下面是一条将 [kaoyan-skills](https://github.com/duongxuanyen680-bit/kaoyan-skills) 与学习工作台结合的日常复习节奏：
+
+1. **早晨启动复习**：打开学习工作台，在**今天**查看考试倒计时与到期复习项；切到**技能题库**完成今日英语难词评分（模糊词当场回炉巩固）与专业课背诵自评。
+2. **白天刷题与深度讲评**：遇到卡壳的数学题、阅读长难句或作文草稿，直接发给挂载了 `kaoyan-skills` 的 AI 助手完成独立验算、错因诊断并入库。
+3. **随时切回工作台复核**：切回学习工作台窗口时，舱 2 自动按内容摘要静默检测更新，最新错题与统计数字即时同步，无须手动重启。
+4. **晚间沉淀专题笔记**：在**薄弱点**按高频错因筛选出典型错题，在抽屉里复习 KaTeX 推导，点击**复制到我的笔记**沉淀到舱 1 的专题知识树；顺手在**展台**查阅二级结论或课程速查 HTML。
+5. **周末防剧透自测**：在**技能题库**点击**生成本周练习**，一键产出不含解析剧透的周复盘练习卷，检验本周掌握情况。
+
+---
+
+## 数据主权与隐私安全
+
+- **零云端绑定，零监听端口**：所有笔记、数据库、PDF 与考研记录全部留在本地磁盘。应用内部通过私有协议 `workbench://app` 通信，运行时不监听任何本地 TCP 端口。
+- **自动生成可读镜像，拒绝格式锁定**：舱 1 在保存 SQLite 数据库（`workbench.sqlite`）的同时，会在数据目录下防抖维护只读 `mirror/` 文件夹（纯 Markdown 笔记与 CSV 表格快照）。你可以随时用 Obsidian、VS Code 或任意文本工具直接检索，也可以喂给外部 AI 技能做只读参考。
+- **一键无损迁移目录**：想把学习资料搬到另一块硬盘或备份盘时，在**设置**页面的**数据目录**卡片点击**迁移并更换目录**，选择一个空目录即可将数据库、附件与展台清单完整复制过去，旧目录文件保持原样不删除。
+- **严格隔离边界**：
+  - 同一数据目录受单实例锁保护，重复启动只唤回已有窗口，防止并发写入损坏数据库。
+  - 舱 3 本地 HTML 展台强制离线 CSP，拦截全部外网请求（包括 `http:`、`https:`、`ws:`、`wss:`），屏蔽 `.env`、`.sqlite`、`.txt` 等非白名单后缀，且无法访问你的笔记或考研接口。
+  - 主窗口中的 `http:` 与 `https:` 外链交由系统默认浏览器打开，禁止静默弹出不受控窗口。
+
+---
+
+## 常见问题
+
+**不准备考研、也不安装 `kaoyan-skills`，可以单独用学习工作台吗？**
+可以。不配置考研目录时，舱 1（笔记、数据库、PDF）与舱 3（本地 HTML 展台）的全部功能正常运行，不会报错。
+
+**已经配置了 `kaoyan-skills`，工作台里的改动会影响原数据格式吗？**
+不会。舱 2 所有写回都直接调用你本机 `kaoyan-skills` 仓库里的官方脚本，严格遵守原有的文件锁、版本号校验与 CSV / JSON 结构，写回后你照常可以在 AI 对话里无缝继续复盘。
+
+**Windows 上提示找不到 Python 怎么办？**
+先确认本机安装了 Python 3.10 或更高版本。如果你把 Python 安装在虚拟环境或非标准目录，打开**设置**页面的**考研数据（受控写回）**卡片，点击**选择 Python** 手动指定真实的 `python.exe` 即可（Windows 下不支持选择 `.bat` 或 `.cmd` 批处理脚本）。
+
+**更换电脑或重装系统怎么备份我的学习资料？**
+只需备份两个文件夹：你的工作台数据目录（可在**设置**页面的**数据目录**卡片看到完整路径）以及你的 `kaoyan-skills` 个人数据目录（如 `my-kaoyan-data/`）。换机后在新电脑指向这两个目录即可恢复全部内容。
+
+**为什么窗口顶部在 Windows 上默认隐藏了菜单栏？**
+为了给阅读与笔记留出更大空间，Windows 默认启用自动隐藏菜单栏。按下键盘 `Alt` 键即可呼出中文菜单（文件、编辑、视图、窗口），常用快捷键（复制粘贴、刷新、缩放、全屏）始终有效。
+
+---
+
+## 从源码运行与打包
+
+如果你希望直接运行最新源码、自己构建便携包或参与开发，环境要求为 **Node.js 24**（见 `.nvmrc`）；如需运行舱 2 或打包 Windows 便携 zip，还需本机提供 **Python 3.10+**。
+
+在仓库根目录执行（Windows PowerShell 如限制脚本执行，将命令中的 `npm` 替换为 `npm.cmd`）：
 
 ```sh
+# 1. 安装依赖（若未自动下载 Electron 二进制文件，补跑第二条）
+npm ci
+node node_modules/electron/install.js
+
+# 2. 直接启动桌面客户端
 npm run desktop
+
+# 3. 构建 Windows 或 Linux 绿色便携包（输出至 dist-pack/）
+npm run pack:win
+npm run pack:linux
+```
+
+- `npm run pack:win` 生成 `dist-pack/workbench-win32-x64/`（含 `workbench.exe`）与压缩包 `dist-pack/workbench-win32-x64-portable.zip`。打包产物自动裁剪冗余语言包（仅保留 `zh-CN.pak` 与 `en-US.pak`）与冗余字体（仅保留 KaTeX `.woff2`），不包含 `node_modules`、Python、`kaoyan-skills` 或任何用户数据。
+- 运行静态检查与测试：
+
+```sh
 npm run typecheck
 npm run build
 npm run check-licenses
 node scripts/check-design-md.mjs
 node scripts/check-subject-contrast.mjs
-```
-
-`npm run dev -w @workbench/web` 仅启动前端 Vite 开发服务器，不启动 Electron 或后端运行时。
-
-运行浏览器测试前安装 Playwright Chromium。桌面端测试直接复用已安装的 Electron 二进制文件。
-
-```sh
-npx playwright install chromium
 npm test
 ```
 
-涉及 `kaoyan-skills` 的测试默认查找同级目录 `../kaoyan-skills`，在 Linux 容器内查找 `/workspace/kaoyan-skills`，也可通过环境变量 `KAOYAN_SKILLS_REPO` 指定仓库路径。在 Windows 上单独验证桌面端与本次回归测试可运行以下命令。
+涉及 `kaoyan-skills` 的测试默认读取同级目录 `../kaoyan-skills`，也可通过环境变量 `KAOYAN_SKILLS_REPO` 指定路径。
 
-```sh
-npm run build
-node --test --test-concurrency=1 test/desktop-shell.test.mjs test/desktop-html.test.mjs test/desktop-data-dir.test.mjs test/desktop-fixes-regression.test.mjs
-```
+<details>
+<summary>仓库目录与设计文档索引</summary>
 
-## 打包分发
+| 路径 | 说明 |
+| --- | --- |
+| `apps/desktop/` | Electron 主进程、预加载脚本、`workbench://` 与 `local-html://` 协议处理器、窗口状态、数据目录迁移、Python 只读桥及受控写回执行器 |
+| `apps/web/` | React 19、BlockNote、KaTeX 与 `pdfjs-dist` 前端界面 |
+| `packages/local-runtime/` | 基于 Node 24 `node:sqlite` 的本地存储适配层、`FsObjectStore`、迁移器与 `mirror/` 只读镜像生成器 |
+| `packages/domain/`、`packages/dal/`、`packages/modules/` | 共享数据模型校验、持久化访问层与模块注册 |
+| `worker/src/`、`worker/migrations/` | 复用的接口路由逻辑与 17 份 SQLite 迁移脚本 |
+| `scripts/`、`test/` | 打包脚本、许可证与设计规范门禁，以及 58 个自动化测试套件 |
+| [docs/BLUEPRINT-LOCAL-DESKTOP-V2.md](docs/BLUEPRINT-LOCAL-DESKTOP-V2.md) | 本地原生工作台架构蓝图与三舱隔离设计 |
+| [docs/WINDOWS-PACKAGING.md](docs/WINDOWS-PACKAGING.md) | Windows 便携包与可选安装包构建说明 |
+| [DESIGN.md](DESIGN.md) | 界面视觉与交互设计规范 |
 
-在仓库根目录运行以下命令构建便携包。产物输出到 `.gitignore` 忽略的 `dist-pack/` 目录。
-
-```sh
-npm run pack:win
-npm run pack:linux
-```
-
-- `npm run pack:win` 输出 `dist-pack/workbench-win32-x64/` 目录与 `dist-pack/workbench-win32-x64-portable.zip` 压缩包，目录内包含 `workbench.exe`。
-- 打包脚本裁剪后仅保留 `zh-CN.pak`、`en-US.pak` 两份语言包与 KaTeX `.woff2` 字体，不打包 `node_modules`、Python 解释器、`kaoyan-skills` 或任何用户数据。
-- 在 Windows 上运行 `node --test --test-concurrency=1 test/desktop-pack.test.mjs` 可对打包产物执行结构、冷启动与零端口监听验收。更多说明见 [Windows 打包说明](docs/WINDOWS-PACKAGING.md)。
-
-## 分支与历史存档
-
-- `master` 分支为当前本地桌面版主线，包含 M0 至 M3 与 Windows 实机加固改动。历史云端 Cloudflare Worker 迁移基线保留在提交 `e6ce869`。
-- `plan/`、`handoff/`、`HANDOFF.md` 与 `wip-scripts/` 为历史交接与诊断档案，不参与桌面应用运行。
-- 禁止向仓库提交凭据、个人数据库、用户上传文件、课本原文或含私人信息的截图。
+</details>
