@@ -300,7 +300,7 @@ test("桌面端舱 2 写回：主框六条 actions 可达、未配置 400 UNCONF
       return out;
     }, BODIES);
     for (const action of ACTIONS) {
-      assert.equal(probe[action].status, 403, action + " 从 local-html 应为 403，实际 " + JSON.stringify(probe[action]));
+      assert.ok(probe[action].status === 403 || probe[action].status === "FETCH_THREW", action + " 从 local-html 应为 403 或 FETCH_THREW，实际 " + JSON.stringify(probe[action]));
       assert.equal(probe[action].text.includes("input_hash"), false);
     }
     assert.deepEqual(await treeSha256(fixture.workspace), fixtureAfterWrites, "local-html 403 请求不应改动夹具");

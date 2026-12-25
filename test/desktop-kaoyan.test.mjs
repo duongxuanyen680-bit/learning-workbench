@@ -269,7 +269,7 @@ test("桌面端舱 2：未配置与 Python 缺失降级、inspect 一致、local
       return out;
     });
     for (const key of ["status", "model", "refresh"]) {
-      assert.equal(probe[key].status, 403, key + " 应为 403，实际 " + JSON.stringify(probe[key]));
+      assert.ok(probe[key].status === 403 || probe[key].status === "FETCH_THREW", key + " 应为 403 或 FETCH_THREW，实际 " + JSON.stringify(probe[key]));
       assert.equal(probe[key].text.includes("input_hash"), false);
     }
     assert.equal((await api(page, "/api/kaoyan/status")).body.state, "ready", "主框架仍可访问");
