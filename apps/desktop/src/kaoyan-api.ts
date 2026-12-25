@@ -1,6 +1,6 @@
 import type { KaoyanConfigStore, KaoyanStatus } from "./kaoyan-config";
 import type { KaoyanBridge, KaoyanBridgeMethod, KaoyanBridgeResult } from "./kaoyan-bridge";
-import { parseActionRequest, runKaoyanAction } from "./kaoyan-actions";
+import { invalidatePythonLaunchCache, parseActionRequest, runKaoyanAction } from "./kaoyan-actions";
 
 function jsonError(status: number, code: string, message: string): Response {
   return Response.json({ error: { code, message } }, { status });
@@ -50,6 +50,7 @@ export class KaoyanService {
   }
 
   private async closeBridge(): Promise<void> {
+    invalidatePythonLaunchCache();
     const active = this.bridge;
     this.bridge = null;
     if (active !== null) {

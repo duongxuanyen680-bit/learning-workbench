@@ -1,8 +1,8 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { KaoyanInspect } from "./kaoyan-config";
-import { resolvePythonBin } from "./kaoyan-actions";
+import type { KaoyanConfig, KaoyanInspect } from "./kaoyan-config";
+import { resolvePythonLaunch } from "./kaoyan-actions";
 
 export type KaoyanBridgeMethod = "inspect" | "model" | "refresh";
 
@@ -12,7 +12,7 @@ export type KaoyanBridgeResult =
   | { state: "error"; message: string };
 
 export interface KaoyanBridgeOptions {
-  /** Python 可执行文件，默认 python3。测试可用不存在的路径模拟未安装。 */
+  /** Python 可执行文件，默认走 resolvePythonLaunch。测试可用不存在的路径模拟未安装。 */
   pythonBin?: string;
   /** 桥接脚本路径，默认与本模块同目录的 kaoyan-bridge.py（构建后位于 dist/）。 */
   scriptPath?: string;
@@ -31,6 +31,41 @@ class BridgeProcessError extends Error {}
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 const STOP_GRACE_MS = 2_000;
+const STDERR_LIMIT_BYTES = 4_096;
+
+interface StderrRingBuffer {
+  push(chunk: Buffer | string): void;
+  text(): string;
+}
+
+/** 保留最近 maxBytes 字节的 stderr，按 UTF-8 丢弃截断处开头的后续字节。 */
+function createStderrBuffer(maxBytes = STDERR_LIMIT_BYTES): StderrRingBuffer {
+  let buf = Buffer.alloc(0);
+  return {
+    push(chunk) {
+      const next = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, "utf8");
+      if (next.length === 0) return;
+      if (next.length >= maxBytes) {
+        buf = Buffer.from(next.subarray(next.length - maxBytes));
+        return;
+      }
+      const combined = Buffer.concat([buf, next]);
+      buf = combined.length > maxBytes ? Buffer.from(combined.subarray(combined.length - maxBytes)) : combined;
+    },
+    text() {
+      let start = 0;
+      while (start < buf.length && (buf[start]! & 0xc0) === 0x80) {
+        start += 1;
+      }
+      return buf.subarray(start).toString("utf8");
+    },
+  };
+}
+
+function appendStderr(base: string, stderrBuf: StderrRingBuffer): string {
+  const detail = stderrBuf.text().trim();
+  return detail === "" ? base : `${base}\nstderr:\n${detail}`;
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -44,15 +79,17 @@ function defaultScriptPath(): string {
   return join(dirname(fileURLToPath(import.meta.url)), "kaoyan-bridge.py");
 }
 
-/** 单个常驻 Python 子进程，按行收发 JSON，请求串行。绑定一个 skillsRoot（决定 PYTHONPATH）。 */
+/** 单个常驻 Python 子进程，按行收发 JSON，请求串行。绑定一个 skillsRoot 与 pythonPath。 */
 export class KaoyanBridge {
   private readonly pythonBin: string | undefined;
   private readonly scriptPath: string;
   private readonly timeoutMs: number;
   private child: ChildProcessWithoutNullStreams | null = null;
+  private childStderr: StderrRingBuffer = createStderrBuffer();
   private exited: Promise<void> = Promise.resolve();
   private skillsRoot = "";
   private profilePath = "";
+  private pythonPath: string | undefined = undefined;
   private queue: Promise<unknown> = Promise.resolve();
   private closed = false;
 
@@ -62,7 +99,7 @@ export class KaoyanBridge {
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   }
 
-  /** 调用方显式指定的解释器（测试用）；未指定时由 resolvePythonBin 决定。 */
+  /** 调用方显式指定的解释器（测试用）；未指定时由 resolvePythonLaunch 决定。 */
   get pythonOverride(): string | undefined {
     return this.pythonBin;
   }
@@ -72,24 +109,22 @@ export class KaoyanBridge {
     return this.child?.pid ?? null;
   }
 
-  request(method: KaoyanBridgeMethod, config: { profilePath: string; skillsRoot: string }): Promise<KaoyanBridgeResult> {
+  request(method: KaoyanBridgeMethod, config: KaoyanConfig): Promise<KaoyanBridgeResult> {
     const run = this.queue.then(() => this.runWithRecovery(method, config));
     this.queue = run.catch(() => undefined);
     return run;
   }
 
-  private async runWithRecovery(
-    method: KaoyanBridgeMethod,
-    config: { profilePath: string; skillsRoot: string },
-  ): Promise<KaoyanBridgeResult> {
+  private async runWithRecovery(method: KaoyanBridgeMethod, config: KaoyanConfig): Promise<KaoyanBridgeResult> {
     if (this.closed) {
       return { state: "error", message: "考研桥接已关闭" };
     }
-    if (this.skillsRoot !== config.skillsRoot && this.child !== null) {
+    if ((this.skillsRoot !== config.skillsRoot || this.pythonPath !== config.pythonPath) && this.child !== null) {
       await this.stopChild();
     }
     this.skillsRoot = config.skillsRoot;
     this.profilePath = config.profilePath;
+    this.pythonPath = config.pythonPath;
     try {
       return await this.runOnce(method, config.profilePath);
     } catch (error) {
@@ -115,7 +150,7 @@ export class KaoyanBridge {
 
   private async runOnce(method: KaoyanBridgeMethod, profilePath: string): Promise<KaoyanBridgeResult> {
     const child = this.child ?? (await this.startChild());
-    const response = await this.exchange(child, { method, profilePath });
+    const response = await this.exchange(child, this.childStderr, { method, profilePath });
     if (!response.ok) {
       return { state: "error", message: response.error ?? "考研数据读取失败" };
     }
@@ -126,7 +161,14 @@ export class KaoyanBridge {
   }
 
   private async startChild(): Promise<ChildProcessWithoutNullStreams> {
-    const pythonBin = await resolvePythonBin(this.pythonBin);
+    const launch = await resolvePythonLaunch({
+      explicit: this.pythonBin,
+      configuredPath: this.pythonPath,
+    });
+    if (!launch.ok) {
+      throw new PythonMissingError(launch.message);
+    }
+    const stderrBuf = createStderrBuffer();
     return new Promise((resolve, reject) => {
       const env: NodeJS.ProcessEnv = {
         ...process.env,
@@ -137,13 +179,13 @@ export class KaoyanBridge {
       };
       let child: ChildProcessWithoutNullStreams;
       try {
-        child = spawn(pythonBin, ["-B", this.scriptPath], {
+        child = spawn(launch.command, [...launch.prefixArgs, "-B", this.scriptPath], {
           env,
           stdio: ["pipe", "pipe", "pipe"],
           windowsHide: true,
         });
       } catch (error) {
-        reject(spawnFailure(error, pythonBin));
+        reject(spawnFailure(error, launch.command));
         return;
       }
       let settled = false;
@@ -153,15 +195,18 @@ export class KaoyanBridge {
       child.once("error", (error) => {
         if (!settled) {
           settled = true;
-          reject(spawnFailure(error, pythonBin));
+          reject(spawnFailure(error, launch.command));
         }
       });
       child.once("spawn", () => {
         if (!settled) {
           settled = true;
           child.stdin.on("error", () => undefined);
-          child.stderr.resume();
+          child.stderr.on("data", (chunk: Buffer | string) => {
+            stderrBuf.push(chunk);
+          });
           this.child = child;
+          this.childStderr = stderrBuf;
           this.exited = exited;
           resolve(child);
         }
@@ -174,7 +219,11 @@ export class KaoyanBridge {
     });
   }
 
-  private exchange(child: ChildProcessWithoutNullStreams, payload: Record<string, unknown>): Promise<BridgeResponse> {
+  private exchange(
+    child: ChildProcessWithoutNullStreams,
+    stderrBuf: StderrRingBuffer,
+    payload: Record<string, unknown>,
+  ): Promise<BridgeResponse> {
     return new Promise((resolve, reject) => {
       let buffer = "";
       const cleanup = (): void => {
@@ -207,11 +256,11 @@ export class KaoyanBridge {
       };
       const onClose = (code: number | null, signal: NodeJS.Signals | null): void => {
         cleanup();
-        reject(new BridgeProcessError(`Python 子进程已退出（code=${code}, signal=${signal}）`));
+        reject(new BridgeProcessError(appendStderr(`Python 子进程已退出（code=${code}, signal=${signal}）`, stderrBuf)));
       };
       const timer = setTimeout(() => {
         cleanup();
-        reject(new BridgeProcessError(`Python 子进程响应超时（${this.timeoutMs}ms）`));
+        reject(new BridgeProcessError(appendStderr(`Python 子进程响应超时（${this.timeoutMs}ms）`, stderrBuf)));
       }, this.timeoutMs);
       child.stdout.setEncoding("utf8");
       child.stdout.on("data", onData);
@@ -219,7 +268,7 @@ export class KaoyanBridge {
       child.stdin.write(`${JSON.stringify(payload)}\n`, (error) => {
         if (error) {
           cleanup();
-          reject(new BridgeProcessError(`写入 Python 子进程失败：${error.message}`));
+          reject(new BridgeProcessError(appendStderr(`写入 Python 子进程失败：${error.message}`, stderrBuf)));
         }
       });
     });

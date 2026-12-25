@@ -158,6 +158,9 @@ test("桌面窗口：笔记与数据库 2 秒内镜像到 mirror/，再编辑自
     }, "第二次编辑已保存");
     await until(async () => (await readFile(mdA, "utf8")).includes("MIRRORTWO"), "再次编辑后 mirror 未自动更新", 2000);
     assert.equal((await readFile(mdA, "utf8")).includes("MIRRORONE"), true);
+    assertNoBom(await readFile(path.join(dirA, "mirror", "README.md")), "A mirror README");
+    const indexA = JSON.parse(await readFile(path.join(dirA, "mirror", "index.json"), "utf8"));
+    assert.ok(indexA.pages.some((entry) => entry.id === noteId && entry.path === "pages/" + noteId + ".md"), JSON.stringify(indexA));
 
     // 切到目录 B
     await session.app.evaluate(({ dialog }, stub) => {

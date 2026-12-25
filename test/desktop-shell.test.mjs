@@ -286,3 +286,103 @@ test("非 Playwright 产品启动不监听任何业务 TCP 端口（ss -ltnp 零
   assert.ok(probe.treePids.length >= 1);
   assert.deepEqual(probe.listeningLines, [], `检测到意外监听端口: ${probe.listeningLines.join("; ")}`);
 });
+
+test("B1.2 单实例锁：同一 --user-data-dir 的第二实例快速退出且主实例存活，不同 --user-data-dir 可并行", async (t) => {
+  const { spawn } = await import("node:child_process");
+  const { mkdtemp, rm } = await import("node:fs/promises");
+  const os = await import("node:os");
+  const { DatabaseSync } = await import("node:sqlite");
+  const desktopDir = path.join(root, "apps", "desktop");
+  const electronBinary = path.join(root, "node_modules", "electron", "dist", "electron");
+  const tmp = await mkdtemp(path.join(os.tmpdir(), "workbench-single-instance-"));
+  const dirA = path.join(tmp, "user-a");
+  const dirB = path.join(tmp, "user-b");
+  const children = [];
+
+  const env = { ...process.env };
+  delete env.ELECTRON_RUN_AS_NODE;
+
+  function launchRaw(userDataDir) {
+    const child = spawn(electronBinary, [desktopDir, "--no-sandbox", "--user-data-dir=" + userDataDir], {
+      cwd: root,
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    children.push(child);
+    return child;
+  }
+
+  function waitExit(child, ms) {
+    return new Promise((resolve) => {
+      if (child.exitCode !== null || child.signalCode !== null) {
+        resolve({ code: child.exitCode, signal: child.signalCode });
+        return;
+      }
+      const timer = setTimeout(() => resolve(null), ms);
+      child.once("exit", (code, signal) => {
+        clearTimeout(timer);
+        resolve({ code, signal });
+      });
+    });
+  }
+
+  async function stopRaw(child) {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    child.kill("SIGTERM");
+    if ((await waitExit(child, 5000)) === null) {
+      child.kill("SIGKILL");
+      await waitExit(child, 3000);
+    }
+  }
+
+  let primary = null;
+  let other = null;
+  try {
+    primary = await launchDesktopSession({ userDataDir: dirA });
+    await until(() => primary.page.locator("nav.side").count().then((c) => c > 0), "primary shell");
+    const sqliteA = path.join(dirA, "workbench.sqlite");
+    await until(() => existsSync(sqliteA), "primary sqlite");
+
+    // 同一 userData 的第二实例
+    const second = launchRaw(dirA);
+    const started = performance.now();
+    const exit = await waitExit(second, 10000);
+    const elapsed = Math.round(performance.now() - started);
+    t.diagnostic("第二实例退出: " + JSON.stringify(exit) + "，耗时 " + elapsed + "ms");
+    assert.ok(exit !== null, "second instance with same --user-data-dir must exit");
+    assert.equal(exit.code, 0, "second instance must exit with code 0: " + JSON.stringify(exit));
+    assert.ok(elapsed < 8000, "second instance exit took too long: " + elapsed + "ms");
+
+    assert.equal(primary.app.process().exitCode, null, "primary instance must stay alive");
+    const pagesStatus = await primary.page.evaluate(async () => (await fetch("/api/pages")).status);
+    assert.equal(pagesStatus, 200, "primary window must stay responsive");
+    const db = new DatabaseSync(sqliteA, { readOnly: true });
+    try {
+      const row = db.prepare("SELECT count(*) AS n FROM sqlite_master").get();
+      assert.ok(row.n > 0, "primary workbench.sqlite must still open");
+    } finally {
+      db.close();
+    }
+
+    // 第二实例退出后，主实例仍持有锁：再开一个同目录实例仍应退出
+    const third = launchRaw(dirA);
+    const thirdExit = await waitExit(third, 10000);
+    assert.ok(thirdExit !== null && thirdExit.code === 0, "third same-dir instance must exit 0: " + JSON.stringify(thirdExit));
+
+    // 不同 userData 可并行
+    other = await launchDesktopSession({ userDataDir: dirB });
+    await until(() => other.page.locator("nav.side").count().then((c) => c > 0), "other shell");
+    assert.equal(other.app.process().exitCode, null, "different --user-data-dir instance must stay alive");
+    assert.equal(primary.app.process().exitCode, null, "primary must stay alive alongside other dir");
+    assert.equal(await other.page.evaluate(async () => (await fetch("/api/pages")).status), 200);
+    assert.equal(await primary.page.evaluate(async () => (await fetch("/api/pages")).status), 200);
+    assert.equal(existsSync(path.join(dirB, "workbench.sqlite")), true);
+  } finally {
+    for (const child of children) {
+      await stopRaw(child);
+    }
+    if (other) await other.close();
+    if (primary) await primary.close();
+    await rm(tmp, { recursive: true, force: true });
+  }
+});

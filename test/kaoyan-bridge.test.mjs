@@ -22,6 +22,9 @@ const { KaoyanBridge } = await import(pathToFileURL(path.join(root, "apps", "des
 const { KaoyanService, createKaoyanApiHandler } = await import(
   pathToFileURL(path.join(root, "apps", "desktop", "src", "kaoyan-api.ts")).href
 );
+const { resolvePythonLaunch, invalidatePythonLaunchCache } = await import(
+  pathToFileURL(path.join(root, "apps", "desktop", "src", "kaoyan-actions.ts")).href
+);
 
 /** 在临时目录生成只读夹具：复用 kaoyan-dashboard 自带的种子数据，禁用 politics，并在其目录放哨兵文件。 */
 export async function createKaoyanFixture(baseDir) {
@@ -292,6 +295,163 @@ test("舱 2 桥接：inspect 逐项一致、禁用科目零访问、降级、崩
     }
     delete process.env.KAOYAN_AUDIT_LOG;
     delete process.env.KAOYAN_DISABLED_DIR;
+    await rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("P0-1：Python 真实探活、Windows 候选顺序与 py -3、自定义路径校验/不回落、缓存失效与 stderr 环形缓冲", async () => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), "workbench-p01-python-"));
+  const services = [];
+  try {
+    const fixture = await createKaoyanFixture(tmp);
+    const makeScript = async (dir, name, body) => {
+      await mkdir(dir, { recursive: true });
+      const file = path.join(dir, name);
+      await writeFile(file, body, "utf8");
+      await chmod(file, 0o755);
+      return file;
+    };
+
+    // 1) PATH 中先出现 0 字节桩、再出现退出码 9009、再出现旧版本模拟，最后才是可用 python3
+    const dZero = path.join(tmp, "bin-zero");
+    const d9009 = path.join(tmp, "bin-9009");
+    const dOld = path.join(tmp, "bin-old");
+    const dGood = path.join(tmp, "bin-good");
+    await mkdir(dZero, { recursive: true });
+    await writeFile(path.join(dZero, "python3"), "", "utf8");
+    await chmod(path.join(dZero, "python3"), 0o755);
+    await makeScript(d9009, "python3", "#!/bin/sh\nexit 9009\n");
+    await makeScript(dOld, "python3", "#!/bin/sh\nexit 1\n");
+    const goodPy = await makeScript(dGood, "python3", "#!/bin/sh\nexec /usr/bin/python3 \"$@\"\n");
+
+    invalidatePythonLaunchCache();
+    const resolved = await resolvePythonLaunch({
+      platform: "linux",
+      env: { PATH: [dZero, d9009, dOld, dGood].join(path.delimiter) },
+    });
+    assert.deepEqual(resolved, { ok: true, command: goodPy, prefixArgs: [] });
+
+    // 2) Windows 候选顺序：python -> py -3 -> python3；python 失败时命中 py 且带 prefixArgs: ["-3"]
+    const dWin = path.join(tmp, "bin-win");
+    await makeScript(dWin, "python", "#!/bin/sh\nexit 9009\n");
+    const winPyLauncher = await makeScript(
+      dWin,
+      "py",
+      "#!/bin/sh\nif [ \"$1\" != \"-3\" ]; then exit 2; fi\nshift\nexec /usr/bin/python3 \"$@\"\n",
+    );
+    await makeScript(dWin, "python3", "#!/bin/sh\nexec /usr/bin/python3 \"$@\"\n");
+    invalidatePythonLaunchCache();
+    const winResolved = await resolvePythonLaunch({
+      platform: "win32",
+      env: { PATH: dWin },
+    });
+    assert.deepEqual(winResolved, { ok: true, command: winPyLauncher, prefixArgs: ["-3"] });
+
+    // 3) 缓存命中与失效：删除 goodPy 后未清缓存仍命中缓存；清缓存后重新探活失败
+    const dCache = path.join(tmp, "bin-cache");
+    const cachePy = await makeScript(dCache, "python3", "#!/bin/sh\nexec /usr/bin/python3 \"$@\"\n");
+    invalidatePythonLaunchCache();
+    const first = await resolvePythonLaunch({ platform: "linux", env: { PATH: dCache } });
+    assert.equal(first.ok, true);
+    await rm(cachePy);
+    const cached = await resolvePythonLaunch({ platform: "linux", env: { PATH: dCache } });
+    assert.deepEqual(cached, first, "未失效前应命中缓存");
+    invalidatePythonLaunchCache();
+    const afterInvalidate = await resolvePythonLaunch({ platform: "linux", env: { PATH: dCache } });
+    assert.equal(afterInvalidate.ok, false);
+    assert.ok(afterInvalidate.message.includes("3.10+"), afterInvalidate.message);
+
+    // 4) 自定义 pythonPath 配置校验、旧配置兼容、失败不回落自动探测、清空回到自动探测
+    const dataDir = path.join(tmp, "data-custom");
+    await mkdir(dataDir, { recursive: true });
+    // 旧格式（无 pythonPath）继续有效
+    await writeFile(
+      path.join(dataDir, "kaoyan-config.json"),
+      JSON.stringify({ profilePath: fixture.profilePath, skillsRoot: KAOYAN_REPO }),
+      "utf8",
+    );
+    const store = new KaoyanConfigStore();
+    await store.load(dataDir);
+    assert.equal(store.state.kind, "configured");
+    assert.equal(store.state.config.pythonPath, undefined);
+
+    // 相对路径拒绝且不覆盖已有文件
+    const relRes = await store.save({
+      profilePath: fixture.profilePath,
+      skillsRoot: KAOYAN_REPO,
+      pythonPath: "relative/python3",
+    });
+    assert.equal(relRes.ok, false);
+    assert.equal(store.state.kind, "configured");
+    assert.equal(store.state.config.pythonPath, undefined);
+
+    // 保存一个坏的自定义路径（存在但探活失败），桥接应报 python-missing 且绝不回落 PATH
+    const badCustom = await makeScript(path.join(tmp, "custom"), "bad-py", "#!/bin/sh\nexit 9009\n");
+    const savedBad = await store.save({
+      profilePath: fixture.profilePath,
+      skillsRoot: KAOYAN_REPO,
+      pythonPath: badCustom,
+    });
+    assert.equal(savedBad.ok, true);
+    const svc = new KaoyanService({ config: store, createBridge: () => new KaoyanBridge({ scriptPath: BRIDGE_PY }) });
+    services.push(svc);
+    invalidatePythonLaunchCache();
+    const badStatus = await svc.status();
+    assert.equal(badStatus.state, "python-missing", JSON.stringify(badStatus));
+    assert.ok(badStatus.message.includes(badCustom), badStatus.message);
+
+    // 换成可用的自定义路径，保存后清缓存并成功就绪
+    const savedGood = await store.save({
+      profilePath: fixture.profilePath,
+      skillsRoot: KAOYAN_REPO,
+      pythonPath: goodPy,
+    });
+    assert.equal(savedGood.ok, true);
+    await svc.close();
+    const goodStatus = await svc.status();
+    assert.equal(goodStatus.state, "ready", JSON.stringify(goodStatus));
+
+    // 清空自定义路径回到自动探测
+    const savedAuto = await store.save({
+      profilePath: fixture.profilePath,
+      skillsRoot: KAOYAN_REPO,
+      pythonPath: "",
+    });
+    assert.equal(savedAuto.ok, true);
+    assert.equal(savedAuto.config.pythonPath, undefined);
+    await svc.close();
+    const autoStatus = await svc.status();
+    assert.equal(autoStatus.state, "ready", JSON.stringify(autoStatus));
+
+    // 5) stderr 环形缓冲：非 0 退出时错误含尾部摘要，UTF-8 无乱码，长度不超过 ~4KB
+    const noisyScript = path.join(tmp, "noisy-bridge.py");
+    await writeFile(
+      noisyScript,
+      [
+        "import sys",
+        "sys.stderr.write('HEAD_MARKER_' + ('中' * 2500) + 'TAIL_MARKER_END\\n')",
+        "sys.stderr.flush()",
+        "sys.exit(7)",
+      ].join("\n"),
+      "utf8",
+    );
+    const noisyBridge = new KaoyanBridge({ scriptPath: noisyScript });
+    const noisyResult = await noisyBridge.request("inspect", {
+      profilePath: fixture.profilePath,
+      skillsRoot: KAOYAN_REPO,
+    });
+    await noisyBridge.close();
+    assert.equal(noisyResult.state, "error", JSON.stringify(noisyResult));
+    assert.ok(noisyResult.message.includes("TAIL_MARKER_END"), noisyResult.message);
+    assert.equal(noisyResult.message.includes("HEAD_MARKER_"), false, "超长 stderr 头部应被截断");
+    assert.equal(noisyResult.message.includes("\uFFFD"), false, "UTF-8 截断处不应产生替换字符");
+    const stderrPart = noisyResult.message.split("stderr:\n")[1] ?? "";
+    assert.ok(Buffer.byteLength(stderrPart, "utf8") <= 4096, "stderr 摘要字节数超限：" + Buffer.byteLength(stderrPart, "utf8"));
+  } finally {
+    invalidatePythonLaunchCache();
+    for (const s of services) {
+      await s.close().catch(() => undefined);
+    }
     await rm(tmp, { recursive: true, force: true });
   }
 });

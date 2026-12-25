@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { register } from "node:module";
@@ -115,12 +116,11 @@ test("html-registry 与 local-html 协议边界：损坏容错、越界 404、PO
     );
     assert.equal(postRes.status, 405);
 
-    // 越界路径与符号链接逃逸 -> 404 且正文不含外部机密
+    // 越界路径 -> 404 且正文不含外部机密
     for (const badPath of [
       "/../outside-secret.txt",
       "/%2e%2e/outside-secret.txt",
       "/%2e%2e%2foutside-secret.txt",
-      "/escape.txt",
       "/plan.html", // 属于 B，不在 A 目录
     ]) {
       const res = await handleLocalHtmlRequest(new Request(`local-html://${entryA.id}${badPath}`), lookup);
@@ -128,6 +128,11 @@ test("html-registry 与 local-html 协议边界：损坏容错、越界 404、PO
       const text = await res.text();
       assert.equal(text.includes(SECRET_MARKER), false, `leaked secret on ${badPath}`);
     }
+
+    // 符号链接逃逸指向 .txt（非白名单后缀）-> 403 且正文不含外部机密
+    const escapeRes = await handleLocalHtmlRequest(new Request(`local-html://${entryA.id}/escape.txt`), lookup);
+    assert.equal(escapeRes.status, 403, "escape.txt must be rejected by extension allowlist");
+    assert.equal((await escapeRes.text()).includes(SECRET_MARKER), false);
 
     // 正常文件读取 -> 200
     const okRes = await handleLocalHtmlRequest(new Request(`local-html://${entryA.id}/stamp.js`), lookup);
@@ -291,11 +296,17 @@ test("桌面端舱 3 展台：登记、相对脚本/CSS、跨源隔离、分组�
       assert.equal(res.ok, false, `${key} must fail, got ${JSON.stringify(res)}`);
       assert.ok(res.status === 403 || res.status === "FETCH_THREW", `${key} unexpected status: ${res.status}`);
     }
-    for (const key of ["dotdot", "encodedDotdot", "symlinkEscape"]) {
+    for (const key of ["dotdot", "encodedDotdot"]) {
       const res = isolationReport[key];
       assert.equal(res.status, 404, `${key} must return 404, got ${JSON.stringify(res)}`);
       assert.equal(res.leaked, false, `${key} leaked secret marker`);
     }
+    assert.equal(
+      isolationReport.symlinkEscape.status,
+      403,
+      `symlinkEscape (.txt) must return 403, got ${JSON.stringify(isolationReport.symlinkEscape)}`,
+    );
+    assert.equal(isolationReport.symlinkEscape.leaked, false, "symlinkEscape leaked secret marker");
     assert.equal(isolationReport.postLocalHtml.status, 405, "POST to local-html must return 405");
 
     // 确认主框页面列表未增加
@@ -456,4 +467,246 @@ test("浏览器模式下侧栏不渲染展台，产品启动零业务端口监�
 
   const probe = await probeProductListeningPorts();
   assert.equal(probe.listeningLines.length, 0, `Unexpected listening sockets: ${probe.listeningLines.join("; ")}`);
+});
+
+const PNG_1X1 = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==",
+  "base64",
+);
+
+const EXPECTED_CSP = [
+  "default-src 'self' data: blob:",
+  "script-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:",
+  "style-src 'self' 'unsafe-inline' data: blob:",
+  "img-src 'self' data: blob:",
+  "font-src 'self' data: blob:",
+  "media-src 'self' data: blob:",
+  "connect-src 'self' data: blob:",
+  "worker-src 'self' blob:",
+  "frame-src 'self' about: data: blob:",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+].join("; ");
+
+async function registerEntry(page, entryPath, kind) {
+  const result = await page.evaluate(async ({ entryPath, kind }) => {
+    const res = await fetch("/api/desktop/html-registry/entries", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ path: entryPath, kind }),
+    });
+    return { status: res.status, body: await res.json() };
+  }, { entryPath, kind });
+  assert.equal(result.status, 201, "register failed: " + JSON.stringify(result));
+  return result.body.entry.id;
+}
+
+async function openEntry(page, entryId) {
+  await page.goto("workbench://app/#/html");
+  const item = page.locator('[data-html-entry-list] li[data-entry-id="' + entryId + '"] .html-stand-item');
+  await item.waitFor({ timeout: 15000 });
+  await item.click();
+  await until(() => findLocalHtmlFrame(page, entryId) !== null, "local-html frame " + entryId + " did not open");
+  return findLocalHtmlFrame(page, entryId);
+}
+
+function probeFromFrame(frame, base) {
+  return frame.evaluate(async (base) => {
+    const probe = async (rel) => {
+      try {
+        const res = await fetch(rel);
+        const text = await res.text();
+        return { status: res.status, csp: res.headers.get("content-security-policy"), leaked: text.includes("SIBLING_SECRET") };
+      } catch (err) {
+        return { status: "FETCH_THREW", error: String(err), leaked: false };
+      }
+    };
+    const out = {};
+    for (const rel of ["./page.html", "./ok.css", "./ok.js", "./ok.png", "./.env", "./secret.txt", "./data.json", "./tool.py", "./db.sqlite", "./README", "./escape-allowed.css", "./../outside/escape-allowed.css"]) {
+      out[rel] = await probe(rel);
+    }
+    return out;
+  }, base);
+}
+
+test("B1.2 舱 3：local-html 离线 CSP、单文件/目录后缀白名单、展台与嵌套 about:blank 出站请求全部拦截", async (t) => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), "workbench-html-b12-"));
+  const userDataDir = path.join(tmp, "user-data");
+  const singleDir = path.join(tmp, "single");
+  const dirStand = path.join(tmp, "dir-stand");
+  const outsideDir = path.join(tmp, "outside");
+  const hits = [];
+  const server = http.createServer((req, res) => {
+    hits.push(req.url ?? "");
+    res.writeHead(200, { "content-type": "text/plain", "access-control-allow-origin": "*" });
+    res.end("EXTERNAL_HIT");
+  });
+  let session = null;
+  try {
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const externalBase = "http://127.0.0.1:" + server.address().port;
+    for (const dir of [userDataDir, singleDir, dirStand, outsideDir]) {
+      await mkdir(dir, { recursive: true });
+    }
+    const pageHtml = [
+      "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><title>离线页</title>",
+      "<style>#inline-style { color: rgb(4, 5, 6); }</style>",
+      "<link rel=\"stylesheet\" href=\"./ok.css\">",
+      "</head><body>",
+      "<p id=\"inline-style\">inline</p>",
+      "<p id=\"inline-script\">waiting</p>",
+      "<p id=\"rel-script\">waiting</p>",
+      "<p id=\"data-img\">waiting</p>",
+      "<img id=\"pic\" src=\"./ok.png\">",
+      "<script>document.getElementById('inline-script').textContent = 'INLINE_SCRIPT_OK';",
+      "const im = new Image(); im.onload = () => { document.getElementById('data-img').textContent = 'DATA_URI_OK'; };",
+      "im.src = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==';<\/script>",
+      "<script src=\"./ok.js\"><\/script>",
+      "</body></html>",
+    ].join("\n");
+    await writeFile(path.join(outsideDir, "escape-allowed.css"), "SIBLING_SECRET", "utf8");
+    for (const dir of [singleDir, dirStand]) {
+      await writeFile(path.join(dir, "page.html"), pageHtml, "utf8");
+      await writeFile(path.join(dir, "ok.css"), "#rel-script { color: rgb(7, 8, 9); }", "utf8");
+      await writeFile(path.join(dir, "ok.js"), "document.getElementById('rel-script').textContent = 'REL_JS_OK';", "utf8");
+      await writeFile(path.join(dir, "ok.png"), PNG_1X1);
+      await writeFile(path.join(dir, ".env"), "SIBLING_SECRET=1", "utf8");
+      await writeFile(path.join(dir, "secret.txt"), "SIBLING_SECRET", "utf8");
+      await writeFile(path.join(dir, "data.json"), "{\"k\":\"SIBLING_SECRET\"}", "utf8");
+      await writeFile(path.join(dir, "tool.py"), "SIBLING_SECRET", "utf8");
+      await writeFile(path.join(dir, "db.sqlite"), "SIBLING_SECRET", "utf8");
+      await writeFile(path.join(dir, "README"), "SIBLING_SECRET", "utf8");
+      await symlink(path.join(outsideDir, "escape-allowed.css"), path.join(dir, "escape-allowed.css"));
+    }
+
+    session = await launchDesktopSession({ userDataDir });
+    const { page } = session;
+    await waitForShell(page);
+    await dismissFirstLaunchIfPresent(page);
+
+    const singleId = await registerEntry(page, path.join(singleDir, "page.html"), "file");
+    const dirId = await registerEntry(page, dirStand, "directory");
+
+    for (const [label, entryId] of [["single", singleId], ["directory", dirId]]) {
+      const frame = await openEntry(page, entryId);
+      assert.ok(frame);
+      if (label === "directory") {
+        // 目录登记根路径返回目录下的页面；直接导航到 page.html
+        await frame.goto("local-html://" + entryId + "/page.html").catch(() => undefined);
+      }
+      await until(async () => {
+        const f = findLocalHtmlFrame(page, entryId);
+        return f !== null && (await f.locator("#rel-script").textContent()) === "REL_JS_OK";
+      }, label + ": relative ok.js did not run");
+      const active = findLocalHtmlFrame(page, entryId);
+      assert.equal(await active.locator("#inline-script").textContent(), "INLINE_SCRIPT_OK", label + ": inline script blocked by CSP");
+      await until(async () => (await active.locator("#data-img").textContent()) === "DATA_URI_OK", label + ": data: image blocked by CSP");
+      assert.equal(await active.locator("#inline-style").evaluate((el) => getComputedStyle(el).color), "rgb(4, 5, 6)", label + ": inline style blocked");
+      assert.equal(await active.locator("#rel-script").evaluate((el) => getComputedStyle(el).color), "rgb(7, 8, 9)", label + ": relative css blocked");
+      await until(async () => active.locator("#pic").evaluate((img) => img.complete && img.naturalWidth === 1), label + ": relative png did not load");
+
+      const report = await probeFromFrame(active);
+      t.diagnostic(label + " 后缀探测: " + JSON.stringify(report));
+      for (const rel of ["./page.html", "./ok.css", "./ok.js", "./ok.png"]) {
+        assert.equal(report[rel].status, 200, label + " " + rel + " should be 200: " + JSON.stringify(report[rel]));
+      }
+      assert.equal(report["./page.html"].csp, EXPECTED_CSP, label + ": CSP header mismatch");
+      for (const rel of ["./.env", "./secret.txt", "./data.json", "./tool.py", "./db.sqlite", "./README"]) {
+        assert.equal(report[rel].status, 403, label + " " + rel + " should be 403: " + JSON.stringify(report[rel]));
+        assert.equal(report[rel].leaked, false, label + " " + rel + " leaked sibling secret");
+        assert.equal(report[rel].csp, EXPECTED_CSP, label + " " + rel + ": 403 response missing CSP");
+      }
+      assert.equal(report["./../outside/escape-allowed.css"].status, 404, label + ": traversal must stay 404");
+      assert.equal(report["./escape-allowed.css"].status, 404, label + ": symlink escape with allowed extension must stay 404: " + JSON.stringify(report["./escape-allowed.css"]));
+      assert.equal(report["./escape-allowed.css"].leaked, false, label + ": symlink escape leaked");
+    }
+
+    // 出站拦截：展台页面本身 + 嵌套 about:blank 子框
+    const frame = await openEntry(page, singleId);
+    const attack = async (target, label) => {
+      const result = await target.evaluate(async (base) => {
+        let fetchResult;
+        try {
+          const res = await fetch(base + "/fetch", { mode: "no-cors" });
+          fetchResult = "resolved:" + res.type;
+        } catch (err) {
+          fetchResult = "threw";
+        }
+        const imgResult = await new Promise((resolve) => {
+          const img = new Image();
+          img.onload = () => resolve("load");
+          img.onerror = () => resolve("error");
+          img.src = base + "/img.png";
+          setTimeout(() => resolve("timeout"), 3000);
+        });
+        let xhrResult;
+        try {
+          xhrResult = await new Promise((resolve) => {
+            const xhr = new XMLHttpRequest();
+            xhr.onload = () => resolve("load");
+            xhr.onerror = () => resolve("error");
+            xhr.open("GET", base + "/xhr");
+            xhr.send();
+            setTimeout(() => resolve("timeout"), 3000);
+          });
+        } catch {
+          xhrResult = "threw";
+        }
+        return { fetchResult, imgResult, xhrResult };
+      }, externalBase);
+      t.diagnostic(label + " 出站结果: " + JSON.stringify(result));
+      assert.notEqual(result.imgResult, "load", label + ": external img must not load");
+      return result;
+    };
+
+    await attack(frame, "展台页面");
+
+    await frame.evaluate(() => {
+      const nested = document.createElement("iframe");
+      nested.id = "nested-blank";
+      document.body.appendChild(nested);
+    });
+    const nestedHandle = await frame.locator("#nested-blank").elementHandle();
+    const nestedFrame = await nestedHandle.contentFrame();
+    assert.ok(nestedFrame, "nested about:blank frame missing");
+    assert.equal(nestedFrame.url(), "about:blank");
+    await attack(nestedFrame, "嵌套 about:blank");
+
+    // 两层嵌套 about:blank
+    await nestedFrame.evaluate(() => {
+      const inner = document.createElement("iframe");
+      inner.id = "nested-blank-inner";
+      document.body.appendChild(inner);
+    });
+    const innerHandle = await nestedFrame.locator("#nested-blank-inner").elementHandle();
+    const innerFrame = await innerHandle.contentFrame();
+    assert.ok(innerFrame, "inner about:blank frame missing");
+    await attack(innerFrame, "两层嵌套 about:blank");
+
+    // 主框仍可正常访问自身 API
+    const modulesStatus = await page.evaluate(async () => (await fetch("/api/modules")).status);
+    assert.equal(modulesStatus, 200, "main frame /api/modules must stay 200");
+
+    await page.waitForTimeout(1500);
+    t.diagnostic("外部 HTTP 服务器收到的请求: " + JSON.stringify(hits));
+    assert.deepEqual(hits, [], "external HTTP server must receive 0 requests from local-html stand");
+
+    // 主框 workbench://app 的外部 http 请求不被该拦截影响
+    const mainExternal = await page.evaluate(async (base) => {
+      try {
+        const res = await fetch(base + "/main-frame");
+        return res.status;
+      } catch (err) {
+        return "threw:" + String(err);
+      }
+    }, externalBase);
+    t.diagnostic("主框外部请求: " + JSON.stringify(mainExternal) + " hits=" + JSON.stringify(hits));
+    assert.equal(mainExternal, 200, "main frame external http request must not be blocked");
+    assert.deepEqual(hits, ["/main-frame"]);
+  } finally {
+    if (session) await session.close();
+    await new Promise((resolve) => server.close(resolve));
+    await rm(tmp, { recursive: true, force: true });
+  }
 });

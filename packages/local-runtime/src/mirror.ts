@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { readdirSync } from "node:fs";
-import { mkdir, open, rename, rm } from "node:fs/promises";
+import { mkdir, open, rename, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
-import type { UserData } from "@workbench/domain";
+import type { DatabaseQueryRow, LivePage, UserData } from "@workbench/domain";
 
 export interface MirrorWriter {
   schedule(): void;
@@ -10,15 +10,50 @@ export interface MirrorWriter {
   close(): Promise<void>;
 }
 
+export type MirrorDataSource = Pick<
+  UserData,
+  "listPageTree" | "pageMarkdown" | "listVisibleDatabases" | "databaseCsv" | "queryDatabase"
+>;
+
 export interface MirrorWriterOptions {
   dataDir: string;
-  data: UserData;
+  data: MirrorDataSource;
   debounceMs?: number;
 }
 
-const PAGE_PART = /^pages\/([A-Za-z0-9_-]{1,80})\.md$/;
-const DATABASE_PART = /^databases\/([A-Za-z0-9_-]{1,80})\.csv$/;
+export interface MirrorIndexPage {
+  id: string;
+  title: string;
+  path: string;
+}
+
+export interface MirrorIndexDatabase {
+  id: string;
+  title: string;
+  csv: string;
+  rows: MirrorIndexPage[];
+}
+
+export interface MirrorIndex {
+  pages: MirrorIndexPage[];
+  databases: MirrorIndexDatabase[];
+}
+
+const PAGE_SIZE = 50;
 const TEMP_PREFIX = ".tmp-";
+const README_TEXT = [
+  "# 工作台只读镜像（mirror/）",
+  "",
+  "此目录由本地工作台自动生成并维护，仅供外部工具只读检索，**请勿直接修改或回写此目录**（下一次保存会自动覆盖）。",
+  "",
+  "## 目录结构",
+  "",
+  "- `index.json`：页面、数据库及数据库行标题与相对路径映射，外部工具可按标题查找对应文件。",
+  "- `pages/<pageId>.md`：普通笔记页面的 Markdown 正文（UTF-8，无 BOM）。",
+  "- `databases/<databaseId>.csv`：数据库的表格快照（UTF-8，无 BOM）。",
+  "- `databases/<databaseId>/rows/<rowId>.md`：数据库每一行对应页面的 Markdown 正文（UTF-8，无 BOM）。",
+  "",
+].join("\n");
 
 interface MirrorFile {
   dir: string;
@@ -26,25 +61,98 @@ interface MirrorFile {
   text: string;
 }
 
-/** 整库导出与 exportWorkspace 同源：页面与数据库的集合、正文都由 DAL 决定。超过整库导出上限时退回抛错，由调用方记录。 */
-async function collectMirrorFiles(data: UserData, root: string): Promise<MirrorFile[]> {
-  const parts = await data.exportWorkspace(false);
-  const files: MirrorFile[] = [];
-  for (const part of parts) {
-    if (!("text" in part)) {
-      continue;
+interface MirrorSnapshot {
+  pages: MirrorFile[];
+  databaseCsvs: MirrorFile[];
+  databaseRows: Map<string, MirrorFile[]>;
+  index: MirrorIndex;
+}
+
+async function listAllPages(data: MirrorDataSource): Promise<LivePage[]> {
+  const items: LivePage[] = [];
+  let cursor: string | null = null;
+  do {
+    const page = await data.listPageTree({ cursor, pageSize: PAGE_SIZE });
+    items.push(...page.items);
+    cursor = page.nextCursor;
+  } while (cursor !== null);
+  return items;
+}
+
+async function listAllDatabases(data: MirrorDataSource): Promise<{ id: string; pageId: string; title: string }[]> {
+  const items: { id: string; pageId: string; title: string }[] = [];
+  let cursor: string | null = null;
+  do {
+    const page = await data.listVisibleDatabases({ cursor, pageSize: PAGE_SIZE });
+    items.push(...page.items);
+    cursor = page.nextCursor;
+  } while (cursor !== null);
+  return items;
+}
+
+async function listAllDatabaseRows(data: MirrorDataSource, databaseId: string): Promise<DatabaseQueryRow[]> {
+  const items: DatabaseQueryRow[] = [];
+  let cursor: string | null = null;
+  do {
+    const page = await data.queryDatabase(databaseId, { unfiltered: true, pageSize: PAGE_SIZE, cursor });
+    if (page === null) {
+      return items;
     }
-    const page = PAGE_PART.exec(part.name);
-    if (page) {
-      files.push({ dir: join(root, "pages"), name: page[1] + ".md", text: part.text });
-      continue;
-    }
-    const database = DATABASE_PART.exec(part.name);
-    if (database) {
-      files.push({ dir: join(root, "databases"), name: database[1] + ".csv", text: part.text });
-    }
+    items.push(...page.items);
+    cursor = page.nextCursor;
+  } while (cursor !== null);
+  return items;
+}
+
+/** 分页遍历本地 SQLite：不受 exportWorkspace 的 200 条云端上限限制，同时导出数据库行正文与索引。 */
+async function collectMirrorSnapshot(data: MirrorDataSource, root: string): Promise<MirrorSnapshot> {
+  const pagesDir = join(root, "pages");
+  const databasesDir = join(root, "databases");
+  const pages: MirrorFile[] = [];
+  const databaseCsvs: MirrorFile[] = [];
+  const databaseRows = new Map<string, MirrorFile[]>();
+  const index: MirrorIndex = { pages: [], databases: [] };
+
+  for (const page of await listAllPages(data)) {
+    const rendered = await data.pageMarkdown(page.id);
+    if (rendered === null) continue;
+    const name = page.id + ".md";
+    pages.push({ dir: pagesDir, name, text: rendered.markdown });
+    index.pages.push({ id: page.id, title: page.title, path: "pages/" + name });
   }
-  return files;
+
+  for (const db of await listAllDatabases(data)) {
+    const exported = await data.databaseCsv(db.id);
+    if (exported === null) continue;
+    const csvName = db.id + ".csv";
+    databaseCsvs.push({ dir: databasesDir, name: csvName, text: exported.csv });
+
+    const rowsDir = join(databasesDir, db.id, "rows");
+    const rowFiles: MirrorFile[] = [];
+    const indexRows: MirrorIndexPage[] = [];
+    for (const row of await listAllDatabaseRows(data, db.id)) {
+      const rendered = await data.pageMarkdown(row.id);
+      if (rendered === null) continue;
+      const rowName = row.id + ".md";
+      rowFiles.push({ dir: rowsDir, name: rowName, text: rendered.markdown });
+      indexRows.push({
+        id: row.id,
+        title: row.title,
+        path: "databases/" + db.id + "/rows/" + rowName,
+      });
+    }
+    if (rowFiles.length > 0) {
+      databaseRows.set(db.id, rowFiles);
+    }
+    index.databases.push({
+      id: db.id,
+      title: db.title,
+      csv: "databases/" + csvName,
+      rows: indexRows,
+    });
+  }
+
+  return { pages, databaseCsvs, databaseRows, index };
 }
 
 async function writeAtomic(dir: string, name: string, text: string): Promise<void> {
@@ -63,7 +171,15 @@ async function writeAtomic(dir: string, name: string, text: string): Promise<voi
   }
 }
 
-async function removeStale(dir: string, keep: ReadonlySet<string>): Promise<void> {
+async function isRegularFile(filePath: string): Promise<boolean> {
+  try {
+    return (await stat(filePath)).isFile();
+  } catch {
+    return false;
+  }
+}
+
+async function removeStaleFiles(dir: string, keep: ReadonlySet<string>, extensions: readonly string[]): Promise<void> {
   let names: string[];
   try {
     names = readdirSync(dir);
@@ -72,27 +188,76 @@ async function removeStale(dir: string, keep: ReadonlySet<string>): Promise<void
   }
   for (const name of names) {
     const staleTemp = name.startsWith(TEMP_PREFIX);
-    const staleEntry = (name.endsWith(".md") || name.endsWith(".csv")) && !keep.has(name);
-    if (staleTemp || staleEntry) {
-      await rm(join(dir, name), { force: true });
+    const staleEntry = extensions.some((ext) => name.endsWith(ext)) && !keep.has(name);
+    if (!staleTemp && !staleEntry) continue;
+    const full = join(dir, name);
+    if (await isRegularFile(full)) {
+      await rm(full, { force: true });
     }
   }
 }
 
-async function exportMirror(data: UserData, root: string): Promise<void> {
-  const files = await collectMirrorFiles(data, root);
+async function removeStaleDatabaseDirs(
+  databasesDir: string,
+  keepRowsByDb: ReadonlyMap<string, ReadonlySet<string>>,
+): Promise<void> {
+  let names: string[];
+  try {
+    names = readdirSync(databasesDir);
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    if (name.endsWith(".csv") || name.startsWith(TEMP_PREFIX)) continue;
+    const dbDir = join(databasesDir, name);
+    if (await isRegularFile(dbDir)) continue;
+    const keepRows = keepRowsByDb.get(name);
+    if (keepRows === undefined || keepRows.size === 0) {
+      await rm(dbDir, { recursive: true, force: true });
+      continue;
+    }
+    await removeStaleFiles(join(dbDir, "rows"), keepRows, [".md"]);
+  }
+}
+
+async function exportMirror(data: MirrorDataSource, root: string): Promise<void> {
+  const snapshot = await collectMirrorSnapshot(data, root);
   const pagesDir = join(root, "pages");
   const databasesDir = join(root, "databases");
   await mkdir(pagesDir, { recursive: true });
   await mkdir(databasesDir, { recursive: true });
+
   const keepPages = new Set<string>();
-  const keepDatabases = new Set<string>();
-  for (const file of files) {
+  for (const file of snapshot.pages) {
     await writeAtomic(file.dir, file.name, file.text);
-    (file.dir === pagesDir ? keepPages : keepDatabases).add(file.name);
+    keepPages.add(file.name);
   }
-  await removeStale(pagesDir, keepPages);
-  await removeStale(databasesDir, keepDatabases);
+
+  const keepDatabases = new Set<string>();
+  for (const file of snapshot.databaseCsvs) {
+    await writeAtomic(file.dir, file.name, file.text);
+    keepDatabases.add(file.name);
+  }
+
+  const keepRowsByDb = new Map<string, Set<string>>();
+  for (const [dbId, rowFiles] of snapshot.databaseRows) {
+    const rowsDir = join(databasesDir, dbId, "rows");
+    await mkdir(rowsDir, { recursive: true });
+    const keepRows = new Set<string>();
+    for (const file of rowFiles) {
+      await writeAtomic(file.dir, file.name, file.text);
+      keepRows.add(file.name);
+    }
+    keepRowsByDb.set(dbId, keepRows);
+  }
+
+  await writeAtomic(root, "README.md", README_TEXT);
+  await writeAtomic(root, "index.json", JSON.stringify(snapshot.index, null, 2) + "\n");
+
+  await removeStaleFiles(pagesDir, keepPages, [".md"]);
+  await removeStaleFiles(databasesDir, keepDatabases, [".csv"]);
+  await removeStaleDatabaseDirs(databasesDir, keepRowsByDb);
+  await removeStaleFiles(root, new Set(["README.md", "index.json"]), []);
 }
 
 /**

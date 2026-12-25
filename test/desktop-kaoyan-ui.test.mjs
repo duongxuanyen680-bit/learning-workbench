@@ -323,9 +323,29 @@ test("桌面舱 2 界面：未配置引导、四视图、薄弱点下钻、KaTeX
     await page.locator(".bn-editor").waitFor({ timeout: 15000 });
     await until(async () => (await page.locator(".bn-editor").innerText()).includes("作答记录"), "打开复制的笔记");
 
-    // 设置卡片可见
+    // 设置卡片可见，并验证自定义 Python 路径输入、拒绝相对路径、保存与清空回到自动探测
     await gotoHash(page, "#/settings");
-    await page.locator("[data-ky-settings]").waitFor({ timeout: 15000 });
+    const settingsCard = page.locator("[data-ky-settings]");
+    await settingsCard.waitFor({ timeout: 15000 });
+    const pyInput = settingsCard.getByLabel("自定义 Python 路径");
+    await pyInput.waitFor({ timeout: 15000 });
+    assert.equal(await settingsCard.getByRole("button", { name: "选择 Python", exact: true }).isVisible(), true);
+    await pyInput.fill("relative/python3");
+    await settingsCard.getByRole("button", { name: "保存配置", exact: true }).click();
+    await settingsCard.getByRole("alert").waitFor({ timeout: 15000 });
+    assert.ok((await settingsCard.getByRole("alert").innerText()).includes("绝对路径"));
+    await pyInput.fill("/usr/bin/python3");
+    await settingsCard.getByRole("button", { name: "保存配置", exact: true }).click();
+    await until(async () => {
+      const cfg = JSON.parse(await readFile(path.join(dataA, "kaoyan-config.json"), "utf8"));
+      return cfg.pythonPath === "/usr/bin/python3";
+    }, "自定义 Python 路径应写入 kaoyan-config.json");
+    await settingsCard.getByRole("button", { name: "清空", exact: true }).click();
+    await settingsCard.getByRole("button", { name: "保存配置", exact: true }).click();
+    await until(async () => {
+      const cfg = JSON.parse(await readFile(path.join(dataA, "kaoyan-config.json"), "utf8"));
+      return cfg.pythonPath === undefined;
+    }, "清空后保存应移除 pythonPath 回到自动探测");
 
     await session.close();
     await until(() => ownBridges().length === 0, "退出后仍有桥接进程");

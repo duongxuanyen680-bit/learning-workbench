@@ -492,3 +492,43 @@ test("舱 2 受控写回：六类成功、五类冲突拒绝且哈希不变、�
     await rm(tmp, { recursive: true, force: true });
   }
 });
+
+test("P0-1：受控写回共用 resolvePythonLaunch（坏自定义路径返 400 PYTHON_MISSING 且不回落 PATH）", async () => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), "workbench-kaoyan-action-p01-"));
+  const services = [];
+  try {
+    const ws = path.join(tmp, "ws");
+    const seeded = await seedWorkspace(ws, ["math", "vocab", "reading", "writing", "politics", "major"]);
+    const badPy = path.join(tmp, "bad-python");
+    await writeFile(badPy, "#!/bin/sh\nexit 9009\n", "utf8");
+    await chmod(badPy, 0o755);
+
+    const dataDir = path.join(tmp, "data");
+    await mkdir(dataDir, { recursive: true });
+    await writeFile(
+      path.join(dataDir, "kaoyan-config.json"),
+      JSON.stringify({ profilePath: seeded.profilePath, skillsRoot: KAOYAN_REPO, pythonPath: badPy }),
+      "utf8",
+    );
+    const config = new KaoyanConfigStore();
+    const service = new KaoyanService({ config, createBridge: () => new KaoyanBridge({ scriptPath: BRIDGE_PY }) });
+    services.push(service);
+    await service.reload(dataDir);
+    const api = createKaoyanApiHandler(service);
+
+    const res = await post(api, "reading-redo", {
+      exam: "en1",
+      year: "2024",
+      module: "阅读",
+      unit: "Text1",
+      item: 1,
+      status: "重做已对",
+    });
+    assert.equal(res.status, 400, JSON.stringify(res.body));
+    assert.equal(res.body.error.code, "PYTHON_MISSING");
+    assert.ok(res.body.error.message.includes(badPy), res.body.error.message);
+  } finally {
+    for (const s of services) await s.close().catch(() => undefined);
+    await rm(tmp, { recursive: true, force: true });
+  }
+});

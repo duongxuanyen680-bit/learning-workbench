@@ -12,17 +12,23 @@ import {
 import { entryFromItem, KaoyanDrawer, type KaoyanDrawerEntry, type KaoyanWriteContext } from "./kaoyan-drawer";
 
 type Picked = { status: "picked"; path: string } | { status: "cancelled" };
+interface KaoyanConfigPayload {
+  profilePath: string;
+  skillsRoot: string;
+  pythonPath?: string;
+}
 type ConfigLoad =
   | { kind: "unconfigured" }
   | { kind: "invalid"; message: string }
-  | { kind: "configured"; config: { profilePath: string; skillsRoot: string } };
-type SaveResult = { status: "saved"; config: { profilePath: string; skillsRoot: string } } | { status: "rejected"; message: string };
+  | { kind: "configured"; config: KaoyanConfigPayload };
+type SaveResult = { status: "saved"; config: KaoyanConfigPayload } | { status: "rejected"; message: string };
 
 interface KaoyanDesktopBridge {
   pickKaoyanProfile(): Promise<Picked>;
   pickKaoyanSkillsRoot(): Promise<Picked>;
+  pickKaoyanPython(): Promise<Picked>;
   getKaoyanConfig(): Promise<ConfigLoad>;
-  saveKaoyanConfig(config: { profilePath: string; skillsRoot: string }): Promise<SaveResult>;
+  saveKaoyanConfig(config: KaoyanConfigPayload): Promise<SaveResult>;
   clearKaoyanConfig(): Promise<{ status: "cleared" }>;
 }
 
@@ -139,6 +145,7 @@ function KaoyanConfigForm({ onSaved, primarySave }: { onSaved: () => void; prima
   const bridge = kaoyanBridge();
   const [profilePath, setProfilePath] = useState("");
   const [skillsRoot, setSkillsRoot] = useState("");
+  const [pythonPath, setPythonPath] = useState("");
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -149,6 +156,7 @@ function KaoyanConfigForm({ onSaved, primarySave }: { onSaved: () => void; prima
         if (loaded.kind === "configured") {
           setProfilePath(loaded.config.profilePath);
           setSkillsRoot(loaded.config.skillsRoot);
+          setPythonPath(loaded.config.pythonPath ?? "");
         }
       },
       () => undefined,
@@ -157,12 +165,18 @@ function KaoyanConfigForm({ onSaved, primarySave }: { onSaved: () => void; prima
 
   if (!bridge) return <p role="alert">当前环境不能选择考研目录</p>;
 
-  async function pick(kind: "profile" | "root") {
+  async function pick(kind: "profile" | "root" | "python") {
     if (!bridge) return;
     setMessage(null);
-    const result = kind === "profile" ? await bridge.pickKaoyanProfile() : await bridge.pickKaoyanSkillsRoot();
+    const result =
+      kind === "profile"
+        ? await bridge.pickKaoyanProfile()
+        : kind === "python"
+          ? await bridge.pickKaoyanPython()
+          : await bridge.pickKaoyanSkillsRoot();
     if (result.status !== "picked") return;
     if (kind === "profile") setProfilePath(result.path);
+    else if (kind === "python") setPythonPath(result.path);
     else setSkillsRoot(result.path);
   }
 
@@ -171,11 +185,17 @@ function KaoyanConfigForm({ onSaved, primarySave }: { onSaved: () => void; prima
     setBusy(true);
     setMessage(null);
     try {
-      const result = await bridge.saveKaoyanConfig({ profilePath, skillsRoot });
+      const trimmedPython = pythonPath.trim();
+      const result = await bridge.saveKaoyanConfig({
+        profilePath,
+        skillsRoot,
+        ...(trimmedPython === "" ? {} : { pythonPath: trimmedPython }),
+      });
       if (result.status === "rejected") {
         setMessage(result.message);
         return;
       }
+      setPythonPath(result.config.pythonPath ?? "");
       onSaved();
     } catch {
       setMessage("没能保存考研配置");
@@ -197,6 +217,33 @@ function KaoyanConfigForm({ onSaved, primarySave }: { onSaved: () => void; prima
           选择 kaoyan-skills 目录
         </button>
         <span className="ky-path">{skillsRoot === "" ? "尚未选择" : skillsRoot}</span>
+      </div>
+      <div className="ky-config-row">
+        <button type="button" className="ghost hit" onClick={() => void pick("python")}>
+          选择 Python
+        </button>
+        <input
+          type="text"
+          className="ky-config-input"
+          aria-label="自定义 Python 路径"
+          placeholder="留空自动探测 Python 3.10+"
+          value={pythonPath}
+          onChange={(event) => {
+            setMessage(null);
+            setPythonPath(event.target.value);
+          }}
+        />
+        <button
+          type="button"
+          className="ghost hit"
+          disabled={busy || pythonPath === ""}
+          onClick={() => {
+            setMessage(null);
+            setPythonPath("");
+          }}
+        >
+          清空
+        </button>
       </div>
       {message ? <p role="alert">{message}</p> : null}
       <div>

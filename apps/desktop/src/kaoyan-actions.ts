@@ -262,39 +262,160 @@ export function mapCliFailure(result: CliInvocation): { status: number; code: st
   return { status: 409, code: "CLI_REJECTED", message: text };
 }
 
-async function isExecutable(path: string): Promise<boolean> {
+export type PythonLaunch =
+  | { ok: true; command: string; prefixArgs: readonly string[] }
+  | { ok: false; message: string };
+
+export interface ResolvePythonOptions {
+  explicit?: string;
+  configuredPath?: string;
+  platform?: NodeJS.Platform;
+  env?: NodeJS.ProcessEnv;
+}
+
+const PROBE_TIMEOUT_MS = 5_000;
+const PROBE_CODE = "import sys; assert sys.version_info >= (3, 10)";
+const PYTHON_MISSING_HINT = "请安装 Python 3.10+，或在「设置 -> 考研驾驶舱」中指定自定义 Python 路径。";
+const pythonLaunchCache = new Map<string, PythonLaunch>();
+
+export function invalidatePythonLaunchCache(): void {
+  pythonLaunchCache.clear();
+}
+
+async function isNonEmptyExecutable(filePath: string, platform: NodeJS.Platform): Promise<boolean> {
   try {
-    await access(path, process.platform === "win32" ? constants.F_OK : constants.X_OK);
+    const info = await stat(filePath);
+    if (!info.isFile() || info.size === 0) return false;
+    await access(filePath, platform === "win32" ? constants.F_OK : constants.X_OK);
     return true;
   } catch {
     return false;
   }
 }
 
-async function onPath(command: string): Promise<boolean> {
-  const dirs = (process.env.PATH ?? "").split(delimiter).filter((dir) => dir !== "");
-  const extensions = process.platform === "win32" ? ["", ".exe", ".bat", ".cmd"] : [""];
+function probePython(
+  command: string,
+  prefixArgs: readonly string[],
+  env: NodeJS.ProcessEnv,
+): Promise<boolean> {
+  return new Promise((resolvePromise) => {
+    let child;
+    try {
+      child = spawn(command, [...prefixArgs, "-B", "-c", PROBE_CODE], {
+        env: {
+          ...env,
+          PYTHONDONTWRITEBYTECODE: "1",
+          PYTHONUTF8: "1",
+        },
+        stdio: ["ignore", "ignore", "pipe"],
+        windowsHide: true,
+      });
+    } catch {
+      resolvePromise(false);
+      return;
+    }
+    let settled = false;
+    const finish = (ok: boolean): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolvePromise(ok);
+    };
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      finish(false);
+    }, PROBE_TIMEOUT_MS);
+    child.stderr.resume();
+    child.once("error", () => finish(false));
+    child.once("close", (code, signal) => finish(signal === null && code === 0));
+  });
+}
+
+async function findCandidatesOnPath(
+  name: string,
+  platform: NodeJS.Platform,
+  env: NodeJS.ProcessEnv,
+): Promise<string[]> {
+  const dirs = (env.PATH ?? "").split(delimiter).filter((dir) => dir !== "");
+  const extensions = platform === "win32" ? ["", ".exe", ".bat", ".cmd"] : [""];
+  const matches: string[] = [];
+  const seen = new Set<string>();
   for (const dir of dirs) {
     for (const ext of extensions) {
-      if (await isExecutable(join(dir, command + ext))) return true;
+      const fullPath = join(dir, name + ext);
+      if (seen.has(fullPath)) continue;
+      seen.add(fullPath);
+      if (await isNonEmptyExecutable(fullPath, platform)) {
+        matches.push(fullPath);
+      }
     }
   }
-  return false;
+  return matches;
 }
 
 /**
- * 只读桥与写回 CLI 共用的解释器解析：显式指定 > WORKBENCH_KAOYAN_PYTHON > python3 > python > py（仅 Windows）。
- * 都找不到时返回 python3，让 spawn 的 ENOENT 走既有的 python-missing 路径。
+ * 只读桥与写回 CLI 共用的解释器解析：
+ * 优先级：explicit（测试覆盖）> configuredPath（自定义路径）> WORKBENCH_KAOYAN_PYTHON > PATH 真实探活。
+ * explicit 与 WORKBENCH_KAOYAN_PYTHON 跳过 -c 探活以兼容测试 audit 包装器。
  */
-export async function resolvePythonBin(explicit?: string): Promise<string> {
-  if (explicit !== undefined && explicit !== "") return explicit;
-  const envBin = process.env.WORKBENCH_KAOYAN_PYTHON?.trim();
-  if (envBin) return envBin;
-  const candidates = process.platform === "win32" ? ["python3", "python", "py"] : ["python3", "python"];
-  for (const candidate of candidates) {
-    if (await onPath(candidate)) return candidate;
+export async function resolvePythonLaunch(input: ResolvePythonOptions = {}): Promise<PythonLaunch> {
+  const platform = input.platform ?? process.platform;
+  const env = input.env ?? process.env;
+  const explicit = input.explicit?.trim() ?? "";
+  const configuredPath = input.configuredPath?.trim() ?? "";
+  const envBin = env.WORKBENCH_KAOYAN_PYTHON?.trim() ?? "";
+  const cacheKey = JSON.stringify([platform, explicit, configuredPath, envBin, env.PATH ?? ""]);
+  const cached = pythonLaunchCache.get(cacheKey);
+  if (cached !== undefined) {
+    return cached;
   }
-  return "python3";
+
+  let result: PythonLaunch;
+  if (explicit !== "") {
+    result = { ok: true, command: explicit, prefixArgs: [] };
+  } else if (configuredPath !== "") {
+    const valid =
+      (await isNonEmptyExecutable(configuredPath, platform)) && (await probePython(configuredPath, [], env));
+    result = valid
+      ? { ok: true, command: configuredPath, prefixArgs: [] }
+      : {
+          ok: false,
+          message: `自定义 Python 路径不可用（需要 Python 3.10+）：${configuredPath}。${PYTHON_MISSING_HINT}`,
+        };
+  } else if (envBin !== "") {
+    result = { ok: true, command: envBin, prefixArgs: [] };
+  } else {
+    const candidates: readonly { name: string; prefixArgs: readonly string[] }[] =
+      platform === "win32"
+        ? [
+            { name: "python", prefixArgs: [] },
+            { name: "py", prefixArgs: ["-3"] },
+            { name: "python3", prefixArgs: [] },
+          ]
+        : [
+            { name: "python3", prefixArgs: [] },
+            { name: "python", prefixArgs: [] },
+          ];
+    let found: PythonLaunch | null = null;
+    for (const candidate of candidates) {
+      const files = await findCandidatesOnPath(candidate.name, platform, env);
+      for (const file of files) {
+        if (await probePython(file, candidate.prefixArgs, env)) {
+          found = { ok: true, command: file, prefixArgs: candidate.prefixArgs };
+          break;
+        }
+      }
+      if (found !== null) break;
+    }
+    result =
+      found ?? {
+        ok: false,
+        message: `未找到可用的 Python 3.10+ 解释器。${PYTHON_MISSING_HINT}`,
+      };
+  }
+
+  pythonLaunchCache.set(cacheKey, result);
+  return result;
 }
 
 type ProfileRead =
@@ -349,12 +470,12 @@ function weeklyOutputDir(profile: Record<string, unknown>, profilePath: string):
 }
 
 function runCli(
-  pythonBin: string,
+  launch: { command: string; prefixArgs: readonly string[] },
   argv: string[],
   options: { cwd: string; profilePath: string },
 ): Promise<CliInvocation | { missing: string }> {
   return new Promise((resolvePromise) => {
-    const child = spawn(pythonBin, ["-B", ...argv], {
+    const child = spawn(launch.command, [...launch.prefixArgs, "-B", ...argv], {
       cwd: options.cwd,
       env: {
         ...process.env,
@@ -377,7 +498,7 @@ function runCli(
       // spawn 失败（如 ENOENT）之后仍会触发 close，这里先摘掉 close 监听，避免重复结算。
       child.removeAllListeners("close");
       if (error.code === "ENOENT") {
-        resolvePromise({ missing: "未找到 Python 解释器：" + pythonBin });
+        resolvePromise({ missing: "未找到 Python 解释器：" + launch.command });
       } else {
         resolvePromise({ exitCode: -1, stdout, stderr: stderr + String(error.message) });
       }
@@ -402,7 +523,7 @@ function failure(status: number, code: string, message: string, cli?: CliInvocat
  */
 export async function runKaoyanAction(
   parsed: { action: KaoyanActionId; body: Record<string, unknown> },
-  config: { profilePath: string; skillsRoot: string },
+  config: { profilePath: string; skillsRoot: string; pythonPath?: string },
   deps: { pythonBin?: string; readback: () => Promise<ReadbackResult> },
 ): Promise<ActionOutcome> {
   const { action, body } = parsed;
@@ -418,7 +539,10 @@ export async function runKaoyanAction(
   if (scriptPath === null) {
     return failure(400, "BAD_REQUEST", "skillsRoot 中缺少白名单脚本或脚本越出 skillsRoot：" + ACTIONS[action].script);
   }
-  const pythonBin = await resolvePythonBin(deps.pythonBin);
+  const launch = await resolvePythonLaunch({ explicit: deps.pythonBin, configuredPath: config.pythonPath });
+  if (!launch.ok) {
+    return failure(400, "PYTHON_MISSING", launch.message);
+  }
   const tempDir = await mkdtemp(join(os.tmpdir(), "workbench-kaoyan-action-"));
   let cli: CliInvocation;
   try {
@@ -431,7 +555,7 @@ export async function runKaoyanAction(
     if (built.input !== null) {
       await writeFile(inputPath, built.input, "utf8");
     }
-    const result = await runCli(pythonBin, built.argv, { cwd: tempDir, profilePath: config.profilePath });
+    const result = await runCli(launch, built.argv, { cwd: tempDir, profilePath: config.profilePath });
     if ("missing" in result) {
       return failure(400, "PYTHON_MISSING", result.missing);
     }
