@@ -93,7 +93,6 @@ npm run pack:linux
 
 ## 分支与历史存档
 
-- `master` 分支保留仓库迁移时的云端 Cloudflare Worker 基线。
-- `feat/local-desktop` 分支承载 M0 至 M3 及 Windows 实机加固后的本地桌面版代码。
+- `master` 分支为当前本地桌面版主线，包含 M0 至 M3 与 Windows 实机加固改动。历史云端 Cloudflare Worker 迁移基线保留在提交 `e6ce869`。
 - `plan/`、`handoff/`、`HANDOFF.md` 与 `wip-scripts/` 为历史交接与诊断档案，不参与桌面应用运行。
 - 禁止向仓库提交凭据、个人数据库、用户上传文件、课本原文或含私人信息的截图。
