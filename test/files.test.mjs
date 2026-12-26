@@ -584,30 +584,61 @@ describe("files", { concurrency: false }, () => {
     assert.equal(mine.files.some((file) => file.id === first.meta.id), false);
   });
 
-  async function putWithHeadRace(t, readHead) {
+  async function preparePutRace(t) {
     const now = Date.UTC(2026, 9, 24, 11);
     const fields = { name: "竞态.txt", contentType: "text/plain", byteCount: 4 };
     const created = await reserve(USER_A, fields, clock(now));
     assert.equal(created.status, 201, created.text);
     const { id, uploadPath } = body(created);
 
-    // 与 HTTP 服务共用数据库和对象目录，只在 PUT 回读时插入并发操作。
+    // 与 HTTP 服务共用数据库和对象目录，只拦截当前 PUT 的存储操作。
     const db = openSqliteD1(sqlitePathOf(persistDir));
     t.after(() => db.close());
     const store = createFsObjectStore(path.join(persistDir, "blobs"));
+    async function uploadWith(overrides) {
+      const objects = { ...store, delete: t.mock.fn(store.delete), ...overrides };
+      const handle = createTestHandler({
+        db,
+        objects,
+        assets: { fetch: async () => new Response("Not found", { status: 404 }) },
+      });
+      const response = await handle(new Request(new URL(uploadPath, worker.origin), {
+        method: "PUT",
+        headers: { [HEADER]: USER_A, ...clock(now) },
+        body: "race",
+      }));
+      return { id, status: response.status, text: await response.text(), objects };
+    }
+    return { store, now, fields, uploadPath, id, uploadWith };
+  }
+
+  test("PUT 落盘前槽位已被并发申请清理，返回上传过期并删除晚写入的孤儿对象", async (t) => {
+    const { store, now, fields, id, uploadWith } = await preparePutRace(t);
+    const put = t.mock.fn(async (key, bytes) => {
+      const next = await reserve(USER_A, fields, clock(now + PENDING_MS + 1));
+      assert.equal(next.status, 201, next.text);
+      assert.equal(fileRow(await workspace(USER_A), id), null);
+      await store.put(key, bytes);
+    });
+    const result = await uploadWith({ put });
+    assert.equal(put.mock.callCount(), 1);
+    assert.equal(result.status, 409, result.text);
+    assert.deepEqual(body(result), { error: { code: "CONFLICT", message: "Upload expired" } });
+    assert.equal(fileRow(await workspace(USER_A), id), null);
+    const [key] = put.mock.calls[0].arguments;
+    assert.equal(await store.get(key), null);
+  });
+
+  async function putWithHeadRace(t, readHead) {
+    const { store, now, fields, uploadPath, id, uploadWith } = await preparePutRace(t);
     const get = t.mock.fn(async (key) => {
       const stored = await store.get(key);
       assert.equal(await new Response(stored.body).text(), "race");
       return readHead({ store, key, now, fields, uploadPath, id });
     });
-    const handle = createTestHandler({ db, objects: { ...store, get } });
-    const response = await handle(new Request(new URL(uploadPath, worker.origin), {
-      method: "PUT",
-      headers: { [HEADER]: USER_A, ...clock(now) },
-      body: "race",
-    }));
+    const result = await uploadWith({ get });
     assert.equal(get.mock.callCount(), 1);
-    return { id, status: response.status, text: await response.text() };
+    return result;
   }
 
   test("PUT 写入后、读取文件头前被并发申请清理，返回上传过期", async (t) => {
@@ -655,6 +686,8 @@ describe("files", { concurrency: false }, () => {
       return store.get(key);
     });
     assertError(result, 409, "CONFLICT");
+    assert.equal(body(result).error.message, "Upload content missing");
+    assert.equal(result.objects.delete.mock.callCount(), 0);
     assert.equal(fileRow(await workspace(USER_A), result.id).status, "pending");
   });
 
