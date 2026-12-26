@@ -16,7 +16,7 @@
 | B9 | P2 | 抽取共享串行异步保存队列辅助，覆盖 `persistView`、`editor` 保存队列与 `titleWrites` | B5 | skipped | Deletion Test：三者并发与回滚不变量不同（`fix-ackedref`/`72a43ac`/per-page map），见 ADR-006 |
 | B10 | P2 | 拆分 `apps/web/src/database-table.tsx`（2,411 行）与 `materials.tsx`（2,179 行） | B3, B5 | done | `build` PASS；122/122 UI/边界测试全绿（`database-dialogs.tsx` 1,277L、`database-table.tsx` 1,174L、`page-store.tsx` 278L、`sidebar-pages.tsx` 546L、`trash-page.tsx` 194L、`materials.tsx` 1,163L） |
 | B11 | P2 | CSS token 卫生治理（抽取 `--shadow-float`、删除死选择器 `.db-rules`） | B6 | done | `DESIGN.md ok: 47 values checked`、`subject contrast ok`、`build` PASS、19/19 UI/分隔线/横滑测试全绿（顺带统一 `editor.css` `--bn-shadow-medium`） |
-| B12 | P0 | 全量串行回归与跨仓收敛核验 | B1–B11 | in_progress | `learning-workbench` 全量 + `kaoyan-skills` 只读核验 |
+| B12 | P0 | 全量串行回归与跨仓收敛核验 | B1–B11 | done | `learning-workbench` 39 文件 530/533 PASS（仅 3 项既有基线/环境命中）+ `kaoyan-skills` `d14de2a` `SHARED_SYNC_OK`/`STATIC CHECK PASSED`/`TEST SUITE PASSED` |
 
 ## 待确认 / 暂缓事项
 
@@ -27,4 +27,6 @@
 | `worker/src/files.ts:19` 本地占位 `UPLOAD_SECRET` | 属配置/部署设计范围，且无授权修改生产配置 | 记录待确认 |
 | `apps/web/src/App.tsx` `?demo=1` 示例卡片 | 需核实 `test/ui.test.mjs`/`polish.test.mjs` 是否引用 | 暂缓，B0 跑测后核查 |
 | 偶发 workerd 挂起问题 | `AGENTS.md` 已定案按专门诊断计划推进，不属本次降熵重构范围 | 严禁通过放宽超时或加重试绕过 |
-| `worker/src/files.ts:putContent` 过期竞态 | Wave B1 验证时 `test/files.test.mjs:683` 复现：并发 `reserve` 在 `storeUpload` 与 `readHead` 间过期并删除 R2 对象，导致返回 400 `File contents do not match its type` 而非 409 `Upload expired`；单独复跑 9/9 PASS | 记录为待确认真实缺陷，不在结构重构波次改语义 |
+| `worker/src/files.ts:putContent` 过期竞态 | `worker/src/files.ts:261-270`：并发 `reserveFile` 在 `storeUpload` 与 `readHead` 间过期并删除 R2 对象，导致 `!head` 落入 `400 VALIDATION_ERROR "File contents do not match its type"` 而非 `409 CONFLICT "Upload expired"`；`git diff e6ce869..HEAD -- worker/src/files.ts` 确认 `putContent` 自基线未改动；B1/B7 单独复跑 9/9 PASS，B11 全量与单独复跑均命中（8/9） | 选 Option A 保持零语义改动，记录为待确认真实缺陷 |
+| `test/pdf-text.test.mjs:227` 禁词命中 | 扫描到未改动的交接文档 `HANDOFF.md` 内含禁词字符串（非代码或构建产物） | 严禁改动 `HANDOFF.md`，记录为既有基线命中 |
+| `test/pdf-text-ui.test.mjs:418` 环境缺失 | Windows 下不存在硬编码 Linux 路径 `/home/box/pw-1187-disabled/chromium-1187/chrome-linux/chrome`（`CHROMIUM_140_EXECUTABLE`） | 不弱化/跳过测试，记录为 Windows 环境命中 |
