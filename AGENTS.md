@@ -73,3 +73,10 @@ This check retrieved live Slack context on 2026-10-30. It updates documentation 
 - 做任何界面工作（改 `apps/web` 的样式、组件、页面、截图验收）之前，先完整读一遍仓库根目录的 `DESIGN.md`，并照它执行。
 - 任何偏离 `DESIGN.md` 的地方（新颜色、新字号、新圆角、多于一个主按钮等），都必须在最终报告里逐条写明原因。
 - 新增或修改 token 时，同步更新 `DESIGN.md`，并运行 `node scripts/check-design-md.mjs`。
+
+## 多 Agent 并行协同规范
+
+- 每个并行 Agent 或独立任务必须使用独立 `git worktree` 与专属分支，禁止多个 Agent 共享同一工作目录或并发修改同一模块。
+- 并行阶段把决策记录写入独立分片 `.audit/<task-slug>.tsv`（固定 6 列 `ts/phase/decision/why/evidence/result`，禁止 `=`, `+`, `-`, `@` 开头），不要并发追加根目录 `decisions.tsv`、`PROGRESS.md` 或 `TASK_POOL.md`；仅在协调者集成或合并前运行 `node scripts/audit-trail.mjs --merge` 汇总并更新总表。
+- 开 PR 前必跑：`node scripts/audit-trail.mjs --check`、`node scripts/check-design-md.mjs`、`node scripts/check-subject-contrast.mjs`、`npm run check-licenses`、`npm run build`、`node --test test/boundaries.test.mjs`。
+- 推送、开 PR、触发 `@codex review`、逐条修复复审与合并遵循系统级 PR 协同规范，并在合入前核对目标基线分支。

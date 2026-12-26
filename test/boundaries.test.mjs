@@ -1,12 +1,18 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import ts from "typescript";
+import { AUDIT_HEADER, checkAuditTrail, mergeAuditShards, validateAuditText } from "../scripts/audit-trail.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 function walk(dir, exts = [".ts", ".tsx"], files = []) {
+  if (!existsSync(dir)) {
+    return files;
+  }
   for (const entry of readdirSync(dir)) {
     const full = path.join(dir, entry);
     if (entry === "node_modules" || entry === "dist") {
@@ -21,18 +27,115 @@ function walk(dir, exts = [".ts", ".tsx"], files = []) {
   return files;
 }
 
-function stripComments(source) {
-  return source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
+function parseSource(filePath, sourceText) {
+  const kind = filePath.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
+  return ts.createSourceFile(filePath, sourceText, ts.ScriptTarget.Latest, true, kind);
 }
 
-function importSpecifiers(source) {
-  const clean = stripComments(source);
+function collectImports(sf) {
   const specs = [];
-  const pattern = /\b(?:import|export)\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?["']([^"']+)["']/g;
-  for (const match of clean.matchAll(pattern)) {
-    specs.push(match[1]);
+  function visit(node) {
+    if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
+      specs.push(node.moduleSpecifier.text);
+    } else if (ts.isExportDeclaration(node) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) {
+      specs.push(node.moduleSpecifier.text);
+    } else if (
+      ts.isImportTypeNode(node) &&
+      ts.isLiteralTypeNode(node.argument) &&
+      ts.isStringLiteral(node.argument.literal)
+    ) {
+      specs.push(node.argument.literal.text);
+    } else if (
+      ts.isCallExpression(node) &&
+      node.expression.kind === ts.SyntaxKind.ImportKeyword &&
+      node.arguments.length > 0 &&
+      ts.isStringLiteral(node.arguments[0])
+    ) {
+      specs.push(node.arguments[0].text);
+    }
+    ts.forEachChild(node, visit);
   }
+  visit(sf);
   return specs;
+}
+
+function hasPrepareCall(sf) {
+  let found = false;
+  function visit(node) {
+    if (found) {
+      return;
+    }
+    if (
+      ts.isCallExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      node.expression.name.text === "prepare"
+    ) {
+      found = true;
+      return;
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(sf);
+  return found;
+}
+
+function hasFetchCall(sf) {
+  let found = false;
+  function visit(node) {
+    if (found) {
+      return;
+    }
+    if (ts.isCallExpression(node)) {
+      const expr = node.expression;
+      if (ts.isIdentifier(expr) && expr.text === "fetch") {
+        found = true;
+        return;
+      }
+      if (
+        ts.isPropertyAccessExpression(expr) &&
+        expr.name.text === "fetch" &&
+        ts.isIdentifier(expr.expression) &&
+        (expr.expression.text === "globalThis" || expr.expression.text === "window" || expr.expression.text === "self")
+      ) {
+        found = true;
+        return;
+      }
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(sf);
+  return found;
+}
+
+function collectFunctionDefs(sf) {
+  const names = new Set();
+  function visit(node) {
+    if (ts.isFunctionDeclaration(node) && node.name) {
+      names.add(node.name.text);
+    } else if (
+      ts.isVariableDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      node.initializer &&
+      (ts.isArrowFunction(node.initializer) || ts.isFunctionExpression(node.initializer))
+    ) {
+      names.add(node.name.text);
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(sf);
+  return names;
+}
+
+function collectVariableNames(sf) {
+  const names = new Set();
+  function visit(node) {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
+      names.add(node.name.text);
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(sf);
+  return names;
 }
 
 function resolveRelative(fromFile, spec, known) {
@@ -65,8 +168,10 @@ function sourceFiles() {
     ...walk(path.join(root, "packages", "domain", "src")),
     ...walk(path.join(root, "packages", "dal", "src")),
     ...walk(path.join(root, "packages", "modules")),
+    ...walk(path.join(root, "packages", "local-runtime", "src")),
     ...walk(path.join(root, "worker", "src")),
     ...walk(path.join(root, "apps", "web", "src")),
+    ...walk(path.join(root, "apps", "desktop", "src")),
   ];
 }
 
@@ -89,7 +194,8 @@ test("模块包不依赖数据层，SQL 只留在数据层和测试入口", () =
     if (isDalImpl || file === testIdentity) {
       continue;
     }
-    assert.equal(readFileSync(file, "utf8").includes(".prepare("), false, rel(file));
+    const sf = parseSource(file, readFileSync(file, "utf8"));
+    assert.equal(hasPrepareCall(sf), false, rel(file));
   }
 });
 
@@ -98,8 +204,9 @@ test("源码目录不存在静态相对导入环", () => {
   const known = new Set(files);
   const graph = new Map();
   for (const file of files) {
+    const sf = parseSource(file, readFileSync(file, "utf8"));
     const edges = [];
-    for (const spec of importSpecifiers(readFileSync(file, "utf8"))) {
+    for (const spec of collectImports(sf)) {
       if (!spec.startsWith(".")) {
         continue;
       }
@@ -143,11 +250,13 @@ test("包层级方向正确，生产 Worker 不引用测试入口", () => {
   const files = sourceFiles();
   const known = new Set(files);
   const rules = [
-    { prefix: "packages/domain/src/", forbidPkg: ["@workbench/dal", "@workbench/modules"], forbidRel: ["packages/dal/", "packages/modules/", "worker/", "apps/"] },
+    { prefix: "packages/domain/src/", forbidPkg: ["@workbench/dal", "@workbench/modules"], forbidRel: ["packages/dal/", "packages/modules/", "packages/local-runtime/", "worker/", "apps/"] },
     { prefix: "packages/dal/src/", forbidPkg: ["@workbench/modules"], forbidRel: ["packages/modules/", "worker/", "apps/"] },
     { prefix: "packages/modules/", forbidPkg: ["@workbench/dal"], forbidRel: ["packages/dal/", "worker/", "apps/"] },
+    { prefix: "packages/local-runtime/src/", forbidPkg: [], forbidRel: ["apps/"] },
     { prefix: "worker/src/", forbidPkg: [], forbidRel: ["apps/"] },
-    { prefix: "apps/web/src/", forbidPkg: ["@workbench/dal", "@workbench/modules"], forbidRel: ["packages/dal/", "packages/modules/", "worker/"] },
+    { prefix: "apps/web/src/", forbidPkg: ["@workbench/dal", "@workbench/modules"], forbidRel: ["packages/dal/", "packages/modules/", "packages/local-runtime/", "worker/", "apps/desktop/"] },
+    { prefix: "apps/desktop/src/", forbidPkg: [], forbidRel: ["apps/web/"] },
   ];
 
   for (const file of files) {
@@ -156,7 +265,8 @@ test("包层级方向正确，生产 Worker 不引用测试入口", () => {
     if (!rule) {
       continue;
     }
-    for (const spec of importSpecifiers(readFileSync(file, "utf8"))) {
+    const sf = parseSource(file, readFileSync(file, "utf8"));
+    for (const spec of collectImports(sf)) {
       for (const pkg of rule.forbidPkg) {
         assert.equal(spec === pkg || spec.startsWith(`${pkg}/`), false, `${relative} imports ${spec}`);
       }
@@ -170,6 +280,9 @@ test("包层级方向正确，生产 Worker 不引用测试入口", () => {
   }
 
   const prodEntry = path.join(root, "worker", "src", "prod.ts");
+  if (!existsSync(prodEntry)) {
+    return;
+  }
   const forbiddenProd = new Set([
     path.join(root, "worker", "src", "test-main.ts"),
     path.join(root, "worker", "src", "test-identity.ts"),
@@ -183,7 +296,8 @@ test("包层级方向正确，生产 Worker 不引用测试入口", () => {
     }
     seen.add(current);
     assert.equal(forbiddenProd.has(current), false, `prod.ts reaches ${rel(current)}`);
-    for (const spec of importSpecifiers(readFileSync(current, "utf8"))) {
+    const sf = parseSource(current, readFileSync(current, "utf8"));
+    for (const spec of collectImports(sf)) {
       if (!spec.startsWith(".")) {
         continue;
       }
@@ -201,28 +315,51 @@ test("前端网络请求只经由 api.ts", () => {
     if (file === apiFile) {
       continue;
     }
-    const clean = stripComments(readFileSync(file, "utf8"));
-    assert.equal(/\bfetch\s*\(/.test(clean), false, rel(file));
+    const sf = parseSource(file, readFileSync(file, "utf8"));
+    assert.equal(hasFetchCall(sf), false, rel(file));
   }
 });
 
 test("Worker、DAL、前端与领域常量保持单一权威实现", () => {
   const workerHttp = path.join(root, "worker", "src", "http.ts");
-  const workerHttpDefs = /\bfunction\s+(missing|dispositionHeader|markdownDisposition|contentDisposition|readBoundedBytes|readBoundedText|readBoundedJson)\b/;
+  const workerHttpNames = new Set([
+    "missing",
+    "dispositionHeader",
+    "markdownDisposition",
+    "contentDisposition",
+    "readBoundedBytes",
+    "readBoundedText",
+    "readBoundedJson",
+  ]);
   for (const file of walk(path.join(root, "worker", "src"), [".ts"])) {
     if (file === workerHttp) {
       continue;
     }
-    assert.equal(workerHttpDefs.test(stripComments(readFileSync(file, "utf8"))), false, rel(file));
+    const defs = collectFunctionDefs(parseSource(file, readFileSync(file, "utf8")));
+    for (const name of workerHttpNames) {
+      assert.equal(defs.has(name), false, `${rel(file)} redefines ${name}`);
+    }
   }
 
   const dalSql = path.join(root, "packages", "dal", "src", "sql.ts");
-  const dalDefs = /\bfunction\s+(encodeCursor|decodeCursor|resolvePage|asText|asInt|takenRows|slicePage|chunks)\b/;
+  const dalNames = new Set([
+    "encodeCursor",
+    "decodeCursor",
+    "resolvePage",
+    "asText",
+    "asInt",
+    "takenRows",
+    "slicePage",
+    "chunks",
+  ]);
   for (const file of walk(path.join(root, "packages", "dal", "src"), [".ts"])) {
     if (file === dalSql) {
       continue;
     }
-    assert.equal(dalDefs.test(stripComments(readFileSync(file, "utf8"))), false, rel(file));
+    const defs = collectFunctionDefs(parseSource(file, readFileSync(file, "utf8")));
+    for (const name of dalNames) {
+      assert.equal(defs.has(name), false, `${rel(file)} redefines ${name}`);
+    }
   }
 
   const modalFile = path.join(root, "apps", "web", "src", "modal.tsx");
@@ -230,16 +367,26 @@ test("Worker、DAL、前端与领域常量保持单一权威实现", () => {
     if (file === modalFile) {
       continue;
     }
-    assert.equal(/\bfunction\s+Modal\s*\(/.test(stripComments(readFileSync(file, "utf8"))), false, rel(file));
+    const defs = collectFunctionDefs(parseSource(file, readFileSync(file, "utf8")));
+    assert.equal(defs.has("Modal"), false, `${rel(file)} redefines Modal`);
   }
 
   const domainPrefix = "packages/domain/src/";
-  const domainConstDefs = /\b(?:const|let|var)\s+(PROPERTY_TYPES|VIEW_TYPES|ROLLUP_FNS|SUBJECT_COLOR_KEYS|MANUAL_SWATCHES)\b/;
+  const domainConsts = new Set([
+    "PROPERTY_TYPES",
+    "VIEW_TYPES",
+    "ROLLUP_FNS",
+    "SUBJECT_COLOR_KEYS",
+    "MANUAL_SWATCHES",
+  ]);
   for (const file of sourceFiles()) {
     if (rel(file).startsWith(domainPrefix)) {
       continue;
     }
-    assert.equal(domainConstDefs.test(stripComments(readFileSync(file, "utf8"))), false, rel(file));
+    const vars = collectVariableNames(parseSource(file, readFileSync(file, "utf8")));
+    for (const name of domainConsts) {
+      assert.equal(vars.has(name), false, `${rel(file)} redefines ${name}`);
+    }
   }
 });
 
@@ -252,5 +399,55 @@ test("脚本与测试不硬编码 POSIX wrangler 路径", () => {
       continue;
     }
     assert.equal(pattern.test(readFileSync(file, "utf8")), false, rel(file));
+  }
+});
+
+test("AST 边界守卫可捕获箭头函数重复与全局 fetch，且忽略注释和字符串", () => {
+  const arrowDup = parseSource("dup.ts", "const missing = () => null;");
+  assert.equal(collectFunctionDefs(arrowDup).has("missing"), true);
+
+  const fetchGlobal = parseSource("net.ts", 'globalThis.fetch("/api/x");');
+  assert.equal(hasFetchCall(fetchGlobal), true);
+
+  const fetchSafe = parseSource("safe.ts", '// fetch("/api/x")\nconst label = "fetch(\'/api/y\')";\n');
+  assert.equal(hasFetchCall(fetchSafe), false);
+
+  const dynImport = parseSource("dyn.ts", 'async function load() { return import("./secret"); }');
+  assert.deepEqual(collectImports(dynImport), ["./secret"]);
+
+  const sqlCall = parseSource("db.ts", 'const s = db.prepare("SELECT 1");');
+  assert.equal(hasPrepareCall(sqlCall), true);
+  assert.equal(hasPrepareCall(parseSource("safe-db.ts", 'const note = "db.prepare(1)";')), false);
+});
+
+test("决策审计日志符合六列格式且支持分片合并防注入", () => {
+  assert.deepEqual(checkAuditTrail(root), []);
+  assert.ok(validateAuditText("bad\theader\n", "bad.tsv").length > 0);
+  assert.ok(validateAuditText(`${AUDIT_HEADER}\n2026-12-26T00:00:00Z\tp\td\tw\te\n`, "short.tsv").length > 0);
+  assert.ok(
+    validateAuditText(`${AUDIT_HEADER}\n2026-12-26T00:00:00Z\tp\t=HYPERLINK("x")\tw\te\tr\n`, "inj.tsv").length > 0,
+  );
+
+  const tmp = mkdtempSync(path.join(os.tmpdir(), "wb-audit-"));
+  try {
+    mkdirSync(path.join(tmp, ".audit"));
+    writeFileSync(
+      path.join(tmp, "decisions.tsv"),
+      `${AUDIT_HEADER}\n2026-12-26T01:00:00Z\ta\tone\tw\te\tr\n`,
+      "utf8",
+    );
+    writeFileSync(
+      path.join(tmp, ".audit", "worker-1.tsv"),
+      `${AUDIT_HEADER}\n2026-12-26T02:00:00Z\tb\ttwo\tw\te\tr\n2026-12-26T01:00:00Z\ta\tone\tw\te\tr\n`,
+      "utf8",
+    );
+    const merged = mergeAuditShards(tmp);
+    assert.deepEqual(merged, { mergedRows: 2, shardCount: 1 });
+    const lines = readFileSync(path.join(tmp, "decisions.tsv"), "utf8").trim().split("\n");
+    assert.equal(lines.length, 3);
+    assert.equal(lines[1].startsWith("2026-12-26T01:00:00Z"), true);
+    assert.equal(lines[2].startsWith("2026-12-26T02:00:00Z"), true);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
   }
 });

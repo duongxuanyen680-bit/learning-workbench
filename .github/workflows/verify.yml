@@ -1,0 +1,57 @@
+name: Verify
+
+on:
+  push:
+    branches: [main, master, "agent/**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  arch-and-build:
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+      - run: npm ci
+      - run: npm run check-licenses
+      - run: node scripts/check-design-md.mjs
+      - run: node scripts/check-subject-contrast.mjs
+      - run: node scripts/audit-trail.mjs --check
+      - run: npm run build
+      - run: node --test test/boundaries.test.mjs test/bundle.test.mjs test/licenses.test.mjs test/review-queue.test.mjs
+
+  api-regression:
+    timeout-minutes: 20
+    needs: arch-and-build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+      - run: npm ci
+      - run: npm run build -w @workbench/web
+      # files.test.mjs (putContent expiry race), pdf-text*.test.mjs (HANDOFF.md / Linux Chromium 140),
+      # and Playwright UI suites stay gated separately until their baseline issues are resolved.
+      - run: >-
+          node --require ./scripts/patch-dev-stop.cjs --test --test-concurrency=1
+          test/http.test.mjs test/blocks.test.mjs test/pages.test.mjs test/databases.test.mjs
+          test/review.test.mjs test/subjects.test.mjs test/snapshots.test.mjs test/templates.test.mjs
+          test/backlinks.test.mjs test/changes.test.mjs test/csv.test.mjs test/formula.test.mjs
+          test/markdown.test.mjs test/export-zip.test.mjs
