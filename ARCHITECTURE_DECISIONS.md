@@ -28,3 +28,10 @@
 - **决策**：新增 `scripts/cli-bin.mjs`，统一通过 `process.execPath` 执行 `node_modules/wrangler/bin/wrangler.js`（零 shell 风险、跨平台一致），并在 Windows 下以 `npm.cmd` 调用 `npm`。
 - **后果**：消除 21 处重复启动代码，并在不弱化任何测试断言、超时或重试的前提下解锁 Windows 本地实测。
 
+
+## ADR-005：以静态边界测试与设计规范脚本固化 Milestone 2 收敛结果
+
+- **状态**：已采纳
+- **背景**：Wave B1–B5 已消除 `@workbench/domain` 8 模块循环依赖、收敛 Worker HTTP 工具与 DAL 游标辅助、集中前端 `fetch` 至 `api.ts`、统一共享 `Modal` 并消除 POSIX `wrangler` 硬编码。
+- **决策**：在 `test/boundaries.test.mjs` 固化零静态相对导入环、包层级方向（含 `worker/src/prod.ts` 传递闭包不触及测试入口）、前端唯一 HTTP 客户端、`http.ts`/`sql.ts`/`modal.tsx`/领域常量唯一实现及跨平台 CLI 约束；在 `scripts/check-design-md.mjs` 增设禁 `transition: all` 与禁 `var(--tone-` 棘轮。
+- **后果**：后续重构与多 Agent 并行修改在运行单测时即能自动阻断边界回退。
