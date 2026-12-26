@@ -1,5 +1,4 @@
 import {
-  MAX_PAGE_SIZE,
   MAX_RECORD_JSON_BYTES,
   MAX_SEARCH_RESULTS,
   MAX_USER_FILE_BYTES,
@@ -47,7 +46,7 @@ import {
   dueItems,
   libraryView,
   parseLadder,
-  parseRowId as parseAnyId,
+  parseRowId,
   scheduleForgot,
   scheduleOpen,
   scheduleRemember,
@@ -75,79 +74,9 @@ import {
   type TaipeiDate,
 } from "@workbench/domain";
 import { databaseMethods, pageMethods, purgeExpiredPages, replaceBlockLinkStatements, restoreRowStatements, searchUpsert, trashRowsForBlock } from "./pages";
+import { asInt, asText, decodeCursor, encodeCursor, resolvePage, slicePage, type Row } from "./sql";
 
 export { purgeExpiredPages };
-
-type Row = Record<string, unknown>;
-
-type PageRequest = {
-  pageSize: number;
-  cursor: string | null;
-};
-
-function validation(message: string): ValidationError {
-  return new ValidationError(message);
-}
-
-function resolvePage(query: ListQuery | undefined, maxCursor = 256): PageRequest {
-  const pageSize = query?.pageSize ?? MAX_PAGE_SIZE;
-  if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > MAX_PAGE_SIZE) {
-    throw validation(`pageSize must be an integer from 1 to ${MAX_PAGE_SIZE}`);
-  }
-  const cursor = query?.cursor ?? null;
-  if (cursor === null || cursor === "") {
-    return { pageSize, cursor: null };
-  }
-  if (typeof cursor !== "string" || cursor.length > maxCursor) {
-    throw validation("Invalid cursor");
-  }
-  return { pageSize, cursor: decodeCursor(cursor) };
-}
-
-function encodeCursor(value: string): string {
-  const bytes = new TextEncoder().encode(value);
-  let binary = "";
-  for (const byte of bytes) {
-    binary += String.fromCharCode(byte);
-  }
-  return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
-}
-
-function decodeCursor(cursor: string): string {
-  if (!/^[A-Za-z0-9_-]+$/.test(cursor)) {
-    throw validation("Invalid cursor");
-  }
-  const padded = cursor.replaceAll("-", "+").replaceAll("_", "/") + "=".repeat((4 - (cursor.length % 4)) % 4);
-  let binary: string;
-  try {
-    binary = atob(padded);
-  } catch {
-    throw validation("Invalid cursor");
-  }
-  const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
-  return new TextDecoder().decode(bytes);
-}
-
-function parseRowId(value: string): string {
-  if (!ROW_ID_PATTERN.test(value)) {
-    throw validation("Invalid id");
-  }
-  return value;
-}
-
-function asText(value: unknown): string {
-  if (typeof value !== "string") {
-    throw new Error("Unexpected text column");
-  }
-  return value;
-}
-
-function asInt(value: unknown): number {
-  if (typeof value !== "number" || !Number.isInteger(value)) {
-    throw new Error("Unexpected integer column");
-  }
-  return value;
-}
 
 function parseJson(value: unknown): unknown {
   return JSON.parse(asText(value));
@@ -174,16 +103,6 @@ function asAccent(value: unknown): AccentHex | null {
   }
 }
 
-function slicePage<T>(rows: T[], pageSize: number, cursorOf: (row: T) => string): CursorPage<T> {
-  const hasMore = rows.length > pageSize;
-  const items = hasMore ? rows.slice(0, pageSize) : rows;
-  const last = items[items.length - 1];
-  return {
-    items,
-    nextCursor: hasMore && last !== undefined ? cursorOf(last) : null,
-  };
-}
-
 // 80-character parent, 256-character sort key, 80-character id, and two separators encode to 558 characters.
 const MAX_BLOCK_CURSOR = 768;
 
@@ -203,17 +122,17 @@ function blockStart(query: ListQuery | undefined): {
   }
   const parts = page.cursor.split("\n");
   if (parts.length !== 3) {
-    throw validation("Invalid cursor");
+    throw new ValidationError("Invalid cursor");
   }
   const [parentId, sortKey, id] = parts;
   if (parentId === undefined || sortKey === undefined || id === undefined) {
-    throw validation("Invalid cursor");
+    throw new ValidationError("Invalid cursor");
   }
   if (parentId !== "" && !ROW_ID_PATTERN.test(parentId)) {
-    throw validation("Invalid cursor");
+    throw new ValidationError("Invalid cursor");
   }
   if (!/^[0-9A-Za-z]+$/.test(sortKey) || !ROW_ID_PATTERN.test(id)) {
-    throw validation("Invalid cursor");
+    throw new ValidationError("Invalid cursor");
   }
   return { pageSize: page.pageSize, parentId, sortKey, id };
 }
@@ -237,17 +156,17 @@ function storedJson(body: unknown): string {
   try {
     const encoded = JSON.stringify(body);
     if (typeof encoded !== "string") {
-      throw validation("Record body must be JSON");
+      throw new ValidationError("Record body must be JSON");
     }
     text = encoded;
   } catch (error) {
     if (error instanceof ValidationError) {
       throw error;
     }
-    throw validation("Record body must be JSON");
+    throw new ValidationError("Record body must be JSON");
   }
   if (new TextEncoder().encode(text).byteLength > MAX_RECORD_JSON_BYTES) {
-    throw validation("Record JSON is too large");
+    throw new ValidationError("Record JSON is too large");
   }
   return text;
 }
@@ -364,12 +283,12 @@ function subjectOf(value: unknown): SubjectId | null {
   if (value === null) {
     return null;
   }
-  return parseAnyId(value) as SubjectId;
+  return parseRowId(value) as SubjectId;
 }
 
 function itemFrom(row: Row): ReviewItem {
   const shared = {
-    id: parseAnyId(row.id) as ReviewItemId,
+    id: parseRowId(row.id) as ReviewItemId,
     kind: kindOf(row.kind),
     source: row.source === null ? null : asText(row.source),
     subjectId: subjectOf(row.subject_id),
@@ -395,8 +314,8 @@ function logFrom(row: Row): ReviewLog {
   const result = resultOf(row.result);
   const causeKey = causeOf(row.cause_key);
   const shared = {
-    id: parseAnyId(row.id) as ReviewLogId,
-    itemId: parseAnyId(row.item_id) as ReviewItemId,
+    id: parseRowId(row.id) as ReviewLogId,
+    itemId: parseRowId(row.item_id) as ReviewItemId,
     subjectId: subjectOf(row.subject_id),
     createdAt: asInt(row.created_at),
     taipeiOn: dayOf(row.taipei_on),
@@ -405,7 +324,7 @@ function logFrom(row: Row): ReviewLog {
     statusBefore: statusOf(row.status_before),
     dueBefore: dayOf(row.due_before),
     dueAfter: row.due_after === null ? null : dayOf(row.due_after),
-    sessionId: parseAnyId(row.session_id) as ReviewSessionId,
+    sessionId: parseRowId(row.session_id) as ReviewSessionId,
   };
   if (result === "remember") {
     if (causeKey !== null) {
@@ -465,7 +384,7 @@ function reviewMethods(db: D1Database, userId: UserId, now: () => number) {
         `SELECT id, kind, interval_days, due_on, status, source, subject_id, created_on, created_at, trashed_at
          FROM review_items WHERE user_id = ? AND id = ?`,
       )
-      .bind(userId, parseAnyId(id))
+      .bind(userId, parseRowId(id))
       .first<Row>();
     return row ? itemFrom(row) : null;
   }
@@ -529,7 +448,7 @@ function reviewMethods(db: D1Database, userId: UserId, now: () => number) {
                 status_before, due_before, due_after, cause_key, session_id
          FROM review_logs WHERE user_id = ? AND id = ?`,
       )
-      .bind(userId, parseAnyId(id))
+      .bind(userId, parseRowId(id))
       .first<Row>();
     return row ? logFrom(row) : null;
   }
@@ -540,8 +459,8 @@ function reviewMethods(db: D1Database, userId: UserId, now: () => number) {
       return null;
     }
     return {
-      id: parseAnyId(row.id) as ReviewSessionId,
-      lastLogId: row.last_log_id === null ? null : (parseAnyId(row.last_log_id) as ReviewLogId),
+      id: parseRowId(row.id) as ReviewSessionId,
+      lastLogId: row.last_log_id === null ? null : (parseRowId(row.last_log_id) as ReviewLogId),
     };
   }
 
@@ -616,7 +535,7 @@ function reviewMethods(db: D1Database, userId: UserId, now: () => number) {
       const today = todayTaipei(now());
       const opened = scheduleOpen(library.ladder, today);
       const item: ReviewItem = {
-        id: parseAnyId(crypto.randomUUID()) as ReviewItemId,
+        id: parseRowId(crypto.randomUUID()) as ReviewItemId,
         kind: input.kind,
         source: input.source,
         subjectId: input.subjectId,
@@ -710,7 +629,7 @@ function reviewMethods(db: D1Database, userId: UserId, now: () => number) {
     },
 
     async purgeReviewItem(id: string): Promise<boolean> {
-      const written = await db.prepare("DELETE FROM review_items WHERE user_id = ? AND id = ?").bind(userId, parseAnyId(id)).run();
+      const written = await db.prepare("DELETE FROM review_items WHERE user_id = ? AND id = ?").bind(userId, parseRowId(id)).run();
       return (written.meta?.changes ?? 0) > 0;
     },
 
@@ -733,7 +652,7 @@ function reviewMethods(db: D1Database, userId: UserId, now: () => number) {
     },
 
     async openReviewSession(): Promise<ReviewSessionId> {
-      const id = parseAnyId(crypto.randomUUID()) as ReviewSessionId;
+      const id = parseRowId(crypto.randomUUID()) as ReviewSessionId;
       const written = await db
         .prepare(
           `INSERT INTO review_sessions (user_id, id, last_log_id)
@@ -768,7 +687,7 @@ function reviewMethods(db: D1Database, userId: UserId, now: () => number) {
         answer.result === "forgot" ? scheduleForgot(library.ladder, today) : scheduleRemember(item.intervalDays, library.ladder, today);
       const next = scheduled.status === "mastered" ? masteredFrom(item, scheduled.intervalDays) : learningFrom(item, scheduled.intervalDays, scheduled.dueOn);
       const shared = {
-        id: parseAnyId(crypto.randomUUID()) as ReviewLogId,
+        id: parseRowId(crypto.randomUUID()) as ReviewLogId,
         itemId: item.id,
         subjectId: item.subjectId,
         createdAt: nowMs,
@@ -902,7 +821,7 @@ function reviewMethods(db: D1Database, userId: UserId, now: () => number) {
         .first<Row>();
       return {
         subjects: listed.results.map((row) => ({
-          id: parseAnyId(row.id),
+          id: parseRowId(row.id),
           name: asText(row.name),
           colorSeq: asInt(row.color_seq),
           color: row.color === null ? null : asText(row.color),
@@ -914,11 +833,11 @@ function reviewMethods(db: D1Database, userId: UserId, now: () => number) {
 
     async getSubject(id: string): Promise<{ id: string; name: string; colorSeq: number; color: string | null; itemCount: number } | null> {
       const listed = await this.listSubjects();
-      return listed.subjects.find((item) => item.id === parseAnyId(id)) ?? null;
+      return listed.subjects.find((item) => item.id === parseRowId(id)) ?? null;
     },
 
     async createSubject(input: { name: string; nameKey: string }): Promise<{ id: string; name: string; colorSeq: number; color: string | null; itemCount: number }> {
-      const id = parseAnyId(crypto.randomUUID());
+      const id = parseRowId(crypto.randomUUID());
       try {
         const written = await db.batch([
           db.prepare("UPDATE users SET created_at = created_at WHERE id = ?").bind(userId),
@@ -951,7 +870,7 @@ function reviewMethods(db: D1Database, userId: UserId, now: () => number) {
       id: string,
       patch: { name?: { name: string; nameKey: string }; color?: string | null },
     ): Promise<{ id: string; name: string; colorSeq: number; color: string | null; itemCount: number } | null> {
-      const subjectId = parseAnyId(id);
+      const subjectId = parseRowId(id);
       const current = await this.getSubject(subjectId);
       if (!current) {
         return null;
@@ -983,7 +902,7 @@ function reviewMethods(db: D1Database, userId: UserId, now: () => number) {
     },
 
     async deleteSubject(id: string, moveToNone: boolean): Promise<{ movedCount: number } | { itemCount: number } | null> {
-      const subjectId = parseAnyId(id);
+      const subjectId = parseRowId(id);
       const current = await this.getSubject(subjectId);
       if (!current) {
         return null;
@@ -1177,12 +1096,12 @@ export function forUser(db: D1Database, userId: UserId, objects: ObjectStore, no
     }
     const splitAt = page.cursor.indexOf("\n");
     if (splitAt <= 0) {
-      throw validation("Invalid cursor");
+      throw new ValidationError("Invalid cursor");
     }
     const positionText = page.cursor.slice(0, splitAt);
     const id = page.cursor.slice(splitAt + 1);
     if (!/^[0-9]+$/.test(positionText)) {
-      throw validation("Invalid cursor");
+      throw new ValidationError("Invalid cursor");
     }
     return { pageSize: page.pageSize, position: Number(positionText), id: parseRowId(id) };
   }
@@ -1706,7 +1625,7 @@ async function assertDatabaseBlocks(
       .bind(userId, databaseId)
       .first<Row>();
     if (!database || database.placement !== "inline" || database.page_id !== pageId) {
-      throw validation("Database block is not allowed");
+      throw new ValidationError("Database block is not allowed");
     }
   }
 }
@@ -1953,11 +1872,11 @@ async function listFiles(db: D1Database, userId: UserId, query: ListQuery | unde
   if (page.cursor !== null) {
     const parts = page.cursor.split("\n");
     if (parts.length !== 2) {
-      throw validation("Invalid cursor");
+      throw new ValidationError("Invalid cursor");
     }
     const [created, id] = parts;
     if (created === undefined || id === undefined || !/^[0-9]+$/.test(created) || !ROW_ID_PATTERN.test(id)) {
-      throw validation("Invalid cursor");
+      throw new ValidationError("Invalid cursor");
     }
     createdAt = Number(created);
     cursorId = id;
