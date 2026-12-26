@@ -16,7 +16,8 @@
     "build": "npm run typecheck && npm run build -w @workbench/web && npm run build -w @workbench/desktop && tsc -p packages/local-runtime --noEmit",
     "typecheck": "tsc -p packages/domain --noEmit && tsc -p packages/dal --noEmit && tsc -p packages/modules --noEmit && tsc -p packages/local-runtime --noEmit && tsc -p apps/web --noEmit && tsc -p apps/desktop --noEmit && tsc -p worker --noEmit",
     "desktop": "npm run build -w @workbench/web && npm run build -w @workbench/desktop && npm run start -w @workbench/desktop",
-    "test": "node scripts/check-licenses.mjs && npm run build -w @workbench/web && npm run build -w @workbench/desktop && node --test --test-concurrency=1 test/*.test.mjs",
+    "test": "node scripts/check-repo-hygiene.mjs && node scripts/check-licenses.mjs && npm run build -w @workbench/web && npm run build -w @workbench/desktop && node --test --test-concurrency=1 test/*.test.mjs",
+    "check-hygiene": "node scripts/check-repo-hygiene.mjs",
     "check-licenses": "node scripts/check-licenses.mjs",
     "pack:linux": "npm run build && node scripts/pack-desktop.mjs --platform linux --arch x64 --out dist-pack",
     "pack:win": "npm run build && node scripts/pack-desktop.mjs --platform win32 --arch x64 --out dist-pack"
