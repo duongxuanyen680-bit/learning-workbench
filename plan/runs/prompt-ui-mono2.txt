@@ -1,9 +1,0 @@
-/poteto-mode /ponytail
-你在 git worktree /workspace/workbench-wt/ui-mono（分支 ui-mono）继续工作，黑白主题加重点色已完成（见 git log）。
-必读并使用这些 skill：frontend-design、accessibility、api-and-interface-design、security-review、differential-review、sharp-edges、principle-fix-root-causes、principle-prove-it-works、principle-test-behavior-not-implementation、blast-radius；收尾用 interrogate 做自审。
-本轮任务（用户新定的外观）：
-1. 亮色背景改为纯白 #ffffff。test/ui.test.mjs 里断言 body 背景为 "rgb(244, 246, 250)" 的那一条，允许且只允许改这一条为 "rgb(255, 255, 255)"，单独提交，提交说明写明：用户新定外观要求纯白底。其他旧断言一律不改。
-2. 侧栏所有分隔线统一为黑色（暗色下统一为白色），粗细一致，当前页仍用重点色标示。
-3. 设置页重点色加「恢复默认（黑白）」选项：键盘可用、有可见标签；选中后服务器上的偏好清空或回到默认，界面回到黑白。加行为测试：设置非默认色后恢复默认，刷新后仍为默认；不影响其他用户。
-4. 保持全部既有约束：暗色跟随系统、<560px 菜单按钮、减少动效、可见焦点、四科配色与视图名、对比度自动保证。
-完成后 npm test 全过、npm run build 过、node scripts/screenshots.mjs 出图并自己看图修问题。中文简短提交信息分步提交到 ui-mono，不合并不推送。完成后输出总结并退出。

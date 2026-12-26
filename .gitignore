@@ -55,10 +55,24 @@ temp/
 Thumbs.db
 .idea/
 
-# Private Notion references and comparisons (excluded by user decision)
-plan/ref/notion-ref.png
-plan/ref/notion-block-menu.png
-qa/compare-*.png
+# Internal work files (kept locally outside GitHub)
+.audit/
+AGENTS.md
+HANDOFF.md
+handoff/
+plan/
+wip-scripts/
+fix-workerd-hang-wip.diff
+REGRESSIONS.md
+qa/
+step8-shots/
+GOAL.md
+PROGRESS.md
+TASK_POOL.md
+ARCHITECTURE_DECISIONS.md
+decisions.tsv
+scripts/audit-trail.mjs
+scripts/merge_audit.py
 
 # Desktop packaging output (Electron app dirs and portable zip)
 dist-pack/

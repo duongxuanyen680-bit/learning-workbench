@@ -1,3 +1,0 @@
-/poteto-mode /ponytail 使用 pstack 技能：principle-fix-root-causes、principle-prove-it-works、principle-test-behavior-not-implementation、blast-radius；api-and-interface-design、cloudflare、wrangler、workers-best-practices；收尾 security-review、differential-review、sharp-edges，最后 interrogate 自审（只开 1 个子会话）。
-
-接续：上一轮会话在收尾自审时被中断（我方误判停写）。工作区 /workspace/workbench-wt/w2-core 里已有未提交的实现（迁移 0003、packages/dal/src/pages.ts、worker/src/pages.ts、test/pages.test.mjs 等）。先 git status / git diff 看清现状，不要重做已完成部分。原始任务全文见 /workspace/workbench-plan/runs/prompt-w2-core.txt，按它补齐缺口、跑完 npm test 和 npm run build、确认 worker/dist/prod.js 无测试身份入口、完成自审，然后 git commit 到 w2-core（中文提交信息），输出报告（改动文件、测试数、「我选了X因为Y」、待问问题）后退出。
