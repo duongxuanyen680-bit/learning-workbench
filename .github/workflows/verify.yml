@@ -33,7 +33,7 @@ jobs:
       - run: node scripts/check-subject-contrast.mjs
       - run: node scripts/audit-trail.mjs --check
       - run: npm run build
-      - run: node --test test/boundaries.test.mjs test/bundle.test.mjs test/licenses.test.mjs test/review-queue.test.mjs
+      - run: node --test test/boundaries.test.mjs test/bundle.test.mjs test/licenses.test.mjs test/review-queue.test.mjs test/files-race.test.mjs
 
   api-regression:
     timeout-minutes: 20
@@ -47,11 +47,11 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build -w @workbench/web
-      # files.test.mjs (putContent expiry race), pdf-text*.test.mjs (HANDOFF.md / Linux Chromium 140),
-      # and Playwright UI suites stay gated separately until their baseline issues are resolved.
+      # pdf-text*.test.mjs (HANDOFF.md / Linux Chromium 140) and Playwright UI suites
+      # stay gated separately until their baseline issues are resolved.
       - run: >-
           node --require ./scripts/patch-dev-stop.cjs --test --test-concurrency=1
           test/http.test.mjs test/blocks.test.mjs test/pages.test.mjs test/databases.test.mjs
-          test/review.test.mjs test/subjects.test.mjs test/snapshots.test.mjs test/templates.test.mjs
-          test/backlinks.test.mjs test/changes.test.mjs test/csv.test.mjs test/formula.test.mjs
-          test/markdown.test.mjs test/export-zip.test.mjs
+          test/files.test.mjs test/review.test.mjs test/subjects.test.mjs test/snapshots.test.mjs
+          test/templates.test.mjs test/backlinks.test.mjs test/changes.test.mjs test/csv.test.mjs
+          test/formula.test.mjs test/markdown.test.mjs test/export-zip.test.mjs

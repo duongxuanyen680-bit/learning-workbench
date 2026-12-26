@@ -1,0 +1,5 @@
+ts	phase	decision	why	evidence	result
+2026-12-26T10:57:00Z	baseline	从 origin/agent/antigravity 切出 fix/putcontent-expiry-race-workers	将 main PR #3 (ad47ded) 的 putContent 竞态与孤儿对象修复同步至 Workers 线	3f46556cd9a4b7a4305d94cdc59c474bfdc5a30c, worker/src/files.ts	branch created
+2026-12-26T10:58:00Z	red	新增 test/files-race.test.mjs 确定性复现五类竞态	Workers 线无 @workbench/local-runtime，改用 node:sqlite 内存 D1 与测试作用域全局垫片直驱 routeFiles	commit 8f1c691, node --test test/files-race.test.mjs	0/5 pass (1 orphan blob leaked, 4 returned 400)
+2026-12-26T10:59:48Z	fix	移植 head===null 分支与 markFileReady 失败且行缺失时的 objects.delete 清理，并重新启用 CI 文件套件	消除回读缺失误判 400 及晚写入孤儿对象泄漏，防止回归	worker/src/files.ts, .github/workflows/verify.yml	files-race 5x 25/25, build OK (242.94 KiB), arch+bundle+licenses+review-queue+files-race 28/28 PASS
+2026-12-26T11:00:46Z	regression	在 Wrangler 上连续三轮运行完整 test/files.test.mjs	验证真实 Workers/D1/R2 模拟下的文件上传、签名、幂等与并发额度契约	node --require ./scripts/patch-dev-stop.cjs --test --test-concurrency=1 test/files.test.mjs	3x 9/9 (27/27 PASS, 0 fail/skip/hang)
