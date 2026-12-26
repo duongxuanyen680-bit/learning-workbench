@@ -11,7 +11,8 @@ import {
   type ViewFilter,
   type ViewSort,
 } from "@workbench/domain";
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Modal } from "./modal";
 
 const OPERATOR_LABEL: Record<string, string> = {
   equals: "等于",
@@ -215,35 +216,6 @@ function filterLabel(detail: DatabaseDetail, filter: ViewFilter): string {
 function sortLabel(detail: DatabaseDetail, sort: ViewSort): string {
   const property = detail.properties.find((item) => item.id === sort.propertyId);
   return `${property?.name ?? "属性"} ${sort.direction === "desc" ? "降序" : "升序"}`;
-}
-
-function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
-  const ref = useRef<HTMLDialogElement>(null);
-  const titleId = useId();
-  useEffect(() => {
-    const dialog = ref.current;
-    if (!dialog) {
-      return;
-    }
-    dialog.showModal();
-    return () => {
-      dialog.close();
-    };
-  }, []);
-  return (
-    <dialog
-      ref={ref}
-      className="db-dialog"
-      aria-labelledby={titleId}
-      onCancel={(event) => {
-        event.preventDefault();
-        onClose();
-      }}
-    >
-      <h2 id={titleId}>{title}</h2>
-      {children}
-    </dialog>
-  );
 }
 
 function RuleFields({

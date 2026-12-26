@@ -62,6 +62,10 @@ export function libraryPageId(hash: string): string | null {
   return secondPart(hash, "library");
 }
 
+export function pageHref(id: string): string {
+  return `#/library/${encodeURIComponent(id)}`;
+}
+
 export function filesFileId(hash: string): string | null {
   return secondPart(hash, "files");
 }

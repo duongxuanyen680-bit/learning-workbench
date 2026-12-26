@@ -3,12 +3,12 @@ import { useCallback, useRef, useState } from "react";
 import { ReserveError, fileContentPath, reserveFile } from "./api";
 import { indexPdfBytes } from "./pdf-text";
 
-export const TYPE_REJECT = "不支持这种文件。PDF、图片、Office、Markdown 和 txt 可以上传。";
-export const SIZE_REJECT = "这个文件超过 100MB，没有上传。";
-export const QUOTA_REJECT = "空间已经用满 5GB，没有上传。";
-export const MAGIC_REJECT = "文件内容和类型对不上，没有上传。";
-export const NETWORK_REJECT = "没能上传。文件还在你这边，可以再试。";
-export const EMPTY_REJECT = "这个文件是空的，没有上传。";
+const TYPE_REJECT = "不支持这种文件。PDF、图片、Office、Markdown 和 txt 可以上传。";
+const SIZE_REJECT = "这个文件超过 100MB，没有上传。";
+const QUOTA_REJECT = "空间已经用满 5GB，没有上传。";
+const MAGIC_REJECT = "文件内容和类型对不上，没有上传。";
+const NETWORK_REJECT = "没能上传。文件还在你这边，可以再试。";
+const EMPTY_REJECT = "这个文件是空的，没有上传。";
 
 export type FileBlockType = "imageBlock" | "pdfBlock" | "fileBlock";
 
@@ -116,7 +116,7 @@ export function formatBytes(bytes: number): string {
   return `${value >= 10 ? Math.round(value) : value.toFixed(1)} MB`;
 }
 
-export function classifyFile(file: File): ClassifiedFile | { message: string } {
+function classifyFile(file: File): ClassifiedFile | { message: string } {
   if (file.size > MAX_FILE_BYTES) {
     return { message: SIZE_REJECT };
   }
@@ -135,7 +135,7 @@ export function classifyFile(file: File): ClassifiedFile | { message: string } {
   };
 }
 
-export function messageForUploadFailure(status: number, message: string): string {
+function messageForUploadFailure(status: number, message: string): string {
   if (message === "Storage quota exceeded") {
     return QUOTA_REJECT;
   }
@@ -198,7 +198,7 @@ function putBytes(path: string, file: File, onProgress: (value: number) => void)
   });
 }
 
-export async function uploadFile(file: File, classified: ClassifiedFile, pageId: string | null, onProgress: (value: number) => void): Promise<ReadyUpload> {
+async function uploadFile(file: File, classified: ClassifiedFile, pageId: string | null, onProgress: (value: number) => void): Promise<ReadyUpload> {
   let reserved: { uploadPath: string };
   try {
     reserved = await reserveFile({

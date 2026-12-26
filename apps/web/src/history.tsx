@@ -11,7 +11,7 @@ import {
   type SnapshotHead,
 } from "./api";
 import { iconLabel, PageMark } from "./block-menu";
-import { Modal } from "./database-table";
+import { Modal } from "./modal";
 import { pageLabel, taipeiMinute } from "./page-tree";
 
 function sourceLabel(source: SnapshotHead["source"]): string {

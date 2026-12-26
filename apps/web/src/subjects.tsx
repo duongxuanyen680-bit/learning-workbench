@@ -1,35 +1,27 @@
+import {
+  SUBJECT_COLOR_KEYS,
+  isManualSwatch,
+  swatchFor,
+  type ManualSwatch,
+  type SubjectPaint,
+  type SubjectPublic,
+  type SubjectPublicList,
+} from "@workbench/domain";
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import {
+  ApiError,
+  assignReviewItemSubject,
+  createSubject,
+  deleteSubject,
+  loadGoal,
+  loadReviewItems,
+  loadSubjects,
+  saveGoal,
+  updateSubject,
+  type ReviewItemRow,
+} from "./api";
 
-type Paint = { mode: "auto"; swatch: string } | { mode: "manual"; swatch: string } | { mode: "default" };
-
-type SubjectRow = {
-  id: string;
-  name: string;
-  colorSeq: number;
-  paint: Paint;
-  itemCount: number;
-};
-
-type Listed = {
-  subjects: SubjectRow[];
-  uncategorizedCount: number;
-};
-
-type ReviewRow = {
-  id: string;
-  source: string | null;
-  subjectId: string | null;
-};
-
-type GoalFields = {
-  name: string;
-  on: string;
-};
-
-const COLOR_KEYS = ["brown", "red", "orange", "yellow", "green", "blue"] as const;
-const MANUAL = [...COLOR_KEYS, "gray"] as const;
-
-const COLOR_LABEL: Record<(typeof MANUAL)[number], string> = {
+const COLOR_LABEL: Record<ManualSwatch, string> = {
   brown: "棕色",
   red: "红色",
   orange: "橙色",
@@ -39,127 +31,27 @@ const COLOR_LABEL: Record<(typeof MANUAL)[number], string> = {
   gray: "灰色",
 };
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function isManual(value: string): value is (typeof MANUAL)[number] {
-  return MANUAL.some((key) => key === value);
-}
-
-function autoKey(seq: number): (typeof COLOR_KEYS)[number] {
-  const index = ((seq % 6) + 6) % 6;
-  return COLOR_KEYS[index] ?? "brown";
+function autoKey(seq: number) {
+  const auto = swatchFor(seq, null);
+  return auto.mode === "auto" ? auto.swatch : "brown";
 }
 
 function chipClass(swatch: string): string {
-  if (isManual(swatch)) {
+  if (isManualSwatch(swatch)) {
     return `subject-swatch subject-${swatch}`;
   }
   return "subject-swatch subject-default";
 }
 
-function paintClass(paint: Paint, seq: number): string {
+function paintClass(paint: SubjectPaint, seq: number): string {
   if (paint.mode === "default") {
     return "subject-swatch subject-default";
   }
-  return chipClass(paint.swatch === "" ? autoKey(seq) : paint.mode === "auto" ? autoKey(seq) : paint.swatch);
+  return chipClass(paint.mode === "auto" ? autoKey(seq) : paint.swatch);
 }
 
-function readPaint(value: unknown): Paint | null {
-  if (!isRecord(value) || typeof value.mode !== "string") {
-    return null;
-  }
-  if (value.mode === "default") {
-    return { mode: "default" };
-  }
-  if ((value.mode === "auto" || value.mode === "manual") && typeof value.swatch === "string") {
-    return { mode: value.mode, swatch: value.swatch };
-  }
-  return null;
-}
-
-function readSubject(value: unknown): SubjectRow | null {
-  if (!isRecord(value)) {
-    return null;
-  }
-  const paint = readPaint(value.paint);
-  if (
-    typeof value.id !== "string" ||
-    typeof value.name !== "string" ||
-    typeof value.colorSeq !== "number" ||
-    typeof value.itemCount !== "number" ||
-    paint === null
-  ) {
-    return null;
-  }
-  return { id: value.id, name: value.name, colorSeq: value.colorSeq, paint, itemCount: value.itemCount };
-}
-
-function readListed(value: unknown): Listed | null {
-  if (!isRecord(value) || !Array.isArray(value.subjects) || typeof value.uncategorizedCount !== "number") {
-    return null;
-  }
-  const subjects: SubjectRow[] = [];
-  for (const item of value.subjects) {
-    const row = readSubject(item);
-    if (row === null) {
-      return null;
-    }
-    subjects.push(row);
-  }
-  return { subjects, uncategorizedCount: value.uncategorizedCount };
-}
-
-function readReview(value: unknown): ReviewRow[] | null {
-  if (!isRecord(value) || !Array.isArray(value.items)) {
-    return null;
-  }
-  const items: ReviewRow[] = [];
-  for (const item of value.items) {
-    if (!isRecord(item) || typeof item.id !== "string") {
-      return null;
-    }
-    const source = item.source;
-    const subjectId = item.subjectId;
-    if ((source !== null && typeof source !== "string") || (subjectId !== null && typeof subjectId !== "string")) {
-      return null;
-    }
-    items.push({
-      id: item.id,
-      source,
-      subjectId,
-    });
-  }
-  return items;
-}
-
-function readGoal(value: unknown): GoalFields | null | undefined {
-  if (!isRecord(value) || !("goal" in value)) {
-    return undefined;
-  }
-  if (value.goal === null) {
-    return null;
-  }
-  if (!isRecord(value.goal) || typeof value.goal.name !== "string" || typeof value.goal.on !== "string") {
-    return undefined;
-  }
-  return { name: value.goal.name, on: value.goal.on };
-}
-
-function readMoved(value: unknown): number | null {
-  if (!isRecord(value) || typeof value.movedCount !== "number") {
-    return null;
-  }
-  return value.movedCount;
-}
-
-async function readCode(response: Response): Promise<string> {
-  const body: unknown = await response.json();
-  if (!isRecord(body) || !isRecord(body.error) || typeof body.error.code !== "string") {
-    return "";
-  }
-  return body.error.code;
+function errorCode(error: unknown): string {
+  return error instanceof ApiError ? error.code : "";
 }
 
 function subjectMessage(code: string): string {
@@ -197,24 +89,12 @@ function goalMessage(code: string): string {
   return "没能保存目标日期";
 }
 
-async function loadSubjects(): Promise<Listed> {
-  const response = await fetch("/api/review/subjects");
-  if (!response.ok) {
-    throw new Error("load");
-  }
-  const listed = readListed(await response.json());
-  if (listed === null) {
-    throw new Error("load");
-  }
-  return listed;
-}
-
 function DeleteDialog({
   subject,
   onClose,
   onFinished,
 }: {
-  subject: SubjectRow;
+  subject: SubjectPublic;
   onClose: () => void;
   onFinished: (notice: string | null) => void;
 }) {
@@ -236,19 +116,7 @@ function DeleteDialog({
   }, []);
 
   async function confirm() {
-    const path = filled
-      ? `/api/review/subjects/${encodeURIComponent(subject.id)}?moveTo=none`
-      : `/api/review/subjects/${encodeURIComponent(subject.id)}`;
-    const response = await fetch(path, { method: "DELETE" });
-    if (response.status === 404) {
-      onFinished(null);
-      return;
-    }
-    if (!response.ok) {
-      onFinished(null);
-      return;
-    }
-    const moved = readMoved(await response.json());
+    const moved = await deleteSubject(subject.id, filled);
     if (moved === null) {
       onFinished(null);
       return;
@@ -298,10 +166,10 @@ function SubjectLine({
   onError,
   onDelete,
 }: {
-  row: SubjectRow;
+  row: SubjectPublic;
   onChanged: () => void;
   onError: (code: string) => void;
-  onDelete: (row: SubjectRow) => void;
+  onDelete: (row: SubjectPublic) => void;
 }) {
   const [editing, setEditing] = useState(false);
   const [menu, setMenu] = useState(false);
@@ -324,13 +192,10 @@ function SubjectLine({
   async function rename(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const name = String(new FormData(event.currentTarget).get("name") ?? "");
-    const response = await fetch(`/api/review/subjects/${encodeURIComponent(row.id)}`, {
-      method: "PATCH",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ name }),
-    });
-    if (!response.ok) {
-      onError(await readCode(response));
+    try {
+      await updateSubject(row.id, { name });
+    } catch (error) {
+      onError(errorCode(error));
       return;
     }
     setEditing(false);
@@ -338,13 +203,10 @@ function SubjectLine({
   }
 
   async function paint(color: string | null) {
-    const response = await fetch(`/api/review/subjects/${encodeURIComponent(row.id)}`, {
-      method: "PATCH",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ color }),
-    });
-    if (!response.ok) {
-      onError(await readCode(response));
+    try {
+      await updateSubject(row.id, { color });
+    } catch (error) {
+      onError(errorCode(error));
       return;
     }
     setMenu(false);
@@ -382,7 +244,7 @@ function SubjectLine({
             <span className={chipClass(autoKey(row.colorSeq))} aria-hidden="true" />
             恢复自动
           </button>
-          {COLOR_KEYS.map((key) => (
+          {SUBJECT_COLOR_KEYS.map((key) => (
             <button key={key} type="button" role="menuitem" onClick={() => void paint(key)}>
               <span className={chipClass(key)} aria-hidden="true" />
               {COLOR_LABEL[key]}
@@ -399,10 +261,10 @@ function SubjectLine({
 }
 
 export function SubjectLibrary() {
-  const [listed, setListed] = useState<Listed | null>(null);
+  const [listed, setListed] = useState<SubjectPublicList | null>(null);
   const [failure, setFailure] = useState("");
   const [notice, setNotice] = useState("");
-  const [pending, setPending] = useState<SubjectRow | null>(null);
+  const [pending, setPending] = useState<SubjectPublic | null>(null);
   const deleteTrigger = useRef<HTMLButtonElement | null>(null);
 
   function reload() {
@@ -423,14 +285,11 @@ export function SubjectLibrary() {
     event.preventDefault();
     const form = event.currentTarget;
     const name = String(new FormData(form).get("name") ?? "");
-    const response = await fetch("/api/review/subjects", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ name }),
-    });
-    if (!response.ok) {
+    try {
+      await createSubject(name);
+    } catch (error) {
       setNotice("");
-      setFailure(subjectMessage(await readCode(response)));
+      setFailure(subjectMessage(errorCode(error)));
       return;
     }
     form.reset();
@@ -494,8 +353,8 @@ function SubjectPicker({
   subjects,
   onChanged,
 }: {
-  item: ReviewRow;
-  subjects: SubjectRow[];
+  item: ReviewItemRow;
+  subjects: SubjectPublic[];
   onChanged: () => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -519,14 +378,12 @@ function SubjectPicker({
   }, [open]);
 
   async function choose(subjectId: string | null) {
-    const response = await fetch(`/api/review/items/${encodeURIComponent(item.id)}`, {
-      method: "PATCH",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ subjectId }),
-    });
-    setOpen(false);
-    if (response.ok) {
+    try {
+      await assignReviewItemSubject(item.id, subjectId);
+      setOpen(false);
       onChanged();
+    } catch {
+      setOpen(false);
     }
   }
 
@@ -568,22 +425,13 @@ function SubjectPicker({
 }
 
 export function ReviewRows({ filter }: { filter: "none" | null }) {
-  const [items, setItems] = useState<ReviewRow[] | null>(null);
-  const [subjects, setSubjects] = useState<SubjectRow[]>([]);
+  const [items, setItems] = useState<ReviewItemRow[] | null>(null);
+  const [subjects, setSubjects] = useState<SubjectPublic[]>([]);
   const [failure, setFailure] = useState("");
 
   function reload() {
-    const query = filter === "none" ? "/api/review/items?subject=none" : "/api/review/items";
-    Promise.all([fetch(query), fetch("/api/review/subjects")])
-      .then(async ([itemResponse, subjectResponse]) => {
-        if (!itemResponse.ok || !subjectResponse.ok) {
-          throw new Error("load");
-        }
-        const nextItems = readReview(await itemResponse.json());
-        const listed = readListed(await subjectResponse.json());
-        if (nextItems === null || listed === null) {
-          throw new Error("load");
-        }
+    Promise.all([loadReviewItems(filter), loadSubjects()])
+      .then(([nextItems, listed]) => {
         setItems(nextItems);
         setSubjects(listed.subjects);
         setFailure("");
@@ -619,12 +467,8 @@ export function GoalSettings() {
 
   useEffect(() => {
     let alive = true;
-    fetch("/api/settings/goal")
-      .then(async (response) => {
-        if (!response.ok) {
-          throw new Error("load");
-        }
-        const goal = readGoal(await response.json());
+    loadGoal()
+      .then((goal) => {
         if (!alive || goal === undefined) {
           return;
         }
@@ -646,17 +490,14 @@ export function GoalSettings() {
   }, []);
 
   async function save(goalName: string, goalOn: string) {
-    const response = await fetch("/api/settings/goal", {
-      method: "PUT",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ goal_name: goalName, goal_on: goalOn }),
-    });
-    if (!response.ok) {
-      setFailure(goalMessage(await readCode(response)));
+    let goal: Awaited<ReturnType<typeof saveGoal>>;
+    try {
+      goal = await saveGoal(goalName, goalOn);
+    } catch (error) {
+      setFailure(goalMessage(errorCode(error)));
       return;
     }
     setFailure("");
-    const goal = readGoal(await response.json());
     if (nameRef.current) {
       nameRef.current.value = goal?.name ?? "";
     }

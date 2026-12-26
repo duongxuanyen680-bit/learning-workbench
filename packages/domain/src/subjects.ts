@@ -1,4 +1,5 @@
-import { ValidationError, type TaipeiDate } from "./index";
+import { ValidationError } from "./errors";
+import type { TaipeiDate } from "./review";
 
 export const SUBJECT_COLOR_KEYS = ["brown", "red", "orange", "yellow", "green", "blue"] as const;
 export type SubjectColorKey = (typeof SUBJECT_COLOR_KEYS)[number];
@@ -33,6 +34,11 @@ export type SubjectPublic = {
   itemCount: number;
 };
 
+export type SubjectPublicList = {
+  subjects: SubjectPublic[];
+  uncategorizedCount: number;
+};
+
 export type SubjectPatch = {
   name?: SubjectName;
   color?: string | null;
@@ -48,7 +54,7 @@ const CONTROL = /[\u0000-\u001F\u007F-\u009F]/;
 const DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const NAME_LIMIT = 40;
 
-function isManual(value: string): value is ManualSwatch {
+export function isManualSwatch(value: string): value is ManualSwatch {
   return MANUAL_SWATCHES.some((key) => key === value);
 }
 
@@ -71,7 +77,7 @@ export function swatchFor(seq: number, stored: string | null): SubjectPaint {
     }
     return { mode: "auto", swatch };
   }
-  if (isManual(stored)) {
+  if (isManualSwatch(stored)) {
     return { mode: "manual", swatch: stored };
   }
   return { mode: "default" };
@@ -159,7 +165,7 @@ export function parseSubjectPatch(value: unknown): SubjectPatch {
   if ("color" in body) {
     if (body.color === null) {
       patch.color = null;
-    } else if (typeof body.color === "string" && isManual(body.color)) {
+    } else if (typeof body.color === "string" && isManualSwatch(body.color)) {
       patch.color = body.color;
     } else {
       throw new ValidationError("Color is invalid", "color_invalid");

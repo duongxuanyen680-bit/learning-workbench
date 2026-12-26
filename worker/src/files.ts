@@ -2,7 +2,6 @@ import {
   ConflictError,
   MAX_FILE_TEXT_BYTES,
   ValidationError,
-  fileDisposition,
   fileObjectKey,
   isTextFileType,
   matchStoredType,
@@ -13,7 +12,7 @@ import {
   type UserData,
   type UserId,
 } from "@workbench/domain";
-import { jsonError, pageSizeOf, parsePathId, readBoundedBytes, readJson } from "./http";
+import { contentDisposition, listQuery, missing, parsePathId, readBoundedBytes, readJson } from "./http";
 
 // shortcut: 只给本地模拟用，真要部署前换成 Worker secret
 const UPLOAD_SECRET = "workbench-local-upload-secret";
@@ -35,17 +34,6 @@ export function objectStore(bucket: R2Bucket): ObjectStore {
     async delete(key) {
       await bucket.delete(key);
     },
-  };
-}
-
-function missing(): Response {
-  return jsonError(404, "NOT_FOUND", "Not found");
-}
-
-function listQuery(url: URL) {
-  return {
-    cursor: url.searchParams.get("cursor"),
-    pageSize: pageSizeOf(url),
   };
 }
 
@@ -93,18 +81,6 @@ async function macEquals(expected: string, provided: string): Promise<boolean> {
     return crypto.subtle.timingSafeEqual(first, second) && false;
   }
   return crypto.subtle.timingSafeEqual(left, right);
-}
-
-function dispositionHeader(contentType: string, name: string): string {
-  let cleaned = "";
-  for (const char of name) {
-    const code = char.codePointAt(0) ?? 0;
-    if (code !== 0x0d && code !== 0x0a && code !== 0x22) {
-      cleaned += char;
-    }
-  }
-  const encoded = encodeURIComponent(cleaned).replace(/['()*]/g, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
-  return `${fileDisposition(contentType)}; filename*=UTF-8''${encoded}`;
 }
 
 async function countBody(body: ReadableStream<Uint8Array> | null, limit: number): Promise<number> {
@@ -313,7 +289,7 @@ async function getContent(userId: UserId, data: UserData, objects: ObjectStore, 
   }
   const headers = new Headers();
   headers.set("content-type", file.contentType);
-  headers.set("content-disposition", dispositionHeader(file.contentType, file.name));
+  headers.set("content-disposition", contentDisposition(file.contentType, file.name));
   headers.set("x-content-type-options", "nosniff");
   headers.set("cache-control", "private, no-store");
   headers.set("content-length", String(stored.byteCount));

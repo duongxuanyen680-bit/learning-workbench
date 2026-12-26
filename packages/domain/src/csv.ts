@@ -1,6 +1,5 @@
-import { ValidationError, parsePageTitle } from "./index";
-import type { DatabaseProperty, PublicCell } from "./databases";
-import { encodeCell } from "./databases";
+import { ValidationError, parsePageTitle } from "./errors";
+import { encodeCell, type DatabaseProperty, type PublicCell } from "./databases";
 
 declare const TextEncoder: {
   new (): { encode(input?: string): Uint8Array };

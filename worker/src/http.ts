@@ -3,6 +3,7 @@ import {
   MAX_PAGE_SIZE,
   MAX_RECORD_JSON_BYTES,
   ModuleDisabledError,
+  fileDisposition,
   parseRowId,
   ValidationError,
   type ApiErrorBody,
@@ -11,6 +12,29 @@ import {
 export function jsonError(status: number, code: string, message: string): Response {
   const body: ApiErrorBody = { error: { code, message } };
   return Response.json(body, { status });
+}
+
+export function missing(): Response {
+  return jsonError(404, "NOT_FOUND", "Not found");
+}
+
+export function listQuery(url: URL): { cursor: string | null; pageSize: number | undefined } {
+  return {
+    cursor: url.searchParams.get("cursor"),
+    pageSize: pageSizeOf(url),
+  };
+}
+
+export function contentDisposition(contentType: string, name: string): string {
+  let cleaned = "";
+  for (const char of name) {
+    const code = char.codePointAt(0) ?? 0;
+    if (code !== 0x0d && code !== 0x0a && code !== 0x22) {
+      cleaned += char;
+    }
+  }
+  const encoded = encodeURIComponent(cleaned).replace(/['()*]/g, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
+  return `${fileDisposition(contentType)}; filename*=UTF-8''${encoded}`;
 }
 
 export function mapError(error: unknown): Response {
@@ -48,58 +72,14 @@ export function pageSizeOf(url: URL): number | undefined {
   return Number(raw);
 }
 
-async function readText(request: Request): Promise<string> {
-  const declared = request.headers.get("content-length");
-  if (declared !== null && /^[0-9]+$/.test(declared) && Number(declared) > MAX_RECORD_JSON_BYTES) {
-    throw new ValidationError("Record JSON is too large");
-  }
-  const text = await request.text();
-  if (new TextEncoder().encode(text).byteLength > MAX_RECORD_JSON_BYTES) {
-    throw new ValidationError("Record JSON is too large");
-  }
-  return text;
-}
-
-export async function readBoundedText(request: Request, limit: number): Promise<string> {
+export async function readBoundedBytes(
+  request: Request,
+  limit: number,
+  tooLargeMessage = "Text is too large",
+): Promise<Uint8Array> {
   const declared = request.headers.get("content-length");
   if (declared !== null && /^[0-9]+$/.test(declared) && Number(declared) > limit) {
-    throw new ValidationError("Import is too large");
-  }
-  if (!request.body) {
-    return "";
-  }
-  const reader = request.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let received = 0;
-  for (;;) {
-    const next = await reader.read();
-    if (next.done) {
-      break;
-    }
-    const value = next.value;
-    if (!value) {
-      continue;
-    }
-    received += value.byteLength;
-    if (received > limit) {
-      await reader.cancel();
-      throw new ValidationError("Import is too large");
-    }
-    chunks.push(value);
-  }
-  const bytes = new Uint8Array(received);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return new TextDecoder().decode(bytes);
-}
-
-export async function readBoundedBytes(request: Request, limit: number): Promise<Uint8Array> {
-  const declared = request.headers.get("content-length");
-  if (declared !== null && /^[0-9]+$/.test(declared) && Number(declared) > limit) {
-    throw new ValidationError("Text is too large");
+    throw new ValidationError(tooLargeMessage);
   }
   if (!request.body) {
     return new Uint8Array();
@@ -119,7 +99,7 @@ export async function readBoundedBytes(request: Request, limit: number): Promise
     received += value.byteLength;
     if (received > limit) {
       await reader.cancel();
-      throw new ValidationError("Text is too large");
+      throw new ValidationError(tooLargeMessage);
     }
     chunks.push(value);
   }
@@ -132,17 +112,34 @@ export async function readBoundedBytes(request: Request, limit: number): Promise
   return bytes;
 }
 
-export async function readJson(request: Request): Promise<unknown> {
-  const text = await readText(request);
+export async function readBoundedText(
+  request: Request,
+  limit: number,
+  tooLargeMessage = "Import is too large",
+): Promise<string> {
+  return new TextDecoder().decode(await readBoundedBytes(request, limit, tooLargeMessage));
+}
+
+export async function readBoundedJson(
+  request: Request,
+  limit: number,
+  tooLargeMessage = "Record JSON is too large",
+  invalidJsonMessage = "Record body must be JSON",
+): Promise<unknown> {
+  const text = await readBoundedText(request, limit, tooLargeMessage);
   try {
     return JSON.parse(text);
   } catch {
-    throw new ValidationError("Record body must be JSON");
+    throw new ValidationError(invalidJsonMessage);
   }
 }
 
+export async function readJson(request: Request): Promise<unknown> {
+  return readBoundedJson(request, MAX_RECORD_JSON_BYTES);
+}
+
 export async function readJsonOrEmpty(request: Request): Promise<unknown> {
-  const text = await readText(request);
+  const text = await readBoundedText(request, MAX_RECORD_JSON_BYTES, "Record JSON is too large");
   if (text === "") {
     return {};
   }

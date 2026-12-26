@@ -1,19 +1,27 @@
 import {
+  ROLLUP_FNS,
+  SUBJECT_COLOR_KEYS,
   ValidationError,
+  isManualSwatch,
   isPropertyType,
+  isViewType,
   parseAccent,
+  swatchFor,
   type DatabaseCreated,
   type DatabaseDetail,
   type DatabaseProperty,
   type DatabaseQueryRow,
+  type FilterGroup,
   type LivePage,
   type PageDatabaseLink,
   type Placement,
   type PropertyType,
   type PublicCell,
-  type RollupFn,
   type PublicOption,
-  type FilterGroup,
+  type RollupFn,
+  type SubjectPaint,
+  type SubjectPublic,
+  type SubjectPublicList,
   type TrashBlock,
   type TrashPage,
   type ViewConfig,
@@ -303,7 +311,7 @@ export async function loadAllTrash(): Promise<{ pages: TrashPage[]; blocks: Tras
 
 const PAGES_EVENT = "workbench-pages";
 
-export function notifyPagesChanged(): void {
+function notifyPagesChanged(): void {
   window.dispatchEvent(new Event(PAGES_EVENT));
 }
 
@@ -585,19 +593,48 @@ function readStoredFile(value: unknown): StoredFile {
   };
 }
 
-async function readErrorMessage(response: Response): Promise<string> {
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly serverMessage: string;
+
+  constructor(status: number, code: string, serverMessage: string) {
+    super(serverMessage || code || `request ${status}`);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+    this.serverMessage = serverMessage;
+  }
+}
+
+async function readErrorDetail(response: Response): Promise<{ code: string; message: string }> {
   try {
     const body: unknown = await response.json();
     if (typeof body === "object" && body !== null && "error" in body) {
       const detail = body.error;
-      if (typeof detail === "object" && detail !== null && "message" in detail && typeof detail.message === "string") {
-        return detail.message;
+      if (typeof detail === "object" && detail !== null) {
+        const message = "message" in detail && typeof detail.message === "string" ? detail.message : "";
+        const code = "code" in detail && typeof detail.code === "string" ? detail.code : "";
+        return { code, message };
       }
     }
   } catch {
-    return "";
+    return { code: "", message: "" };
   }
-  return "";
+  return { code: "", message: "" };
+}
+
+async function readErrorMessage(response: Response): Promise<string> {
+  return (await readErrorDetail(response)).message;
+}
+
+async function requestJson(path: string, init?: RequestInit): Promise<unknown> {
+  const response = await fetch(path, init);
+  if (!response.ok) {
+    const detail = await readErrorDetail(response);
+    throw new ApiError(response.status, detail.code, detail.message);
+  }
+  return response.json();
 }
 
 export class ReserveError extends Error {
@@ -824,25 +861,8 @@ export async function putBlockDiff(
     throw new BlockSaveError(0, "NETWORK", error instanceof Error ? error.message : "network");
   }
   if (!response.ok) {
-    let message = "";
-    let code = "";
-    try {
-      const body: unknown = await response.json();
-      if (typeof body === "object" && body !== null && "error" in body) {
-        const detail = body.error;
-        if (typeof detail === "object" && detail !== null) {
-          if ("message" in detail && typeof detail.message === "string") {
-            message = detail.message;
-          }
-          if ("code" in detail && typeof detail.code === "string") {
-            code = detail.code;
-          }
-        }
-      }
-    } catch {
-      message = "";
-    }
-    throw new BlockSaveError(response.status, code, message);
+    const detail = await readErrorDetail(response);
+    throw new BlockSaveError(response.status, detail.code, detail.message);
   }
   const body: unknown = await response.json();
   if (typeof body !== "object" || body === null || !("blocks" in body) || !Array.isArray(body.blocks)) {
@@ -897,8 +917,7 @@ function parseRollupConfig(value: unknown): DatabaseProperty["rollup"] {
     return null;
   }
   const record = plainRecord(value);
-  const fns = ["count", "sum", "average", "min", "max", "percent"];
-  if (typeof record.relationPropertyId !== "string" || typeof record.fn !== "string" || !fns.includes(record.fn)) {
+  if (typeof record.relationPropertyId !== "string" || typeof record.fn !== "string" || !ROLLUP_FNS.some((fn) => fn === record.fn)) {
     throw new Error("property");
   }
   if (record.fn === "count") {
@@ -1009,7 +1028,7 @@ function parseSort(value: unknown): ViewSort {
 }
 
 function readViewType(value: unknown): ViewType {
-  if (value === "table" || value === "board" || value === "list" || value === "gallery" || value === "calendar") {
+  if (typeof value === "string" && isViewType(value)) {
     return value;
   }
   return "table";
@@ -1520,6 +1539,240 @@ export async function restoreSnapshot(pageId: string, snapshotId: string): Promi
     throw new Error("restore");
   }
   notifyPagesChanged();
+}
+
+export type ReviewItemRow = {
+  id: string;
+  source: string | null;
+  subjectId: string | null;
+};
+
+export type GoalValue = {
+  name: string;
+  on: string;
+};
+
+export type PdfTextPhase = "pending" | "done" | "scanned" | "failed" | "none";
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function readPaint(value: unknown): SubjectPaint | null {
+  if (!isRecord(value) || typeof value.mode !== "string") {
+    return null;
+  }
+  if (value.mode === "default") {
+    return { mode: "default" };
+  }
+  if (value.mode === "auto" && typeof value.swatch === "string") {
+    const auto = swatchFor(0, null);
+    const fallback = auto.mode === "auto" ? auto.swatch : "brown";
+    const swatch = SUBJECT_COLOR_KEYS.find((key) => key === value.swatch) ?? fallback;
+    return { mode: "auto", swatch };
+  }
+  if (value.mode === "manual" && typeof value.swatch === "string" && isManualSwatch(value.swatch)) {
+    return { mode: "manual", swatch: value.swatch };
+  }
+  return null;
+}
+
+function readSubject(value: unknown): SubjectPublic | null {
+  if (!isRecord(value)) {
+    return null;
+  }
+  const paint = readPaint(value.paint);
+  if (
+    typeof value.id !== "string" ||
+    typeof value.name !== "string" ||
+    typeof value.colorSeq !== "number" ||
+    typeof value.itemCount !== "number" ||
+    paint === null
+  ) {
+    return null;
+  }
+  return { id: value.id, name: value.name, colorSeq: value.colorSeq, paint, itemCount: value.itemCount };
+}
+
+function readSubjectList(value: unknown): SubjectPublicList | null {
+  if (!isRecord(value) || !Array.isArray(value.subjects) || typeof value.uncategorizedCount !== "number") {
+    return null;
+  }
+  const subjects: SubjectPublic[] = [];
+  for (const item of value.subjects) {
+    const row = readSubject(item);
+    if (row === null) {
+      return null;
+    }
+    subjects.push(row);
+  }
+  return { subjects, uncategorizedCount: value.uncategorizedCount };
+}
+
+function readReviewItemList(value: unknown): ReviewItemRow[] | null {
+  if (!isRecord(value) || !Array.isArray(value.items)) {
+    return null;
+  }
+  const items: ReviewItemRow[] = [];
+  for (const item of value.items) {
+    if (!isRecord(item) || typeof item.id !== "string") {
+      return null;
+    }
+    const source = item.source;
+    const subjectId = item.subjectId;
+    if ((source !== null && typeof source !== "string") || (subjectId !== null && typeof subjectId !== "string")) {
+      return null;
+    }
+    items.push({ id: item.id, source, subjectId });
+  }
+  return items;
+}
+
+function readGoalValue(value: unknown): GoalValue | null | undefined {
+  if (!isRecord(value) || !("goal" in value)) {
+    return undefined;
+  }
+  if (value.goal === null) {
+    return null;
+  }
+  if (!isRecord(value.goal) || typeof value.goal.name !== "string" || typeof value.goal.on !== "string") {
+    return undefined;
+  }
+  return { name: value.goal.name, on: value.goal.on };
+}
+
+function jsonInit(method: string, body: unknown): RequestInit {
+  return {
+    method,
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  };
+}
+
+export async function loadSubjects(): Promise<SubjectPublicList> {
+  const listed = readSubjectList(await requestJson("/api/review/subjects"));
+  if (listed === null) {
+    throw new Error("load");
+  }
+  return listed;
+}
+
+export async function createSubject(name: string): Promise<void> {
+  await requestJson("/api/review/subjects", jsonInit("POST", { name }));
+}
+
+export async function updateSubject(id: string, patch: { name?: string; color?: string | null }): Promise<void> {
+  await requestJson(`/api/review/subjects/${encodeURIComponent(id)}`, jsonInit("PATCH", patch));
+}
+
+export async function deleteSubject(id: string, moveToNone: boolean): Promise<number | null> {
+  const path = moveToNone
+    ? `/api/review/subjects/${encodeURIComponent(id)}?moveTo=none`
+    : `/api/review/subjects/${encodeURIComponent(id)}`;
+  const response = await fetch(path, { method: "DELETE" });
+  if (response.status === 404 || !response.ok) {
+    return null;
+  }
+  const body: unknown = await response.json();
+  if (!isRecord(body) || typeof body.movedCount !== "number") {
+    return null;
+  }
+  return body.movedCount;
+}
+
+export async function loadReviewItems(filter: "none" | null): Promise<ReviewItemRow[]> {
+  const query = filter === "none" ? "/api/review/items?subject=none" : "/api/review/items";
+  const items = readReviewItemList(await requestJson(query));
+  if (items === null) {
+    throw new Error("load");
+  }
+  return items;
+}
+
+export async function assignReviewItemSubject(id: string, subjectId: string | null): Promise<void> {
+  await requestJson(`/api/review/items/${encodeURIComponent(id)}`, jsonInit("PATCH", { subjectId }));
+}
+
+export async function loadGoal(): Promise<GoalValue | null | undefined> {
+  return readGoalValue(await requestJson("/api/settings/goal"));
+}
+
+export async function saveGoal(goalName: string, goalOn: string): Promise<GoalValue | null | undefined> {
+  return readGoalValue(await requestJson("/api/settings/goal", jsonInit("PUT", { goal_name: goalName, goal_on: goalOn })));
+}
+
+export async function checkFileStatus(fileId: string): Promise<"ready" | "missing" | "error"> {
+  const response = await fetch(`/api/files/${encodeURIComponent(fileId)}`);
+  await response.body?.cancel();
+  if (response.status === 404) {
+    return "missing";
+  }
+  return response.ok ? "ready" : "error";
+}
+
+export async function probeFileContent(fileId: string): Promise<"missing" | "error"> {
+  const response = await fetch(fileContentPath(fileId));
+  await response.body?.cancel();
+  return response.status === 404 ? "missing" : "error";
+}
+
+export async function fetchFileBytes(fileId: string): Promise<{ kind: "ready"; data: Uint8Array } | { kind: "missing" } | { kind: "error" }> {
+  const response = await fetch(fileContentPath(fileId));
+  if (response.status === 404) {
+    await response.body?.cancel();
+    return { kind: "missing" };
+  }
+  if (!response.ok) {
+    await response.body?.cancel();
+    return { kind: "error" };
+  }
+  return { kind: "ready", data: new Uint8Array(await response.arrayBuffer()) };
+}
+
+function pdfTextPath(fileId: string): string {
+  return `/api/files/${encodeURIComponent(fileId)}/text`;
+}
+
+export async function postPdfText(fileId: string, text: string): Promise<void> {
+  const response = await fetch(pdfTextPath(fileId), {
+    method: "POST",
+    headers: { "content-type": "text/plain;charset=utf-8" },
+    body: text,
+  });
+  await response.body?.cancel();
+  if (!response.ok) {
+    throw new Error("text");
+  }
+}
+
+export async function postPdfTextFailed(fileId: string): Promise<void> {
+  const response = await fetch(pdfTextPath(fileId), {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ failed: true }),
+  });
+  await response.body?.cancel();
+}
+
+export async function fetchPdfTextState(fileId: string): Promise<PdfTextPhase | null> {
+  const response = await fetch(pdfTextPath(fileId));
+  if (response.status === 404) {
+    await response.body?.cancel();
+    return null;
+  }
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new Error("text");
+  }
+  const body: unknown = await response.json();
+  if (!isRecord(body) || !("state" in body)) {
+    throw new Error("text");
+  }
+  const state = body.state;
+  if (state === "pending" || state === "done" || state === "scanned" || state === "failed" || state === "none") {
+    return state;
+  }
+  throw new Error("text");
 }
 
 

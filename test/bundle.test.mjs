@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { runNpm } from "../scripts/cli-bin.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const dist = path.join(root, "worker", "dist");
@@ -30,7 +30,7 @@ function walk(dir, files = []) {
 }
 
 test("生产构建产物里没有测试身份注入口", () => {
-  execFileSync("npm", ["run", "build", "-w", "@workbench/worker"], {
+  runNpm(["run", "build", "-w", "@workbench/worker"], {
     cwd: root,
     env: { ...process.env, CI: "1", WRANGLER_SEND_METRICS: "false" },
     stdio: "pipe",

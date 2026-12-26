@@ -18,6 +18,7 @@ import {
   settleIntent,
   type TemplateSummary,
 } from "./api";
+import { pageHref } from "./nav";
 import { deletedClock, pageLabel } from "./page-tree";
 
 export const EditorPageContext = createContext<{ pageId: string; times: ReadonlyMap<string, string> }>({
@@ -140,7 +141,7 @@ function textOf(content: unknown): string {
   return text;
 }
 
-export function measureText(value: string): { words: number; chars: number } {
+function measureText(value: string): { words: number; chars: number } {
   const chars = Array.from(value);
   return { words: chars.filter((ch) => !/\s/u.test(ch)).length, chars: chars.length };
 }
@@ -186,9 +187,8 @@ function propsFor(type: string, level: number | undefined, block: LooseBlock): R
 }
 
 function libraryHash(pageId: string, blockId?: string): string {
-  const page = encodeURIComponent(pageId);
   const extra = blockId ? `/${encodeURIComponent(blockId)}` : "";
-  return `${location.origin}${location.pathname}${location.search}#/library/${page}${extra}`;
+  return `${location.origin}${location.pathname}${location.search}${pageHref(pageId)}${extra}`;
 }
 
 async function writeLink(url: string): Promise<void> {
@@ -1214,7 +1214,7 @@ export function PageBlockMenu({
   );
 }
 
-export function usePageFoot(page: LivePage, open: boolean): string {
+function usePageFoot(page: LivePage, open: boolean): string {
   const [foot, setFoot] = useState(() => pageFoot(page, pageLabel(page.title)));
   useEffect(() => {
     if (!open) {

@@ -10,11 +10,7 @@ import {
   presentSubject,
   type UserData,
 } from "@workbench/domain";
-import { jsonError, parsePathId, readJson } from "./http";
-
-function missing(): Response {
-  return jsonError(404, "NOT_FOUND", "Not found");
-}
+import { jsonError, missing, parsePathId, readJson } from "./http";
 
 export async function routeReview(request: Request, url: URL, data: UserData): Promise<Response | null> {
   const path = url.pathname;
