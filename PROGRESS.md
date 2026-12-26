@@ -4,7 +4,7 @@
 
 - **分支**：`architecture_entropy_reduction`
 - **基线提交**：`e6ce869`
-- **当前阶段**：Wave B7（按域拆分 `packages/dal/src/index.ts` 为 `review.ts`/`files.ts` + 薄装配 `index.ts`）
+- **当前阶段**：Wave B8（按域拆分 `packages/dal/src/pages.ts` 为 `page-shared.ts`/`databases.ts`/`pages.ts`）
 - **静态检查基线**：
   - `node scripts/check-design-md.mjs` → `DESIGN.md ok: 47 values checked`
   - `node scripts/check-subject-contrast.mjs` → `subject contrast ok`

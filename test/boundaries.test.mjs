@@ -76,18 +76,17 @@ test("模块包不依赖数据层，SQL 只留在数据层和测试入口", () =
   assert.equal(deps["@workbench/dal"], undefined);
   assert.equal(deps.wrangler, undefined);
 
-  const allowed = new Set([
-    path.join(root, "packages", "dal", "src", "index.ts"),
-    path.join(root, "packages", "dal", "src", "pages.ts"),
-    path.join(root, "worker", "src", "test-identity.ts"),
-  ]);
+  const dalDir = path.join(root, "packages", "dal", "src");
+  const dalSql = path.join(dalDir, "sql.ts");
+  const testIdentity = path.join(root, "worker", "src", "test-identity.ts");
   const files = [
     ...walk(path.join(root, "packages")),
     ...walk(path.join(root, "worker", "src")),
     ...walk(path.join(root, "apps")),
   ];
   for (const file of files) {
-    if (allowed.has(file)) {
+    const isDalImpl = path.dirname(file) === dalDir && file.endsWith(".ts") && file !== dalSql;
+    if (isDalImpl || file === testIdentity) {
       continue;
     }
     assert.equal(readFileSync(file, "utf8").includes(".prepare("), false, rel(file));
