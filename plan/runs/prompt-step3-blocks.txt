@@ -1,9 +1,0 @@
-/poteto-mode /ponytail 使用 pstack 技能：principle-fix-root-causes、principle-prove-it-works、principle-test-behavior-not-implementation、blast-radius；接口设计用 api-and-interface-design；涉及权限和外部接口用 security-review、differential-review、sharp-edges；收尾 interrogate 自审（只开 1 个子会话）。找不到某个技能文件就按名字对应的原则做，不要停。
-
-学习工作台第 3 步的子步骤 3.1：块的读写接口。工作区 /workspace/workbench-wt/step3-blocks，分支 step3-blocks（从 step3 拉出，step3 = master 4ce78e6）。先读 AGENTS.md 和 DESIGN.md 并遵守。worktree 里还没有 node_modules，先跑 npm ci。
-
-完整计划见 /workspace/workbench-plan/STEP3-STEPS.md，只做其中「步骤 3.1」那一节（内容和验收逐条照做），不做 3.2/3.3，不装 BlockNote，不加迁移。背景见 /workspace/workbench-plan/MATERIALS-PLAN.md 的 P2。
-
-硬规矩：不删改已有测试的标题和断言；不许 test.skip/only、不留 console.log；测试断言用户能观察到的行为（HTTP 状态、错误体、再次 GET 的结果）。
-
-完成后跑 npm test（报告用例总数，必须不少于 68）、npm run build、node scripts/check-licenses.mjs，确认 worker 生产包（worker/dist/prod.js）不含 x-workbench-test-user、usr_test、test-identity；git commit 到 step3-blocks（中文提交信息）；输出最终报告（改动文件、测试数、各项验收结果、「我选了X因为Y」、遗留风险）后退出。

@@ -1,5 +1,0 @@
-/poteto-mode /ponytail
-Repo: /workspace/workbench-wt/polish-1b (branch polish-1b). Read AGENTS.md and DESIGN.md first and follow them.
-Skills: principle-fix-root-causes, principle-prove-it-works, principle-test-behavior-not-implementation, blast-radius, frontend-design, accessibility; finish with an interrogate self-review.
-
-Flaky test: test/ui.test.mjs:279 in "560 及更窄时侧栏收成按钮，断点会收窄侧栏" asserts focus returned to the toggle immediately after Esc, but closeSidebar restores focus in requestAnimationFrame, so it fails ~1 in 5 runs. Fix the root cause: make the assertion wait for the behaviour (until focus is on the toggle, with a timeout); keep it as strict, don't delete it. Audit test/polish.test.mjs for the same race on focus assertions and fix the same way. Prove it: run that test file at least 10 times in a row with 0 failures, then the full `npm test` and `npm run build`. No skip/only/console.log. One commit, Chinese message. Report the commit hash and the repeat-run results.

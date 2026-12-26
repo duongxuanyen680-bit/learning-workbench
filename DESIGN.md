@@ -115,7 +115,7 @@ components:
 
 # DESIGN.md · 学习工作台
 
-改任何界面前先读完本文件。YAML 里的值是规范值；正文讲为什么、怎么用。值来源：`apps/web/src/shell.css`。视觉基准：`/workspace/workbench-plan/ref/notion-ref.png`（不在仓库里）。
+改任何界面前先读完本文件。YAML 里的值是规范值；正文讲为什么、怎么用。值来源：`apps/web/src/shell.css`。
 
 ## Overview
 
