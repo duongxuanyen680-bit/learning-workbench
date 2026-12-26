@@ -1,6 +1,5 @@
 import {
   MAX_MARKDOWN_REQUEST_BYTES,
-  fileDisposition,
   parseFavoritePlace,
   parseIdempotencyKey,
   parseInsertTemplate,
@@ -14,30 +13,7 @@ import {
   ValidationError,
   type UserData,
 } from "@workbench/domain";
-import { jsonError, pageSizeOf, parsePathId, readBoundedText, readJson, readJsonOrEmpty } from "./http";
-
-function listQuery(url: URL) {
-  return {
-    cursor: url.searchParams.get("cursor"),
-    pageSize: pageSizeOf(url),
-  };
-}
-
-function missing(): Response {
-  return jsonError(404, "NOT_FOUND", "Not found");
-}
-
-function markdownDisposition(name: string): string {
-  let cleaned = "";
-  for (const char of name) {
-    const code = char.codePointAt(0) ?? 0;
-    if (code !== 0x0d && code !== 0x0a && code !== 0x22) {
-      cleaned += char;
-    }
-  }
-  const encoded = encodeURIComponent(cleaned).replace(/['()*]/g, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
-  return `${fileDisposition("text/markdown")}; filename*=UTF-8''${encoded}`;
-}
+import { contentDisposition, listQuery, missing, parsePathId, readBoundedJson, readJson, readJsonOrEmpty } from "./http";
 
 function templateFilter(url: URL): { kind: "page" } | { databaseId: string } {
   const kind = url.searchParams.get("kind");
@@ -85,14 +61,7 @@ export async function routePages(request: Request, url: URL, data: UserData): Pr
     return Response.json(created, { status: 201 });
   }
   if (request.method === "POST" && path === "/api/pages/import") {
-    const text = await readBoundedText(request, MAX_MARKDOWN_REQUEST_BYTES);
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(text);
-    } catch {
-      throw new ValidationError("Record body must be JSON");
-    }
-    const input = parseMarkdownImport(parsed);
+    const input = parseMarkdownImport(await readBoundedJson(request, MAX_MARKDOWN_REQUEST_BYTES, "Import is too large"));
     const created = await data.importMarkdown(input.markdown, input.parentId, parseIdempotencyKey(request.headers.get("Idempotency-Key")));
     return created ? Response.json(created, { status: 201 }) : missing();
   }
@@ -221,7 +190,7 @@ export async function routePages(request: Request, url: URL, data: UserData): Pr
     return new Response(stored.markdown, {
       headers: {
         "content-type": "text/markdown; charset=utf-8",
-        "content-disposition": markdownDisposition(stored.filename),
+        "content-disposition": contentDisposition("text/markdown", stored.filename),
       },
     });
   }

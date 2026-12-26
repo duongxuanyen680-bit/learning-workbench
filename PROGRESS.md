@@ -4,7 +4,7 @@
 
 - **分支**：`architecture_entropy_reduction`
 - **基线提交**：`e6ce869`
-- **当前阶段**：Wave B1（收口 `worker/src/http.ts` 公共路由/请求体/RFC 5987 辅助）
+- **当前阶段**：Wave B2（消除 `@workbench/domain` 8 模块循环依赖并导出缺失权威常量）
 - **静态检查基线**：
   - `node scripts/check-design-md.mjs` → `DESIGN.md ok: 47 values checked`
   - `node scripts/check-subject-contrast.mjs` → `subject contrast ok`

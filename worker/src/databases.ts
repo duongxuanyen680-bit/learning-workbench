@@ -9,16 +9,11 @@ import {
   parseRowCreate,
   type UserData,
 } from "@workbench/domain";
-import { jsonError, pageSizeOf, parsePathId, readBoundedText, readJson } from "./http";
-
-function missing(): Response {
-  return jsonError(404, "NOT_FOUND", "Not found");
-}
+import { listQuery as baseListQuery, missing, parsePathId, readBoundedText, readJson } from "./http";
 
 function listQuery(url: URL) {
   return {
-    cursor: url.searchParams.get("cursor"),
-    pageSize: pageSizeOf(url),
+    ...baseListQuery(url),
     unfiltered: url.searchParams.get("unfiltered") === "1",
   };
 }

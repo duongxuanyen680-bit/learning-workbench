@@ -1,37 +1,9 @@
 import {
   MAX_BLOCK_DIFF_BYTES,
-  ValidationError,
   parseBlockDiff,
   type UserData,
 } from "@workbench/domain";
-import { jsonError, pageSizeOf, parsePathId } from "./http";
-
-function listQuery(url: URL) {
-  return {
-    cursor: url.searchParams.get("cursor"),
-    pageSize: pageSizeOf(url),
-  };
-}
-
-function missing(): Response {
-  return jsonError(404, "NOT_FOUND", "Not found");
-}
-
-async function readBlockDiff(request: Request): Promise<unknown> {
-  const declared = request.headers.get("content-length");
-  if (declared !== null && /^[0-9]+$/.test(declared) && Number(declared) > MAX_BLOCK_DIFF_BYTES) {
-    throw new ValidationError("Block diff is too large");
-  }
-  const text = await request.text();
-  if (new TextEncoder().encode(text).byteLength > MAX_BLOCK_DIFF_BYTES) {
-    throw new ValidationError("Block diff is too large");
-  }
-  try {
-    return JSON.parse(text);
-  } catch {
-    throw new ValidationError("Block diff must be JSON");
-  }
-}
+import { jsonError, listQuery, missing, parsePathId, readBoundedJson } from "./http";
 
 function versionRolledBack(error: unknown): boolean {
   const message = error instanceof Error ? error.message : "";
@@ -52,7 +24,9 @@ export async function routeBlocks(request: Request, url: URL, data: UserData): P
     return Response.json({ blocks: page.items, nextCursor: page.nextCursor });
   }
   if (request.method === "PUT") {
-    const diff = parseBlockDiff(await readBlockDiff(request));
+    const diff = parseBlockDiff(
+      await readBoundedJson(request, MAX_BLOCK_DIFF_BYTES, "Block diff is too large", "Block diff must be JSON"),
+    );
     try {
       const written = await data.applyBlockDiff(pageId, diff);
       if (!written) {
