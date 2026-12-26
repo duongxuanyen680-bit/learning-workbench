@@ -1,4 +1,4 @@
-import { ROW_ID_PATTERN, ValidationError, parsePageTitle, parseRowId } from "./index";
+import { ROW_ID_PATTERN, ValidationError, parsePageTitle, parseRowId } from "./errors";
 import { MAX_IMPORT_TEXT_BYTES, importTextByteLength } from "./csv";
 
 export const MAX_MARKDOWN_REQUEST_BYTES = 2_000_000;

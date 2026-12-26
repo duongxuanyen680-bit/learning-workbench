@@ -1,6 +1,8 @@
 import {
+  ROLLUP_FNS,
   ValidationError,
   isPropertyType,
+  isViewType,
   parseAccent,
   type DatabaseCreated,
   type DatabaseDetail,
@@ -897,8 +899,7 @@ function parseRollupConfig(value: unknown): DatabaseProperty["rollup"] {
     return null;
   }
   const record = plainRecord(value);
-  const fns = ["count", "sum", "average", "min", "max", "percent"];
-  if (typeof record.relationPropertyId !== "string" || typeof record.fn !== "string" || !fns.includes(record.fn)) {
+  if (typeof record.relationPropertyId !== "string" || typeof record.fn !== "string" || !ROLLUP_FNS.some((fn) => fn === record.fn)) {
     throw new Error("property");
   }
   if (record.fn === "count") {
@@ -1009,7 +1010,7 @@ function parseSort(value: unknown): ViewSort {
 }
 
 function readViewType(value: unknown): ViewType {
-  if (value === "table" || value === "board" || value === "list" || value === "gallery" || value === "calendar") {
+  if (typeof value === "string" && isViewType(value)) {
     return value;
   }
   return "table";

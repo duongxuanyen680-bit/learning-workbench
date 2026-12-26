@@ -1,4 +1,11 @@
-import { ROW_ID_PATTERN, ValidationError, parsePageTitle, parseRowId } from "./index";
+import {
+  ROW_ID_PATTERN,
+  ValidationError,
+  codePointLength as codePoints,
+  parsePageTitle,
+  parseRowId,
+  plainObject as plain,
+} from "./errors";
 
 declare const TextEncoder: {
   new (): { encode(input?: string): Uint8Array };
@@ -346,17 +353,6 @@ type SortToken =
 
 function invalid(message: string): never {
   throw new ValidationError(message);
-}
-
-function plain(value: unknown): Record<string, unknown> | null {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return null;
-  }
-  return value as Record<string, unknown>;
-}
-
-function codePoints(value: string): number {
-  return Array.from(value).length;
 }
 
 function propertyRule(type: PropertyType): PropertyRule {

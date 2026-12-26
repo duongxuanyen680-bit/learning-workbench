@@ -1,4 +1,4 @@
-import { ValidationError, parseRowId } from "./index";
+import { ValidationError, parseRowId } from "./errors";
 
 declare const TextDecoder: {
   new (label?: string, options?: { fatal?: boolean }): { decode(input?: Uint8Array): string };

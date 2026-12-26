@@ -1,4 +1,4 @@
-import { ValidationError, parseRowId } from "./index";
+import { ValidationError, codePointLength, parseRowId } from "./errors";
 
 declare const taipeiDateBrand: unique symbol;
 declare const reviewItemIdBrand: unique symbol;
@@ -151,10 +151,6 @@ function readRecord(value: unknown): Record<string, unknown> {
     throw new ValidationError("Invalid review answer");
   }
   return value as Record<string, unknown>;
-}
-
-function codePointLength(value: string): number {
-  return Array.from(value).length;
 }
 
 function isCauseKey(value: string): value is CauseKey {

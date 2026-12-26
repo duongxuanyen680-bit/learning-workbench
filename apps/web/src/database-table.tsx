@@ -1,4 +1,6 @@
 import {
+  PROPERTY_TYPES,
+  ROLLUP_FNS as DOMAIN_ROLLUP_FNS,
   compileFormula,
   evaluateFormula,
   propertyWritable,
@@ -112,24 +114,7 @@ const TYPE_LABEL: Record<PropertyType, string> = {
   formula: "公式",
 };
 
-const CREATABLE_TYPES = [
-  "text",
-  "number",
-  "select",
-  "multi_select",
-  "status",
-  "date",
-  "checkbox",
-  "url",
-  "email",
-  "phone",
-  "file",
-  "created_time",
-  "edited_time",
-  "relation",
-  "rollup",
-  "formula",
-] as const satisfies readonly PropertyType[];
+const CREATABLE_TYPES: readonly PropertyType[] = PROPERTY_TYPES;
 
 const FORMULA_ERROR_TEXT = {
   type: "类型不对",
@@ -139,14 +124,16 @@ const FORMULA_ERROR_TEXT = {
   syntax: "公式写错了",
 } as const;
 
-const ROLLUP_FNS = [
-  ["count", "计数"],
-  ["sum", "求和"],
-  ["average", "平均"],
-  ["min", "最小"],
-  ["max", "最大"],
-  ["percent", "百分比"],
-] as const satisfies readonly (readonly [RollupFn, string])[];
+const ROLLUP_LABEL: Record<RollupFn, string> = {
+  count: "计数",
+  sum: "求和",
+  average: "平均",
+  min: "最小",
+  max: "最大",
+  percent: "百分比",
+};
+
+const ROLLUP_FNS: readonly (readonly [RollupFn, string])[] = DOMAIN_ROLLUP_FNS.map((fn) => [fn, ROLLUP_LABEL[fn]]);
 
 const FORMULA_GROUPS = [
   { label: "算术", note: "对数字取绝对值、四舍五入、最大最小和余数。", fns: ["abs", "round", "min", "max", "mod"] },

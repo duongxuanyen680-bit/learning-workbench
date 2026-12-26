@@ -1,19 +1,13 @@
+import {
+  SUBJECT_COLOR_KEYS,
+  isManualSwatch,
+  swatchFor,
+  type ManualSwatch,
+  type SubjectPaint,
+  type SubjectPublic,
+  type SubjectPublicList,
+} from "@workbench/domain";
 import { useEffect, useRef, useState, type FormEvent } from "react";
-
-type Paint = { mode: "auto"; swatch: string } | { mode: "manual"; swatch: string } | { mode: "default" };
-
-type SubjectRow = {
-  id: string;
-  name: string;
-  colorSeq: number;
-  paint: Paint;
-  itemCount: number;
-};
-
-type Listed = {
-  subjects: SubjectRow[];
-  uncategorizedCount: number;
-};
 
 type ReviewRow = {
   id: string;
@@ -26,10 +20,7 @@ type GoalFields = {
   on: string;
 };
 
-const COLOR_KEYS = ["brown", "red", "orange", "yellow", "green", "blue"] as const;
-const MANUAL = [...COLOR_KEYS, "gray"] as const;
-
-const COLOR_LABEL: Record<(typeof MANUAL)[number], string> = {
+const COLOR_LABEL: Record<ManualSwatch, string> = {
   brown: "棕色",
   red: "红色",
   orange: "橙色",
@@ -43,43 +34,44 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function isManual(value: string): value is (typeof MANUAL)[number] {
-  return MANUAL.some((key) => key === value);
-}
-
-function autoKey(seq: number): (typeof COLOR_KEYS)[number] {
-  const index = ((seq % 6) + 6) % 6;
-  return COLOR_KEYS[index] ?? "brown";
+function autoKey(seq: number) {
+  const auto = swatchFor(seq, null);
+  return auto.mode === "auto" ? auto.swatch : "brown";
 }
 
 function chipClass(swatch: string): string {
-  if (isManual(swatch)) {
+  if (isManualSwatch(swatch)) {
     return `subject-swatch subject-${swatch}`;
   }
   return "subject-swatch subject-default";
 }
 
-function paintClass(paint: Paint, seq: number): string {
+function paintClass(paint: SubjectPaint, seq: number): string {
   if (paint.mode === "default") {
     return "subject-swatch subject-default";
   }
-  return chipClass(paint.swatch === "" ? autoKey(seq) : paint.mode === "auto" ? autoKey(seq) : paint.swatch);
+  return chipClass(paint.mode === "auto" ? autoKey(seq) : paint.swatch);
 }
 
-function readPaint(value: unknown): Paint | null {
+function readPaint(value: unknown): SubjectPaint | null {
   if (!isRecord(value) || typeof value.mode !== "string") {
     return null;
   }
   if (value.mode === "default") {
     return { mode: "default" };
   }
-  if ((value.mode === "auto" || value.mode === "manual") && typeof value.swatch === "string") {
-    return { mode: value.mode, swatch: value.swatch };
+  if (value.mode === "auto" && typeof value.swatch === "string") {
+    const fallback = autoKey(0);
+    const swatch = SUBJECT_COLOR_KEYS.find((key) => key === value.swatch) ?? fallback;
+    return { mode: "auto", swatch };
+  }
+  if (value.mode === "manual" && typeof value.swatch === "string" && isManualSwatch(value.swatch)) {
+    return { mode: "manual", swatch: value.swatch };
   }
   return null;
 }
 
-function readSubject(value: unknown): SubjectRow | null {
+function readSubject(value: unknown): SubjectPublic | null {
   if (!isRecord(value)) {
     return null;
   }
@@ -96,11 +88,11 @@ function readSubject(value: unknown): SubjectRow | null {
   return { id: value.id, name: value.name, colorSeq: value.colorSeq, paint, itemCount: value.itemCount };
 }
 
-function readListed(value: unknown): Listed | null {
+function readListed(value: unknown): SubjectPublicList | null {
   if (!isRecord(value) || !Array.isArray(value.subjects) || typeof value.uncategorizedCount !== "number") {
     return null;
   }
-  const subjects: SubjectRow[] = [];
+  const subjects: SubjectPublic[] = [];
   for (const item of value.subjects) {
     const row = readSubject(item);
     if (row === null) {
@@ -197,7 +189,7 @@ function goalMessage(code: string): string {
   return "没能保存目标日期";
 }
 
-async function loadSubjects(): Promise<Listed> {
+async function loadSubjects(): Promise<SubjectPublicList> {
   const response = await fetch("/api/review/subjects");
   if (!response.ok) {
     throw new Error("load");
@@ -214,7 +206,7 @@ function DeleteDialog({
   onClose,
   onFinished,
 }: {
-  subject: SubjectRow;
+  subject: SubjectPublic;
   onClose: () => void;
   onFinished: (notice: string | null) => void;
 }) {
@@ -298,10 +290,10 @@ function SubjectLine({
   onError,
   onDelete,
 }: {
-  row: SubjectRow;
+  row: SubjectPublic;
   onChanged: () => void;
   onError: (code: string) => void;
-  onDelete: (row: SubjectRow) => void;
+  onDelete: (row: SubjectPublic) => void;
 }) {
   const [editing, setEditing] = useState(false);
   const [menu, setMenu] = useState(false);
@@ -382,7 +374,7 @@ function SubjectLine({
             <span className={chipClass(autoKey(row.colorSeq))} aria-hidden="true" />
             恢复自动
           </button>
-          {COLOR_KEYS.map((key) => (
+          {SUBJECT_COLOR_KEYS.map((key) => (
             <button key={key} type="button" role="menuitem" onClick={() => void paint(key)}>
               <span className={chipClass(key)} aria-hidden="true" />
               {COLOR_LABEL[key]}
@@ -399,10 +391,10 @@ function SubjectLine({
 }
 
 export function SubjectLibrary() {
-  const [listed, setListed] = useState<Listed | null>(null);
+  const [listed, setListed] = useState<SubjectPublicList | null>(null);
   const [failure, setFailure] = useState("");
   const [notice, setNotice] = useState("");
-  const [pending, setPending] = useState<SubjectRow | null>(null);
+  const [pending, setPending] = useState<SubjectPublic | null>(null);
   const deleteTrigger = useRef<HTMLButtonElement | null>(null);
 
   function reload() {
@@ -495,7 +487,7 @@ function SubjectPicker({
   onChanged,
 }: {
   item: ReviewRow;
-  subjects: SubjectRow[];
+  subjects: SubjectPublic[];
   onChanged: () => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -569,7 +561,7 @@ function SubjectPicker({
 
 export function ReviewRows({ filter }: { filter: "none" | null }) {
   const [items, setItems] = useState<ReviewRow[] | null>(null);
-  const [subjects, setSubjects] = useState<SubjectRow[]>([]);
+  const [subjects, setSubjects] = useState<SubjectPublic[]>([]);
   const [failure, setFailure] = useState("");
 
   function reload() {

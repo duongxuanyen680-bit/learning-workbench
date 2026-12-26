@@ -1,5 +1,5 @@
 import { fileBlockProps, isFileBlockType } from "./files";
-import { ConflictError, MAX_RECORD_JSON_BYTES, ValidationError, parseRowId } from "./index";
+import { ConflictError, MAX_RECORD_JSON_BYTES, ValidationError, parseRowId, plainObject } from "./errors";
 import { isSortKey } from "./sort-key";
 
 export const BLOCK_TYPES = [
@@ -90,13 +90,6 @@ export type PlannedDelete = {
   baseVersion: number;
   trashedRoot: string;
 };
-
-function plainObject(value: unknown): Record<string, unknown> | null {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return null;
-  }
-  return value as Record<string, unknown>;
-}
 
 function assertJsonDepth(value: unknown, depth: number): void {
   if (depth > MAX_JSON_DEPTH) {

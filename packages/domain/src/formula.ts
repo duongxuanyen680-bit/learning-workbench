@@ -1,4 +1,4 @@
-import { ValidationError } from "./index";
+import { ValidationError, codePointLength as codePoints } from "./errors";
 import { todayTaipei } from "./review";
 import type { DatabaseProperty, PublicCell, PublicOption, RelationLink } from "./databases";
 
@@ -90,10 +90,6 @@ const FUNCTIONS: Record<string, FnSpec> = {
 
 function fail(message: string): never {
   throw new ValidationError(message);
-}
-
-function codePoints(value: string): number {
-  return Array.from(value).length;
 }
 
 type Token =
