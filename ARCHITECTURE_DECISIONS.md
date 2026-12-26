@@ -35,3 +35,10 @@
 - **背景**：Wave B1–B5 已消除 `@workbench/domain` 8 模块循环依赖、收敛 Worker HTTP 工具与 DAL 游标辅助、集中前端 `fetch` 至 `api.ts`、统一共享 `Modal` 并消除 POSIX `wrangler` 硬编码。
 - **决策**：在 `test/boundaries.test.mjs` 固化零静态相对导入环、包层级方向（含 `worker/src/prod.ts` 传递闭包不触及测试入口）、前端唯一 HTTP 客户端、`http.ts`/`sql.ts`/`modal.tsx`/领域常量唯一实现及跨平台 CLI 约束；在 `scripts/check-design-md.mjs` 增设禁 `transition: all` 与禁 `var(--tone-` 棘轮。
 - **后果**：后续重构与多 Agent 并行修改在运行单测时即能自动阻断边界回退。
+
+## ADR-006：不强行合并 `persistView`、`editor` 保存队列与 `titleWrites`
+
+- **状态**：已采纳（Deletion Test 决定跳过 B9）
+- **背景**：最初计划将 `database-table.tsx` 的 `persistView`、`editor.tsx` 的 `tail` 保存链以及 `materials.tsx` 的 `titleWrites` 抽成共享串行异步保存队列辅助。
+- **决策**：保持三处各自内聚实现，不引入合成抽象。三者各自编码了不同的并发与回滚不变量：`persistView` 依赖 `dbRef.current !== id` 先于 `ackedRef.current` 及 `reloadRows` 票号校验（`REGRESSIONS.md` `fix-ackedref`）；`editor.tsx` 需避免就绪前吸收未保存正文与默认属性回写（`72a43ac`）；`titleWrites` 是按页 id 隔离的改名串行表。统一抽象要么退化为浅包装，要么被迫暴露大量钩子泄漏内部实现。
+- **后果**：零额外抽象层与回归风险，关键竞态约束留在各自调用现场。

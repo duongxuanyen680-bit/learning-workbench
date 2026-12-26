@@ -4,7 +4,7 @@
 
 - **分支**：`architecture_entropy_reduction`
 - **基线提交**：`e6ce869`
-- **当前阶段**：Wave B9（拆分 `database-table.tsx` 对话框与 `materials.tsx` 状态/侧栏/垃圾箱模块，记录 ADR-006）
+- **当前阶段**：Wave B10（CSS token 卫生治理：统一 `--shadow-float`、移除死选择器 `.db-rules` 与棘轮）
 - **静态检查基线**：
   - `node scripts/check-design-md.mjs` → `DESIGN.md ok: 47 values checked`
   - `node scripts/check-subject-contrast.mjs` → `subject contrast ok`

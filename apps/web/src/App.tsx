@@ -3,7 +3,10 @@ import { Component, Fragment, useEffect, useRef, useState, type ReactNode } from
 import { ACCENT_PRESETS, paintAccent } from "./accent";
 import { clearAccent, loadAccent, loadModules, saveAccent, setModuleEnabled, type ModuleView } from "./api";
 import { FilesPage } from "./files";
-import { LibraryPage, PageProvider, SidebarPages, TrashPage } from "./materials";
+import { LibraryPage } from "./materials";
+import { PageProvider } from "./page-store";
+import { SidebarPages } from "./sidebar-pages";
+import { TrashPage } from "./trash-page";
 import { hrefFor, libraryPageId, pageFromHash, pages, reviewSubjectFilter, type ShellPage } from "./nav";
 import { GoalSettings, ReviewRows, SubjectLibrary } from "./subjects";
 import { ParticleField } from "./particles";
