@@ -1,0 +1,2 @@
+ts	phase	decision	why	evidence	result
+2026-12-26T01:28:00Z	frame	initialized governance files and confirmed static checks on e6ce869	need persistent goal, ADR, task pool, and audit trail before runtime bootstrap and refactoring	commit e6ce869, scripts/check-design-md.mjs, scripts/check-subject-contrast.mjs	DESIGN.md ok (47 values), subject contrast ok; node_modules pending
