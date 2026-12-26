@@ -6,9 +6,9 @@
 | B0-env | P0 | 执行 `npm.cmd ci`，跑 `typecheck`/`build`/`check-licenses`/纯 Node 测试及 `http`/`ui`/`bundle` 探测 | B0-docs | done | `ba48204` |
 | B0-win | P0 | 将 `wrangler` 与 `npm` 子进程启动收口到单一跨平台辅助模块 `scripts/cli-bin.mjs` | B0-env | done | `c6d4642`（72/72 测试全绿） |
 | B1 | P0 | 抽取 `worker/src/http.ts` 公共辅助（`missing`、`listQuery`、`readBoundedBytes`/`readBoundedText`、`readBoundedJson`、`contentDisposition`） | B0-win | done | `733eeb1`（139/140 + `files` 复跑 9/9 PASS） |
-| B2 | P0 | 消除 `@workbench/domain` 8 模块循环依赖并导出缺失常量（`PROPERTY_TYPES`、`VIEW_TYPES`、`ROLLUP_FNS`、`SUBJECT_COLOR_KEYS`、`MANUAL_SWATCHES`、`isManualSwatch`、`SubjectPublicList`），清除前端重复字面量 | B1 | done | 192/192 测试全绿 |
-| B3 | P0 | 抽取共享 `apps/web/src/modal.tsx` 与 `pageHref`（`nav.ts`），解除 `history.tsx -> database-table.tsx` 依赖 | B2 | in_progress | 保留 `showModal()`/Esc/焦点归还语义 |
-| B4 | P0 | 消除 `packages/domain/src/` 8 模块循环依赖（抽取 `errors.ts`/`primitives.ts`，清理 `csv.ts` 重复导入） | B2 | pending | 保持无扩展名相对导入 |
+| B2 | P0 | 消除 `@workbench/domain` 8 模块循环依赖并导出缺失常量（`PROPERTY_TYPES`、`VIEW_TYPES`、`ROLLUP_FNS`、`SUBJECT_COLOR_KEYS`、`MANUAL_SWATCHES`、`isManualSwatch`、`SubjectPublicList`），清除前端重复字面量 | B1 | done | `89b9ecf`（192/192 测试全绿） |
+| B3 | P0 | 抽取共享 `apps/web/src/modal.tsx` 与 `pageHref`（`nav.ts`），解除 `history.tsx -> database-table.tsx` 依赖 | B2 | done | 67/67 UI 测试全绿 |
+| B4 | P0 | 统一 `packages/dal/src/sql.ts` 共享分页/游标/类型/分块辅助，复用 `@workbench/domain` 的 `parseRowId` | B3 | in_progress | 参数化 `maxCursor`（256 vs 512） |
 | B5 | P1 | 统一 `packages/dal/src/sql.ts` 共享分页/游标/类型辅助，复用 `@workbench/domain` 的 `parseRowId` | B4 | pending | 参数化 `maxCursor`（256 vs 512） |
 | B6 | P1 | 前端 HTTP 集中化至 `apps/web/src/api/`（共享 `requestJson`/`ApiError`），迁移 `subjects.tsx`（9 处）、`pdf-text.ts`、`file-block.tsx`、`pdf-view.tsx` 裸 `fetch` | B2 | pending | 保留 `CreateError.status` 与幂等键丢键逻辑 |
 | B7 | P0 | 扩展 `test/boundaries.test.mjs` 与 `scripts/check-design-md.mjs`（环依赖、层级方向、裸 `fetch`、重复 `Modal`、领域常量 SSOT） | B1–B6 | pending | 棘轮固化已治理边界 |

@@ -18,6 +18,7 @@ import {
   settleIntent,
   type TemplateSummary,
 } from "./api";
+import { pageHref } from "./nav";
 import { deletedClock, pageLabel } from "./page-tree";
 
 export const EditorPageContext = createContext<{ pageId: string; times: ReadonlyMap<string, string> }>({
@@ -186,9 +187,8 @@ function propsFor(type: string, level: number | undefined, block: LooseBlock): R
 }
 
 function libraryHash(pageId: string, blockId?: string): string {
-  const page = encodeURIComponent(pageId);
   const extra = blockId ? `/${encodeURIComponent(blockId)}` : "";
-  return `${location.origin}${location.pathname}${location.search}#/library/${page}${extra}`;
+  return `${location.origin}${location.pathname}${location.search}${pageHref(pageId)}${extra}`;
 }
 
 async function writeLink(url: string): Promise<void> {

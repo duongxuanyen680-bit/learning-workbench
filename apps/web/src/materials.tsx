@@ -57,10 +57,11 @@ import {
   type TemplateSummary,
 } from "./api";
 import { PageBlockMenu, PageMark, PagePicker, TemplateInsertMenu } from "./block-menu";
-import { DatabaseTable, Modal } from "./database-table";
+import { DatabaseTable } from "./database-table";
 import { PageEditor } from "./editor";
 import { HistoryButton } from "./history";
-import { libraryPageId } from "./nav";
+import { Modal } from "./modal";
+import { libraryPageId, pageHref } from "./nav";
 import {
   INDENT,
   ancestorPages,
@@ -399,10 +400,6 @@ function GripIcon() {
       <circle cx="15" cy="16" r="1.2" />
     </svg>
   );
-}
-
-function pageHref(id: string): string {
-  return `#/library/${encodeURIComponent(id)}`;
 }
 
 export function SidebarPages({ hash }: { hash: string }) {

@@ -12,7 +12,7 @@ import {
   type RollupFn,
   type ViewConfig,
 } from "@workbench/domain";
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type UIEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type UIEvent } from "react";
 import {
   claimIntent,
   createDatabaseProperty,
@@ -34,6 +34,8 @@ import {
   type StoredFile,
 } from "./api";
 import { RecordViews, ViewBar, applyView, mergeConfig, viewPayload } from "./database-views";
+import { Modal } from "./modal";
+import { pageHref } from "./nav";
 import { deletedClock, pageLabel } from "./page-tree";
 import { FilterControls } from "./view-filters";
 
@@ -133,7 +135,7 @@ const ROLLUP_LABEL: Record<RollupFn, string> = {
   percent: "百分比",
 };
 
-const ROLLUP_FNS: readonly (readonly [RollupFn, string])[] = DOMAIN_ROLLUP_FNS.map((fn) => [fn, ROLLUP_LABEL[fn]]);
+const ROLLUP_OPTIONS: readonly (readonly [RollupFn, string])[] = DOMAIN_ROLLUP_FNS.map((fn) => [fn, ROLLUP_LABEL[fn]]);
 
 const FORMULA_GROUPS = [
   { label: "算术", note: "对数字取绝对值、四舍五入、最大最小和余数。", fns: ["abs", "round", "min", "max", "mod"] },
@@ -244,10 +246,6 @@ const CHOICE_TYPES = new Set<PropertyType>(["select", "multi_select", "status"])
 
 type Phase = "loading" | "error" | "ready";
 
-function pageHref(id: string): string {
-  return `#/library/${encodeURIComponent(id)}`;
-}
-
 function rowPxNow(): number {
   return window.matchMedia("(max-width: 560px)").matches ? 44 : 40;
 }
@@ -356,35 +354,6 @@ function capRows(rows: DatabaseQueryRow[], nextCursor: string | null): { rows: D
     return { rows, nextCursor, capped: false };
   }
   return { rows: rows.slice(0, CLIENT_ROW_CAP), nextCursor: null, capped: nextCursor !== null || rows.length > CLIENT_ROW_CAP };
-}
-
-export function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
-  const ref = useRef<HTMLDialogElement>(null);
-  const titleId = useId();
-  useEffect(() => {
-    const dialog = ref.current;
-    if (!dialog) {
-      return;
-    }
-    dialog.showModal();
-    return () => {
-      dialog.close();
-    };
-  }, []);
-  return (
-    <dialog
-      ref={ref}
-      className="db-dialog"
-      aria-labelledby={titleId}
-      onCancel={(event) => {
-        event.preventDefault();
-        onClose();
-      }}
-    >
-      <h2 id={titleId}>{title}</h2>
-      {children}
-    </dialog>
-  );
 }
 
 function FormulaFields({
@@ -639,13 +608,13 @@ function RollupFields({
           aria-label="计算方式"
           value={fn}
           onChange={(event) => {
-            const next = ROLLUP_FNS.find((item) => item[0] === event.currentTarget.value);
+            const next = ROLLUP_OPTIONS.find((item) => item[0] === event.currentTarget.value);
             if (next) {
               onFn(next[0]);
             }
           }}
         >
-          {ROLLUP_FNS.map((item) => (
+          {ROLLUP_OPTIONS.map((item) => (
             <option key={item[0]} value={item[0]}>
               {item[1]}
             </option>
