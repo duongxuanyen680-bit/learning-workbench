@@ -1,15 +1,14 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { unstable_dev } from "wrangler";
+import { runWrangler } from "../scripts/cli-bin.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const workerDir = path.join(root, "worker");
-const wranglerBin = path.join(root, "node_modules", ".bin", "wrangler");
 const USER_A = "usr_test_a";
 const USER_B = "usr_test_b";
 const HEADER = "x-workbench-test-user";
@@ -199,9 +198,7 @@ describe("changes", { concurrency: false }, () => {
     previousDir = process.cwd();
     process.chdir(workerDir);
     persistDir = await mkdtemp(path.join(tmpdir(), "workbench-changes-"));
-    execFileSync(
-      wranglerBin,
-      ["d1", "migrations", "apply", "workbench", "--local", "--persist-to", persistDir, "-c", "wrangler.jsonc"],
+    runWrangler(["d1", "migrations", "apply", "workbench", "--local", "--persist-to", persistDir, "-c", "wrangler.jsonc"],
       { cwd: workerDir, env: wranglerEnv, stdio: "pipe" },
     );
     worker = await startWorker();

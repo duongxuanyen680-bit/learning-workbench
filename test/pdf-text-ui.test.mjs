@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { copyFile, mkdir } from "node:fs/promises";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
@@ -8,12 +7,12 @@ import { chromium } from "playwright";
 import { launchBrowser } from "../scripts/browser.mjs";
 import { startLocalWorker } from "../scripts/local-worker.mjs";
 import { TEXT_WORD, brokenPdf, scannedPdf, textPdf } from "../scripts/pdf-text-fixture.mjs";
+import { runWrangler } from "../scripts/cli-bin.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const shotDir = path.join(root, "qa");
 const shotCopyDir = "/workspace/workbench-plan/step9-shots";
 const workerDir = path.join(root, "worker");
-const wranglerBin = path.join(root, "node_modules", ".bin", "wrangler");
 const LOCAL_PROTOCOLS = new Set(["blob:", "data:", "about:"]);
 const CHROMIUM_140 = process.env.CHROMIUM_140_EXECUTABLE ?? "/home/box/pw-1187-disabled/chromium-1187/chrome-linux/chrome";
 
@@ -71,9 +70,7 @@ async function textState(fileId) {
 }
 
 function d1(sql) {
-  execFileSync(
-    wranglerBin,
-    ["d1", "execute", "workbench", "--local", "--persist-to", server.persistDir, "--command", sql, "-c", "wrangler.jsonc"],
+  runWrangler(["d1", "execute", "workbench", "--local", "--persist-to", server.persistDir, "--command", sql, "-c", "wrangler.jsonc"],
     { cwd: workerDir, env: { ...process.env, CI: "1", WRANGLER_SEND_METRICS: "false" }, stdio: "pipe" },
   );
 }

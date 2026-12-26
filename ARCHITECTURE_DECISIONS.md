@@ -20,3 +20,11 @@
 - **背景**：目前 `test/boundaries.test.mjs` 仅检查 `modules` 包依赖与 `.prepare(` 出现位置，尚无循环依赖、层级方向、前端 `fetch` 集中度、重复 `Modal` 及领域常量唯一来源校验。
 - **决策**：随 B1–B7 重构逐步把已收敛规范写入 `test/boundaries.test.mjs` 与 `scripts/check-design-md.mjs`，确保每条新规则在重构后稳定通过并能捕获真实回归。
 - **后果**：减少对纯文字规范的依赖，便于多 Agent 并行演进时自动拦截越界改动。
+
+## ADR-004：统一跨平台 `wrangler` 与 `npm` 子进程启动入口至 `scripts/cli-bin.mjs`
+
+- **状态**：已采纳
+- **背景**：21 个脚本与测试文件各自硬编码 POSIX 路径 `node_modules/.bin/wrangler` 或裸 `execFileSync("npm", ...)`，在 Windows PowerShell 上全部触发 `ENOENT`，导致本地无法运行 Wrangler D1 迁移、API 与 Playwright UI 测试。
+- **决策**：新增 `scripts/cli-bin.mjs`，统一通过 `process.execPath` 执行 `node_modules/wrangler/bin/wrangler.js`（零 shell 风险、跨平台一致），并在 Windows 下以 `npm.cmd` 调用 `npm`。
+- **后果**：消除 21 处重复启动代码，并在不弱化任何测试断言、超时或重试的前提下解锁 Windows 本地实测。
+

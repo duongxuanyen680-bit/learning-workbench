@@ -1,9 +1,9 @@
-import { execFileSync } from "node:child_process";
 import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { launchBrowser } from "./browser.mjs";
 import { startLocalWorker } from "./local-worker.mjs";
+import { runNpm } from "./cli-bin.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const outDir = path.join(root, "qa", "shots");
@@ -157,7 +157,7 @@ async function putJson(origin, path, body) {
 }
 
 async function shootTables() {
-  execFileSync("npm", ["run", "build", "-w", "@workbench/web"], {
+  runNpm(["run", "build", "-w", "@workbench/web"], {
     cwd: root,
     stdio: "inherit",
     env: { ...process.env, CI: "1" },
@@ -461,7 +461,7 @@ async function openAdvanced(page) {
 }
 
 async function shootViews() {
-  execFileSync("npm", ["run", "build", "-w", "@workbench/web"], {
+  runNpm(["run", "build", "-w", "@workbench/web"], {
     cwd: root,
     stdio: "inherit",
     env: { ...process.env, CI: "1" },
@@ -791,7 +791,7 @@ async function assertDarkPaint(page) {
 }
 
 async function shootStep7() {
-  execFileSync("npm", ["run", "build", "-w", "@workbench/web"], {
+  runNpm(["run", "build", "-w", "@workbench/web"], {
     cwd: root,
     stdio: "inherit",
     env: { ...process.env, CI: "1" },
@@ -1065,7 +1065,7 @@ async function patchJson(origin, pathname, body) {
 }
 
 async function shootStep8() {
-  execFileSync("npm", ["run", "build", "-w", "@workbench/web"], {
+  runNpm(["run", "build", "-w", "@workbench/web"], {
     cwd: root,
     stdio: "inherit",
     env: { ...process.env, CI: "1" },
@@ -1313,7 +1313,7 @@ async function shootStep8() {
 }
 
 async function shootStep9() {
-  execFileSync("npm", ["run", "build", "-w", "@workbench/web"], {
+  runNpm(["run", "build", "-w", "@workbench/web"], {
     cwd: root,
     stdio: "inherit",
     env: { ...process.env, CI: "1" },
@@ -1506,7 +1506,7 @@ const shots = [
   { name: "reduced", width: 1280, height: 800, colorScheme: "light", reducedMotion: "reduce" },
 ];
 
-execFileSync("npm", ["run", "build", "-w", "@workbench/web"], {
+runNpm(["run", "build", "-w", "@workbench/web"], {
   cwd: root,
   stdio: "inherit",
   env: { ...process.env, CI: "1" },

@@ -7,11 +7,11 @@ import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { unstable_dev } from "wrangler";
+import { runWrangler } from "../scripts/cli-bin.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 await register(pathToFileURL(path.join(root, "scripts", "load-ts.mjs")).href, import.meta.url);
 const workerDir = path.join(root, "worker");
-const wranglerBin = path.join(root, "node_modules", ".bin", "wrangler");
 const migrationPath = path.join(workerDir, "migrations", "0016_subjects.sql");
 const USER_A = "usr_test_a";
 const USER_B = "usr_test_b";
@@ -52,17 +52,13 @@ async function expectCode(run, code) {
 }
 
 function applyMigrations(persistDir) {
-  execFileSync(
-    wranglerBin,
-    ["d1", "migrations", "apply", "workbench", "--local", "--persist-to", persistDir, "-c", "wrangler.jsonc"],
+  runWrangler(["d1", "migrations", "apply", "workbench", "--local", "--persist-to", persistDir, "-c", "wrangler.jsonc"],
     { cwd: workerDir, env: wranglerEnv, stdio: "pipe" },
   );
 }
 
 function sql(persistDir, command) {
-  const out = execFileSync(
-    wranglerBin,
-    ["d1", "execute", "workbench", "--local", "--persist-to", persistDir, "-c", "wrangler.jsonc", "--json", "--command", command],
+  const out = runWrangler(["d1", "execute", "workbench", "--local", "--persist-to", persistDir, "-c", "wrangler.jsonc", "--json", "--command", command],
     { cwd: workerDir, env: wranglerEnv, encoding: "utf8" },
   );
   const parsed = JSON.parse(out);
@@ -73,9 +69,7 @@ function sql(persistDir, command) {
 async function sqlFile(persistDir, text) {
   const file = path.join(persistDir, "statement.sql");
   await writeFile(file, text);
-  execFileSync(
-    wranglerBin,
-    ["d1", "execute", "workbench", "--local", "--persist-to", persistDir, "-c", "wrangler.jsonc", "--file", file],
+  runWrangler(["d1", "execute", "workbench", "--local", "--persist-to", persistDir, "-c", "wrangler.jsonc", "--file", file],
     { cwd: workerDir, env: wranglerEnv, stdio: "pipe" },
   );
 }

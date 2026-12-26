@@ -1,20 +1,17 @@
-import { execFileSync } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { unstable_dev } from "wrangler";
+import { runWrangler } from "./cli-bin.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 export async function startLocalWorker() {
   const workerDir = path.join(root, "worker");
-  const wranglerBin = path.join(root, "node_modules", ".bin", "wrangler");
   const env = { ...process.env, CI: "1", WRANGLER_SEND_METRICS: "false" };
   const persistDir = await mkdtemp(path.join(tmpdir(), "workbench-d1-"));
-  execFileSync(
-    wranglerBin,
-    ["d1", "migrations", "apply", "workbench", "--local", "--persist-to", persistDir, "-c", "wrangler.jsonc"],
+  runWrangler(["d1", "migrations", "apply", "workbench", "--local", "--persist-to", persistDir, "-c", "wrangler.jsonc"],
     { cwd: workerDir, env, stdio: "pipe" },
   );
   const previous = process.cwd();
