@@ -5,7 +5,9 @@ import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { startLocalWorker } from "../scripts/local-worker.mjs";
-import { applyLocalMigrations, queryLocalSql } from "../scripts/local-sql.mjs";
+import { applyLocalMigrations, queryLocalSql, sqlitePathOf } from "../scripts/local-sql.mjs";
+
+const { createFsObjectStore, createTestHandler, openSqliteD1 } = await import("@workbench/local-runtime");
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const USER_A = "usr_test_a";
@@ -580,6 +582,80 @@ describe("files", { concurrency: false }, () => {
     assert.equal(seen.includes(body(pending).id), false);
     const mine = body(await send(USER_A, "/api/files?pageSize=50"));
     assert.equal(mine.files.some((file) => file.id === first.meta.id), false);
+  });
+
+  async function putWithHeadRace(t, readHead) {
+    const now = Date.UTC(2026, 9, 24, 11);
+    const fields = { name: "竞态.txt", contentType: "text/plain", byteCount: 4 };
+    const created = await reserve(USER_A, fields, clock(now));
+    assert.equal(created.status, 201, created.text);
+    const { id, uploadPath } = body(created);
+
+    // 与 HTTP 服务共用数据库和对象目录，只在 PUT 回读时插入并发操作。
+    const db = openSqliteD1(sqlitePathOf(persistDir));
+    t.after(() => db.close());
+    const store = createFsObjectStore(path.join(persistDir, "blobs"));
+    const get = t.mock.fn(async (key) => {
+      const stored = await store.get(key);
+      assert.equal(await new Response(stored.body).text(), "race");
+      return readHead({ store, key, now, fields, uploadPath, id });
+    });
+    const handle = createTestHandler({ db, objects: { ...store, get } });
+    const response = await handle(new Request(new URL(uploadPath, worker.origin), {
+      method: "PUT",
+      headers: { [HEADER]: USER_A, ...clock(now) },
+      body: "race",
+    }));
+    assert.equal(get.mock.callCount(), 1);
+    return { id, status: response.status, text: await response.text() };
+  }
+
+  test("PUT 写入后、读取文件头前被并发申请清理，返回上传过期", async (t) => {
+    const result = await putWithHeadRace(t, async ({ store, key, now, fields }) => {
+      const next = await reserve(USER_A, fields, clock(now + PENDING_MS + 1));
+      assert.equal(next.status, 201, next.text);
+      const missing = await store.get(key);
+      assert.equal(missing, null);
+      return missing;
+    });
+    assert.equal(result.status, 409, result.text);
+    assert.deepEqual(body(result), { error: { code: "CONFLICT", message: "Upload expired" } });
+    assert.equal(fileRow(await workspace(USER_A), result.id), null);
+  });
+
+  test("PUT 回读对象缺失且槽位已过期，清理残留的 pending 行", async (t) => {
+    const result = await putWithHeadRace(t, async ({ store, key, id }) => {
+      await store.delete(key);
+      d1(`UPDATE files SET expires_at = 0 WHERE id = '${id}'`);
+      return store.get(key);
+    });
+    assertError(result, 409, "CONFLICT");
+    assert.equal(body(result).error.message, "Upload expired");
+    assert.equal(fileRow(await workspace(USER_A), result.id), null);
+  });
+
+  test("PUT 回读对象缺失时，另一上传已完成则返回其元数据并保留字节", async (t) => {
+    let completed;
+    const result = await putWithHeadRace(t, async ({ store, key, now, uploadPath }) => {
+      await store.delete(key);
+      const missing = await store.get(key);
+      assert.equal(missing, null);
+      completed = await sendRaw(USER_A, uploadPath, { method: "PUT", body: "done", headers: clock(now) });
+      assert.equal(completed.status, 200, completed.text);
+      return missing;
+    });
+    assert.equal(result.status, 200, result.text);
+    assert.deepEqual(body(result), body(completed));
+    assert.equal((await content(USER_A, result.id)).text, "done");
+  });
+
+  test("PUT 回读对象缺失但槽位仍有效，返回冲突并保留 pending", async (t) => {
+    const result = await putWithHeadRace(t, async ({ store, key }) => {
+      await store.delete(key);
+      return store.get(key);
+    });
+    assertError(result, 409, "CONFLICT");
+    assert.equal(fileRow(await workspace(USER_A), result.id).status, "pending");
   });
 
   test("已经传好的文件再次 PUT 不改字节，过期和坏签名也不会变成别人的文件", async () => {
