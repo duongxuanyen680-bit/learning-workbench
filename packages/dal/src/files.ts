@@ -24,7 +24,7 @@ import {
   type UserId,
   type WorkspaceFile,
 } from "@workbench/domain";
-import { searchUpsert } from "./pages";
+import { searchUpsert } from "./page-shared";
 import { asInt, asText, encodeCursor, resolvePage, slicePage, type Row } from "./sql";
 
 function fileMeta(row: Row): FileMeta {

@@ -12,9 +12,9 @@
 | B5 | P1 | 前端 HTTP 集中化至 `apps/web/src/api.ts`（共享 `requestJson`/`ApiError`），迁移 `subjects.tsx`（9 处）、`pdf-text.ts`、`file-block.tsx`、`pdf-view.tsx` 裸 `fetch`，收紧内部导出 | B2 | done | 55/56 PASS（`pdf-text.test.mjs:227` 因既有 `HANDOFF.md` 命中）+ `pdf-text-ui` 5/6 PASS（缺 Linux Chromium 140 路径） |
 | B6 | P0 | 扩展 `test/boundaries.test.mjs` 与 `scripts/check-design-md.mjs`（环依赖、层级方向、裸 `fetch`、重复 `Modal`、领域常量 SSOT、CLI spawn SSOT） | B1–B5 | done | `DESIGN.md ok: 47 values checked`、`subject contrast ok`、`check-licenses` PASS、14/14 边界/产物/许可测试全绿 |
 | B7 | P1 | 按域拆分 `packages/dal/src/index.ts`（1,977 行）为 `review.ts`/`files.ts` + 薄装配 `index.ts` | B4, B6 | done | `build` PASS；126/127 + `files.test.mjs` 复跑 9/9 PASS（`review.ts` 764L、`files.ts` 578L、`index.ts` 664L） |
-| B8 | P1 | 按域拆分 `packages/dal/src/pages.ts`（5,057 行）为 `page-shared.ts`/`databases.ts`/`pages.ts`（保持门面不变） | B7 | in_progress | 零环依赖、保持扩展名缺失导入规则 |
+| B8 | P1 | 按域拆分 `packages/dal/src/pages.ts`（5,057 行）为 `page-shared.ts`/`databases.ts`/`pages.ts`（保持门面不变） | B7 | done | `build` PASS；160/160 测试全绿（`page-shared.ts` 268L、`databases.ts` 1,999L、`pages.ts` 2,855L；`trashPageById` 回调解耦，零环依赖） |
 | B9 | P2 | 抽取共享串行异步保存队列辅助，覆盖 `persistView`、`editor` 保存队列与 `titleWrites` | B5 | skipped | Deletion Test：三者并发与回滚不变量不同（`fix-ackedref`/`72a43ac`/per-page map），见 ADR-006 |
-| B10 | P2 | 拆分 `apps/web/src/database-table.tsx`（2,446 行）与 `materials.tsx`（2,176 行） | B3, B5 | pending | 保留 `useLayoutEffect` 与模板焦点保持 |
+| B10 | P2 | 拆分 `apps/web/src/database-table.tsx`（2,411 行）与 `materials.tsx`（2,179 行） | B3, B5 | in_progress | 保留 `useLayoutEffect`、`fix-ackedref` 与模板焦点保持 |
 | B11 | P2 | CSS token 卫生治理（抽取 `--shadow-float`、评估死选择器 `.db-rules`） | B6 | pending | 遵守 `DESIGN.md` 与视觉一致性约束 |
 
 ## 待确认 / 暂缓事项

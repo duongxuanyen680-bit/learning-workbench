@@ -25,8 +25,10 @@ import {
   type UserData,
   type UserId,
 } from "@workbench/domain";
+import { databaseMethods } from "./databases";
 import { assertDatabaseBlocks, assertFileReferences, fileMethods, linkedDatabaseId } from "./files";
-import { databaseMethods, pageMethods, purgeExpiredPages, replaceBlockLinkStatements, restoreRowStatements, searchUpsert, trashRowsForBlock } from "./pages";
+import { replaceBlockLinkStatements, restoreRowStatements, searchUpsert, trashRowsForBlock } from "./page-shared";
+import { pageMethods, purgeExpiredPages } from "./pages";
 import { reviewMethods } from "./review";
 import { asInt, asText, encodeCursor, resolvePage, slicePage, type Row } from "./sql";
 
@@ -302,6 +304,8 @@ export function forUser(db: D1Database, userId: UserId, objects: ObjectStore, no
     }
     return stored;
   }
+
+  const pages = pageMethods(db, userId, objects, now);
 
   return {
     moduleState: readStatus,
@@ -655,8 +659,8 @@ export function forUser(db: D1Database, userId: UserId, objects: ObjectStore, no
       );
     },
 
-    ...pageMethods(db, userId, objects, now),
-    ...databaseMethods(db, userId, objects, now),
+    ...pages,
+    ...databaseMethods(db, userId, objects, now, pages.trashPage),
     ...reviewMethods(db, userId, now),
     ...fileMethods(db, userId, objects, now),
   };
