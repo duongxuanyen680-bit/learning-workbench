@@ -4,7 +4,7 @@
 
 - **分支**：`architecture_entropy_reduction`
 - **基线提交**：`e6ce869`
-- **当前阶段**：Wave B10（CSS token 卫生治理：统一 `--shadow-float`、移除死选择器 `.db-rules` 与棘轮）
+- **当前阶段**：Wave B11（全量串行回归与跨仓收敛核验）
 - **静态检查基线**：
   - `node scripts/check-design-md.mjs` → `DESIGN.md ok: 47 values checked`
   - `node scripts/check-subject-contrast.mjs` → `subject contrast ok`

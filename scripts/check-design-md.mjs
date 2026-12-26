@@ -23,6 +23,14 @@ for (const name of ["Overview", "Colors", "Typography", "Layout", "Elevation & D
 const violations = [];
 if (/transition:\s*all\b/.test(css)) violations.push("shell.css uses transition: all");
 if (/transition:\s*all\b/.test(editorCss)) violations.push("editor.css uses transition: all");
+for (const line of css.split(/\r?\n/)) {
+  if (line.includes("0 18px 40px rgba(") && !line.trimStart().startsWith("--shadow-float:")) {
+    violations.push(`shell.css hardcodes float shadow outside --shadow-float: ${line.trim()}`);
+  }
+}
+if (editorCss.includes("0 18px 40px rgba(")) {
+  violations.push("editor.css hardcodes float shadow instead of var(--shadow-float)");
+}
 
 function walkWeb(dir, out = []) {
   for (const entry of readdirSync(dir)) {

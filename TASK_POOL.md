@@ -15,8 +15,8 @@
 | B8 | P1 | 按域拆分 `packages/dal/src/pages.ts`（5,057 行）为 `page-shared.ts`/`databases.ts`/`pages.ts`（保持门面不变） | B7 | done | `build` PASS；160/160 测试全绿（`page-shared.ts` 268L、`databases.ts` 1,999L、`pages.ts` 2,855L；`trashPageById` 回调解耦，零环依赖） |
 | B9 | P2 | 抽取共享串行异步保存队列辅助，覆盖 `persistView`、`editor` 保存队列与 `titleWrites` | B5 | skipped | Deletion Test：三者并发与回滚不变量不同（`fix-ackedref`/`72a43ac`/per-page map），见 ADR-006 |
 | B10 | P2 | 拆分 `apps/web/src/database-table.tsx`（2,411 行）与 `materials.tsx`（2,179 行） | B3, B5 | done | `build` PASS；122/122 UI/边界测试全绿（`database-dialogs.tsx` 1,277L、`database-table.tsx` 1,174L、`page-store.tsx` 278L、`sidebar-pages.tsx` 546L、`trash-page.tsx` 194L、`materials.tsx` 1,163L） |
-| B11 | P2 | CSS token 卫生治理（抽取 `--shadow-float`、删除死选择器 `.db-rules`） | B6 | in_progress | 保持视觉像素不变，同步更新 `DESIGN.md` 与 `check-design-md.mjs` |
-| B12 | P0 | 全量串行回归与跨仓收敛核验 | B1–B11 | pending | `learning-workbench` 全量 + `kaoyan-skills` 只读核验 |
+| B11 | P2 | CSS token 卫生治理（抽取 `--shadow-float`、删除死选择器 `.db-rules`） | B6 | done | `DESIGN.md ok: 47 values checked`、`subject contrast ok`、`build` PASS、19/19 UI/分隔线/横滑测试全绿（顺带统一 `editor.css` `--bn-shadow-medium`） |
+| B12 | P0 | 全量串行回归与跨仓收敛核验 | B1–B11 | in_progress | `learning-workbench` 全量 + `kaoyan-skills` 只读核验 |
 
 ## 待确认 / 暂缓事项
 
