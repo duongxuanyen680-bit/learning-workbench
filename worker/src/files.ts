@@ -267,11 +267,13 @@ async function putContent(
     if (current?.state === "ready") {
       return Response.json(current.file);
     }
-    if (!current || current.state === "expired") {
-      await data.expirePendingFile(id);
-      throw new ConflictError("Upload expired");
+    if (current?.state === "pending") {
+      throw new ConflictError("Upload content missing");
     }
-    throw new ConflictError("Upload content missing");
+    if (current?.state === "expired") {
+      await data.expirePendingFile(id);
+    }
+    throw new ConflictError("Upload expired");
   }
   const sniffed = matchStoredType(slot.contentType, head, stored.textOk);
   if (!sniffed) {
@@ -287,7 +289,12 @@ async function putContent(
     if (current?.status === "ready") {
       return Response.json(current);
     }
-    await data.expirePendingFile(id);
+    if (!current) {
+      // 过期清理早于本次写入，行已删除，需直接清理晚写入的对象。
+      await objects.delete(key);
+    } else {
+      await data.expirePendingFile(id);
+    }
     throw new ConflictError("Upload expired");
   }
   return Response.json(file);

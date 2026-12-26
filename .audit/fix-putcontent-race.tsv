@@ -6,3 +6,10 @@ ts	phase	decision	why	evidence	result
 2026-12-26T08:39:12Z	regression	连续五轮运行完整文件套件	核对并发、签名、类型校验和幂等契约	工作区 fix-putcontent-race-logs/files-1.log 至 files-5.log，测试文件 382b3de，处理器 77113a7	每轮 13/13，零失败、零取消、零跳过
 2026-12-26T08:39:14Z	build	在 Linux 使用 npm run build	校验类型及 Web 和 Electron 构建	Node 24.22.3 和 build.log	通过，Vite 提示部分分块超过 500 kB
 2026-12-26T08:39:32Z	audit	临时使用 agent/antigravity 的原版审计脚本	桌面基线缺少该脚本	3f46556 scripts/audit-trail.mjs blob 5a81181，node scripts/audit-trail.mjs --check	通过，仅检查任务分片，未合并总表
+2026-12-26T10:34:33Z	red	在 PUT 落盘前发起过期清理并确认原行消失	验证晚写入对象能否随请求结束清除	测试提交 d4c7cf1，fix-putcontent-race-logs/review/red.log	目标用例返回 409 且行为空，但仍能读到 4 字节，另四例通过
+2026-12-26T10:34:45Z	fix	完成上传失败且行已删除时直接删除晚写对象，仍有 pending 行时经 DAL 清理	行消失后 DAL 无法查到对象键，已完成的上传仍需幂等返回	worker/src/files.ts a0d8b93，review/green.log	竞态用例 5/5 通过，晚写入后返回 409 Upload expired，行和对象均为空
+2026-12-26T10:34:45Z	review	回读缺失时仅对 expired 行调用过期清理，测试补齐 assets 并监控删除调用	避免空查询和误删并发写入	test/files.test.mjs 150de25，review/green.log	有效 pending 保留，返回 409 Upload content missing，处理器删除次数为零
+2026-12-26T10:34:54Z	boundaries	运行 node --test test/boundaries.test.mjs	核对桌面基线模块边界	review/boundaries.log	通过 1/1
+2026-12-26T10:35:08Z	regression	连续五轮运行 node --test test/files.test.mjs	验证过期清理和原上传契约	fix-putcontent-race-logs/review/files-1.log 至 files-5.log，处理器 a0d8b93，测试文件 150de25	每轮 14/14，累计 70/70，零失败、零取消、零跳过
+2026-12-26T10:35:16Z	build	运行 npm run build	检查类型及网页、桌面构建	Node 24.22.3，review/build.log	通过，Vite 提示部分分块超过 500 kB
+2026-12-26T10:35:30Z	audit	临时使用 origin/agent/antigravity 的审计脚本	校验复审新增记录	3f46556 脚本 blob 5a81181，node scripts/audit-trail.mjs --check	通过，未修改总表
