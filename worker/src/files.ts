@@ -261,7 +261,19 @@ async function putContent(
     throw new ValidationError("File size does not match the declaration");
   }
   const head = await readHead(objects, key);
-  const sniffed = head ? matchStoredType(slot.contentType, head, stored.textOk) : null;
+  if (head === null) {
+    // 并发申请可能已清理过期对象，回读缺失不能判定为类型不匹配。
+    const current = await data.fileSlot(id);
+    if (current?.state === "ready") {
+      return Response.json(current.file);
+    }
+    if (!current || current.state === "expired") {
+      await data.expirePendingFile(id);
+      throw new ConflictError("Upload expired");
+    }
+    throw new ConflictError("Upload content missing");
+  }
+  const sniffed = matchStoredType(slot.contentType, head, stored.textOk);
   if (!sniffed) {
     const current = await data.fileSlot(id);
     if (!current || current.state !== "ready") {

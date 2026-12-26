@@ -1,0 +1,8 @@
+ts	phase	decision	why	evidence	result
+2026-12-26T08:37:18Z	baseline	从 origin/main 创建独立工作树和分支	桌面版仍将对象缺失与类型错误合并处理	927568fa5c8380b874496c0499c63c34beab6a1e worker/src/files.ts	fix/putcontent-expiry-race
+2026-12-26T08:38:33Z	red	在对象回读点插入并发申请等操作	强制覆盖清理、过期、已完成和仍有效四种槽位结果	test/files.test.mjs 1f2fb87 和 red-final.log	修复前四例均得到 400，预期依次为 409、409、200、409
+2026-12-26T08:38:44Z	fix	仅在文件头缺失时重查槽位	对象缺失无法证明类型不符，避免删除并发写入的对象	worker/src/files.ts 77113a7 和 green.log	已完成返回 200，缺失或过期清理后返回 409，有效 pending 保留并返回 409 Upload content missing，四例全过
+2026-12-26T08:38:52Z	boundaries	运行桌面基线边界测试	确认模块依赖和 SQL 位置	node --test test/boundaries.test.mjs	通过 1/1
+2026-12-26T08:39:12Z	regression	连续五轮运行完整文件套件	核对并发、签名、类型校验和幂等契约	工作区 fix-putcontent-race-logs/files-1.log 至 files-5.log，测试文件 382b3de，处理器 77113a7	每轮 13/13，零失败、零取消、零跳过
+2026-12-26T08:39:14Z	build	在 Linux 使用 npm run build	校验类型及 Web 和 Electron 构建	Node 24.22.3 和 build.log	通过，Vite 提示部分分块超过 500 kB
+2026-12-26T08:39:32Z	audit	临时使用 agent/antigravity 的原版审计脚本	桌面基线缺少该脚本	3f46556 scripts/audit-trail.mjs blob 5a81181，node scripts/audit-trail.mjs --check	通过，仅检查任务分片，未合并总表
