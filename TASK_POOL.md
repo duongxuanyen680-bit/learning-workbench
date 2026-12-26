@@ -2,8 +2,9 @@
 
 | ID | 优先级 | 任务 | 依赖 | 状态 | 备注 |
 | --- | --- | --- | --- | --- | --- |
-| B0-docs | P0 | 初始化 `GOAL.md`、`PROGRESS.md`、`ARCHITECTURE_DECISIONS.md`、`TASK_POOL.md`、`decisions.tsv` | - | in_progress | Milestone 1 Step 0 |
-| B0-env | P0 | 执行 `npm.cmd ci`，跑 `typecheck`/`build`/`check-licenses`/纯 Node 测试及 `http`/`ui`/`bundle` 探测 | B0-docs | pending | Milestone 1 Step 7 |
+| B0-docs | P0 | 初始化 `GOAL.md`、`PROGRESS.md`、`ARCHITECTURE_DECISIONS.md`、`TASK_POOL.md`、`decisions.tsv` | - | done | `c615111` |
+| B0-env | P0 | 执行 `npm.cmd ci`，跑 `typecheck`/`build`/`check-licenses`/纯 Node 测试及 `http`/`ui`/`bundle` 探测 | B0-docs | done | 构建/静态/纯 Node 绿；定位 Windows `wrangler`/`npm` `ENOENT`（18 个文件重复硬编码） |
+| B0-win | P0 | （待规划确认）将 `wrangler` 与 `npm` 子进程启动收口到单一跨平台辅助模块 | B0-env | pending | 不弱化断言/超时，解锁 Windows 上全量 API/UI 测试验证 |
 | B1 | P0 | 抽取 `worker/src/http.ts` 公共辅助（`missing`、`listQuery`、`readBoundedBytes`/`readBoundedText`、`contentDisposition`） | B0-env | pending | 保留 `review.ts` 409 结构与原错误文案 |
 | B2 | P0 | 从 `@workbench/domain` 导出缺失常量（`PROPERTY_TYPES`、`VIEW_TYPES`、`ROLLUP_FNS`、`SUBJECT_COLOR_KEYS`、`MANUAL_SWATCHES`）与公开科目列表类型，清除前端重复字面量 | B0-env | pending | 注意 `SubjectList` 与公开 DTO 区分 |
 | B3 | P0 | 抽取共享 `apps/web/src/modal.tsx` 与 `pageHref`（`nav.ts`），解除 `history.tsx -> database-table.tsx` 依赖 | B0-env | pending | 保留 `showModal()`/Esc/焦点归还语义 |
