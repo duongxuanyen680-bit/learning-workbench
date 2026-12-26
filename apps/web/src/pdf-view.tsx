@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { PDFDocumentProxy } from "pdfjs-dist";
-import { fileContentPath } from "./api";
+import { fetchFileBytes, fileContentPath } from "./api";
 import { indexPdfDocument, loadPdfDocument, readPdfTextState, reportPdfTextFailed } from "./pdf-text";
 
 type Load =
@@ -44,27 +44,21 @@ export function PdfView({ fileId, name }: { fileId: string; name: string }) {
     setPageNumber(1);
     (async () => {
       try {
-        const response = await fetch(fileContentPath(fileId));
+        const fetched = await fetchFileBytes(fileId);
         if (cancelled) {
           return;
         }
-        if (response.status === 404) {
-          await response.body?.cancel();
+        if (fetched.kind === "missing") {
           setLoad({ kind: "missing" });
           return;
         }
-        if (!response.ok) {
-          await response.body?.cancel();
+        if (fetched.kind === "error") {
           setLoad({ kind: "error" });
           setTextPhase("failed");
           void reportPdfTextFailed(fileId);
           return;
         }
-        const data = new Uint8Array(await response.arrayBuffer());
-        if (cancelled) {
-          return;
-        }
-        const task = await loadPdfDocument(data);
+        const task = await loadPdfDocument(fetched.data);
         holder.destroy = () => task.destroy();
         const doc = await task.promise;
         if (cancelled) {

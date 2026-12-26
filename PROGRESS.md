@@ -4,7 +4,7 @@
 
 - **分支**：`architecture_entropy_reduction`
 - **基线提交**：`e6ce869`
-- **当前阶段**：Wave B5（集中化前端 HTTP 至 `apps/web/src/api.ts` 并收紧模块内部导出）
+- **当前阶段**：Wave B6（扩展 `test/boundaries.test.mjs` 与 `scripts/check-design-md.mjs` 防回归棘轮）
 - **静态检查基线**：
   - `node scripts/check-design-md.mjs` → `DESIGN.md ok: 47 values checked`
   - `node scripts/check-subject-contrast.mjs` → `subject contrast ok`

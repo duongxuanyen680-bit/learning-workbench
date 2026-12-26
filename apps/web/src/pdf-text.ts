@@ -1,12 +1,11 @@
 import type { PDFDocumentProxy } from "pdfjs-dist";
+import { fetchPdfTextState, postPdfText, postPdfTextFailed, type PdfTextPhase } from "./api";
 import "./pdf-compat.js";
 
 type PdfLoadingTask = {
   destroy: () => Promise<void>;
   promise: Promise<PDFDocumentProxy>;
 };
-
-type TextPhase = "pending" | "done" | "scanned" | "failed" | "none";
 
 const inflight = new Map<string, Promise<void>>();
 
@@ -63,7 +62,7 @@ async function yieldToMain(): Promise<void> {
   });
 }
 
-export async function extractPdfText(doc: PDFDocumentProxy): Promise<string> {
+async function extractPdfText(doc: PDFDocumentProxy): Promise<string> {
   const pages: string[] = [];
   for (let number = 1; number <= doc.numPages; number += 1) {
     const page = await doc.getPage(number);
@@ -84,56 +83,13 @@ export async function extractPdfText(doc: PDFDocumentProxy): Promise<string> {
   return pages.join("\n");
 }
 
-function textPath(fileId: string): string {
-  return `/api/files/${encodeURIComponent(fileId)}/text`;
-}
-
-async function postPlain(fileId: string, text: string): Promise<void> {
-  const response = await fetch(textPath(fileId), {
-    method: "POST",
-    headers: { "content-type": "text/plain;charset=utf-8" },
-    body: text,
-  });
-  await response.body?.cancel();
-  if (!response.ok) {
-    throw new Error("text");
-  }
-}
-
-async function postFailed(fileId: string): Promise<void> {
-  const response = await fetch(textPath(fileId), {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ failed: true }),
-  });
-  await response.body?.cancel();
-}
-
 async function postDocumentText(fileId: string, doc: PDFDocumentProxy): Promise<void> {
   const text = await extractPdfText(doc);
-  await postPlain(fileId, text);
+  await postPdfText(fileId, text);
 }
 
-export function readPdfTextState(fileId: string): Promise<TextPhase | null> {
-  return fetch(textPath(fileId)).then(async (response) => {
-    if (response.status === 404) {
-      await response.body?.cancel();
-      return null;
-    }
-    if (!response.ok) {
-      await response.body?.cancel();
-      throw new Error("text");
-    }
-    const body: unknown = await response.json();
-    if (typeof body !== "object" || body === null || !("state" in body)) {
-      throw new Error("text");
-    }
-    const state = (body as { state: unknown }).state;
-    if (state === "pending" || state === "done" || state === "scanned" || state === "failed" || state === "none") {
-      return state;
-    }
-    throw new Error("text");
-  });
+export function readPdfTextState(fileId: string): Promise<PdfTextPhase | null> {
+  return fetchPdfTextState(fileId);
 }
 
 export function indexPdfBytes(fileId: string, data: ArrayBuffer): Promise<void> {
@@ -144,7 +100,7 @@ export function indexPdfBytes(fileId: string, data: ArrayBuffer): Promise<void> 
       const doc = await task.promise;
       await postDocumentText(fileId, doc);
     } catch {
-      await postFailed(fileId).catch(() => undefined);
+      await postPdfTextFailed(fileId).catch(() => undefined);
     } finally {
       await task?.destroy().catch(() => undefined);
     }
@@ -156,12 +112,12 @@ export function indexPdfDocument(fileId: string, doc: PDFDocumentProxy): { promi
     try {
       await postDocumentText(fileId, doc);
     } catch {
-      await postFailed(fileId).catch(() => undefined);
+      await postPdfTextFailed(fileId).catch(() => undefined);
     }
   });
   return { promise: job.promise, ownsDoc: job.owns };
 }
 
 export function reportPdfTextFailed(fileId: string): Promise<void> {
-  return start(fileId, () => postFailed(fileId).catch(() => undefined)).promise;
+  return start(fileId, () => postPdfTextFailed(fileId).catch(() => undefined)).promise;
 }
