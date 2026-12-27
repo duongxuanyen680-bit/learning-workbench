@@ -12,7 +12,7 @@ export function runNpm(args, options = {}) {
 }
 
 export function realTmpdir() {
-  return realpathSync(os.tmpdir());
+  return realpathSync.native(os.tmpdir());
 }
 
 export function shouldKeepTestArtifacts() {
