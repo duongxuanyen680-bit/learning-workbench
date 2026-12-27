@@ -2,21 +2,28 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { chmod, copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { launchDesktopSession } from "../scripts/desktop-session.mjs";
+import { launchDesktopSession, listProcesses, resolveKaoyanRepo, resolvePythonBin } from "../scripts/desktop-session.mjs";
 import { TEXT_WORD, textPdf } from "../scripts/pdf-text-fixture.mjs";
+import { createPythonAuditWrapper, createTestArtifactsDir, shouldKeepTestArtifacts } from "../scripts/test-helpers.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const fixturesDir = path.join(root, "test", "fixtures", "html-stand");
-const KAOYAN_REPO = "/workspace/kaoyan-skills";
+const KAOYAN_REPO = resolveKaoyanRepo();
+const PYTHON_BIN = resolvePythonBin();
+const REAL_PYTHON_EXE = execFileSync(PYTHON_BIN, ["-B", "-c", "import sys; print(sys.executable)"], {
+  encoding: "utf8",
+  env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1", PYTHONUTF8: "1" },
+}).trim();
 const DASHBOARD_SCRIPTS = path.join(KAOYAN_REPO, "skills", "kaoyan-dashboard", "scripts");
 const DASHBOARD_PY = path.join(DASHBOARD_SCRIPTS, "dashboard.py");
 const PY_ENV = { PYTHONDONTWRITEBYTECODE: "1", PYTHONUTF8: "1" };
-const SHOTS = "/tmp/m2-shots";
+const TEST_DATE = "2026-12-25";
+const SHOTS = createTestArtifactsDir("m2-acceptance");
 const INSPECT_KEYS = [
   "workspace",
   "as_of",
@@ -122,7 +129,7 @@ async function createKaoyanFixture(baseDir) {
   const ws = path.join(baseDir, "kaoyan-ws");
   await mkdir(ws, { recursive: true });
   execFileSync(
-    "python3",
+    PYTHON_BIN,
     [
       "-B",
       "-c",
@@ -162,7 +169,7 @@ async function writeKaoyanConfig(dataDir, profilePath) {
 
 function cliInspect(profilePath) {
   return JSON.parse(
-    execFileSync("python3", ["-B", DASHBOARD_PY, "inspect", "--config", profilePath, "--format", "json"], {
+    execFileSync(PYTHON_BIN, ["-B", DASHBOARD_PY, "inspect", "--config", profilePath, "--now", TEST_DATE, "--format", "json"], {
       env: { ...process.env, ...PY_ENV },
       encoding: "utf8",
     }),
@@ -191,12 +198,7 @@ async function treeSha256(dir) {
 }
 
 function processesMatching(needle) {
-  const output = execFileSync("ps", ["-eo", "pid=,args="], { encoding: "utf8" });
-  return output
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => line.includes(needle) && !line.includes("ps -eo"))
-    .map((line) => Number(line.split(/\s+/)[0]));
+  return listProcesses(needle).map((item) => item.pid);
 }
 
 function pidAlive(pid) {
@@ -208,40 +210,22 @@ function pidAlive(pid) {
   }
 }
 
-/** 用 sys.addaudithook 记录对停用科目目录的 open / os.listdir / os.scandir，再转交真正的脚本。 */
+/** 用 sys.addaudithook 记录对停用科目目录的访问，再转交真正的脚本。 */
 async function writeAuditWrapper(baseDir, auditLog, disabledDir) {
-  const wrapper = path.join(baseDir, "audit-python.sh");
-  const hook = [
-    "import os, sys, runpy",
-    "LOG = os.environ['KAOYAN_AUDIT_LOG']",
-    "TARGET = os.path.realpath(os.environ['KAOYAN_DISABLED_DIR'])",
-    "def _hook(event, args):",
-    "    if event in ('open', 'os.listdir', 'os.scandir') and args:",
-    "        p = args[0]",
-    "        if isinstance(p, int) or p is None:",
-    "            return",
-    "        try:",
-    "            rp = os.path.realpath(os.fsdecode(p))",
-    "        except Exception:",
-    "            return",
-    "        if rp == TARGET or rp.startswith(TARGET + os.sep):",
-    "            with open(LOG, 'a', encoding='utf-8') as fh:",
-    "                fh.write(event + ' ' + rp + '\\n')",
-    "sys.addaudithook(_hook)",
-    "argv = sys.argv[1:]",
-    "while argv and argv[0].startswith('-'):",
-    "    argv = argv[1:]",
-    "sys.argv = argv",
-    "runpy.run_path(argv[0], run_name='__main__')",
-  ].join("\n");
-  await writeFile(wrapper, "#!/bin/sh\nexec /usr/bin/python3 -B -c \"" + hook.replace(/"/g, '\\"') + "\" \"$@\"\n", "utf8");
-  await chmod(wrapper, 0o755);
-  return {
-    WORKBENCH_KAOYAN_PYTHON: wrapper,
+  const wrapped = await createPythonAuditWrapper(baseDir, REAL_PYTHON_EXE, { audit: true });
+  const env = {
+    WORKBENCH_KAOYAN_PYTHON: wrapped.pythonBin,
+    WORKBENCH_TEST_DATE: TEST_DATE,
     KAOYAN_AUDIT_LOG: auditLog,
     KAOYAN_DISABLED_DIR: disabledDir,
     ...PY_ENV,
   };
+  if (wrapped.siteDir !== null) {
+    env.PYTHONPATH = process.env.PYTHONPATH
+      ? `${wrapped.siteDir}${path.delimiter}${process.env.PYTHONPATH}`
+      : wrapped.siteDir;
+  }
+  return env;
 }
 
 function auditHits(auditLog) {
@@ -485,7 +469,7 @@ test("M2 硬验收 1+2+5：舱 2 与 CLI 逐项一致、全树 SHA-256 零变化
     const fixtureAfter = await treeSha256(fixture.workspace);
     const repoAfter = await treeSha256(KAOYAN_REPO);
     assert.deepEqual(fixtureAfter, fixtureBefore, "夹具目录发生变化");
-    assert.deepEqual(repoAfter, repoBefore, "/workspace/kaoyan-skills 发生变化");
+    assert.deepEqual(repoAfter, repoBefore, "kaoyan-skills 发生变化");
     const hits = auditHits(auditLog);
     assert.equal(hits, "", "停用科目目录被访问：\n" + hits);
     t.diagnostic("硬验收 2：夹具 " + Object.keys(fixtureBefore).length + " 项、kaoyan-skills " + Object.keys(repoBefore).length + " 项 SHA-256 前后一致；停用目录 audit 记录为空");
@@ -505,7 +489,7 @@ test("M2 硬验收 1+2+5：舱 2 与 CLI 逐项一致、全树 SHA-256 零变化
     assert.equal((await api(control.page, "/api/kaoyan/status")).body.state, "ready");
     await control.close();
     await until(() => ownBridges().length === 0, "阳性对照退出后仍有桥接进程");
-    assert.ok(auditHits(auditLog).includes(fixture.disabledDir), "阳性对照未触发 audit hook，钩子无效");
+    assert.ok(auditHits(auditLog).toLowerCase().includes(fixture.disabledDir.toLowerCase()), "阳性对照未触发 audit hook，钩子无效");
     t.diagnostic("硬验收 2：阳性对照 audit 记录 " + auditHits(auditLog).split("\n").length + " 行，钩子有效");
   } finally {
     for (const s of sessions) {
@@ -519,6 +503,7 @@ test("M2 硬验收 1+2+5：舱 2 与 CLI 逐项一致、全树 SHA-256 零变化
       }
     }
     await rm(tmp, { recursive: true, force: true });
+    if (!shouldKeepTestArtifacts()) await rm(SHOTS, { recursive: true, force: true });
   }
 });
 
@@ -783,5 +768,6 @@ test("M2 硬验收 4：保存不阻塞、mirror 2 秒内更新且无 BOM、切�
       }
     }
     await rm(tmp, { recursive: true, force: true });
+    if (!shouldKeepTestArtifacts()) await rm(SHOTS, { recursive: true, force: true });
   }
 });

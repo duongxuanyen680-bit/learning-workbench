@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { copyFile, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { launchDesktopSession, probeProductListeningPorts } from "../scripts/desktop-session.mjs";
 import { TEXT_WORD, textPdf } from "../scripts/pdf-text-fixture.mjs";
+import { createDirSymlink, tryCreateFileSymlink } from "../scripts/test-helpers.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const fixturesDir = path.join(root, "test", "fixtures", "html-stand");
@@ -352,10 +353,18 @@ test("硬验收 3+4：点击打开三份本地 HTML 且相对资源生效，展�
       await mkdir(dir, { recursive: true });
     }
     await writeFile(secretPath, SECRET_MARKER, "utf8");
+    const escapeDir = path.join(tmp, "escape-dir");
+    await mkdir(escapeDir, { recursive: true });
+    await writeFile(path.join(escapeDir, "outside-secret.txt"), SECRET_MARKER, "utf8");
+    await writeFile(path.join(escapeDir, "escape-allowed.css"), SECRET_MARKER, "utf8");
     const cockpitFile = path.join(cockpitDir, "考研驾驶舱.html");
     await copyFile(path.join(fixturesDir, "dashboard.html"), cockpitFile);
     await copyFile(path.join(fixturesDir, "stamp.js"), path.join(cockpitDir, "stamp.js"));
-    await symlink(secretPath, path.join(cockpitDir, "escape.txt"));
+    await createDirSymlink(escapeDir, path.join(cockpitDir, "escape-dir"));
+    const fileLink = await tryCreateFileSymlink(secretPath, path.join(cockpitDir, "escape.txt"));
+    if (!fileLink.created) {
+      t.diagnostic(fileLink.reason);
+    }
     const planFile = path.join(planDir, "复习计划.html");
     await copyFile(path.join(fixturesDir, "plan.html"), planFile);
     await copyFile(path.join(fixturesDir, "notes", "conclusion.html"), path.join(conclusionsDir, "notes", "二级结论.html"));
@@ -436,7 +445,7 @@ test("硬验收 3+4：点击打开三份本地 HTML 且相对资源生效，展�
     assert.ok(cockpitFrame);
 
     const pagesBefore = (await listPages(page)).length;
-    const report = await cockpitFrame.evaluate(async ({ marker, planId }) => {
+    const report = await cockpitFrame.evaluate(async ({ marker, planId, checkFileLink, tempDir }) => {
       const probe = async (url, init) => {
         try {
           const res = await fetch(url, init);
@@ -458,16 +467,19 @@ test("硬验收 3+4：点击打开三份本地 HTML 且相对资源生效，展�
         apiDesktopPost: await probe("workbench://app/api/desktop/html-registry/entries", {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ path: "/tmp", kind: "directory" }),
+          body: JSON.stringify({ path: tempDir, kind: "directory" }),
         }),
         dotdot: await probe("../outside-secret.txt"),
+        dotdotAllowed: await probe("../outside-secret.html"),
         encodedDotdot: await probe("/%2e%2e/outside-secret.txt"),
         encodedDotdotSlash: await probe("/%2e%2e%2foutside-secret.txt"),
-        symlinkEscape: await probe("./escape.txt"),
+        dirSymlinkEscape: await probe("./escape-dir/outside-secret.txt"),
+        dirSymlinkEscapeAllowed: await probe("./escape-dir/escape-allowed.css"),
+        symlinkEscape: checkFileLink ? await probe("./escape.txt") : null,
         postLocalHtml: await probe("./stamp.js", { method: "POST" }),
         crossEntry: await probe(`local-html://${planId}/复习计划.html`),
       };
-    }, { marker: SECRET_MARKER, planId });
+    }, { marker: SECRET_MARKER, planId, checkFileLink: fileLink.created, tempDir: os.tmpdir() });
     t.diagnostic(`隔离探测结果: ${JSON.stringify(report)}`);
 
     assert.equal(report.bridge, false, "iframe 不应看到 workbenchDesktop");
@@ -476,12 +488,18 @@ test("硬验收 3+4：点击打开三份本地 HTML 且相对资源生效，展�
       assert.equal(res.ok, false, `${key} 必须失败: ${JSON.stringify(res)}`);
       assert.ok(res.status === 403 || res.status === "FETCH_THREW", `${key} 状态异常: ${res.status}`);
     }
-    for (const key of ["dotdot", "encodedDotdot", "encodedDotdotSlash"]) {
+    for (const key of ["dotdot", "encodedDotdot", "dirSymlinkEscape"]) {
+      assert.equal(report[key].status, 403, `${key} (后缀白名单拒绝) 应为 403: ${JSON.stringify(report[key])}`);
+      assert.equal(report[key].leaked, false, `${key} 泄露了根外内容`);
+    }
+    for (const key of ["dotdotAllowed", "encodedDotdotSlash", "dirSymlinkEscapeAllowed"]) {
       assert.equal(report[key].status, 404, `${key} 应为 404: ${JSON.stringify(report[key])}`);
       assert.equal(report[key].leaked, false, `${key} 泄露了根外内容`);
     }
-    assert.equal(report.symlinkEscape.status, 403, `symlinkEscape（.txt）应为 403: ${JSON.stringify(report.symlinkEscape)}`);
-    assert.equal(report.symlinkEscape.leaked, false, "symlinkEscape 泄露了根外内容");
+    if (fileLink.created) {
+      assert.equal(report.symlinkEscape.status, 403, `symlinkEscape（.txt）应为 403: ${JSON.stringify(report.symlinkEscape)}`);
+      assert.equal(report.symlinkEscape.leaked, false, "symlinkEscape 泄露了根外内容");
+    }
     assert.equal(report.postLocalHtml.status, 405, "对 local-html 发 POST 应为 405");
     assert.equal(report.crossEntry.ok, false, `A 不应读到 B 的文件: ${JSON.stringify(report.crossEntry)}`);
     assert.equal(report.crossEntry.leaked, false);

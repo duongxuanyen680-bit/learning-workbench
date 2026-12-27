@@ -351,7 +351,7 @@ test("桌面舱 2 界面：未配置引导、四视图、薄弱点下钻、KaTeX
     await until(() => ownBridges().length === 0, "退出后仍有桥接进程");
 
     assert.deepEqual(await treeSha256(fixture.workspace), fixtureBefore, "夹具目录发生变化");
-    assert.deepEqual(await treeSha256(KAOYAN_REPO), repoBefore, "/workspace/kaoyan-skills 发生变化");
+    assert.deepEqual(await treeSha256(KAOYAN_REPO), repoBefore, "kaoyan-skills 发生变化");
     console.log("sha256 unchanged: fixture", Object.keys(fixtureBefore).length, "files+dirs; repo", Object.keys(repoBefore).length);
   } finally {
     for (const s of sessions) {

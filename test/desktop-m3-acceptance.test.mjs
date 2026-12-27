@@ -1,20 +1,35 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
-import { chmod, copyFile, cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { copyFile, cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { _electron as electron } from "playwright";
 import { launchBrowser } from "../scripts/browser.mjs";
-import { launchDesktopSession } from "../scripts/desktop-session.mjs";
+import {
+  collectProcessTree,
+  launchDesktopSession,
+  listProcesses,
+  queryListeningPortsForPids,
+  resolveKaoyanRepo,
+  resolvePythonBin,
+  stopProcessTree,
+} from "../scripts/desktop-session.mjs";
 import { startLocalWorker } from "../scripts/local-worker.mjs";
+import { createPythonAuditWrapper, runNpm } from "../scripts/test-helpers.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const fixturesDir = path.join(root, "test", "fixtures", "html-stand");
-const KAOYAN_REPO = "/workspace/kaoyan-skills";
+const KAOYAN_REPO = resolveKaoyanRepo();
+const PYTHON_BIN = resolvePythonBin();
+const REAL_PYTHON_EXE = execFileSync(PYTHON_BIN, ["-B", "-c", "import sys; print(sys.executable)"], {
+  encoding: "utf8",
+  env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1", PYTHONUTF8: "1" },
+}).trim();
+const TEST_DATE = "2026-12-25";
 const DASHBOARD_SCRIPTS = path.join(KAOYAN_REPO, "skills", "kaoyan-dashboard", "scripts");
 const DASHBOARD_PY = path.join(DASHBOARD_SCRIPTS, "dashboard.py");
 const PY_ENV = { PYTHONDONTWRITEBYTECODE: "1", PYTHONUTF8: "1" };
@@ -138,18 +153,13 @@ async function findPycache(dir) {
 }
 
 function processes(pattern) {
-  const output = execFileSync("ps", ["-eo", "pid=,args="], { encoding: "utf8" });
-  return output
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => line.includes(pattern) && !line.includes("ps -eo"))
-    .map((line) => ({ pid: Number(line.split(/\s+/)[0]), line }));
+  return listProcesses(pattern);
 }
 
 async function seedWorkspace(ws, enabled) {
   await mkdir(ws, { recursive: true });
   execFileSync(
-    "python3",
+    PYTHON_BIN,
     [
       "-B",
       "-c",
@@ -195,7 +205,7 @@ async function configure(tmp, name, fixture, skillsRoot) {
 
 function cliInspect(profilePath) {
   return JSON.parse(
-    execFileSync("python3", ["-B", DASHBOARD_PY, "inspect", "--config", profilePath, "--format", "json"], {
+    execFileSync(PYTHON_BIN, ["-B", DASHBOARD_PY, "inspect", "--config", profilePath, "--now", TEST_DATE, "--format", "json"], {
       env: { ...process.env, ...PY_ENV },
       encoding: "utf8",
     }),
@@ -263,37 +273,23 @@ const BODIES = {
  * 包装器自身也以 -B 运行，不产生 __pycache__。
  */
 async function writeAuditWrapper(baseDir) {
-  const wrapper = path.join(baseDir, "audit-python.sh");
-  const hook = [
-    "import os, sys, json, runpy",
-    "with open(os.environ['KAOYAN_ARGV_LOG'], 'a', encoding='utf-8') as fh:",
-    "    fh.write(json.dumps({'argv': sys.argv[1:], 'cwd': os.getcwd(), 'noB': os.environ.get('PYTHONDONTWRITEBYTECODE'), 'utf8': os.environ.get('PYTHONUTF8'), 'profile': os.environ.get('KAOYAN_PROFILE')}) + '\\n')",
-    "TARGET = os.environ.get('KAOYAN_DISABLED_DIR')",
-    "if TARGET:",
-    "    TARGET = os.path.realpath(TARGET)",
-    "    LOG = os.environ['KAOYAN_AUDIT_LOG']",
-    "    def _hook(event, args):",
-    "        if event in ('open', 'os.listdir', 'os.scandir', 'os.mkdir', 'os.remove', 'os.rename', 'os.stat') and args:",
-    "            p = args[0]",
-    "            if isinstance(p, int) or p is None:",
-    "                return",
-    "            try:",
-    "                rp = os.path.realpath(os.fsdecode(p))",
-    "            except Exception:",
-    "                return",
-    "            if rp == TARGET or rp.startswith(TARGET + os.sep):",
-    "                with open(LOG, 'a', encoding='utf-8') as fh:",
-    "                    fh.write(event + ' ' + rp + '\\n')",
-    "    sys.addaudithook(_hook)",
-    "argv = sys.argv[1:]",
-    "while argv and argv[0].startswith('-'):",
-    "    argv = argv[1:]",
-    "sys.argv = argv",
-    "runpy.run_path(argv[0], run_name='__main__')",
-  ].join("\n");
-  await writeFile(wrapper, "#!/bin/sh\nexec /usr/bin/python3 -B -c \"" + hook.replace(/"/g, '\\"') + "\" \"$@\"\n", "utf8");
-  await chmod(wrapper, 0o755);
-  return wrapper;
+  return createPythonAuditWrapper(baseDir, REAL_PYTHON_EXE, { audit: true });
+}
+
+function wrapperEnv(wrapped, extra = {}) {
+  const env = { WORKBENCH_KAOYAN_PYTHON: wrapped.pythonBin, WORKBENCH_TEST_DATE: TEST_DATE, ...PY_ENV, ...extra };
+  if (wrapped.siteDir !== null) {
+    env.PYTHONPATH = process.env.PYTHONPATH
+      ? `${wrapped.siteDir}${path.delimiter}${process.env.PYTHONPATH}`
+      : wrapped.siteDir;
+  }
+  return env;
+}
+
+function samePath(a, b) {
+  return process.platform === "win32"
+    ? path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase()
+    : path.resolve(a) === path.resolve(b);
 }
 
 async function readJsonl(file) {
@@ -374,12 +370,12 @@ test("M3 硬验收 1：六类写回只经白名单原生 CLI、写后界面回�
     const argvLog = path.join(tmp, "argv.log");
     const wrapper = await writeAuditWrapper(tmp);
     const userA = await configure(tmp, "user-a", fixture, skillsRoot);
-    const cliScripts = new Set(Object.values(ALLOWLIST).map((rel) => path.join(skillsRoot, rel)));
+    const cliScripts = new Set(Object.values(ALLOWLIST).map((rel) => path.resolve(skillsRoot, rel)));
     const bridgeScript = path.join(root, "apps", "desktop", "dist", "kaoyan-bridge.py");
 
     let session = await launchDesktopSession({
       userDataDir: userA,
-      env: { WORKBENCH_KAOYAN_PYTHON: wrapper, KAOYAN_ARGV_LOG: argvLog, ...PY_ENV },
+      env: wrapperEnv(wrapper, { KAOYAN_ARGV_LOG: argvLog }),
     });
     sessions.push(session);
     const { app, page } = session;
@@ -593,12 +589,12 @@ test("M3 硬验收 1：六类写回只经白名单原生 CLI、写后界面回�
     for (const entry of log) {
       assertInvocationFlags(entry, fixture.profilePath);
       const script = scriptOf(entry);
-      if (script === bridgeScript) continue;
-      assert.ok(cliScripts.has(script), "出现白名单之外的 Python 脚本调用：" + JSON.stringify(entry));
-      assert.ok(entry.cwd.startsWith(path.join(os.tmpdir(), "workbench-kaoyan-action-")), "写回 CLI 的 cwd 应为 os.tmpdir() 下的独立临时目录：" + entry.cwd);
+      if (samePath(script, bridgeScript)) continue;
+      assert.ok([...cliScripts].some((allowed) => samePath(allowed, script)), "出现白名单之外的 Python 脚本调用：" + JSON.stringify(entry));
+      assert.ok(entry.cwd.toLowerCase().startsWith(path.join(os.tmpdir(), "workbench-kaoyan-action-").toLowerCase()), "写回 CLI 的 cwd 应为 os.tmpdir() 下的独立临时目录：" + entry.cwd);
       cliCalls.push(path.relative(skillsRoot, script).split(path.sep).join("/"));
     }
-    assert.ok(log.some((entry) => scriptOf(entry) === bridgeScript), "审计日志应记录只读桥调用");
+    assert.ok(log.some((entry) => samePath(scriptOf(entry), bridgeScript)), "审计日志应记录只读桥调用");
     for (const action of ACTIONS) {
       assert.ok(cliCalls.includes(ALLOWLIST[action]), action + " 的白名单脚本未被审计到：" + JSON.stringify(cliCalls));
     }
@@ -615,7 +611,7 @@ test("M3 硬验收 1：六类写回只经白名单原生 CLI、写后界面回�
     const userOff = await configure(tmp, "user-off", off, offSkills);
     session = await launchDesktopSession({
       userDataDir: userOff,
-      env: { WORKBENCH_KAOYAN_PYTHON: wrapper, KAOYAN_ARGV_LOG: offArgvLog, KAOYAN_AUDIT_LOG: auditLog, KAOYAN_DISABLED_DIR: disabledDir, ...PY_ENV },
+      env: wrapperEnv(wrapper, { KAOYAN_ARGV_LOG: offArgvLog, KAOYAN_AUDIT_LOG: auditLog, KAOYAN_DISABLED_DIR: disabledDir }),
     });
     sessions.push(session);
     await waitForShell(session.page);
@@ -628,7 +624,7 @@ test("M3 硬验收 1：六类写回只经白名单原生 CLI、写后界面回�
     await modelOf(session.page);
     await gotoHash(session.page, "#/skills");
     await session.page.locator("[data-ky-tabs]").waitFor({ timeout: 15000 });
-    const offCli = (await readJsonl(offArgvLog)).slice(offLogStart).filter((entry) => scriptOf(entry) !== bridgeScript);
+    const offCli = (await readJsonl(offArgvLog)).slice(offLogStart).filter((entry) => !samePath(scriptOf(entry), bridgeScript));
     assert.deepEqual(offCli, [], "停用科目写回不应启动任何写回 CLI");
     for (const entry of await readJsonl(offArgvLog)) assertInvocationFlags(entry, off.profilePath);
     const hits = existsSync(auditLog) ? (await readFile(auditLog, "utf8")).trim() : "";
@@ -642,14 +638,14 @@ test("M3 硬验收 1：六类写回只经白名单原生 CLI、写后界面回�
     const userOn = await configure(tmp, "user-on", fixture, skillsRoot);
     session = await launchDesktopSession({
       userDataDir: userOn,
-      env: { WORKBENCH_KAOYAN_PYTHON: wrapper, KAOYAN_ARGV_LOG: onArgvLog, KAOYAN_AUDIT_LOG: auditLog, KAOYAN_DISABLED_DIR: path.join(ws, "data", "politics"), ...PY_ENV },
+      env: wrapperEnv(wrapper, { KAOYAN_ARGV_LOG: onArgvLog, KAOYAN_AUDIT_LOG: auditLog, KAOYAN_DISABLED_DIR: path.join(ws, "data", "politics") }),
     });
     sessions.push(session);
     await waitForShell(session.page);
     const positive = await api(session.page, "/api/kaoyan/actions/politics-upsert", postJson({ records: [{ ...POLITICS_RECORD, question_no: 7, batch_id: "m3-accept-pol-2" }] }));
     assert.equal(positive.status, 200, positive.text.slice(0, 400));
     await session.close();
-    assert.ok((await readFile(auditLog, "utf8")).includes(path.join(ws, "data", "politics")), "阳性对照未触发 audit hook，钩子无效");
+    assert.ok((await readFile(auditLog, "utf8")).toLowerCase().includes(path.join(ws, "data", "politics").toLowerCase()), "阳性对照未触发 audit hook，钩子无效");
 
     // 8. 浏览器模式侧栏仍为 6 项，且没有技能题库写回入口
     const server = await startLocalWorker();
@@ -672,7 +668,7 @@ test("M3 硬验收 1：六类写回只经白名单原生 CLI、写后界面回�
     await until(async () => ownElectron().length === 0, "退出后仍有 Electron 进程");
     assert.deepEqual(await findPycache(skillsRoot), [], "副本 skillsRoot 新增了 __pycache__");
     assert.deepEqual(await findPycache(offSkills), [], "停用副本 skillsRoot 新增了 __pycache__");
-    assert.deepEqual(await treeSha256(KAOYAN_REPO), repoBaseline, "/workspace/kaoyan-skills 发生变化");
+    assert.deepEqual(await treeSha256(KAOYAN_REPO), repoBaseline, "kaoyan-skills 发生变化");
   } finally {
     for (const s of sessions) await s.close().catch(() => undefined);
     for (const p of [...ownBridges(), ...ownElectron()]) {
@@ -698,7 +694,7 @@ test("M3 硬验收 2：隔离副本上写回后 verify_repo.py --scope all 退�
     const fixture = await seedWorkspace(path.join(tmp, "ws"), ALL);
     BODIES["math-manifest"] = { manifest: mathManifest({ stable: "m3verify|第3题" }) };
     const userV = await configure(tmp, "user-v", fixture, skillsCopy);
-    const session = await launchDesktopSession({ userDataDir: userV });
+    const session = await launchDesktopSession({ userDataDir: userV, env: { WORKBENCH_TEST_DATE: TEST_DATE } });
     sessions.push(session);
     const { page } = session;
     await waitForShell(page);
@@ -712,7 +708,7 @@ test("M3 硬验收 2：隔离副本上写回后 verify_repo.py --scope all 退�
 
     assert.equal(execFileSync("git", ["-C", KAOYAN_REPO, "status", "--short"], { encoding: "utf8" }).trim(), "", "原仓库 git status 应为空");
     assert.deepEqual(await findPycache(skillsCopy), [], "写回后副本出现 __pycache__");
-    const verify = spawnSync("python3", ["-B", path.join(skillsCopy, "scripts", "verify_repo.py"), "--scope", "all"], {
+    const verify = spawnSync(PYTHON_BIN, ["-B", path.join(skillsCopy, "scripts", "verify_repo.py"), "--scope", "all"], {
       cwd: tmp,
       env: { ...process.env, ...PY_ENV },
       encoding: "utf8",
@@ -725,7 +721,7 @@ test("M3 硬验收 2：隔离副本上写回后 verify_repo.py --scope all 退�
     assert.ok(!output.includes("CLEANLINESS"), "verify 输出出现 CLEANLINESS 问题：\n" + output);
     assert.deepEqual(await findPycache(skillsCopy), [], "verify 后副本出现 __pycache__");
     t.diagnostic("硬验收 2：副本 verify_repo.py --scope all 退出码 " + verify.status + "；" + output.split(/\r?\n/).filter((l) => /PASSED/.test(l)).join(" | "));
-    assert.deepEqual(await treeSha256(KAOYAN_REPO), repoBaseline, "/workspace/kaoyan-skills 发生变化");
+    assert.deepEqual(await treeSha256(KAOYAN_REPO), repoBaseline, "kaoyan-skills 发生变化");
     assert.equal(execFileSync("git", ["-C", KAOYAN_REPO, "status", "--short"], { encoding: "utf8" }).trim(), "");
   } finally {
     for (const s of sessions) await s.close().catch(() => undefined);
@@ -748,40 +744,28 @@ function walkFiles(dir, files = []) {
 }
 
 function readdirSyncSafe(dir) {
-  return execFileSync("find", [dir, "-mindepth", "1", "-maxdepth", "1", "-printf", "%y %p\n"], { encoding: "utf8" })
-    .split("\n")
-    .filter(Boolean)
-    .map((line) => ({ dir: line[0] === "d", full: line.slice(2) }));
+  return readdirSync(dir, { withFileTypes: true }).map((entry) => ({
+    dir: entry.isDirectory(),
+    full: path.join(dir, entry.name),
+  }));
 }
 
 function ensureArtifacts(t) {
+  if (process.platform === "win32") {
+    if (!existsSync(path.join(winDir, "workbench.exe")) || !existsSync(winZip)) {
+      t.diagnostic("缺少 win32-x64 打包产物，运行 npm run pack:win");
+      runNpm(["run", "pack:win"], { cwd: root, stdio: "inherit" });
+    }
+    return;
+  }
   if (!existsSync(path.join(linuxDir, "workbench"))) {
     t.diagnostic("缺少 Linux 打包产物，运行 npm run pack:linux");
-    execFileSync("npm", ["run", "pack:linux"], { cwd: root, stdio: "inherit" });
-  }
-  if (!existsSync(path.join(winDir, "workbench.exe")) || !existsSync(winZip)) {
-    t.diagnostic("缺少 win32-x64 打包产物，运行 npm run pack:win");
-    execFileSync("npm", ["run", "pack:win"], { cwd: root, stdio: "inherit" });
+    runNpm(["run", "pack:linux"], { cwd: root, stdio: "inherit" });
   }
 }
 
 function descendants(rootPid) {
-  const rows = execFileSync("ps", ["-eo", "pid=,ppid="], { encoding: "utf8" })
-    .split(/\r?\n/)
-    .map((line) => line.trim().split(/\s+/).map(Number))
-    .filter(([pid, ppid]) => Number.isInteger(pid) && Number.isInteger(ppid));
-  const seen = new Set([rootPid]);
-  const queue = [rootPid];
-  while (queue.length > 0) {
-    const current = queue.shift();
-    for (const [pid, ppid] of rows) {
-      if (ppid === current && !seen.has(pid)) {
-        seen.add(pid);
-        queue.push(pid);
-      }
-    }
-  }
-  return [...seen];
+  return collectProcessTree(rootPid);
 }
 
 async function createNoteInUi(page, title, body) {
@@ -807,9 +791,14 @@ async function createNoteInUi(page, title, body) {
 }
 
 async function launchPackaged(userDataDir) {
+  const nativeDir = process.platform === "win32" ? winDir : linuxDir;
+  const nativeBinary = process.platform === "win32" ? "workbench.exe" : "workbench";
+  const launchArgs = process.platform === "win32"
+    ? ["--user-data-dir=" + userDataDir]
+    : ["--no-sandbox", "--user-data-dir=" + userDataDir];
   const app = await electron.launch({
-    executablePath: path.join(linuxDir, "workbench"),
-    args: ["--no-sandbox", "--user-data-dir=" + userDataDir],
+    executablePath: path.join(nativeDir, nativeBinary),
+    args: launchArgs,
     cwd: os.tmpdir(),
     env: cleanEnv(),
   });
@@ -819,10 +808,13 @@ async function launchPackaged(userDataDir) {
   return { app, page };
 }
 
-test("M3 硬验收 3：Linux 打包产物冷启动、真实笔记重启持久化、零业务 TCP 监听、win32-x64 结构与便携 zip 完整性", async (t) => {
+test("M3 硬验收 3：原生打包产物冷启动、真实笔记重启持久化、零业务 TCP 监听、win32-x64 结构与便携 zip 完整性", async (t) => {
   ensureArtifacts(t);
-  const binary = path.join(linuxDir, "workbench");
-  assert.ok(existsSync(binary), "缺少 Linux 打包产物");
+  const nativeDir = process.platform === "win32" ? winDir : linuxDir;
+  const nativeBinary = process.platform === "win32" ? "workbench.exe" : "workbench";
+  const nativeLabel = process.platform === "win32" ? "Windows" : "Linux";
+  const binary = path.join(nativeDir, nativeBinary);
+  assert.ok(existsSync(binary), `缺少 ${nativeLabel} 打包产物`);
   const userDataDir = await mkdtemp(path.join(os.tmpdir(), "workbench-m3-accept-pack-"));
   let session = null;
   const sqlite = path.join(userDataDir, "workbench.sqlite");
@@ -832,7 +824,7 @@ test("M3 硬验收 3：Linux 打包产物冷启动、真实笔记重启持久化
     // 首次冷启动：干净用户目录，引导建库，界面新建真实笔记
     const started = Date.now();
     session = await launchPackaged(userDataDir);
-    t.diagnostic("Linux 打包冷启动到侧栏出现：" + (Date.now() - started) + "ms");
+    t.diagnostic(`${nativeLabel} 打包冷启动到侧栏出现：` + (Date.now() - started) + "ms");
     assert.equal(session.page.url(), "workbench://app/");
     assert.match(await session.page.title(), /学习工作台/);
     assert.ok(existsSync(sqlite), "临时用户目录应生成 workbench.sqlite");
@@ -846,7 +838,10 @@ test("M3 硬验收 3：Linux 打包产物冷启动、真实笔记重启持久化
     // 所以另起一个不带调试参数的打包产物进程（与 desktop-pack.test.mjs 相同）检查监听端口。
     await session.app.close();
     session = null;
-    const plain = spawn(binary, ["--no-sandbox", "--user-data-dir=" + userDataDir], { cwd: os.tmpdir(), env: cleanEnv(), stdio: ["ignore", "ignore", "pipe"] });
+    const plainArgs = process.platform === "win32"
+      ? ["--user-data-dir=" + userDataDir]
+      : ["--no-sandbox", "--user-data-dir=" + userDataDir];
+    const plain = spawn(binary, plainArgs, { cwd: os.tmpdir(), env: cleanEnv(), stdio: ["ignore", "ignore", "pipe"] });
     let plainErr = "";
     plain.stderr.setEncoding("utf8");
     plain.stderr.on("data", (chunk) => {
@@ -856,20 +851,12 @@ test("M3 硬验收 3：Linux 打包产物冷启动、真实笔记重启持久化
       await new Promise((resolve) => setTimeout(resolve, 2500));
       assert.equal(plain.exitCode, null, "打包产物提前退出：" + plainErr);
       const pids = descendants(plain.pid);
-      const ss = execFileSync("ss", ["-ltnp"], { encoding: "utf8" });
-      const listening = ss.split(/\r?\n/).filter((line) => pids.some((pid) => new RegExp("\\bpid=" + pid + "\\b").test(line)));
+      const { listeningLines: listening } = queryListeningPortsForPids(pids);
       assert.ok(pids.length >= 2, "进程树应包含主进程与子进程");
       assert.deepEqual(listening, [], "检测到意外监听端口：" + listening.join("; "));
       t.diagnostic("无调试参数启动的打包产物进程树 " + pids.join(",") + "，监听端口 " + listening.length + " 个");
     } finally {
-      for (const pid of descendants(plain.pid)) {
-        try {
-          process.kill(pid, "SIGTERM");
-        } catch {
-          // 已退出
-        }
-      }
-      await until(() => plain.exitCode !== null || plain.signalCode !== null, "无调试参数的打包产物未退出");
+      await stopProcessTree(plain, () => descendants(plain.pid));
     }
     // 重启同一用户目录：笔记标题与正文完整读回
     session = await launchPackaged(userDataDir);
@@ -887,49 +874,53 @@ test("M3 硬验收 3：Linux 打包产物冷启动、真实笔记重启持久化
     session = null;
 
     assert.ok(existsSync(sqlite), "用户目录 workbench.sqlite 应存在");
-    assert.deepEqual(walkFiles(linuxDir).filter((file) => /\.sqlite/.test(file)), [], "安装目录不应出现 sqlite");
-    assert.ok(!existsSync(path.join(linuxDir, "desktop-settings.json")), "安装目录不应出现 desktop-settings.json");
+    assert.deepEqual(walkFiles(nativeDir).filter((file) => /\.sqlite/.test(file)), [], "安装目录不应出现 sqlite");
+    assert.ok(!existsSync(path.join(nativeDir, "desktop-settings.json")), "安装目录不应出现 desktop-settings.json");
   } finally {
     if (session !== null) await session.app.close().catch(() => undefined);
     await rm(userDataDir, { recursive: true, force: true });
   }
 
-  // win32-x64 结构
-  const exe = path.join(winDir, "workbench.exe");
-  assert.ok(existsSync(exe), "缺少 workbench.exe");
-  assert.equal(readFileSync(exe).subarray(0, 2).toString("latin1"), "MZ");
-  const appDir = path.join(winDir, "resources", "app");
-  for (const rel of ["package.json", "dist/main.mjs", "dist/preload.cjs", "dist/kaoyan-bridge.py", "web/index.html", "migrations/0001_init.sql", "migrations/0017_review_item_created_at.sql"]) {
-    assert.ok(existsSync(path.join(appDir, rel)), "resources/app 缺少 " + rel);
-  }
-  const migrations = (await readdir(path.join(appDir, "migrations"))).filter((name) => name.endsWith(".sql"));
-  assert.equal(migrations.length, (await readdir(path.join(root, "worker", "migrations"))).filter((name) => name.endsWith(".sql")).length);
-  assert.deepEqual((await readdir(appDir)).sort(), ["dist", "migrations", "package.json", "web"]);
-  for (const file of walkFiles(winDir)) {
-    const rel = path.relative(winDir, file);
-    assert.ok(!rel.split(path.sep).includes("node_modules"), "不应打包 node_modules：" + rel);
-    assert.ok(!/kaoyan-skills/i.test(rel), "不应打包 kaoyan-skills：" + rel);
-    assert.ok(!/(^|[\\/])python[\d.]*(\.exe)?$/i.test(rel), "不应打包 Python：" + rel);
-    assert.ok(!/\.(sqlite|sqlite3|db)$/i.test(rel), "安装目录不应含用户数据：" + rel);
-  }
-  for (const file of walkFiles(appDir)) {
-    const text = readFileSync(file, "latin1");
-    assert.ok(!text.includes("/workspace/"), path.relative(root, file) + " 含开发机路径 /workspace/");
-    assert.ok(!text.includes(root), path.relative(root, file) + " 含仓库绝对路径");
-  }
+  // win32-x64 结构与便携 zip（Windows 上必需；Linux 上仅在产物已存在时核对）
+  if (process.platform === "win32" || (existsSync(path.join(winDir, "workbench.exe")) && existsSync(winZip))) {
+    const exe = path.join(winDir, "workbench.exe");
+    assert.ok(existsSync(exe), "缺少 workbench.exe");
+    assert.equal(readFileSync(exe).subarray(0, 2).toString("latin1"), "MZ");
+    const appDir = path.join(winDir, "resources", "app");
+    for (const rel of ["package.json", "dist/main.mjs", "dist/preload.cjs", "dist/kaoyan-bridge.py", "web/index.html", "migrations/0001_init.sql", "migrations/0017_review_item_created_at.sql"]) {
+      assert.ok(existsSync(path.join(appDir, rel)), "resources/app 缺少 " + rel);
+    }
+    const migrations = (await readdir(path.join(appDir, "migrations"))).filter((name) => name.endsWith(".sql"));
+    assert.equal(migrations.length, (await readdir(path.join(root, "worker", "migrations"))).filter((name) => name.endsWith(".sql")).length);
+    assert.deepEqual((await readdir(appDir)).sort(), ["dist", "migrations", "package.json", "web"]);
+    for (const file of walkFiles(winDir)) {
+      const rel = path.relative(winDir, file);
+      assert.ok(!rel.split(path.sep).includes("node_modules"), "不应打包 node_modules：" + rel);
+      assert.ok(!/kaoyan-skills/i.test(rel), "不应打包 kaoyan-skills：" + rel);
+      assert.ok(!/(^|[\\/])python[\d.]*(\.exe)?$/i.test(rel), "不应打包 Python：" + rel);
+      assert.ok(!/\.(sqlite|sqlite3|db)$/i.test(rel), "安装目录不应含用户数据：" + rel);
+    }
+    for (const file of walkFiles(appDir)) {
+      const text = readFileSync(file, "latin1");
+      assert.ok(!text.includes("/workspace/"), path.relative(root, file) + " 含开发机路径 /workspace/");
+      assert.ok(!text.includes(root), path.relative(root, file) + " 含仓库绝对路径");
+    }
 
-  // 便携 zip：testzip 完整性 + 条目
-  assert.ok(existsSync(winZip), "缺少便携 zip");
-  const zipInfo = JSON.parse(execFileSync("python3", ["-B", "-c", "import json, sys, zipfile\nz = zipfile.ZipFile(sys.argv[1])\nprint(json.dumps({'bad': z.testzip(), 'names': z.namelist()}))", winZip], {
-    encoding: "utf8",
-    env: cleanEnv(PY_ENV),
-  }));
-  assert.equal(zipInfo.bad, null, "zipfile.testzip() 发现损坏条目：" + zipInfo.bad);
-  for (const name of ["workbench.exe", "resources/app/package.json", "resources/app/dist/main.mjs", "resources/app/dist/kaoyan-bridge.py", "resources/app/web/index.html", "resources/app/migrations/0017_review_item_created_at.sql"]) {
-    assert.ok(zipInfo.names.includes(name), "zip 缺少 " + name);
+    // 便携 zip：testzip 完整性 + 条目
+    assert.ok(existsSync(winZip), "缺少便携 zip");
+    const zipInfo = JSON.parse(execFileSync(PYTHON_BIN, ["-B", "-c", "import json, sys, zipfile\nz = zipfile.ZipFile(sys.argv[1])\nprint(json.dumps({'bad': z.testzip(), 'names': z.namelist()}))", winZip], {
+      encoding: "utf8",
+      env: cleanEnv(PY_ENV),
+    }));
+    assert.equal(zipInfo.bad, null, "zipfile.testzip() 发现损坏条目：" + zipInfo.bad);
+    for (const name of ["workbench.exe", "resources/app/package.json", "resources/app/dist/main.mjs", "resources/app/dist/kaoyan-bridge.py", "resources/app/web/index.html", "resources/app/migrations/0017_review_item_created_at.sql"]) {
+      assert.ok(zipInfo.names.includes(name), "zip 缺少 " + name);
+    }
+    assert.ok(!zipInfo.names.some((name) => /kaoyan-skills|node_modules|\.sqlite$/i.test(name)));
   }
-  assert.ok(!zipInfo.names.some((name) => /kaoyan-skills|node_modules|\.sqlite$/i.test(name)));
-  t.diagnostic("硬验收 3：win32-x64 结构与 zip 完整性已校验；WINDOWS_RUNTIME_NOT_EXECUTED：Windows 真机双击 workbench.exe 与 NSIS 安装后冷启动未在本 Linux 盒执行。");
-  console.log("WINDOWS_RUNTIME_NOT_EXECUTED");
-  assert.deepEqual(await treeSha256(KAOYAN_REPO), repoBaseline, "/workspace/kaoyan-skills 发生变化");
+  if (process.platform !== "win32") {
+    t.diagnostic("WINDOWS_RUNTIME_NOT_EXECUTED：Windows 真机运行 workbench.exe 未在本 Linux 盒执行。");
+    console.log("WINDOWS_RUNTIME_NOT_EXECUTED");
+  }
+  assert.deepEqual(await treeSha256(KAOYAN_REPO), repoBaseline, "kaoyan-skills 发生变化");
 });

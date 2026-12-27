@@ -1,19 +1,17 @@
 import assert from "node:assert/strict";
-import { copyFile, mkdir } from "node:fs/promises";
+import { mkdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
-import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 import { launchBrowser } from "../scripts/browser.mjs";
 import { queryLocalSql } from "../scripts/local-sql.mjs";
 import { startLocalWorker } from "../scripts/local-worker.mjs";
 import { TEXT_WORD, brokenPdf, scannedPdf, textPdf } from "../scripts/pdf-text-fixture.mjs";
+import { createTestArtifactsDir, shouldKeepTestArtifacts } from "../scripts/test-helpers.mjs";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const shotDir = path.join(root, "qa");
-const shotCopyDir = "/workspace/workbench-plan/step9-shots";
+const shotDir = createTestArtifactsDir("pdf-text-ui");
 const LOCAL_PROTOCOLS = new Set(["blob:", "data:", "about:"]);
-const CHROMIUM_140 = process.env.CHROMIUM_140_EXECUTABLE ?? "/home/box/pw-1187-disabled/chromium-1187/chrome-linux/chrome";
+const CHROMIUM_140 = process.env.CHROMIUM_140_EXECUTABLE || null;
 
 let server;
 let browser;
@@ -175,9 +173,7 @@ function statusNote(page, sentence) {
 }
 
 async function shot(page, name) {
-  const target = path.join(shotDir, name);
-  await page.screenshot({ path: target });
-  await copyFile(target, path.join(shotCopyDir, name));
+  await page.screenshot({ path: path.join(shotDir, name) });
 }
 
 async function canvasHasInk(page) {
@@ -224,12 +220,12 @@ before(async () => {
   server = await startLocalWorker();
   browser = await launchBrowser();
   await mkdir(shotDir, { recursive: true });
-  await mkdir(shotCopyDir, { recursive: true });
 });
 
 after(async () => {
   await browser?.close();
   await server?.stop();
+  if (!shouldKeepTestArtifacts()) await rm(shotDir, { recursive: true, force: true });
 });
 
 describe("pdf text ui", { concurrency: false }, () => {
@@ -412,16 +408,30 @@ describe("pdf text ui", { concurrency: false }, () => {
     }
   });
 
-  test("Chromium 140 把带文字的 PDF 画进 canvas", async () => {
-    const oldBrowser = await chromium.launch({
-      headless: true,
-      executablePath: CHROMIUM_140,
-      args: ["--no-sandbox", "--disable-dev-shm-usage"],
-    });
+  test("Chromium 140 或缺失 getOrInsert 环境把带文字的 PDF 画进 canvas", async (t) => {
+    const oldBrowser = CHROMIUM_140
+      ? await chromium.launch({
+          headless: true,
+          executablePath: CHROMIUM_140,
+          args: ["--no-sandbox", "--disable-dev-shm-usage"],
+        })
+      : await launchBrowser();
+    const usePolyfillProbe = !CHROMIUM_140;
+    if (usePolyfillProbe) {
+      t.diagnostic("CHROMIUM_140_EXECUTABLE unset; exercising pdf-compat.js by deleting Map/WeakMap getOrInsert methods");
+    }
     try {
       const created = await createPage("旧浏览器页");
       const session = await openPage(false, oldBrowser);
       const { page, leaked } = session;
+      if (usePolyfillProbe) {
+        await page.addInitScript(() => {
+          for (const proto of [Map.prototype, WeakMap.prototype]) {
+            delete proto.getOrInsert;
+            delete proto.getOrInsertComputed;
+          }
+        });
+      }
       try {
         await openEditor(page, created.id);
         await sendFiles(page, [{ name: "旧浏览器.pdf", bytes: textPdf(1) }]);

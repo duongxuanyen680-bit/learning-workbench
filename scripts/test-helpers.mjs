@@ -53,7 +53,7 @@ export async function createPythonAuditWrapper(dir, realPythonExe, { audit } = {
       "if sys.argv and sys.argv[0] != '-c' and os.environ.get('KAOYAN_ARGV_LOG'):",
       "    with open(os.environ['KAOYAN_ARGV_LOG'], 'a', encoding='utf-8') as fh:",
       "        argv = (['-B'] if sys.flags.dont_write_bytecode else []) + list(sys.argv)",
-      "        fh.write(json.dumps({'argv': argv, 'noB': os.environ.get('PYTHONDONTWRITEBYTECODE'), 'utf8': os.environ.get('PYTHONUTF8'), 'profile': os.environ.get('KAOYAN_PROFILE')}) + '\\n')",
+      "        fh.write(json.dumps({'argv': argv, 'cwd': os.getcwd(), 'noB': os.environ.get('PYTHONDONTWRITEBYTECODE'), 'utf8': os.environ.get('PYTHONUTF8'), 'profile': os.environ.get('KAOYAN_PROFILE')}) + '\\n')",
     ];
     if (audit) {
       lines.push(
@@ -84,7 +84,7 @@ export async function createPythonAuditWrapper(dir, realPythonExe, { audit } = {
   const lines = ["import os, sys, json, runpy"];
   lines.push(
     "with open(os.environ['KAOYAN_ARGV_LOG'], 'a', encoding='utf-8') as fh:",
-    "    fh.write(json.dumps({'argv': sys.argv[1:], 'noB': os.environ.get('PYTHONDONTWRITEBYTECODE'), 'utf8': os.environ.get('PYTHONUTF8'), 'profile': os.environ.get('KAOYAN_PROFILE')}) + '\\n')",
+    "    fh.write(json.dumps({'argv': sys.argv[1:], 'cwd': os.getcwd(), 'noB': os.environ.get('PYTHONDONTWRITEBYTECODE'), 'utf8': os.environ.get('PYTHONUTF8'), 'profile': os.environ.get('KAOYAN_PROFILE')}) + '\\n')",
   );
   if (audit) {
     lines.push(

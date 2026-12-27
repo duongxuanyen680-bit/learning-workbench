@@ -25,9 +25,6 @@ export function resolveKaoyanRepo() {
   if (process.env.KAOYAN_SKILLS_REPO && existsSync(process.env.KAOYAN_SKILLS_REPO)) {
     return process.env.KAOYAN_SKILLS_REPO;
   }
-  if (existsSync("/workspace/kaoyan-skills")) {
-    return "/workspace/kaoyan-skills";
-  }
   return path.resolve(root, "..", "kaoyan-skills");
 }
 

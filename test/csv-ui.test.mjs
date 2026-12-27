@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { mkdir, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
-import { fileURLToPath } from "node:url";
 import { launchBrowser } from "../scripts/browser.mjs";
 import { startLocalWorker } from "../scripts/local-worker.mjs";
+import { createTestArtifactsDir, shouldKeepTestArtifacts } from "../scripts/test-helpers.mjs";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const shotDir = path.join(root, "qa");
+const shotDir = createTestArtifactsDir("csv-ui");
 
 let server;
 let browser;
@@ -63,7 +63,7 @@ async function noHorizontalScroll(page) {
 }
 
 async function readDownload(download) {
-  const file = path.join("/tmp", `wb-download-${Date.now()}-${Math.random().toString(16).slice(2)}`);
+  const file = path.join(tmpdir(), `wb-download-${Date.now()}-${Math.random().toString(16).slice(2)}`);
   await download.saveAs(file);
   try {
     return await readFile(file, "utf8");
@@ -86,6 +86,7 @@ before(async () => {
 after(async () => {
   await browser?.close();
   await server?.stop();
+  if (!shouldKeepTestArtifacts()) await rm(shotDir, { recursive: true, force: true });
 });
 
 describe("导入导出 CSV", { concurrency: false }, () => {

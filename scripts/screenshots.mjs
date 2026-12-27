@@ -1,12 +1,21 @@
-import { execFileSync } from "node:child_process";
 import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { launchBrowser } from "./browser.mjs";
 import { startLocalWorker } from "./local-worker.mjs";
+import { createTestArtifactsDir, runNpm } from "./test-helpers.mjs";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const outDir = path.join(root, "qa", "shots");
+const artifactsDir = createTestArtifactsDir("screenshots");
+const outDir = path.join(artifactsDir, "shots");
+const notionRefPath = process.env.WORKBENCH_NOTION_REF || "";
+
+function buildWeb() {
+  runNpm(["run", "build", "-w", "@workbench/web"], {
+    cwd: process.cwd(),
+    stdio: "inherit",
+    env: { ...process.env, CI: "1" },
+  });
+}
 
 async function seedPage(origin, title, parentId) {
   const response = await fetch(`${origin}/api/pages`, {
@@ -157,14 +166,10 @@ async function putJson(origin, path, body) {
 }
 
 async function shootTables() {
-  execFileSync("npm", ["run", "build", "-w", "@workbench/web"], {
-    cwd: root,
-    stdio: "inherit",
-    env: { ...process.env, CI: "1" },
-  });
+  buildWeb();
   const server = await startLocalWorker();
   const browser = await launchBrowser();
-  const qaDir = path.join(root, "qa");
+  const qaDir = path.join(artifactsDir, "qa");
   await mkdir(qaDir, { recursive: true });
   try {
     const created = await seedPage(server.origin, "整页表格", null);
@@ -325,11 +330,12 @@ async function shootTables() {
     await bulkPage.screenshot({ path: path.join(qaDir, "table-1000-1280.png") });
     await bulkContext.close();
 
-    const ref = await readFile("/workspace/workbench-plan/ref/notion-ref.png");
-    const tableShot = await readFile(path.join(qaDir, "table-1280.png"));
-    const compare = await browser.newContext({ viewport: { width: 2400, height: 900 }, colorScheme: "light" });
-    const comparePage = await compare.newPage();
-    await comparePage.setContent(`<!doctype html>
+    if (notionRefPath && existsSync(notionRefPath)) {
+      const ref = await readFile(notionRefPath);
+      const tableShot = await readFile(path.join(qaDir, "table-1280.png"));
+      const compare = await browser.newContext({ viewport: { width: 2400, height: 900 }, colorScheme: "light" });
+      const comparePage = await compare.newPage();
+      await comparePage.setContent(`<!doctype html>
       <meta charset="utf-8">
       <style>
         html, body { margin: 0; background: #fff; }
@@ -340,8 +346,9 @@ async function shootTables() {
         <img alt="" src="data:image/png;base64,${ref.toString("base64")}">
         <img alt="" src="data:image/png;base64,${tableShot.toString("base64")}">
       </div>`);
-    await comparePage.locator(".row").screenshot({ path: path.join(qaDir, "compare-table.png") });
-    await compare.close();
+      await comparePage.locator(".row").screenshot({ path: path.join(qaDir, "compare-table.png") });
+      await compare.close();
+    }
   } finally {
     await browser.close();
     await server.stop();
@@ -433,7 +440,8 @@ async function paintOf(page) {
 }
 
 async function compareShot(browser, qaDir, name, sourceName = name) {
-  const ref = await readFile("/workspace/workbench-plan/ref/notion-ref.png");
+  if (!notionRefPath || !existsSync(notionRefPath)) return;
+  const ref = await readFile(notionRefPath);
   const shot = await readFile(path.join(qaDir, `${sourceName}-1280.png`));
   const compare = await browser.newContext({ viewport: { width: 2400, height: 900 }, colorScheme: "light" });
   const comparePage = await compare.newPage();
@@ -461,15 +469,11 @@ async function openAdvanced(page) {
 }
 
 async function shootViews() {
-  execFileSync("npm", ["run", "build", "-w", "@workbench/web"], {
-    cwd: root,
-    stdio: "inherit",
-    env: { ...process.env, CI: "1" },
-  });
+  buildWeb();
   const server = await startLocalWorker();
   const browser = await launchBrowser();
-  const qaDir = path.join(root, "qa");
-  const shotsDir = "/workspace/workbench-plan/step6-shots";
+  const qaDir = path.join(artifactsDir, "qa");
+  const shotsDir = path.join(artifactsDir, "step6-shots");
   await mkdir(qaDir, { recursive: true });
   await mkdir(shotsDir, { recursive: true });
   const day = localDay();
@@ -791,15 +795,11 @@ async function assertDarkPaint(page) {
 }
 
 async function shootStep7() {
-  execFileSync("npm", ["run", "build", "-w", "@workbench/web"], {
-    cwd: root,
-    stdio: "inherit",
-    env: { ...process.env, CI: "1" },
-  });
+  buildWeb();
   const server = await startLocalWorker();
   const browser = await launchBrowser();
-  const qaDir = path.join(root, "qa");
-  const shotsDir = "/workspace/workbench-plan/step7-shots";
+  const qaDir = path.join(artifactsDir, "qa");
+  const shotsDir = path.join(artifactsDir, "step7-shots");
   await mkdir(qaDir, { recursive: true });
   await mkdir(shotsDir, { recursive: true });
   const wide = { width: 1280, height: 800 };
@@ -1065,16 +1065,12 @@ async function patchJson(origin, pathname, body) {
 }
 
 async function shootStep8() {
-  execFileSync("npm", ["run", "build", "-w", "@workbench/web"], {
-    cwd: root,
-    stdio: "inherit",
-    env: { ...process.env, CI: "1" },
-  });
+  buildWeb();
   const server = await startLocalWorker();
   const browser = await launchBrowser();
-  const qaDir = path.join(root, "qa");
-  const shotsDir = "/workspace/workbench-plan/step8-shots";
-  const legacyDir = "/workspace/workbench-wt/step8-ui/step8-shots";
+  const qaDir = path.join(artifactsDir, "qa");
+  const shotsDir = path.join(artifactsDir, "step8-shots");
+  const legacyDir = process.env.WORKBENCH_STEP8_LEGACY_DIR || "";
   await mkdir(qaDir, { recursive: true });
   await mkdir(shotsDir, { recursive: true });
   const wide = { width: 1280, height: 800 };
@@ -1286,8 +1282,10 @@ async function shootStep8() {
       "template-560.png",
       "template-dark.png",
     ];
-    for (const name of legacy) {
-      await copyFile(path.join(legacyDir, name), path.join(shotsDir, name));
+    if (legacyDir && existsSync(legacyDir)) {
+      for (const name of legacy) {
+        await copyFile(path.join(legacyDir, name), path.join(shotsDir, name));
+      }
     }
     const generated = [
       ...["scroll", "formula-today", "backlinks", "snapshot", "template"].flatMap((name) => [
@@ -1299,9 +1297,11 @@ async function shootStep8() {
       "snapshot-restore-confirm-1280.png",
     ];
     for (const name of generated) {
-      await copyFile(path.join(qaDir, name), path.join(shotsDir, name));
+      if (existsSync(path.join(qaDir, name))) {
+        await copyFile(path.join(qaDir, name), path.join(shotsDir, name));
+      }
     }
-    const repoShots = path.join(root, "step8-shots");
+    const repoShots = path.join(artifactsDir, "step8-legacy-shots");
     await mkdir(repoShots, { recursive: true });
     for (const name of legacy) {
       await copyFile(path.join(qaDir, name), path.join(repoShots, name));
@@ -1313,15 +1313,11 @@ async function shootStep8() {
 }
 
 async function shootStep9() {
-  execFileSync("npm", ["run", "build", "-w", "@workbench/web"], {
-    cwd: root,
-    stdio: "inherit",
-    env: { ...process.env, CI: "1" },
-  });
+  buildWeb();
   const server = await startLocalWorker();
   const browser = await launchBrowser();
-  const qaDir = path.join(root, "qa");
-  const shotsDir = "/workspace/workbench-plan/step9-shots";
+  const qaDir = path.join(artifactsDir, "qa");
+  const shotsDir = path.join(artifactsDir, "step9-shots");
   await mkdir(qaDir, { recursive: true });
   await mkdir(shotsDir, { recursive: true });
   const wide = { width: 1280, height: 800 };
@@ -1506,11 +1502,7 @@ const shots = [
   { name: "reduced", width: 1280, height: 800, colorScheme: "light", reducedMotion: "reduce" },
 ];
 
-execFileSync("npm", ["run", "build", "-w", "@workbench/web"], {
-  cwd: root,
-  stdio: "inherit",
-  env: { ...process.env, CI: "1" },
-});
+buildWeb();
 
 const server = await startLocalWorker();
 const browser = await launchBrowser();
@@ -1577,11 +1569,12 @@ try {
   await demoPage.screenshot({ path: path.join(outDir, "home-demo.png") });
   await demoContext.close();
 
-  const ref = await readFile("/workspace/workbench-plan/ref/notion-ref.png");
-  const home = await readFile(path.join(outDir, "home-demo.png"));
-  const compare = await browser.newContext({ viewport: { width: 2400, height: 900 }, colorScheme: "light" });
-  const comparePage = await compare.newPage();
-  await comparePage.setContent(`<!doctype html>
+  const ref = notionRefPath && existsSync(notionRefPath) ? await readFile(notionRefPath) : null;
+  if (ref) {
+    const home = await readFile(path.join(outDir, "home-demo.png"));
+    const compare = await browser.newContext({ viewport: { width: 2400, height: 900 }, colorScheme: "light" });
+    const comparePage = await compare.newPage();
+    await comparePage.setContent(`<!doctype html>
     <meta charset="utf-8">
     <style>
       html, body { margin: 0; background: #fff; }
@@ -1592,8 +1585,9 @@ try {
       <img alt="" src="data:image/png;base64,${ref.toString("base64")}">
       <img alt="" src="data:image/png;base64,${home.toString("base64")}">
     </div>`);
-  await comparePage.locator(".row").screenshot({ path: path.join(outDir, "compare-ref.png") });
-  await compare.close();
+    await comparePage.locator(".row").screenshot({ path: path.join(outDir, "compare-ref.png") });
+    await compare.close();
+  }
 
   const cleared = await fetch(`${server.origin}/api/preferences`, { method: "DELETE" });
   if (!cleared.ok) {
@@ -1672,10 +1666,11 @@ try {
   await narrowPage.screenshot({ path: path.join(outDir, "polish-560-open.png") });
   await narrowContext.close();
 
-  const listShot = await readFile(path.join(outDir, "materials-list-1280.png"));
-  const libraryCompare = await browser.newContext({ viewport: { width: 2400, height: 900 }, colorScheme: "light" });
-  const libraryComparePage = await libraryCompare.newPage();
-  await libraryComparePage.setContent(`<!doctype html>
+  if (ref) {
+    const listShot = await readFile(path.join(outDir, "materials-list-1280.png"));
+    const libraryCompare = await browser.newContext({ viewport: { width: 2400, height: 900 }, colorScheme: "light" });
+    const libraryComparePage = await libraryCompare.newPage();
+    await libraryComparePage.setContent(`<!doctype html>
     <meta charset="utf-8">
     <style>
       html, body { margin: 0; background: #fff; }
@@ -1686,8 +1681,9 @@ try {
       <img alt="" src="data:image/png;base64,${ref.toString("base64")}">
       <img alt="" src="data:image/png;base64,${listShot.toString("base64")}">
     </div>`);
-  await libraryComparePage.locator(".row").screenshot({ path: path.join(outDir, "compare-library.png") });
-  await libraryCompare.close();
+    await libraryComparePage.locator(".row").screenshot({ path: path.join(outDir, "compare-library.png") });
+    await libraryCompare.close();
+  }
 
   const note = await seedPage(server.origin, "极限", null);
   let slashNote = null;
@@ -1998,10 +1994,11 @@ try {
   await closeSlash(editorPage);
   await editorContext.close();
 
-  const editorShot = await readFile(path.join(outDir, "materials-editor-1280.png"));
-  const editorCompare = await browser.newContext({ viewport: { width: 2400, height: 900 }, colorScheme: "light" });
-  const editorComparePage = await editorCompare.newPage();
-  await editorComparePage.setContent(`<!doctype html>
+  if (ref) {
+    const editorShot = await readFile(path.join(outDir, "materials-editor-1280.png"));
+    const editorCompare = await browser.newContext({ viewport: { width: 2400, height: 900 }, colorScheme: "light" });
+    const editorComparePage = await editorCompare.newPage();
+    await editorComparePage.setContent(`<!doctype html>
     <meta charset="utf-8">
     <style>
       html, body { margin: 0; background: #fff; }
@@ -2012,8 +2009,9 @@ try {
       <img alt="" src="data:image/png;base64,${ref.toString("base64")}">
       <img alt="" src="data:image/png;base64,${editorShot.toString("base64")}">
     </div>`);
-  await editorComparePage.locator(".row").screenshot({ path: path.join(outDir, "compare-editor.png") });
-  await editorCompare.close();
+    await editorComparePage.locator(".row").screenshot({ path: path.join(outDir, "compare-editor.png") });
+    await editorCompare.close();
+  }
 
   const pdfBytes = onePagePdf();
   await uploadReady(server.origin, "课堂笔记.png", "image/png", TINY_PNG);
@@ -2091,7 +2089,7 @@ try {
     throw new Error(`progress bar box ${JSON.stringify(progressBox)}`);
   }
   await progressPage.screenshot({ path: path.join(outDir, "files-upload-progress.png") });
-  await writeFile("/tmp/step4-progress.txt", progressSeen);
+  await writeFile(path.join(artifactsDir, "step4-progress.txt"), progressSeen);
   await cdp.send("Network.emulateNetworkConditions", {
     offline: false,
     latency: 0,
@@ -2164,7 +2162,7 @@ try {
     const style = getComputedStyle(canvas);
     return { margin: style.margin, width: style.width, height: style.height };
   });
-  await writeFile("/tmp/step4-pdf-canvas.txt", JSON.stringify(canvasBox));
+  await writeFile(path.join(artifactsDir, "step4-pdf-canvas.txt"), JSON.stringify(canvasBox));
   await mixedPage.screenshot({ path: path.join(outDir, "editor-files-1280.png") });
   await mixedContext.close();
 
@@ -2206,7 +2204,7 @@ try {
   if (!searchPaint.shadow.includes("rgba(31, 31, 31, 0.05)")) {
     throw new Error(`search shadow ${searchPaint.shadow}`);
   }
-  await writeFile("/tmp/step4-search-paint.txt", JSON.stringify(searchPaint));
+  await writeFile(path.join(artifactsDir, "step4-search-paint.txt"), JSON.stringify(searchPaint));
   await searchPage.screenshot({ path: path.join(outDir, "search-palette-1280.png") });
   await searchContext.close();
 
@@ -2231,7 +2229,7 @@ try {
   if (darkPaint.page !== "rgb(14, 19, 26)" || darkPaint.side !== "rgb(23, 28, 36)" || darkPaint.title !== "rgb(255, 255, 255)") {
     throw new Error(`files dark paint ${JSON.stringify(darkPaint)}`);
   }
-  await writeFile("/tmp/step4-files-dark.txt", JSON.stringify(darkPaint));
+  await writeFile(path.join(artifactsDir, "step4-files-dark.txt"), JSON.stringify(darkPaint));
   await filesDarkPage.screenshot({ path: path.join(outDir, "files-dark.png") });
   await filesDark.close();
 
@@ -2268,10 +2266,11 @@ try {
   await filesNarrowPage.screenshot({ path: path.join(outDir, "files-560.png") });
   await filesNarrow.close();
 
-  const filesShot = await readFile(path.join(outDir, "files-1280.png"));
-  const filesCompare = await browser.newContext({ viewport: { width: 2400, height: 900 }, colorScheme: "light" });
-  const filesComparePage = await filesCompare.newPage();
-  await filesComparePage.setContent(`<!doctype html>
+  if (ref) {
+    const filesShot = await readFile(path.join(outDir, "files-1280.png"));
+    const filesCompare = await browser.newContext({ viewport: { width: 2400, height: 900 }, colorScheme: "light" });
+    const filesComparePage = await filesCompare.newPage();
+    await filesComparePage.setContent(`<!doctype html>
     <meta charset="utf-8">
     <style>
       html, body { margin: 0; background: #fff; }
@@ -2282,10 +2281,11 @@ try {
       <img alt="" src="data:image/png;base64,${ref.toString("base64")}">
       <img alt="" src="data:image/png;base64,${filesShot.toString("base64")}">
     </div>`);
-  await filesComparePage.locator(".row").screenshot({ path: path.join(outDir, "compare-files.png") });
-  await filesCompare.close();
+    await filesComparePage.locator(".row").screenshot({ path: path.join(outDir, "compare-files.png") });
+    await filesCompare.close();
+  }
 
-  const stepShots = "/workspace/workbench-plan/step4-shots";
+  const stepShots = path.join(artifactsDir, "step4-shots");
   await mkdir(stepShots, { recursive: true });
   for (const name of [
     "files-1280.png",
@@ -2296,7 +2296,9 @@ try {
     "files-560.png",
     "compare-files.png",
   ]) {
-    await copyFile(path.join(outDir, name), path.join(stepShots, name));
+    if (existsSync(path.join(outDir, name))) {
+      await copyFile(path.join(outDir, name), path.join(stepShots, name));
+    }
   }
 } finally {
   await browser.close();
