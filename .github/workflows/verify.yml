@@ -104,6 +104,8 @@ jobs:
           npm run pack:linux
           npm run pack:win
       - name: Pack tests
+        env:
+          WORKBENCH_REQUIRE_WIN_PACK: "1"
         run: xvfb-run -a npm run test:pack
       - name: Check clean working tree
         run: test -z "$(git status --short)"
@@ -140,10 +142,11 @@ jobs:
         run: npx playwright install chromium
       - name: Build
         run: npm run build
-      # Moves into full blocking `npm run test:unit` after Work Order 04 fixes
-      # `fs-object-store.test.mjs` L169 concurrent rename EPERM on Windows.
+      # Skips only the single WO04 concurrent-rename EPERM test inside
+      # `fs-object-store.test.mjs`; the other 13 storage safety tests stay blocking.
+      # `files.test.mjs:752` remains unskipped until Work Order 04 hardens it.
       - name: Unit tests (blocking subset)
-        run: node --test --test-concurrency=1 test/boundaries.test.mjs test/bundle.test.mjs test/http-node.test.mjs test/licenses.test.mjs test/mirror.test.mjs test/repo-hygiene.test.mjs test/review-queue.test.mjs test/sqlite-d1.test.mjs
+        run: node --test --test-concurrency=1 --test-skip-pattern="并发覆盖同一 key 时读到的始终是某一次完整写入" test/boundaries.test.mjs test/bundle.test.mjs test/fs-object-store.test.mjs test/http-node.test.mjs test/licenses.test.mjs test/mirror.test.mjs test/repo-hygiene.test.mjs test/review-queue.test.mjs test/sqlite-d1.test.mjs
       - name: Kaoyan tests
         run: npm run test:kaoyan
       - name: API tests

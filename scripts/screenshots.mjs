@@ -440,7 +440,7 @@ async function paintOf(page) {
 }
 
 async function compareShot(browser, qaDir, name, sourceName = name) {
-  if (!notionRefPath || !existsSync(notionRefPath)) return;
+  if (!notionRefPath || !existsSync(notionRefPath) || !existsSync(path.join(qaDir, `${sourceName}-1280.png`))) return;
   const ref = await readFile(notionRefPath);
   const shot = await readFile(path.join(qaDir, `${sourceName}-1280.png`));
   const compare = await browser.newContext({ viewport: { width: 2400, height: 900 }, colorScheme: "light" });
@@ -762,7 +762,8 @@ async function shootViews() {
       "6d-title-hover-1280.png",
     ];
     for (const name of names) {
-      await copyFile(path.join(qaDir, name), path.join(shotsDir, name));
+      const src = path.join(qaDir, name);
+      if (existsSync(src)) await copyFile(src, path.join(shotsDir, name));
     }
   } finally {
     await browser.close();
@@ -1032,7 +1033,8 @@ async function shootStep7() {
       `compare-${name}.png`,
     ]);
     for (const name of names) {
-      await copyFile(path.join(qaDir, name), path.join(shotsDir, name));
+      const src = path.join(qaDir, name);
+      if (existsSync(src)) await copyFile(src, path.join(shotsDir, name));
     }
   } finally {
     await browser.close();
@@ -1304,7 +1306,8 @@ async function shootStep8() {
     const repoShots = path.join(artifactsDir, "step8-legacy-shots");
     await mkdir(repoShots, { recursive: true });
     for (const name of legacy) {
-      await copyFile(path.join(qaDir, name), path.join(repoShots, name));
+      const src = path.join(qaDir, name);
+      if (existsSync(src)) await copyFile(src, path.join(repoShots, name));
     }
   } finally {
     await browser.close();
@@ -1460,8 +1463,11 @@ async function shootStep9() {
       "compare-zip.png",
       "compare-pdf.png",
     ];
+    const inputDir = process.env.WORKBENCH_SCREENSHOTS_INPUT_DIR || "";
     for (const name of names) {
-      await copyFile(path.join(qaDir, name), path.join(shotsDir, name));
+      const localSrc = path.join(qaDir, name);
+      const src = existsSync(localSrc) ? localSrc : (inputDir ? path.join(inputDir, name) : "");
+      if (src && existsSync(src)) await copyFile(src, path.join(shotsDir, name));
     }
   } finally {
     await browser.close();

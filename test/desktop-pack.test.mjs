@@ -12,7 +12,7 @@ import {
   resolvePythonBin,
   stopProcessTree,
 } from "../scripts/desktop-session.mjs";
-import { realTmpdir } from "../scripts/test-helpers.mjs";
+import { realTmpdir, runNpm } from "../scripts/test-helpers.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const packRoot = path.join(root, "dist-pack");
@@ -39,6 +39,15 @@ function walk(dir, files = []) {
 
 function requireArtifact(target, hint) {
   assert.ok(existsSync(target), `缺少 ${path.relative(root, target)}，请先运行 ${hint}`);
+}
+
+function ensureNativeArtifact(t) {
+  const binary = path.join(nativeAppDir, nativeBinary);
+  if (!existsSync(binary)) {
+    const script = process.platform === "win32" ? "pack:win" : "pack:linux";
+    t.diagnostic(`缺少 ${path.relative(root, binary)}，运行 npm run ${script}`);
+    runNpm(["run", script], { cwd: root, stdio: "inherit" });
+  }
 }
 
 function assertAppLayout(appDir) {
@@ -221,7 +230,8 @@ const nativeAppDir = process.platform === "win32" ? winDir : linuxDir;
 const nativeBinary = process.platform === "win32" ? "workbench.exe" : "workbench";
 const nativeLabel = process.platform === "win32" ? "Windows" : "Linux";
 
-test(`${nativeLabel} 打包产物结构完整，且不含 node_modules、Python、kaoyan-skills 或开发机路径`, () => {
+test(`${nativeLabel} 打包产物结构完整，且不含 node_modules、Python、kaoyan-skills 或开发机路径`, (t) => {
+  ensureNativeArtifact(t);
   requireArtifact(path.join(nativeAppDir, nativeBinary), process.platform === "win32" ? "npm run pack:win" : "npm run pack:linux");
   if (process.platform !== "win32") {
     assert.ok(statSync(path.join(nativeAppDir, nativeBinary)).mode & 0o111, "workbench 应可执行");
@@ -230,15 +240,22 @@ test(`${nativeLabel} 打包产物结构完整，且不含 node_modules、Python�
 });
 
 test(`${nativeLabel} 打包产物冷启动：窗口渲染侧栏，数据落在临时 --user-data-dir，重启后仍在`, async (t) => {
+  ensureNativeArtifact(t);
   await runPackColdStart(t, nativeAppDir, nativeBinary, nativeLabel);
 });
 
 test(`${nativeLabel} 打包产物运行时不监听任何业务 TCP 端口`, async (t) => {
+  ensureNativeArtifact(t);
   await runPackZeroPorts(t, nativeAppDir, nativeBinary);
 });
 
 test("win32-x64 打包产物结构：workbench.exe 为 PE 文件，布局、语言包裁剪与字体裁剪齐全", (t) => {
   const exe = path.join(winDir, "workbench.exe");
+  if (process.platform !== "win32" && process.env.WORKBENCH_REQUIRE_WIN_PACK !== "1" && !existsSync(exe)) {
+    t.diagnostic("WIN32_PACK_ARTIFACT_NOT_PRESENT");
+    t.skip("win32-x64 artifact not prebuilt on non-Windows; run npm run pack:win or set WORKBENCH_REQUIRE_WIN_PACK=1");
+    return;
+  }
   requireArtifact(exe, "npm run pack:win");
   assert.equal(readFileSync(exe).subarray(0, 2).toString("latin1"), "MZ");
   assertAppLayout(winDir);
@@ -248,7 +265,12 @@ test("win32-x64 打包产物结构：workbench.exe 为 PE 文件，布局、语�
   }
 });
 
-test("win32-x64 便携 zip 可由 zipfile 列出 workbench.exe 与 resources/app", () => {
+test("win32-x64 便携 zip 可由 zipfile 列出 workbench.exe 与 resources/app", (t) => {
+  if (process.platform !== "win32" && process.env.WORKBENCH_REQUIRE_WIN_PACK !== "1" && !existsSync(winZip)) {
+    t.diagnostic("WIN32_PACK_ARTIFACT_NOT_PRESENT");
+    t.skip("win32-x64 artifact not prebuilt on non-Windows; run npm run pack:win or set WORKBENCH_REQUIRE_WIN_PACK=1");
+    return;
+  }
   requireArtifact(winZip, "npm run pack:win");
   const names = JSON.parse(execFileSync(resolvePythonBin(), ["-B", "-c", "import json, sys, zipfile; print(json.dumps(zipfile.ZipFile(sys.argv[1]).namelist()))", winZip], {
     encoding: "utf8",
