@@ -5,6 +5,7 @@ import { basename, dirname, extname, isAbsolute, relative, resolve, sep } from "
 export const HTML_REGISTRY_FILE = "html-registry.json";
 
 export type HtmlEntryKind = "file" | "directory";
+export type HtmlAuthMode = "file-only" | "companion-assets" | "directory";
 
 export interface HtmlEntry {
   id: string;
@@ -13,7 +14,31 @@ export interface HtmlEntry {
   title: string;
   group: string;
   favorite: boolean;
+  authMode: HtmlAuthMode;
+  allowedFiles: string[];
+  assetsDir: string | null;
+  allowDataAssets: boolean;
+  allowForms: boolean;
+  legacyAuthPending: boolean;
 }
+
+export interface HtmlAuthorizationPatch {
+  mode?: "file-only" | "companion-assets";
+  allowedFiles?: string[];
+  assetsDir?: string | null;
+  allowDataAssets?: boolean;
+  allowForms?: boolean;
+  confirmLegacy?: boolean;
+}
+
+export interface HtmlRelocateInput {
+  path: string;
+  trustConfirmed: boolean;
+}
+
+type EntryChangeResult<Code extends string> =
+  | { ok: true; entry: HtmlEntryView }
+  | { ok: false; code: "NOT_FOUND" | "INVALID_PATH" | Code; message: string };
 
 export interface HtmlEntryView extends HtmlEntry {
   files: string[];
@@ -43,19 +68,33 @@ export function isHtmlFileName(name: string): boolean {
 }
 
 export function whitelistRootOf(entry: HtmlEntry): string {
-  return entry.kind === "file" ? dirname(entry.path) : entry.path;
+  return entry.path;
 }
 
-function escapesRoot(root: string, target: string): boolean {
-  const rel = relative(root, target);
+export function isFilesystemRoot(dirPath: string): boolean {
+  const absolute = resolve(dirPath);
+  return dirname(absolute) === absolute;
+}
+
+export function normalizeComparePath(p: string): string {
+  const path = p.replace(/^\\\\\?\\UNC\\/i, "\\\\").replace(/^\\\\\?\\/, "");
+  return process.platform === "win32" ? path.toLowerCase() : path;
+}
+
+export function escapesRoot(root: string, target: string): boolean {
+  const rel = relative(normalizeComparePath(root), normalizeComparePath(target));
   return rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel);
+}
+
+function isAbsolutePath(value: unknown): value is string {
+  return typeof value === "string" && value.trim() !== "" && isAbsolute(value);
 }
 
 export async function validateEntryPath(
   candidate: unknown,
   expectedKind?: HtmlEntryKind,
 ): Promise<ValidatedEntryPath | null> {
-  if (typeof candidate !== "string" || candidate.trim() === "" || !isAbsolute(candidate)) {
+  if (!isAbsolutePath(candidate)) {
     return null;
   }
   let real: string;
@@ -75,7 +114,7 @@ export async function validateEntryPath(
     return { kind: "file", path: real, defaultTitle: stem || basename(real) };
   }
   if (info.isDirectory()) {
-    if (expectedKind === "file") {
+    if (expectedKind === "file" || isFilesystemRoot(real)) {
       return null;
     }
     return { kind: "directory", path: real, defaultTitle: basename(real) || real };
@@ -83,7 +122,19 @@ export async function validateEntryPath(
   return null;
 }
 
-function parseEntry(raw: unknown): HtmlEntry | null {
+function defaultAuthorization(kind: HtmlEntryKind, legacy = false) {
+  const authMode: HtmlAuthMode = kind === "directory" ? "directory" : "file-only";
+  return {
+    authMode,
+    allowedFiles: [] as string[],
+    assetsDir: null,
+    allowDataAssets: false,
+    allowForms: false,
+    legacyAuthPending: legacy && kind === "file",
+  };
+}
+
+function parseEntry(raw: unknown, version: 1 | 2): HtmlEntry | null {
   if (typeof raw !== "object" || raw === null) {
     return null;
   }
@@ -97,9 +148,8 @@ function parseEntry(raw: unknown): HtmlEntry | null {
   if (
     !ENTRY_ID_RE.test(id) ||
     (kind !== "file" && kind !== "directory") ||
-    typeof entryPath !== "string" ||
-    entryPath.trim() === "" ||
-    !isAbsolute(entryPath) ||
+    !isAbsolutePath(entryPath) ||
+    (kind === "directory" && isFilesystemRoot(entryPath)) ||
     typeof title !== "string" ||
     title.trim() === "" ||
     typeof group !== "string" ||
@@ -107,14 +157,31 @@ function parseEntry(raw: unknown): HtmlEntry | null {
   ) {
     return null;
   }
-  return {
+  const entry: HtmlEntry = {
     id,
     kind,
     path: resolve(entryPath),
     title: title.trim(),
     group: group.trim(),
     favorite,
+    ...defaultAuthorization(kind, version === 1),
   };
+  if (version === 1) return entry;
+
+  const { authMode, allowedFiles, assetsDir, allowDataAssets, allowForms, legacyAuthPending } = obj;
+  if (
+    !Array.isArray(allowedFiles) || !allowedFiles.every(isAbsolutePath) ||
+    (assetsDir !== null && (!isAbsolutePath(assetsDir) || isFilesystemRoot(assetsDir))) ||
+    typeof allowDataAssets !== "boolean" || typeof allowForms !== "boolean" ||
+    typeof legacyAuthPending !== "boolean"
+  ) return null;
+
+  const hasGrants = allowedFiles.length > 0 || assetsDir !== null;
+  const expectedMode = kind === "directory" ? "directory" : hasGrants ? "companion-assets" : "file-only";
+  if (authMode !== expectedMode ||
+      (kind === "directory" && (hasGrants || legacyAuthPending)) ||
+      (legacyAuthPending && (hasGrants || allowDataAssets || allowForms))) return null;
+  return { ...entry, authMode: expectedMode, allowedFiles, assetsDir, allowDataAssets, allowForms, legacyAuthPending };
 }
 
 export async function readHtmlRegistry(dataDir: string): Promise<HtmlRegistryReadResult> {
@@ -140,14 +207,14 @@ export async function readHtmlRegistry(dataDir: string): Promise<HtmlRegistryRea
     return { entries: [], error: "HTML 展台清单结构无效，已按空列表打开" };
   }
   const root = parsed as Record<string, unknown>;
-  if (root.version !== 1 || !Array.isArray(root.entries)) {
+  if ((root.version !== 1 && root.version !== 2) || !Array.isArray(root.entries)) {
     return { entries: [], error: "HTML 展台清单版本不受支持，已按空列表打开" };
   }
 
   const seen = new Set<string>();
   const entries: HtmlEntry[] = [];
   for (const item of root.entries) {
-    const entry = parseEntry(item);
+    const entry = parseEntry(item, root.version);
     if (entry === null || seen.has(entry.id)) {
       return { entries: [], error: "HTML 展台清单包含无效条目，已按空列表打开" };
     }
@@ -161,7 +228,7 @@ export async function writeHtmlRegistry(dataDir: string, entries: readonly HtmlE
   await mkdir(dataDir, { recursive: true });
   const target = htmlRegistryPath(dataDir);
   const temp = `${target}.${process.pid}.${randomUUID()}.tmp`;
-  const payload = { version: 1 as const, entries };
+  const payload = { version: 2 as const, entries };
   try {
     await writeFile(temp, `${JSON.stringify(payload, null, 2)}\n`, { encoding: "utf8", flush: true });
     await rename(temp, target);
@@ -229,7 +296,8 @@ export async function describeHtmlEntry(entry: HtmlEntry): Promise<HtmlEntryView
   try {
     realRoot = await realpath(entry.path);
     const info = await stat(realRoot);
-    if (!info.isDirectory()) {
+    if (!info.isDirectory() || isFilesystemRoot(realRoot) ||
+        normalizeComparePath(realRoot) !== normalizeComparePath(entry.path)) {
       return { ...entry, files: [], missing: true };
     }
   } catch {
@@ -240,6 +308,37 @@ export async function describeHtmlEntry(entry: HtmlEntry): Promise<HtmlEntryView
   await scanDirectoryHtmlFiles(realRoot, realRoot, new Set([realRoot]), collected);
   collected.sort((a, b) => a.localeCompare(b));
   return { ...entry, files: collected, missing: false };
+}
+
+export function isHtmlAuthorizationPatch(value: unknown): value is HtmlAuthorizationPatch {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const fields = Object.entries(value);
+  return fields.length > 0 && fields.every(([key, item]) => {
+    switch (key) {
+      case "mode": return item === "file-only" || item === "companion-assets";
+      case "allowedFiles": return Array.isArray(item) && item.every((path) => typeof path === "string");
+      case "assetsDir": return item === null || typeof item === "string";
+      case "allowDataAssets":
+      case "allowForms":
+      case "confirmLegacy": return typeof item === "boolean";
+      default: return false;
+    }
+  });
+}
+
+async function validateCompanionFiles(paths: string[]): Promise<string[] | null> {
+  const files = new Map<string, string>();
+  try {
+    for (const path of paths) {
+      if (!isAbsolutePath(path)) return null;
+      const real = await realpath(path);
+      if (!(await stat(real)).isFile()) return null;
+      files.set(normalizeComparePath(real), real);
+    }
+  } catch {
+    return null;
+  }
+  return [...files.values()];
 }
 
 export class HtmlRegistryStore {
@@ -305,6 +404,7 @@ export class HtmlRegistryStore {
       title,
       group,
       favorite,
+      ...defaultAuthorization(validated.kind),
     };
     await this.enqueue(async () => {
       const next = [...this.entries, entry];
@@ -318,27 +418,93 @@ export class HtmlRegistryStore {
     id: string,
     patch: { title?: string; group?: string; favorite?: boolean },
   ): Promise<HtmlEntryView | null> {
-    let updated: HtmlEntry | null = null;
-    await this.enqueue(async () => {
-      const key = id.toLowerCase();
-      const index = this.entries.findIndex((entry) => entry.id === key);
-      if (index === -1) {
-        return;
-      }
-      const current = this.entries[index]!;
-      const nextEntry: HtmlEntry = {
+    const updated = await this.enqueue(async () => {
+      const current = this.get(id);
+      if (!current) return null;
+      return this.replace({
         ...current,
         title: patch.title !== undefined ? patch.title.trim() : current.title,
         group: patch.group !== undefined ? patch.group.trim() : current.group,
         favorite: patch.favorite !== undefined ? patch.favorite : current.favorite,
-      };
-      const next = [...this.entries];
-      next[index] = nextEntry;
-      await writeHtmlRegistry(this.dataDir, next);
-      this.setEntries(next, null);
-      updated = nextEntry;
+      });
     });
     return updated === null ? null : describeHtmlEntry(updated);
+  }
+
+  private async replace(entry: HtmlEntry): Promise<HtmlEntry> {
+    const next = this.entries.map((item) => item.id === entry.id ? entry : item);
+    await writeHtmlRegistry(this.dataDir, next);
+    this.setEntries(next, null);
+    return entry;
+  }
+
+  async updateAuthorization(id: string, patch: HtmlAuthorizationPatch): Promise<EntryChangeResult<"INVALID_INPUT">> {
+    return this.enqueue<EntryChangeResult<"INVALID_INPUT">>(async () => {
+      const current = this.get(id);
+      if (!current) return { ok: false, code: "NOT_FOUND", message: "未找到该展台项目" };
+      const files = patch?.allowedFiles;
+      if (current.kind === "file" && Array.isArray(files) && !files.every(isAbsolutePath)) {
+        return { ok: false, code: "INVALID_PATH", message: "伴随文件路径无效" };
+      }
+      if (!isHtmlAuthorizationPatch(patch)) {
+        return { ok: false, code: "INVALID_INPUT", message: "无效的授权设置" };
+      }
+      const next = {
+        ...current,
+        allowDataAssets: patch.allowDataAssets ?? current.allowDataAssets,
+        allowForms: patch.allowForms ?? current.allowForms,
+      };
+      if (current.kind === "directory") {
+        if (patch.mode !== undefined || patch.allowedFiles !== undefined || patch.assetsDir !== undefined) {
+          return { ok: false, code: "INVALID_INPUT", message: "目录条目不支持单文件授权设置" };
+        }
+      } else {
+        if (patch.mode === "file-only") {
+          if (patch.allowedFiles?.length || patch.assetsDir != null) {
+            return { ok: false, code: "INVALID_INPUT", message: "仅授权当前文件时不能添加伴随资源" };
+          }
+          next.allowedFiles = [];
+          next.assetsDir = null;
+        }
+        if (files !== undefined) {
+          const validated = await validateCompanionFiles(files);
+          if (!validated) return { ok: false, code: "INVALID_PATH", message: "伴随文件路径无效" };
+          next.allowedFiles = validated;
+        }
+        if (patch.assetsDir === null) {
+          next.assetsDir = null;
+        } else if (patch.assetsDir !== undefined) {
+          const dir = await validateEntryPath(patch.assetsDir, "directory");
+          if (!dir) return { ok: false, code: "INVALID_PATH", message: "资源目录路径无效" };
+          next.assetsDir = dir.path;
+        }
+        next.authMode = next.allowedFiles.length > 0 || next.assetsDir !== null ? "companion-assets" : "file-only";
+      }
+      if (patch.confirmLegacy || Object.keys(patch).some((key) => key !== "confirmLegacy")) {
+        next.legacyAuthPending = false;
+      }
+      await this.replace(next);
+      return { ok: true, entry: await describeHtmlEntry(next) };
+    });
+  }
+
+  async relocate(id: string, input: HtmlRelocateInput): Promise<EntryChangeResult<"CONFIRM_REQUIRED">> {
+    return this.enqueue<EntryChangeResult<"CONFIRM_REQUIRED">>(async () => {
+      const current = this.get(id);
+      if (!current) return { ok: false, code: "NOT_FOUND", message: "未找到该展台项目" };
+      if (input.trustConfirmed !== true) {
+        return { ok: false, code: "CONFIRM_REQUIRED", message: "请确认新路径内容可信后再重定位" };
+      }
+      const validated = await validateEntryPath(input.path, current.kind);
+      if (!validated) return { ok: false, code: "INVALID_PATH", message: "新路径无效或与原条目类型不符" };
+      const next = await this.replace({
+        ...current,
+        ...defaultAuthorization(current.kind),
+        path: validated.path,
+        allowForms: current.allowForms,
+      });
+      return { ok: true, entry: await describeHtmlEntry(next) };
+    });
   }
 
   async remove(id: string): Promise<boolean> {

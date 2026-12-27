@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld(
     confirmDefaultDataDir: () => ipcRenderer.invoke("workbench:data-dir:default"),
     pickDataDir: (options?: { migrate?: boolean }) => ipcRenderer.invoke("workbench:data-dir:pick", options),
     pickHtmlFile: () => ipcRenderer.invoke("workbench:html:pick-file"),
+    pickHtmlAssetFiles: () => ipcRenderer.invoke("workbench:html:pick-asset-files"),
     pickHtmlDirectory: () => ipcRenderer.invoke("workbench:html:pick-dir"),
     revealHtmlEntry: (id: string) => ipcRenderer.invoke("workbench:html:reveal", id),
     pickKaoyanProfile: () => ipcRenderer.invoke("workbench:kaoyan:pick-profile"),

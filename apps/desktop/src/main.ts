@@ -10,6 +10,7 @@ import {
   shell,
   type IpcMainInvokeEvent,
   type MenuItemConstructorOptions,
+  type OpenDialogOptions,
 } from "electron";
 import { access, mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -32,6 +33,7 @@ import { createKaoyanApiHandler, KaoyanService } from "./kaoyan-api";
 import { KaoyanBridge } from "./kaoyan-bridge";
 import { KaoyanConfigStore, type KaoyanConfig, type KaoyanConfigLoad } from "./kaoyan-config";
 import {
+  HtmlBlockedTracker,
   LOCAL_HTML_SCHEME_PRIVILEGE,
   extractLocalHtmlEntryId,
   installLocalHtmlProtocol,
@@ -127,6 +129,7 @@ const SCHEDULED_INITIAL_DELAY_MS = 10_000;
 const SCHEDULED_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const WINDOW_STATE_DEBOUNCE_MS = 300;
 const htmlRegistry = new HtmlRegistryStore();
+const htmlBlocked = new HtmlBlockedTracker();
 const kaoyan = new KaoyanService({
   config: new KaoyanConfigStore(),
   createBridge: () => new KaoyanBridge(),
@@ -527,19 +530,6 @@ function isLocalHtmlOrigin(value: string | undefined): boolean {
   return typeof value === "string" && value.startsWith("local-html://");
 }
 
-/** 请求是否来自舱 3：initiator/referrer 为 local-html，或请求框及其父框链上出现 local-html（覆盖嵌套 about:blank）。 */
-function isRequestFromLocalHtml(details: {
-  frame?: NavigationFrame | null;
-  initiatorOrigin?: string;
-  referrer: string;
-}): boolean {
-  if (isLocalHtmlOrigin(details.initiatorOrigin) || isLocalHtmlOrigin(details.referrer)) {
-    return true;
-  }
-  const frame = details.frame;
-  return frame != null && findLocalHtmlOwnerUrl(frame) !== undefined;
-}
-
 function isExternalHttpUrl(rawUrl: string): boolean {
   try {
     const protocolName = new URL(rawUrl).protocol;
@@ -565,8 +555,17 @@ function isExternalNetworkUrl(rawUrl: string): boolean {
 
 function installLocalHtmlNetworkBlock(): void {
   session.defaultSession.webRequest.onBeforeRequest((details, callback) => {
-    const cancel = isExternalNetworkUrl(details.url) && isRequestFromLocalHtml(details);
-    callback({ cancel });
+    if (!isExternalNetworkUrl(details.url)) {
+      callback({ cancel: false });
+      return;
+    }
+    const entryId = extractLocalHtmlEntryId(details.initiatorOrigin ?? "") ??
+      extractLocalHtmlEntryId(details.referrer) ??
+      (details.frame ? extractLocalHtmlEntryId(findLocalHtmlOwnerUrl(details.frame) ?? "") : null);
+    if (entryId) {
+      htmlBlocked.record(entryId, { target: details.url, reason: "external-network", status: null });
+    }
+    callback({ cancel: !!entryId || isLocalHtmlOrigin(details.initiatorOrigin) || isLocalHtmlOrigin(details.referrer) });
   });
 }
 
@@ -930,6 +929,20 @@ function registerDesktopIpc(): void {
     return { status: "picked", path: chosen };
   });
 
+  ipcMain.handle("workbench:html:pick-asset-files", async (event) => {
+    if (!isTrustedSender(event)) {
+      throw new Error("Forbidden sender");
+    }
+    const sender = BrowserWindow.fromWebContents(event.sender);
+    const options: OpenDialogOptions = { properties: ["openFile", "multiSelections"] };
+    const picked = sender === null
+      ? await dialog.showOpenDialog(options)
+      : await dialog.showOpenDialog(sender, options);
+    return picked.canceled || picked.filePaths.length === 0
+      ? { status: "cancelled" }
+      : { status: "picked", paths: picked.filePaths };
+  });
+
   ipcMain.handle("workbench:html:pick-dir", async (event): Promise<PickHtmlPathResult> => {
     if (!isTrustedSender(event)) {
       throw new Error("Forbidden sender");
@@ -1021,7 +1034,7 @@ async function initializeDesktop(): Promise<void> {
       if (!runtime) throw new Error("当前工作区不可用");
       return runtime.switchMirrorDir(name);
     },
-  });
+  }, htmlBlocked);
   function handleDesktopRequest(request: Request): Promise<Response> {
     const active = runtime;
     if (active === null && new URL(request.url).pathname !== "/api/desktop/workspace/status") {
@@ -1038,7 +1051,11 @@ async function initializeDesktop(): Promise<void> {
     protocol, currentRuntimeFetch, logApiOrigin, handleDesktopRequest,
     (request) => runtime === null ? currentRuntimeFetch(request) : kaoyanApiFetch(request),
   );
-  installLocalHtmlProtocol(protocol, (id) => runtime === null ? null : htmlRegistry.get(id));
+  installLocalHtmlProtocol(
+    protocol,
+    (id) => runtime === null ? null : htmlRegistry.get(id),
+    (entryId, event) => htmlBlocked.record(entryId, event),
+  );
   installLocalHtmlNetworkBlock();
   installApplicationMenu();
   registerDesktopIpc();
