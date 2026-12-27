@@ -2822,3 +2822,214 @@ div.ky-md-formula-error { display: block; padding: 8px 12px; }
 .ky-write-field input, .ky-write-field select { min-height: 40px; max-width: 100%; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--page); color: var(--text); font: inherit; font-size: 14px; }
 .ky-write-field input:disabled, .ky-write-field select:disabled { opacity: 0.6; }
 .ky-check { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; cursor: pointer; }
+
+/* 工作区恢复窗口与镜像冲突提示（A1） */
+.recovery-page {
+  min-height: 100vh;
+  padding: 48px 16px;
+  background: var(--page);
+  color: var(--text);
+}
+
+.recovery-sheet {
+  max-width: 720px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.recovery-head {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.recovery-head h1 {
+  margin: 0;
+  font-size: 36px;
+  line-height: 1.2;
+}
+
+.recovery-head .note {
+  margin: 0;
+}
+
+.recovery-card,
+.recovery-panel {
+  border-radius: 12px;
+  padding: 16px;
+  background: var(--card);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.recovery-panel h2 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.recovery-panel-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.recovery-notice {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.recovery-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.recovery-label {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.recovery-feedback {
+  margin: 0;
+  color: var(--overdue);
+  font-size: 14px;
+}
+
+.recovery-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.recovery-list {
+  margin: 0;
+  padding-left: 16px;
+  font-size: 12px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.recovery-log {
+  margin: 0;
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--page);
+  border: 1px solid var(--line);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-x: auto;
+  max-height: 240px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.mirror-conflicts {
+  margin: 12px 0;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--hover);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mirror-conflicts .note {
+  margin: 0;
+}
+
+/* 离线网页展台授权与拦截提示（B2） */
+.html-stand-auth-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--page);
+}
+
+.html-stand-auth-bar .data-dir-path {
+  margin: 0;
+  font-size: 12px;
+}
+
+.html-stand-banner,
+.html-stand-relocate-confirm {
+  padding: 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--card);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 14px;
+}
+
+.html-stand-banner p,
+.html-stand-relocate-confirm p {
+  margin: 0;
+}
+
+.html-stand-banner-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.html-stand-banner-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.html-stand-blocked-reasons {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.html-stand-blocked-details summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.html-stand-blocked-details ul {
+  margin: 8px 0 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.html-stand-blocked-details code {
+  margin-left: 8px;
+  font-size: 12px;
+}
+
+.html-stand-missing {
+  flex-direction: column;
+  gap: 12px;
+}
+
+@media (max-width: 560px) {
+  .recovery-page {
+    padding: 24px 12px;
+  }
+
+  .recovery-head h1 {
+    font-size: 30px;
+  }
+}
