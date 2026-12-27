@@ -88,7 +88,12 @@ function unsupported(name: string): never {
 
 export function openSqliteD1(sqlitePath: string): SqliteD1 {
   const handle = new DatabaseSync(sqlitePath);
-  handle.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
+  try {
+    handle.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
+  } catch (error) {
+    try { handle.close(); } catch { /* 保留初始化错误 */ }
+    throw error;
+  }
 
   const scalar = (sql: string): number => Number(handle.prepare(sql).get()?.["c"] ?? 0);
 

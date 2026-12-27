@@ -13,7 +13,7 @@ declare module "node:sqlite" {
   }
 
   export class DatabaseSync {
-    constructor(path: string);
+    constructor(path: string, options?: { readOnly?: boolean });
     readonly isTransaction: boolean;
     exec(sql: string): void;
     prepare(sql: string): StatementSync;
@@ -22,11 +22,23 @@ declare module "node:sqlite" {
 }
 
 declare module "node:fs" {
+  export function copyFileSync(src: string, dest: string): void;
+  export function existsSync(path: string): boolean;
+  export function mkdtempSync(prefix: string): string;
+  export function unlinkSync(path: string): void;
+  export function rmdirSync(path: string): void;
+  export function statSync(path: string): { size: number };
   export function readdirSync(path: string): string[];
   export function readFileSync(path: string, encoding: "utf8"): string;
 }
 
 declare module "node:fs/promises" {
+  export function link(existingPath: string, newPath: string): Promise<void>;
+  export function lstat(path: string): Promise<{ isFile(): boolean; isDirectory(): boolean; mtimeMs: number }>;
+  export function readFile(path: string, encoding: "utf8"): Promise<string>;
+  export function readdir(path: string): Promise<string[]>;
+  export function unlink(path: string): Promise<void>;
+  export function rmdir(path: string): Promise<void>;
   interface FileHandle {
     writeFile(data: Uint8Array): Promise<void>;
     sync(): Promise<void>;
@@ -42,8 +54,41 @@ declare module "node:fs/promises" {
 }
 
 declare module "node:crypto" {
+  export function createHash(algorithm: "sha256"): {
+    update(data: Uint8Array | string): { digest(encoding: "hex"): string };
+  };
   export function randomUUID(): string;
   export function timingSafeEqual(a: ArrayBufferView, b: ArrayBufferView): boolean;
+}
+
+declare module "node:os" {
+  export function hostname(): string;
+  export function tmpdir(): string;
+}
+
+declare module "node:url" {
+  export function pathToFileURL(path: string): { href: string };
+}
+
+declare module "node:process" {
+  const process: {
+    readonly pid: number;
+    readonly platform: string;
+    kill(pid: number, signal: 0): boolean;
+    once(event: "exit", listener: () => void): void;
+    off(event: "exit", listener: () => void): void;
+  };
+  export default process;
+}
+
+declare module "node:timers" {
+  interface Timeout { unref(): this }
+  export function setInterval(callback: () => void, ms: number): Timeout;
+  export function clearInterval(timer: Timeout): void;
+}
+
+declare module "node:timers/promises" {
+  export function setTimeout(ms: number): Promise<void>;
 }
 
 declare module "node:path" {
