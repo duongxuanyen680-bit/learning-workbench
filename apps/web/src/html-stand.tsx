@@ -250,6 +250,17 @@ export function HtmlStandPage() {
     setRelocateTarget((current) => (current && current.entryId === selected?.id ? current : null));
   }, [selected?.id, selected?.group]);
 
+  useEffect(() => {
+    if (!selected || selected.missing) {
+      return;
+    }
+    const id = selected.id;
+    const timer = window.setInterval(() => {
+      void refreshBlocked(id);
+    }, 1500);
+    return () => window.clearInterval(timer);
+  }, [selected?.id, selected?.missing]);
+
   const activeFile = useMemo(() => {
     if (!selected || selected.missing || selected.files.length === 0) {
       return null;

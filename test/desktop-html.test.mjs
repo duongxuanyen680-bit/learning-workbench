@@ -23,6 +23,7 @@ const {
 } = await import(pathToFileURL(path.join(root, "apps", "desktop", "src", "html-registry.ts")).href);
 
 const {
+  HtmlBlockedTracker,
   handleLocalHtmlRequest,
   isAllowedSubframeNavigationUrl,
 } = await import(pathToFileURL(path.join(root, "apps", "desktop", "src", "local-html-protocol.ts")).href);
@@ -98,12 +99,39 @@ test("html-registry 与 local-html 协议边界：损坏容错、越界 404、PO
     await writeFile(path.join(outsideDir, "escape-allowed.css"), SECRET_MARKER, "utf8");
     await copyFile(path.join(fixturesDir, "dashboard.html"), path.join(dirA, "dashboard.html"));
     await copyFile(path.join(fixturesDir, "stamp.js"), path.join(dirA, "stamp.js"));
+    await mkdir(path.join(dirA, "assets"), { recursive: true });
+    await writeFile(path.join(dirA, "assets", "helper.js"), "HELPER_OK", "utf8");
+    await writeFile(path.join(dirA, "sibling.pdf"), SECRET_MARKER, "utf8");
+    await writeFile(path.join(dirA, "data.json"), "{\"secret\":\"SIBLING_SECRET\"}", "utf8");
+    await writeFile(path.join(dirA, "caption.vtt"), "WEBVTT\n\n00:00.000 --> 00:01.000\nhello\n", "utf8");
+    await writeFile(path.join(dirA, "clip.mp4"), "0123456789ABCDEF", "utf8");
     await tryFileSymlink(secretPath, path.join(dirA, "escape.txt"));
     await symlink(outsideDir, path.join(dirA, "escape-link-dir"), process.platform === "win32" ? "junction" : "dir");
     await copyFile(path.join(fixturesDir, "plan.html"), path.join(dirB, "plan.html"));
 
-    // 缺失与损坏清单容错
-    assert.deepEqual(await readHtmlRegistry(dataDir), { entries: [], error: null });
+    // v1 清单兼容：单文件收紧为 file-only 且 legacyAuthPending=true
+    await writeFile(
+      path.join(dataDir, "html-registry.json"),
+      JSON.stringify({
+        version: 1,
+        entries: [{
+          id: "legacy-entry-1",
+          kind: "file",
+          path: path.join(dirA, "dashboard.html"),
+          title: "旧条目",
+          group: "旧组",
+          favorite: true,
+        }],
+      }),
+      "utf8",
+    );
+    const legacy = await readHtmlRegistry(dataDir);
+    assert.equal(legacy.error, null);
+    assert.equal(legacy.entries.length, 1);
+    assert.equal(legacy.entries[0].authMode, "file-only");
+    assert.equal(legacy.entries[0].legacyAuthPending, true);
+
+    // 损坏清单容错
     await writeFile(path.join(dataDir, "html-registry.json"), "{ bad json", "utf8");
     const broken = await readHtmlRegistry(dataDir);
     assert.deepEqual(broken.entries, []);
@@ -114,62 +142,105 @@ test("html-registry 与 local-html 协议边界：损坏容错、越界 404、PO
     await writeHtmlRegistry(dataDir, []);
     const store = new HtmlRegistryStore();
     await store.load(dataDir);
-    const entryA = await store.add({ path: path.join(dirA, "dashboard.html"), kind: "file" });
+    const entryA = await store.add({ path: path.join(dirA, "dashboard.html"), kind: "file", title: "驾驶舱", group: "考研", favorite: true });
     const entryB = await store.add({ path: path.join(dirB, "plan.html"), kind: "file" });
     assert.ok(entryA && entryB);
     assert.notEqual(entryA.id, entryB.id);
+    assert.equal(entryA.authMode, "file-only");
 
+    const tracker = new HtmlBlockedTracker();
     const lookup = (id) => store.get(id);
+    const onBlocked = (id, event) => tracker.record(id, event);
 
     // 未登记 host -> 404
-    const unknownRes = await handleLocalHtmlRequest(new Request("local-html://nonexistent/index.html"), lookup);
+    const unknownRes = await handleLocalHtmlRequest(new Request("local-html://nonexistent/index.html"), lookup, onBlocked);
     assert.equal(unknownRes.status, 404);
 
     // POST -> 405
     const postRes = await handleLocalHtmlRequest(
       new Request(`local-html://${entryA.id}/dashboard.html`, { method: "POST" }),
       lookup,
+      onBlocked,
     );
     assert.equal(postRes.status, 405);
 
-    for (const badPath of [
-      "/%2e%2e%2foutside-secret.txt",
-      "/%2e%2e/outside-secret.html",
-      "/../outside-secret.html",
-      "/plan.html", // 属于 B，不在 A 目录
-    ]) {
-      const res = await handleLocalHtmlRequest(new Request(`local-html://${entryA.id}${badPath}`), lookup);
-      assert.equal(res.status, 404, `expected 404 for ${badPath}`);
+    // 单文件默认：主文件 200，同目录 stamp.js/sibling.pdf/plan.html/outside-secret.html 全部 403 且零泄露
+    const mainFileRes = await handleLocalHtmlRequest(new Request(`local-html://${entryA.id}/dashboard.html`), lookup, onBlocked);
+    assert.equal(mainFileRes.status, 200);
+    for (const deniedPath of ["/stamp.js", "/sibling.pdf", "/plan.html", "/../outside-secret.html", "/%2e%2e/outside-secret.html"]) {
+      const res = await handleLocalHtmlRequest(new Request(`local-html://${entryA.id}${deniedPath}`), lookup, onBlocked);
+      assert.equal(res.status, 403, `expected 403 for ${deniedPath}`);
       const text = await res.text();
-      assert.equal(text.includes(SECRET_MARKER), false, `leaked secret on ${badPath}`);
+      assert.equal(text.includes(SECRET_MARKER), false, `leaked secret on ${deniedPath}`);
     }
-    for (const normalizedTxtPath of ["/../outside-secret.txt", "/%2e%2e/outside-secret.txt"]) {
-      const normalizedTxt = await handleLocalHtmlRequest(
-        new Request(`local-html://${entryA.id}${normalizedTxtPath}`),
-        lookup,
-      );
-      assert.equal(normalizedTxt.status, 403, `URL-normalized ${normalizedTxtPath} must be 403 by extension allowlist`);
-      assert.equal((await normalizedTxt.text()).includes(SECRET_MARKER), false);
+    for (const badPath of ["/%2e%2e%2foutside-secret.txt"]) {
+      const res = await handleLocalHtmlRequest(new Request(`local-html://${entryA.id}${badPath}`), lookup, onBlocked);
+      assert.equal(res.status, 404, `expected 404 for ${badPath}`);
+      assert.equal((await res.text()).includes(SECRET_MARKER), false);
     }
+    for (const normalizedTxtPath of ["/../outside-secret.txt", "/%2e%2e/outside-secret.txt", "/escape.txt", "/definitely-missing.txt", "/data.json"]) {
+      const res = await handleLocalHtmlRequest(new Request(`local-html://${entryA.id}${normalizedTxtPath}`), lookup, onBlocked);
+      assert.equal(res.status, 403, `expected 403 for ${normalizedTxtPath}`);
+      assert.equal((await res.text()).includes(SECRET_MARKER), false);
+    }
+    const blockedBefore = tracker.getSummary(entryA.id);
+    assert.ok(blockedBefore.counts["unauthorized-sibling"] >= 4);
+    assert.ok(blockedBefore.counts["disallowed-extension"] >= 1);
 
-    const escapeRes = await handleLocalHtmlRequest(new Request(`local-html://${entryA.id}/escape.txt`), lookup);
-    assert.equal(escapeRes.status, 403, "escape.txt must be rejected by extension allowlist");
-    assert.equal((await escapeRes.text()).includes(SECRET_MARKER), false);
+    // 显式授权伴随文件与资源目录：授权的 200，无关兄弟文件仍 403
+    const authRes = await store.updateAuthorization(entryA.id, {
+      mode: "companion-assets",
+      allowedFiles: [path.join(dirA, "stamp.js"), path.join(dirA, "data.json"), path.join(dirA, "caption.vtt"), path.join(dirA, "clip.mp4")],
+      assetsDir: path.join(dirA, "assets"),
+    });
+    assert.equal(authRes.ok, true);
+    assert.equal((await handleLocalHtmlRequest(new Request(`local-html://${entryA.id}/stamp.js`), lookup)).status, 200);
+    assert.equal((await handleLocalHtmlRequest(new Request(`local-html://${entryA.id}/assets/helper.js`), lookup)).status, 200);
+    const jsonRes = await handleLocalHtmlRequest(new Request(`local-html://${entryA.id}/data.json`), lookup);
+    assert.equal(jsonRes.status, 200);
+    assert.match(jsonRes.headers.get("content-type") ?? "", /application\/json/);
+    const vttRes = await handleLocalHtmlRequest(new Request(`local-html://${entryA.id}/caption.vtt`), lookup);
+    assert.equal(vttRes.status, 200);
+    assert.match(vttRes.headers.get("content-type") ?? "", /text\/vtt/);
+    assert.equal((await handleLocalHtmlRequest(new Request(`local-html://${entryA.id}/sibling.pdf`), lookup)).status, 403);
 
-    const missingDisallowed = await handleLocalHtmlRequest(new Request(`local-html://${entryA.id}/definitely-missing.txt`), lookup);
-    assert.equal(missingDisallowed.status, 403, "non-existent disallowed extension must also return 403 (zero existence oracle)");
+    // Range 读取：206 与非法 416
+    const rangeOk = await handleLocalHtmlRequest(
+      new Request(`local-html://${entryA.id}/clip.mp4`, { headers: { range: "bytes=2-6" } }),
+      lookup,
+    );
+    assert.equal(rangeOk.status, 206);
+    assert.equal(rangeOk.headers.get("content-range"), "bytes 2-6/16");
+    assert.equal(await rangeOk.text(), "23456");
+    const rangeBad = await handleLocalHtmlRequest(
+      new Request(`local-html://${entryA.id}/clip.mp4`, { headers: { range: "bytes=99-120" } }),
+      lookup,
+    );
+    assert.equal(rangeBad.status, 416);
 
+    // 目录登记防 junction 越界
+    const dirEntry = await store.add({ path: dirA, kind: "directory" });
+    assert.ok(dirEntry);
     const junctionEscape = await handleLocalHtmlRequest(
-      new Request(`local-html://${entryA.id}/escape-link-dir/escape-allowed.css`),
+      new Request(`local-html://${dirEntry.id}/escape-link-dir/escape-allowed.css`),
       lookup,
     );
     assert.equal(junctionEscape.status, 404, "directory symlink/junction escape must return 404");
     assert.equal((await junctionEscape.text()).includes(SECRET_MARKER), false);
 
-    // 正常文件读取 -> 200
-    const okRes = await handleLocalHtmlRequest(new Request(`local-html://${entryA.id}/stamp.js`), lookup);
-    assert.equal(okRes.status, 200);
-    assert.ok((await okRes.text()).includes("STAMP_JS_LOADED"));
+    // 重定位：必须确认可信，保留 id/title/group/favorite，并清空旧文件夹伴随授权
+    const relocateDenied = await store.relocate(entryA.id, { path: path.join(dirB, "plan.html"), trustConfirmed: false });
+    assert.equal(relocateDenied.ok, false);
+    assert.equal(relocateDenied.code, "CONFIRM_REQUIRED");
+    const relocated = await store.relocate(entryA.id, { path: path.join(dirB, "plan.html"), trustConfirmed: true });
+    assert.equal(relocated.ok, true);
+    assert.equal(relocated.entry.id, entryA.id);
+    assert.equal(relocated.entry.title, "驾驶舱");
+    assert.equal(relocated.entry.group, "考研");
+    assert.equal(relocated.entry.favorite, true);
+    assert.equal(relocated.entry.authMode, "file-only");
+    assert.deepEqual(relocated.entry.allowedFiles, []);
+    assert.equal(relocated.entry.assetsDir, null);
 
     // 子框导航规则
     const hasEntry = (id) => store.has(id);
@@ -245,15 +316,16 @@ test("桌面端舱 3 展台：登记、相对脚本/CSS、跨源隔离、分组�
     await standLink.click();
     await page.getByRole("heading", { level: 1, name: "展台", exact: true }).waitFor({ timeout: 15000 });
 
-    // 1. 登记单文件 考研驾驶舱.html
+    // 1. 登记单文件 考研驾驶舱.html（默认仅单文件，同目录 stamp.js 被拦截并提示）
     await stubOpenDialog(app, { canceled: false, filePaths: [cockpitFile] });
     await page.getByRole("button", { name: "登记文件", exact: true }).click();
     const cockpitItem = page.locator("[data-html-entry-list] li").filter({ hasText: "考研驾驶舱" });
     await cockpitItem.waitFor({ timeout: 15000 });
     const cockpitId = await cockpitItem.getAttribute("data-entry-id");
     assert.ok(cockpitId);
+    assert.equal((await page.locator("[data-html-auth-badge]").textContent())?.trim(), "仅单文件");
 
-    // 验证 iframe sandbox 与相对 stamp.js 执行
+    // 验证 iframe sandbox 默认不含 allow-forms，且未授权时拦下同目录 stamp.js 并出现提示条
     const iframeEl = page.locator("iframe.html-stand-frame");
     await iframeEl.waitFor({ timeout: 15000 });
     assert.equal(
@@ -262,12 +334,19 @@ test("桌面端舱 3 展台：登记、相对脚本/CSS、跨源隔离、分组�
     );
     const iframeSrc = await iframeEl.getAttribute("src");
     assert.ok(iframeSrc?.startsWith(`local-html://${cockpitId}/`), `unexpected src: ${iframeSrc}`);
+    await page.locator("[data-html-blocked-banner]").waitFor({ timeout: 15000 });
+    assert.match(await page.locator("[data-html-blocked-banner]").innerText(), /同目录未授权文件/);
+
+    // 显式通过界面授权伴随文件 stamp.js
+    await stubOpenDialog(app, { canceled: false, filePaths: [path.join(cockpitDir, "stamp.js")] });
+    await page.getByRole("button", { name: "授权附加文件", exact: true }).click();
+    await until(async () => (await page.locator("[data-html-auth-badge]").textContent())?.trim() === "已授权附加资源", "授权状态更新");
 
     await until(async () => {
       const frame = findLocalHtmlFrame(page, cockpitId);
       if (!frame) return false;
       return (await frame.locator("#stamp").textContent()) === "STAMP_JS_LOADED";
-    }, "stamp.js did not run inside local-html iframe");
+    }, "stamp.js did not run inside local-html iframe after explicit authorization");
 
     const cockpitFrame = findLocalHtmlFrame(page, cockpitId);
     assert.ok(cockpitFrame);
@@ -337,7 +416,8 @@ test("桌面端舱 3 展台：登记、相对脚本/CSS、跨源隔离、分组�
     }
     for (const key of ["dotdotAllowed", "encodedSlashDotdot"]) {
       const res = isolationReport[key];
-      assert.equal(res.status, 404, `${key} must return 404, got ${JSON.stringify(res)}`);
+      const expected = key === "dotdotAllowed" ? 403 : 404;
+      assert.equal(res.status, expected, `${key} must return ${expected}, got ${JSON.stringify(res)}`);
       assert.equal(res.leaked, false, `${key} leaked secret marker`);
     }
     assert.equal(
@@ -457,12 +537,27 @@ test("桌面端舱 3 展台：登记、相对脚本/CSS、跨源隔离、分组�
     const revealedPaths = await app.evaluate(() => globalThis.__revealedPaths);
     assert.equal(revealedPaths[0], planFile);
 
-    // 7. html-registry.json 落盘与重启持久化
+    // 6b. 重定位（迁移后保留 ID、标题、分组、收藏）
+    const movedPlanDir = path.join(tmp, "plan-moved");
+    await mkdir(movedPlanDir, { recursive: true });
+    const movedPlanFile = path.join(movedPlanDir, "plan-moved.html");
+    await copyFile(planFile, movedPlanFile);
+    await stubOpenDialog(app, { canceled: false, filePaths: [movedPlanFile] });
+    await page.getByRole("button", { name: "重定位", exact: true }).click();
+    await page.locator("[data-html-relocate-confirm]").waitFor({ timeout: 15000 });
+    await page.getByRole("button", { name: "确认重定位", exact: true }).click();
+    await until(async () => {
+      const frame = findLocalHtmlFrame(page, planId);
+      return frame !== null && (await frame.locator("#plan-marker").textContent()) === "PLAN_HTML_READY";
+    }, "重定位后仍应保留原 entryId 并加载新路径");
+
+    // 7. html-registry.json 落盘与重启持久化（schema v2）
     const registryFile = path.join(userDataDir, "html-registry.json");
     assert.equal(existsSync(registryFile), true);
     const savedJson = JSON.parse(readFileSync(registryFile, "utf8"));
-    assert.equal(savedJson.version, 1);
+    assert.equal(savedJson.version, 2);
     assert.equal(savedJson.entries.length, 3);
+    assert.equal(savedJson.entries.find((item) => item.id === planId)?.path, movedPlanFile);
 
     await session.close();
     session = null;
@@ -628,10 +723,43 @@ test("B1.2 舱 3：local-html 离线 CSP、单文件/目录后缀白名单、展
     const singleId = await registerEntry(page, path.join(singleDir, "page.html"), "file");
     const dirId = await registerEntry(page, dirStand, "directory");
 
+    // B2：单文件默认拒绝同目录 ok.css/ok.js/ok.png 与兄弟 PDF
+    await writeFile(path.join(singleDir, "sibling.pdf"), "SIBLING_SECRET", "utf8");
+    const unauthSingleFrame = await openEntry(page, singleId);
+    const unauthReport = await unauthSingleFrame.evaluate(async () => {
+      const out = {};
+      for (const rel of ["./ok.css", "./ok.js", "./ok.png", "./sibling.pdf"]) {
+        const res = await fetch(rel);
+        const text = await res.text();
+        out[rel] = { status: res.status, leaked: text.includes("SIBLING_SECRET") };
+      }
+      return out;
+    });
+    for (const rel of ["./ok.css", "./ok.js", "./ok.png", "./sibling.pdf"]) {
+      assert.equal(unauthReport[rel].status, 403, `single default ${rel} must be 403`);
+      assert.equal(unauthReport[rel].leaked, false);
+    }
+
+    // 显式授权单文件所需的三个伴随资源；sibling.pdf 仍保持 403
+    const grantSingle = await page.evaluate(async ({ id, files }) => {
+      const res = await fetch("/api/desktop/html-registry/entries/" + encodeURIComponent(id) + "/authorization", {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ mode: "companion-assets", allowedFiles: files }),
+      });
+      return { status: res.status, text: await res.text() };
+    }, {
+      id: singleId,
+      files: [path.join(singleDir, "ok.css"), path.join(singleDir, "ok.js"), path.join(singleDir, "ok.png")],
+    });
+    assert.equal(grantSingle.status, 200, grantSingle.text);
+
     for (const [label, entryId] of [["single", singleId], ["directory", dirId]]) {
       const frame = await openEntry(page, entryId);
       assert.ok(frame);
-      if (label === "directory") {
+      if (label === "single") {
+        await page.getByRole("button", { name: "刷新", exact: true }).click();
+      } else {
         // 目录登记根路径返回目录下的页面；直接导航到 page.html
         await frame.goto("local-html://" + entryId + "/page.html").catch(() => undefined);
       }
@@ -657,11 +785,20 @@ test("B1.2 舱 3：local-html 离线 CSP、单文件/目录后缀白名单、展
         assert.equal(report[rel].leaked, false, label + " " + rel + " leaked sibling secret");
         assert.equal(report[rel].csp, EXPECTED_CSP, label + " " + rel + ": 403 response missing CSP");
       }
-      assert.equal(report["./../outside/escape-allowed.css"].status, 404, label + ": traversal must stay 404");
-      assert.equal(report["./escape-allowed.css"].status, 404, label + ": symlink escape with allowed extension must stay 404: " + JSON.stringify(report["./escape-allowed.css"]));
+      const expectedOutside = label === "single" ? 403 : 404;
+      assert.equal(report["./../outside/escape-allowed.css"].status, expectedOutside, label + ": traversal mismatch");
+      assert.equal(report["./escape-allowed.css"].status, expectedOutside, label + ": symlink escape mismatch");
       assert.equal(report["./escape-allowed.css"].leaked, false, label + ": symlink escape leaked");
-      assert.equal(report["./escape-dir/escape-allowed.css"].status, 404, label + ": directory symlink/junction escape must stay 404");
+      assert.equal(report["./escape-dir/escape-allowed.css"].status, expectedOutside, label + ": directory symlink/junction escape mismatch");
       assert.equal(report["./escape-dir/escape-allowed.css"].leaked, false, label + ": directory symlink/junction escape leaked");
+      if (label === "single") {
+        const siblingPdf = await active.evaluate(async () => {
+          const res = await fetch("./sibling.pdf");
+          return { status: res.status, leaked: (await res.text()).includes("SIBLING_SECRET") };
+        });
+        assert.equal(siblingPdf.status, 403);
+        assert.equal(siblingPdf.leaked, false);
+      }
     }
 
     // 出站拦截：展台页面本身 + 嵌套 about:blank 子框
@@ -718,6 +855,16 @@ test("B1.2 舱 3：local-html 离线 CSP、单文件/目录后缀白名单、展
     };
 
     await attack(frame, "展台页面");
+    const blockedBanner = page.locator("[data-html-blocked-banner]");
+    await until(
+      async () => /外网或 CDN 请求/.test(await blockedBanner.innerText().catch(() => "")),
+      "CSP 拦截外网或 CDN 请求后横幅应展示原因与离线建议",
+      10000,
+    );
+    const blockedText = await blockedBanner.innerText();
+    t.diagnostic("attack 后拦截横幅: " + JSON.stringify(blockedText));
+    assert.match(blockedText, /外网或 CDN 请求/);
+    assert.match(blockedText, /离线加载/);
 
     await frame.evaluate(() => {
       const nested = document.createElement("iframe");

@@ -403,12 +403,29 @@ test("硬验收 3+4：点击打开三份本地 HTML 且相对资源生效，展�
       await page.locator(`[data-html-entry-list] > li[data-entry-id="${id}"] button.html-stand-item`).click();
     }
 
-    // 硬验收 3：真实点击打开三份 HTML
+    // 硬验收 3：先验证单文件默认禁止读取同目录 stamp.js，显式授权伴随文件后再打开验证执行
     await clickEntry(cockpitId);
+    await until(async () => findLocalHtmlFrame(page, cockpitId) !== null, "驾驶舱 iframe 未打开");
+    const unauthFrame = findLocalHtmlFrame(page, cockpitId);
+    assert.ok(unauthFrame);
+    const unauthStamp = await unauthFrame.evaluate(async () => {
+      const res = await fetch("./stamp.js");
+      return { status: res.status, text: await res.text() };
+    });
+    assert.equal(unauthStamp.status, 403, `单文件未授权时同目录 stamp.js 应为 403: ${JSON.stringify(unauthStamp)}`);
+    assert.equal(unauthStamp.text.includes("STAMP_JS_LOADED"), false);
+
+    const authStamp = await api(
+      page,
+      `/api/desktop/html-registry/entries/${encodeURIComponent(cockpitId)}/authorization`,
+      jsonInit("PATCH", { mode: "companion-assets", allowedFiles: [path.join(cockpitDir, "stamp.js")] }),
+    );
+    assert.equal(authStamp.status, 200, authStamp.text);
+    await page.getByRole("button", { name: "刷新", exact: true }).click();
     await until(async () => {
       const frame = findLocalHtmlFrame(page, cockpitId);
       return frame !== null && (await frame.locator("#stamp").textContent()) === "STAMP_JS_LOADED";
-    }, "考研驾驶舱.html 的相对 stamp.js 未生效");
+    }, "考研驾驶舱.html 授权后的相对 stamp.js 未生效");
     assert.equal(
       await page.locator("iframe.html-stand-frame").getAttribute("sandbox"),
       "allow-scripts allow-same-origin allow-downloads",
@@ -489,11 +506,11 @@ test("硬验收 3+4：点击打开三份本地 HTML 且相对资源生效，展�
       assert.equal(res.ok, false, `${key} 必须失败: ${JSON.stringify(res)}`);
       assert.ok(res.status === 403 || res.status === "FETCH_THREW", `${key} 状态异常: ${res.status}`);
     }
-    for (const key of ["dotdot", "encodedDotdot", "dirSymlinkEscape"]) {
-      assert.equal(report[key].status, 403, `${key} (后缀白名单拒绝) 应为 403: ${JSON.stringify(report[key])}`);
+    for (const key of ["dotdot", "dotdotAllowed", "encodedDotdot", "dirSymlinkEscape", "dirSymlinkEscapeAllowed"]) {
+      assert.equal(report[key].status, 403, `${key} (单文件授权/后缀拒绝) 应为 403: ${JSON.stringify(report[key])}`);
       assert.equal(report[key].leaked, false, `${key} 泄露了根外内容`);
     }
-    for (const key of ["dotdotAllowed", "encodedDotdotSlash", "encodedDotdotSlashAllowed", "dirSymlinkEscapeAllowed"]) {
+    for (const key of ["encodedDotdotSlash", "encodedDotdotSlashAllowed"]) {
       assert.equal(report[key].status, 404, `${key} 应为 404: ${JSON.stringify(report[key])}`);
       assert.equal(report[key].leaked, false, `${key} 泄露了根外内容`);
     }

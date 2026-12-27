@@ -650,7 +650,14 @@ test("M2 硬验收 3：拦截全部外部 http(s) 请求后，数学公式、PDF
     const item = page.locator("[data-html-entry-list] > li").filter({ hasText: "考研驾驶舱" });
     await item.waitFor({ timeout: 15000 });
     const entryId = await item.getAttribute("data-entry-id");
+    const authRes = await api(
+      page,
+      "/api/desktop/html-registry/entries/" + encodeURIComponent(entryId) + "/authorization",
+      jsonInit("PATCH", { mode: "companion-assets", allowedFiles: [path.join(cockpitDir, "stamp.js")] }),
+    );
+    assert.equal(authRes.status, 200, authRes.text);
     await item.locator("button.html-stand-item").click();
+    await page.getByRole("button", { name: "刷新", exact: true }).click();
     await until(async () => {
       const frame = findLocalHtmlFrame(page, entryId);
       return frame !== null && (await frame.locator("#stamp").textContent()) === "STAMP_JS_LOADED";

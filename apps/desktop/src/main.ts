@@ -441,6 +441,26 @@ function applyWindowGuards(win: BrowserWindow): void {
   win.webContents.on("will-navigate", guardNavigation);
   win.webContents.on("will-frame-navigate", guardNavigation);
   win.webContents.on("will-redirect", guardNavigation);
+
+  win.webContents.on("console-message", (details) => {
+    const message = details.message;
+    if (
+      !message.includes("Content Security Policy directive") &&
+      !message.includes("Refused to ")
+    ) {
+      return;
+    }
+    const urlMatch = /(?:https?|wss?):\/\/[^\s'"<>)]+/i.exec(message);
+    if (urlMatch === null) {
+      return;
+    }
+    const entryId =
+      extractLocalHtmlEntryId(details.sourceId) ??
+      (details.frame ? extractLocalHtmlEntryId(findLocalHtmlOwnerUrl(details.frame) ?? "") : null);
+    if (entryId) {
+      htmlBlocked.record(entryId, { target: urlMatch[0], reason: "external-network", status: null });
+    }
+  });
 }
 
 function createRecoveryWindow(preloadPath: string): BrowserWindow {
