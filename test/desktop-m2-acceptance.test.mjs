@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { launchDesktopSession, listProcesses, resolveKaoyanRepo, resolvePythonBin } from "../scripts/desktop-session.mjs";
+import { collectProcessTree, launchDesktopSession, listProcesses, resolveKaoyanRepo, resolvePythonBin } from "../scripts/desktop-session.mjs";
 import { TEXT_WORD, textPdf } from "../scripts/pdf-text-fixture.mjs";
 import { createPythonAuditWrapper, createTestArtifactsDir, realTmpdir, shouldKeepTestArtifacts } from "../scripts/test-helpers.mjs";
 
@@ -215,6 +215,7 @@ async function writeAuditWrapper(baseDir, auditLog, disabledDir) {
   const wrapped = await createPythonAuditWrapper(baseDir, REAL_PYTHON_EXE, { audit: true });
   const env = {
     WORKBENCH_KAOYAN_PYTHON: wrapped.pythonBin,
+    WORKBENCH_ALLOW_TEST_CLOCK: "1",
     WORKBENCH_TEST_DATE: TEST_DATE,
     KAOYAN_AUDIT_LOG: auditLog,
     KAOYAN_DISABLED_DIR: disabledDir,
@@ -309,11 +310,41 @@ function findLocalHtmlFrame(page, entryId) {
   return page.frames().find((frame) => frame.url().startsWith("local-html://" + entryId + "/")) ?? null;
 }
 
+function createBridgeTracker() {
+  const launchedRootPids = new Set();
+  const trackedBridgePids = new Set();
+  const registerSession = (session) => {
+    const pid = session?.app?.process()?.pid;
+    if (Number.isInteger(pid)) launchedRootPids.add(pid);
+  };
+  const treePids = () => {
+    const set = new Set();
+    for (const rootPid of launchedRootPids) {
+      try {
+        for (const pid of collectProcessTree(rootPid)) set.add(pid);
+      } catch {
+        // root already exited
+      }
+    }
+    return set;
+  };
+  const ownBridgeProcs = () => {
+    const tree = treePids();
+    const matched = listProcesses("kaoyan-bridge.py").filter(
+      (p) => tree.has(p.pid) || tree.has(p.ppid) || trackedBridgePids.has(p.pid),
+    );
+    for (const p of matched) trackedBridgePids.add(p.pid);
+    return matched;
+  };
+  const ownBridges = () => ownBridgeProcs().map((p) => p.pid);
+  return { registerSession, ownBridgeProcs, ownBridges };
+}
+
 test("M2 硬验收 1+2+5：舱 2 与 CLI 逐项一致、全树 SHA-256 零变化、停用科目零访问、三档布局无溢出", async (t) => {
   const tmp = await mkdtemp(path.join(realTmpdir(), "workbench-m2-accept-cabin2-"));
   const sessions = [];
-  const baselineBridges = new Set(processesMatching("kaoyan-bridge.py"));
-  const ownBridges = () => processesMatching("kaoyan-bridge.py").filter((pid) => !baselineBridges.has(pid));
+  const tracker = createBridgeTracker();
+  const ownBridges = tracker.ownBridges;
   try {
     const fixture = await createKaoyanFixture(tmp);
     // 硬验收 2：SHA-256 基线必须在 cliInspect、启动桌面与任何舱 2 读取之前采集
@@ -329,6 +360,7 @@ test("M2 硬验收 1+2+5：舱 2 与 CLI 逐项一致、全树 SHA-256 零变化
     await writeKaoyanConfig(dataA, fixture.profilePath);
 
     const session = await launchDesktopSession({ userDataDir: userA, env: auditEnv });
+    tracker.registerSession(session);
     sessions.push(session);
     const { page } = session;
     await waitForShell(page);
@@ -463,6 +495,7 @@ test("M2 硬验收 1+2+5：舱 2 与 CLI 逐项一致、全树 SHA-256 零变化
     const copiedId = decodeURIComponent(href.replace("#/library/", ""));
     await until(() => existsSync(path.join(dataA, "mirror", "pages", copiedId + ".md")), "复制的笔记未镜像", 2000);
 
+    tracker.ownBridgeProcs();
     await session.close();
     await until(() => ownBridges().length === 0, "退出后仍有桥接进程");
 
@@ -484,14 +517,17 @@ test("M2 硬验收 1+2+5：舱 2 与 CLI 逐项一致、全树 SHA-256 零变化
     await prepareUserData(userC, dataC);
     await writeKaoyanConfig(dataC, allEnabled);
     const control = await launchDesktopSession({ userDataDir: userC, env: auditEnv });
+    tracker.registerSession(control);
     sessions.push(control);
     await waitForShell(control.page);
     assert.equal((await api(control.page, "/api/kaoyan/status")).body.state, "ready");
+    tracker.ownBridgeProcs();
     await control.close();
     await until(() => ownBridges().length === 0, "阳性对照退出后仍有桥接进程");
     assert.ok(auditHits(auditLog).toLowerCase().includes(fixture.disabledDir.toLowerCase()), "阳性对照未触发 audit hook，钩子无效");
     t.diagnostic("硬验收 2：阳性对照 audit 记录 " + auditHits(auditLog).split("\n").length + " 行，钩子有效");
   } finally {
+    tracker.ownBridgeProcs();
     for (const s of sessions) {
       await s.close().catch(() => undefined);
     }
@@ -641,9 +677,9 @@ test("M2 硬验收 3：拦截全部外部 http(s) 请求后，数学公式、PDF
 test("M2 硬验收 4：保存不阻塞、mirror 2 秒内更新且无 BOM、切目录零串写并回收旧 Python 进程", async (t) => {
   const tmp = await mkdtemp(path.join(realTmpdir(), "workbench-m2-accept-mirror-"));
   const sessions = [];
-  const baselineBridges = new Set(listProcesses("kaoyan-bridge.py").map((p) => p.pid));
-  const ownBridgeProcs = () => listProcesses("kaoyan-bridge.py").filter((p) => !baselineBridges.has(p.pid));
-  const ownBridges = () => ownBridgeProcs().map((p) => p.pid);
+  const tracker = createBridgeTracker();
+  const ownBridgeProcs = tracker.ownBridgeProcs;
+  const ownBridges = tracker.ownBridges;
   const rootBridgeProcs = (list) => {
     const pids = new Set(list.map((p) => p.pid));
     return list.filter((p) => !pids.has(p.ppid));
@@ -658,6 +694,7 @@ test("M2 硬验收 4：保存不阻塞、mirror 2 秒内更新且无 BOM、切�
     await writeKaoyanConfig(dirA, fixture.profilePath);
     await writeKaoyanConfig(dirB, fixture.profilePath);
     const session = await launchDesktopSession({ userDataDir: userA });
+    tracker.registerSession(session);
     sessions.push(session);
     let page = session.page;
     await waitForShell(page);
@@ -765,6 +802,7 @@ test("M2 硬验收 4：保存不阻塞、mirror 2 秒内更新且无 BOM、切�
     await session.close();
     await until(() => ownBridgeProcs().length === 0, "退出后仍有桥接进程");
   } finally {
+    tracker.ownBridgeProcs();
     for (const s of sessions) {
       await s.close().catch(() => undefined);
     }

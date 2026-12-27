@@ -158,9 +158,8 @@ const MAX_DRAIN_BYTES = 8 * 1024 * 1024;
 const DRAIN_TIMEOUT_MS = 1000;
 
 function prepareConnection(req: IncomingMessage, res: ServerResponse): void {
-  // For larger or unknown uploads, Connection: close would make Node destroy
-  // the socket immediately at end(), even if we hit the drain limit.
-  if (!req.complete && Number(req.headers["content-length"]) <= MAX_DRAIN_BYTES) {
+  // Even a small declared upload can outlast the drain deadline.
+  if (!req.complete) {
     res.setHeader("connection", "close");
   }
 }
@@ -205,7 +204,15 @@ interface RequestSocket {
 
 function closeAfterFlush(req: IncomingMessage, res: ServerResponse): void {
   const { socket } = req as IncomingMessage & { socket: RequestSocket };
-  res.once("close", () => {
+  // Node sets _last when serializing Connection: close (including a client's
+  // close request). Its finish listener would call destroySoon() before close.
+  // Headers are already on the wire, so take over teardown for this response only.
+  const outgoing = res as ServerResponse & {
+    _last: boolean;
+    once(event: "finish", listener: () => void): void;
+  };
+  outgoing._last = false;
+  outgoing.once("finish", () => {
     if (socket.destroyed) return;
     // Send FIN without discarding the queued response. A stalled peer still
     // gets a fixed deadline to close its end, with no more request reads.

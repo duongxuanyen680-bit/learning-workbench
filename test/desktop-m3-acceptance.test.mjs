@@ -277,7 +277,13 @@ async function writeAuditWrapper(baseDir) {
 }
 
 function wrapperEnv(wrapped, extra = {}) {
-  const env = { WORKBENCH_KAOYAN_PYTHON: wrapped.pythonBin, WORKBENCH_TEST_DATE: TEST_DATE, ...PY_ENV, ...extra };
+  const env = {
+    WORKBENCH_KAOYAN_PYTHON: wrapped.pythonBin,
+    WORKBENCH_ALLOW_TEST_CLOCK: "1",
+    WORKBENCH_TEST_DATE: TEST_DATE,
+    ...PY_ENV,
+    ...extra,
+  };
   if (wrapped.siteDir !== null) {
     env.PYTHONPATH = process.env.PYTHONPATH
       ? `${wrapped.siteDir}${path.delimiter}${process.env.PYTHONPATH}`
@@ -354,13 +360,63 @@ async function assertUiMatchesCli(page, profilePath, label) {
   return cli;
 }
 
+function createSessionProcessTracker() {
+  const launchedRootPids = new Set();
+  const trackedBridgePids = new Set();
+  const trackedElectronPids = new Set();
+  const electronMarker = path.join(root, "node_modules", "electron").toLowerCase();
+  const treePids = () => {
+    const set = new Set();
+    for (const rootPid of launchedRootPids) {
+      try {
+        for (const pid of collectProcessTree(rootPid)) set.add(pid);
+      } catch {
+        // root already exited
+      }
+    }
+    return set;
+  };
+  const snapshot = () => {
+    const tree = treePids();
+    for (const p of listProcesses("kaoyan-bridge.py")) {
+      if (tree.has(p.pid) || tree.has(p.ppid)) trackedBridgePids.add(p.pid);
+    }
+    for (const p of listProcesses(path.join(root, "node_modules", "electron"))) {
+      if (tree.has(p.pid) || p.line.toLowerCase().includes(electronMarker) && tree.has(p.ppid)) {
+        trackedElectronPids.add(p.pid);
+      }
+    }
+    return tree;
+  };
+  const registerSession = (session) => {
+    const pid = session?.app?.process()?.pid;
+    if (Number.isInteger(pid)) {
+      launchedRootPids.add(pid);
+      trackedElectronPids.add(pid);
+      snapshot();
+    }
+  };
+  const ownBridges = () => {
+    const tree = snapshot();
+    return listProcesses("kaoyan-bridge.py").filter(
+      (p) => tree.has(p.pid) || tree.has(p.ppid) || trackedBridgePids.has(p.pid),
+    );
+  };
+  const ownElectron = () => {
+    const tree = snapshot();
+    return listProcesses(path.join(root, "node_modules", "electron")).filter(
+      (p) => tree.has(p.pid) || trackedElectronPids.has(p.pid),
+    );
+  };
+  return { registerSession, snapshot, ownBridges, ownElectron };
+}
+
 test("M3 硬验收 1：六类写回只经白名单原生 CLI、写后界面回读刷新、冲突拒绝且哈希不变、local-html 403、停用科目零访问", async (t) => {
   const tmp = await mkdtemp(path.join(realTmpdir(), "workbench-m3-accept-write-"));
   const sessions = [];
-  const baselineBridges = new Set(processes("kaoyan-bridge.py").map((p) => p.pid));
-  const baselineElectron = new Set(processes(path.join(root, "node_modules", "electron")).map((p) => p.pid));
-  const ownBridges = () => processes("kaoyan-bridge.py").filter((p) => !baselineBridges.has(p.pid));
-  const ownElectron = () => processes(path.join(root, "node_modules", "electron")).filter((p) => !baselineElectron.has(p.pid));
+  const tracker = createSessionProcessTracker();
+  const ownBridges = tracker.ownBridges;
+  const ownElectron = tracker.ownElectron;
   try {
     BODIES["math-manifest"] = { manifest: mathManifest() };
     const fixture = await seedWorkspace(path.join(tmp, "ws"), ALL);
@@ -377,6 +433,7 @@ test("M3 硬验收 1：六类写回只经白名单原生 CLI、写后界面回�
       userDataDir: userA,
       env: wrapperEnv(wrapper, { KAOYAN_ARGV_LOG: argvLog }),
     });
+    tracker.registerSession(session);
     sessions.push(session);
     const { app, page } = session;
     await waitForShell(page);
@@ -579,6 +636,7 @@ test("M3 硬验收 1：六类写回只经白名单原生 CLI、写后界面回�
       assert.ok(probe[action].status === 403 || probe[action].status === "FETCH_THREW", action + " 从 local-html 应为 403 或 FETCH_THREW，实际 " + JSON.stringify(probe[action]));
     }
     assert.deepEqual(await treeSha256(ws), fixtureAfterConflicts, "local-html 403 请求不应改动夹具");
+    tracker.snapshot();
     await session.close();
     await until(async () => ownBridges().length === 0, "退出后仍有桥接进程");
 
@@ -614,6 +672,7 @@ test("M3 硬验收 1：六类写回只经白名单原生 CLI、写后界面回�
       userDataDir: userOff,
       env: wrapperEnv(wrapper, { KAOYAN_ARGV_LOG: offArgvLog, KAOYAN_AUDIT_LOG: auditLog, KAOYAN_DISABLED_DIR: disabledDir }),
     });
+    tracker.registerSession(session);
     sessions.push(session);
     await waitForShell(session.page);
     assert.equal((await api(session.page, "/api/kaoyan/status")).body.state, "ready");
@@ -631,6 +690,7 @@ test("M3 硬验收 1：六类写回只经白名单原生 CLI、写后界面回�
     const hits = existsSync(auditLog) ? (await readFile(auditLog, "utf8")).trim() : "";
     assert.equal(hits, "", "停用的 politics 目录被访问：\n" + hits);
     assert.deepEqual(await treeSha256(off.workspace), offBefore, "停用科目拒绝后夹具发生变化");
+    tracker.snapshot();
     await session.close();
     await until(async () => ownBridges().length === 0, "退出后仍有桥接进程");
 
@@ -641,10 +701,12 @@ test("M3 硬验收 1：六类写回只经白名单原生 CLI、写后界面回�
       userDataDir: userOn,
       env: wrapperEnv(wrapper, { KAOYAN_ARGV_LOG: onArgvLog, KAOYAN_AUDIT_LOG: auditLog, KAOYAN_DISABLED_DIR: path.join(ws, "data", "politics") }),
     });
+    tracker.registerSession(session);
     sessions.push(session);
     await waitForShell(session.page);
     const positive = await api(session.page, "/api/kaoyan/actions/politics-upsert", postJson({ records: [{ ...POLITICS_RECORD, question_no: 7, batch_id: "m3-accept-pol-2" }] }));
     assert.equal(positive.status, 200, positive.text.slice(0, 400));
+    tracker.snapshot();
     await session.close();
     assert.ok((await readFile(auditLog, "utf8")).toLowerCase().includes(path.join(ws, "data", "politics").toLowerCase()), "阳性对照未触发 audit hook，钩子无效");
 
@@ -671,6 +733,7 @@ test("M3 硬验收 1：六类写回只经白名单原生 CLI、写后界面回�
     assert.deepEqual(await findPycache(offSkills), [], "停用副本 skillsRoot 新增了 __pycache__");
     assert.deepEqual(await treeSha256(KAOYAN_REPO), repoBaseline, "kaoyan-skills 发生变化");
   } finally {
+    tracker.snapshot();
     for (const s of sessions) await s.close().catch(() => undefined);
     for (const p of [...ownBridges(), ...ownElectron()]) {
       try {
@@ -695,7 +758,10 @@ test("M3 硬验收 2：隔离副本上写回后 verify_repo.py --scope all 退�
     const fixture = await seedWorkspace(path.join(tmp, "ws"), ALL);
     BODIES["math-manifest"] = { manifest: mathManifest({ stable: "m3verify|第3题" }) };
     const userV = await configure(tmp, "user-v", fixture, skillsCopy);
-    const session = await launchDesktopSession({ userDataDir: userV, env: { WORKBENCH_TEST_DATE: TEST_DATE } });
+    const session = await launchDesktopSession({
+      userDataDir: userV,
+      env: { WORKBENCH_ALLOW_TEST_CLOCK: "1", WORKBENCH_TEST_DATE: TEST_DATE },
+    });
     sessions.push(session);
     const { page } = session;
     await waitForShell(page);

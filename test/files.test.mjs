@@ -691,6 +691,19 @@ describe("files", { concurrency: false }, () => {
     assert.equal(fileRow(await workspace(USER_A), result.id).status, "pending");
   });
 
+  test("PUT 查槽位前已被并发申请清理，返回 404 且不写入对象", async (t) => {
+    const { store, now, fields, id, uploadWith } = await preparePutRace(t);
+    const next = await reserve(USER_A, fields, clock(now + PENDING_MS + 1));
+    assert.equal(next.status, 201, next.text);
+    assert.equal(fileRow(await workspace(USER_A), id), null);
+    const put = t.mock.fn(async (key, bytes) => store.put(key, bytes));
+    const result = await uploadWith({ put });
+    assert.equal(put.mock.callCount(), 0);
+    assertError(result, 404, "NOT_FOUND");
+    assert.equal(fileRow(await workspace(USER_A), id), null);
+    assertError(await content(USER_A, id), 404, "NOT_FOUND");
+  });
+
   test("已经传好的文件再次 PUT 不改字节，过期和坏签名也不会变成别人的文件", async () => {
     const note = await upload(USER_A, { name: "稳定.txt", contentType: "text/plain" }, Buffer.from("same"));
     const again = await sendRaw(USER_A, `/api/files/${note.meta.id}/content`, {
@@ -736,7 +749,9 @@ describe("files", { concurrency: false }, () => {
     assert.equal(withAlgorithm.status, 200, withAlgorithm.text);
     assert.equal(body(withAlgorithm).contentType, "text/plain");
     assert.deepEqual(Buffer.from((await content(USER_A, slot.id)).bytes), Buffer.from("good"));
+  });
 
+  test("并发 PUT 与过期清理竞争时，结果与库及对象状态一致", async () => {
     const raceAt = Date.UTC(2026, 9, 24, 11);
     const racing = await reserve(
       USER_A,
@@ -749,13 +764,21 @@ describe("files", { concurrency: false }, () => {
       sendRaw(USER_A, raceSlot.uploadPath, { method: "PUT", body: Buffer.from("race"), headers: clock(raceAt) }),
       reserve(USER_A, { name: "同时.txt", contentType: "text/plain", byteCount: 1 }, clock(raceAt + PENDING_MS + 1)),
     ]);
-    assert.equal(finished.status === 200 || finished.status === 409, true, finished.text);
     assert.equal(alongside.status === 201 || alongside.status === 400, true, alongside.text);
     const raced = fileRow(await workspace(USER_A), raceSlot.id);
-    if (raced?.status === "ready") {
+    if (finished.status === 200) {
+      assert.equal(raced?.status, "ready");
       assert.equal(raced.objectPresent, true);
-      assert.equal((await content(USER_A, raceSlot.id)).status, 200);
+      const downloaded = await content(USER_A, raceSlot.id);
+      assert.equal(downloaded.status, 200);
+      assert.equal(downloaded.text, "race");
+    } else if (finished.status === 409) {
+      assertError(finished, 409, "CONFLICT");
+      assert.equal(raced, null);
+      assertError(await content(USER_A, raceSlot.id), 404, "NOT_FOUND");
     } else {
+      assertError(finished, 404, "NOT_FOUND");
+      assert.equal(raced, null);
       assertError(await content(USER_A, raceSlot.id), 404, "NOT_FOUND");
     }
   });

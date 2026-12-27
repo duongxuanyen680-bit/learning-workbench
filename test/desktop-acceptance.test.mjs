@@ -352,6 +352,7 @@ test("硬验收 3+4：点击打开三份本地 HTML 且相对资源生效，展�
       await mkdir(dir, { recursive: true });
     }
     await writeFile(secretPath, SECRET_MARKER, "utf8");
+    await writeFile(path.join(tmp, "outside-secret.html"), SECRET_MARKER, "utf8");
     const escapeDir = path.join(tmp, "escape-dir");
     await mkdir(escapeDir, { recursive: true });
     await writeFile(path.join(escapeDir, "outside-secret.txt"), SECRET_MARKER, "utf8");
@@ -472,6 +473,7 @@ test("硬验收 3+4：点击打开三份本地 HTML 且相对资源生效，展�
         dotdotAllowed: await probe("../outside-secret.html"),
         encodedDotdot: await probe("/%2e%2e/outside-secret.txt"),
         encodedDotdotSlash: await probe("/%2e%2e%2foutside-secret.txt"),
+        encodedDotdotSlashAllowed: await probe("/%2e%2e%2foutside-secret.html"),
         dirSymlinkEscape: await probe("./escape-dir/outside-secret.txt"),
         dirSymlinkEscapeAllowed: await probe("./escape-dir/escape-allowed.css"),
         symlinkEscape: checkFileLink ? await probe("./escape.txt") : null,
@@ -491,7 +493,7 @@ test("硬验收 3+4：点击打开三份本地 HTML 且相对资源生效，展�
       assert.equal(report[key].status, 403, `${key} (后缀白名单拒绝) 应为 403: ${JSON.stringify(report[key])}`);
       assert.equal(report[key].leaked, false, `${key} 泄露了根外内容`);
     }
-    for (const key of ["dotdotAllowed", "encodedDotdotSlash", "dirSymlinkEscapeAllowed"]) {
+    for (const key of ["dotdotAllowed", "encodedDotdotSlash", "encodedDotdotSlashAllowed", "dirSymlinkEscapeAllowed"]) {
       assert.equal(report[key].status, 404, `${key} 应为 404: ${JSON.stringify(report[key])}`);
       assert.equal(report[key].leaked, false, `${key} 泄露了根外内容`);
     }

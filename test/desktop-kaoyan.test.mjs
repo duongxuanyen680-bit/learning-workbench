@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { launchDesktopSession, listProcesses, resolveKaoyanRepo, resolvePythonBin } from "../scripts/desktop-session.mjs";
+import { realTmpdir } from "../scripts/test-helpers.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const fixturesDir = path.join(root, "test", "fixtures", "html-stand");
@@ -14,6 +14,7 @@ const KAOYAN_REPO = resolveKaoyanRepo();
 const PYTHON_BIN = resolvePythonBin();
 const DASHBOARD_PY = path.join(KAOYAN_REPO, "skills", "kaoyan-dashboard", "scripts", "dashboard.py");
 const PY_ENV = { PYTHONDONTWRITEBYTECODE: "1", PYTHONUTF8: "1" };
+const TEST_DATE = "2026-12-25";
 
 async function until(check, message, ms = 15000) {
   const deadline = performance.now() + ms;
@@ -114,7 +115,7 @@ async function treeSha256(dir) {
 
 function cliInspect(profilePath) {
   return JSON.parse(
-    execFileSync(PYTHON_BIN, ["-B", DASHBOARD_PY, "inspect", "--config", profilePath, "--format", "json"], {
+    execFileSync(PYTHON_BIN, ["-B", DASHBOARD_PY, "inspect", "--config", profilePath, "--now", TEST_DATE, "--format", "json"], {
       env: { ...process.env, ...PY_ENV },
       encoding: "utf8",
     }),
@@ -142,7 +143,7 @@ async function prepareUserData(dir, dataDir) {
 }
 
 test("桌面端舱 2：未配置与 Python 缺失降级、inspect 一致、local-html 403、切换目录回收旧桥接进程", async () => {
-  const tmp = await mkdtemp(path.join(os.tmpdir(), "workbench-kaoyan-e2e-"));
+  const tmp = await mkdtemp(path.join(realTmpdir(), "workbench-kaoyan-e2e-"));
   const sessions = [];
   const baselineBridges = new Set(bridgeProcesses().map((p) => p.pid));
   const ownBridges = () => bridgeProcesses().filter((p) => !baselineBridges.has(p.pid));
@@ -200,7 +201,10 @@ test("桌面端舱 2：未配置与 Python 缺失降级、inspect 一致、local
       JSON.stringify({ profilePath: fixture.profilePath, skillsRoot: KAOYAN_REPO }, null, 2),
       "utf8",
     );
-    session = await launchDesktopSession({ userDataDir: userA });
+    session = await launchDesktopSession({
+      userDataDir: userA,
+      env: { WORKBENCH_ALLOW_TEST_CLOCK: "1", WORKBENCH_TEST_DATE: TEST_DATE },
+    });
     sessions.push(session);
     const { app, page } = session;
     await waitForShell(page);

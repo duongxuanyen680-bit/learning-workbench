@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync } from "node:fs";
 import { chmod, mkdir, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -20,10 +20,9 @@ export function shouldKeepTestArtifacts() {
 }
 
 export function createTestArtifactsDir(suiteName) {
-  const base = process.env.WORKBENCH_TEST_ARTIFACTS_DIR ?? path.join(os.tmpdir(), "workbench-test-artifacts");
-  const dir = path.join(base, suiteName);
-  mkdirSync(dir, { recursive: true });
-  return dir;
+  const base = process.env.WORKBENCH_TEST_ARTIFACTS_DIR ?? path.join(realTmpdir(), "workbench-test-artifacts");
+  mkdirSync(base, { recursive: true });
+  return mkdtempSync(path.join(base, `${suiteName}-`));
 }
 
 export function createDirSymlink(target, linkPath) {
@@ -56,7 +55,11 @@ export async function createPythonAuditWrapper(dir, realPythonExe, { audit } = {
       "import os, sys, json",
       "if sys.argv and sys.argv[0] != '-c' and os.environ.get('KAOYAN_ARGV_LOG'):",
       "    with open(os.environ['KAOYAN_ARGV_LOG'], 'a', encoding='utf-8') as fh:",
-      "        argv = (['-B'] if sys.flags.dont_write_bytecode else []) + list(sys.argv)",
+      "        orig = list(getattr(sys, 'orig_argv', []))",
+      "        target = os.path.normcase(os.path.abspath(sys.argv[0]))",
+      "        idx = next((i for i in range(1, len(orig)) if orig[i] == sys.argv[0] or (not orig[i].startswith('-') and os.path.normcase(os.path.abspath(orig[i])) == target)), -1)",
+      "        flags = [a for a in orig[1:idx] if a.startswith('-')] if idx > 0 else []",
+      "        argv = flags + list(sys.argv)",
       "        fh.write(json.dumps({'argv': argv, 'cwd': os.getcwd(), 'noB': os.environ.get('PYTHONDONTWRITEBYTECODE'), 'utf8': os.environ.get('PYTHONUTF8'), 'profile': os.environ.get('KAOYAN_PROFILE')}) + '\\n')",
     ];
     if (audit) {

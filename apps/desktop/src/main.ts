@@ -40,6 +40,11 @@ import {
   type ApiOriginObservation,
 } from "./workbench-protocol";
 
+if (app.isPackaged) {
+  delete process.env.WORKBENCH_TEST_DATE;
+  delete process.env.WORKBENCH_ALLOW_TEST_CLOCK;
+}
+
 protocol.registerSchemesAsPrivileged([WORKBENCH_SCHEME_PRIVILEGE, LOCAL_HTML_SCHEME_PRIVILEGE]);
 
 export type PickDataDirResult =

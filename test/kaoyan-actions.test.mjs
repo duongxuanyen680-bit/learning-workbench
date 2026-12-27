@@ -26,6 +26,7 @@ register(pathToFileURL(path.join(root, "scripts", "load-ts.mjs")));
 
 const { KaoyanConfigStore } = await import(pathToFileURL(path.join(root, "apps", "desktop", "src", "kaoyan-config.ts")).href);
 const { KaoyanBridge } = await import(pathToFileURL(path.join(root, "apps", "desktop", "src", "kaoyan-bridge.ts")).href);
+const { buildCliArgv } = await import(pathToFileURL(path.join(root, "apps", "desktop", "src", "kaoyan-actions.ts")).href);
 const { KaoyanService, createKaoyanApiHandler } = await import(
   pathToFileURL(path.join(root, "apps", "desktop", "src", "kaoyan-api.ts")).href
 );
@@ -198,12 +199,35 @@ const POLITICS_RECORD = {
   evidence_paths: "p.jpg",
 };
 
+test("weekly-build：未显式启用测试时钟时 WORKBENCH_TEST_DATE 不会添加 --now", () => {
+  const previousDate = process.env.WORKBENCH_TEST_DATE;
+  const previousAllow = process.env.WORKBENCH_ALLOW_TEST_CLOCK;
+  const context = { inputPath: "", profilePath: "profile.json", weeklyOutputDir: "weekly-reviews" };
+  const weeklyArgs = (body) => buildCliArgv("weekly-build", body, "weekly_review.py", context).argv;
+  try {
+    process.env.WORKBENCH_TEST_DATE = "2000-01-01";
+    delete process.env.WORKBENCH_ALLOW_TEST_CLOCK;
+    assert.equal(weeklyArgs({}).includes("--now"), false);
+    process.env.WORKBENCH_ALLOW_TEST_CLOCK = "0";
+    assert.equal(weeklyArgs({}).includes("--now"), false);
+    assert.deepEqual(weeklyArgs({ now: "2026-12-25" }).slice(-2), ["--now", "2026-12-25"]);
+  } finally {
+    if (previousDate === undefined) delete process.env.WORKBENCH_TEST_DATE;
+    else process.env.WORKBENCH_TEST_DATE = previousDate;
+    if (previousAllow === undefined) delete process.env.WORKBENCH_ALLOW_TEST_CLOCK;
+    else process.env.WORKBENCH_ALLOW_TEST_CLOCK = previousAllow;
+  }
+});
+
 test("舱 2 受控写回：六类成功、五类冲突拒绝且哈希不变、停用科目零访问、-B 与零 __pycache__", async () => {
   const tmp = await mkdtemp(path.join(realTmpdir(), "workbench-kaoyan-actions-"));
   const services = [];
   const repoBefore = await treeSha256(KAOYAN_REPO);
   const savedEnv = {};
-  for (const key of ["KAOYAN_ARGV_LOG", "KAOYAN_AUDIT_LOG", "KAOYAN_DISABLED_DIR", "PYTHONPATH", "WORKBENCH_TEST_DATE"]) {
+  for (const key of [
+    "KAOYAN_ARGV_LOG", "KAOYAN_AUDIT_LOG", "KAOYAN_DISABLED_DIR", "PYTHONPATH",
+    "WORKBENCH_TEST_DATE", "WORKBENCH_ALLOW_TEST_CLOCK",
+  ]) {
     savedEnv[key] = process.env[key];
   }
   const applySiteDir = (siteDir) => {
@@ -230,6 +254,7 @@ test("舱 2 受控写回：六类成功、五类冲突拒绝且哈希不变、�
     // ---------- 成功路径（politics 启用的夹具） ----------
     const all = await seedWorkspace(path.join(tmp, "ws-all"), ["math", "vocab", "reading", "writing", "politics", "major"]);
     await rm(path.join(all.workspace, "data", "vocab", ".grade-pending"), { recursive: true, force: true });
+    process.env.WORKBENCH_ALLOW_TEST_CLOCK = "1";
     process.env.WORKBENCH_TEST_DATE = "2026-12-26";
     const svc = await makeService(path.join(tmp, "data-all"), all.profilePath, skillsRoot, { pythonBin: logWrapper.pythonBin });
     services.push(svc);

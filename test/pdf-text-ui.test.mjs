@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
 import { mkdir, rm } from "node:fs/promises";
 import path from "node:path";
+import vm from "node:vm";
 import { after, before, describe, test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 import { launchBrowser } from "../scripts/browser.mjs";
 import { queryLocalSql } from "../scripts/local-sql.mjs";
@@ -417,10 +420,51 @@ describe("pdf text ui", { concurrency: false }, () => {
         })
       : await launchBrowser();
     const usePolyfillProbe = !CHROMIUM_140;
-    if (usePolyfillProbe) {
-      t.diagnostic("CHROMIUM_140_EXECUTABLE unset; exercising pdf-compat.js by deleting Map/WeakMap getOrInsert methods");
-    }
     try {
+      if (usePolyfillProbe) {
+        t.diagnostic("CHROMIUM_140_EXECUTABLE unset; exercising pdf-compat.js by deleting Map/WeakMap getOrInsert methods");
+        const assetsDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "apps", "web", "dist", "assets");
+        const workerAsset = readdirSync(assetsDir).find((name) => name.includes("pdf.worker.min") && name.endsWith(".mjs"));
+        assert.ok(workerAsset, `dist/assets 缺少 pdf.worker.min*.mjs：${assetsDir}`);
+        const workerCode = readFileSync(path.join(assetsDir, workerAsset), "utf8");
+        const compatCode = readFileSync(path.resolve(assetsDir, "../../src/pdf-compat.js"), "utf8");
+        assert.equal(workerCode.startsWith("function installUpsert"), true, `${workerAsset} 顶部缺少 pdf-compat.js 兼容代码`);
+        assert.equal(workerCode.startsWith(compatCode), true, `${workerAsset} 顶部注入内容与 apps/web/src/pdf-compat.js 不一致`);
+        const header = workerCode.slice(0, compatCode.length);
+        const sandbox = vm.runInNewContext(`(() => {
+          delete Map.prototype.getOrInsert;
+          delete Map.prototype.getOrInsertComputed;
+          delete WeakMap.prototype.getOrInsert;
+          delete WeakMap.prototype.getOrInsertComputed;
+          ${header}
+          const m = new Map();
+          const wm = new WeakMap();
+          const k = {};
+          return {
+            m1: m.getOrInsert("a", 1),
+            m2: m.getOrInsert("a", 2),
+            mc1: m.getOrInsertComputed("b", (key) => key + "!"),
+            mc2: m.getOrInsertComputed("b", () => "wrong"),
+            w1: wm.getOrInsert(k, 10),
+            w2: wm.getOrInsert(k, 20),
+            wc: wm.getOrInsertComputed({}, () => 30),
+            methods: [
+              typeof Map.prototype.getOrInsert,
+              typeof Map.prototype.getOrInsertComputed,
+              typeof WeakMap.prototype.getOrInsert,
+              typeof WeakMap.prototype.getOrInsertComputed,
+            ].join(","),
+          };
+        })()`);
+        assert.equal(sandbox.methods, "function,function,function,function");
+        assert.equal(sandbox.m1, 1);
+        assert.equal(sandbox.m2, 1);
+        assert.equal(sandbox.mc1, "b!");
+        assert.equal(sandbox.mc2, "b!");
+        assert.equal(sandbox.w1, 10);
+        assert.equal(sandbox.w2, 10);
+        assert.equal(sandbox.wc, 30);
+      }
       const created = await createPage("旧浏览器页");
       const session = await openPage(false, oldBrowser);
       const { page, leaked } = session;
