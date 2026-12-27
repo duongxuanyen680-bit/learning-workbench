@@ -641,8 +641,13 @@ test("M2 硬验收 3：拦截全部外部 http(s) 请求后，数学公式、PDF
 test("M2 硬验收 4：保存不阻塞、mirror 2 秒内更新且无 BOM、切目录零串写并回收旧 Python 进程", async (t) => {
   const tmp = await mkdtemp(path.join(os.tmpdir(), "workbench-m2-accept-mirror-"));
   const sessions = [];
-  const baselineBridges = new Set(processesMatching("kaoyan-bridge.py"));
-  const ownBridges = () => processesMatching("kaoyan-bridge.py").filter((pid) => !baselineBridges.has(pid));
+  const baselineBridges = new Set(listProcesses("kaoyan-bridge.py").map((p) => p.pid));
+  const ownBridgeProcs = () => listProcesses("kaoyan-bridge.py").filter((p) => !baselineBridges.has(p.pid));
+  const ownBridges = () => ownBridgeProcs().map((p) => p.pid);
+  const rootBridgeProcs = (list) => {
+    const pids = new Set(list.map((p) => p.pid));
+    return list.filter((p) => !pids.has(p.ppid));
+  };
   try {
     const fixture = await createKaoyanFixture(tmp);
     const userA = path.join(tmp, "user-a");
@@ -658,9 +663,11 @@ test("M2 硬验收 4：保存不阻塞、mirror 2 秒内更新且无 BOM、切�
     await waitForShell(page);
     await dismissFirstLaunchIfPresent(page);
     assert.equal((await api(page, "/api/kaoyan/status")).body.state, "ready");
-    const bridgesA = ownBridges();
-    assert.equal(bridgesA.length, 1, "目录 A 应恰有一个桥接进程");
-    const pidA = bridgesA[0];
+    const bridgesA = ownBridgeProcs();
+    const rootsA = rootBridgeProcs(bridgesA);
+    assert.equal(rootsA.length, 1, "目录 A 应恰有一个根桥接进程：" + JSON.stringify(bridgesA));
+    const pidsA = bridgesA.map((p) => p.pid);
+    const pidA = rootsA[0].pid;
 
     // 复制到我的笔记（界面点击）
     await gotoHash(page, "#/skills");
@@ -737,12 +744,13 @@ test("M2 硬验收 4：保存不阻塞、mirror 2 秒内更新且无 BOM、切�
     await page.waitForLoadState("domcontentloaded");
     await waitForShell(page);
     page = session.page;
-    await until(() => !pidAlive(pidA), "切换目录后 A 的桥接进程仍在");
+    await until(() => pidsA.every((pid) => !pidAlive(pid)), "切换目录后 A 的桥接进程仍在");
     assert.equal((await api(page, "/api/kaoyan/status")).body.state, "ready");
-    const bridgesB = ownBridges();
-    assert.equal(bridgesB.length, 1, "目录 B 应恰有一个桥接进程：" + JSON.stringify(bridgesB));
-    assert.equal(pidAlive(pidA), false);
-    assert.notEqual(bridgesB[0], pidA);
+    const bridgesB = ownBridgeProcs();
+    const rootsB = rootBridgeProcs(bridgesB);
+    assert.equal(rootsB.length, 1, "目录 B 应恰有一个根桥接进程：" + JSON.stringify(bridgesB));
+    assert.equal(pidsA.every((pid) => !pidAlive(pid)), true);
+    assert.equal(pidsA.includes(rootsB[0].pid), false);
 
     const noteB = await createNoteInUi(page, "M2 乙目录笔记", "乙目录正文 M2BBB");
     const mdB = path.join(dirB, "mirror", "pages", noteB + ".md");
@@ -752,10 +760,10 @@ test("M2 硬验收 4：保存不阻塞、mirror 2 秒内更新且无 BOM、切�
     assert.deepEqual(await treeSha256(path.join(dirA, "mirror")), beforeA, "切换后 A 的 mirror 不应再变化");
     assert.equal(existsSync(path.join(dirB, "mirror", "pages", noteId + ".md")), false, "B 不应出现 A 的笔记");
     assert.equal(existsSync(path.join(dirB, "mirror", "pages", copiedId + ".md")), false, "B 不应出现 A 的复制笔记");
-    t.diagnostic("硬验收 4：A 桥接进程 " + pidA + " 切换后已退出；B 桥接进程 " + bridgesB[0]);
+    t.diagnostic("硬验收 4：A 桥接进程 " + JSON.stringify(pidsA) + "（根 " + pidA + "）切换后已退出；B 根桥接进程 " + rootsB[0].pid);
 
     await session.close();
-    await until(() => ownBridges().length === 0, "退出后仍有桥接进程");
+    await until(() => ownBridgeProcs().length === 0, "退出后仍有桥接进程");
   } finally {
     for (const s of sessions) {
       await s.close().catch(() => undefined);
