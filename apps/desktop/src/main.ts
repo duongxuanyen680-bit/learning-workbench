@@ -11,9 +11,21 @@ import {
   type IpcMainInvokeEvent,
   type MenuItemConstructorOptions,
 } from "electron";
+import { access, mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
-import { openLocalRuntime, type LocalRuntime } from "@workbench/local-runtime";
-import { migrateDataDir, readDataDir, validateDataDir, writeDataDir, type DataDirState } from "./data-dir";
+import {
+  acquireWorkspaceLock,
+  canonicalDataDir,
+  createAssetsFetcher,
+  DatabaseCorruptError,
+  normalizeCompareKey,
+  openLocalRuntime,
+  SchemaVersionTooNewError,
+  WorkspaceVersionTooNewError,
+  type LocalRuntime,
+  type WorkspaceLockHandle,
+} from "@workbench/local-runtime";
+import { inspectDataDir, migrateDataDir, validateDataDir, writeDataDir, type DataDirState } from "./data-dir";
 import { createDesktopApiHandler } from "./desktop-api";
 import { HtmlRegistryStore } from "./html-registry";
 import { createKaoyanApiHandler, KaoyanService } from "./kaoyan-api";
@@ -26,6 +38,7 @@ import {
   isAllowedSubframeNavigationUrl,
 } from "./local-html-protocol";
 import { resolveDesktopPaths } from "./paths";
+import { appendRecoveryLog, readRecentRecoveryLog, recoveryLogPath } from "./recovery-log";
 import {
   readWindowState,
   sanitizeWindowBounds,
@@ -47,6 +60,34 @@ if (app.isPackaged) {
 
 protocol.registerSchemesAsPrivileged([WORKBENCH_SCHEME_PRIVILEGE, LOCAL_HTML_SCHEME_PRIVILEGE]);
 
+export type RecoveryReason =
+  | "missing-offline"
+  | "permission-denied"
+  | "locked"
+  | "corrupt-db"
+  | "version-too-new"
+  | "corrupt-settings"
+  | "open-failed";
+
+export type StartupState =
+  | { mode: "ready"; dataDir: string; configured: boolean; workspaceId: string; directoryOwnership: string }
+  | {
+      mode: "recovery";
+      reason: RecoveryReason;
+      title: string;
+      message: string;
+      configuredPath: string | null;
+      pointerPreserved: boolean;
+      lockHolder?: { pid: number; hostname: string; startedAt: string; userDataDir?: string } | null;
+      unknownMigrations?: string[];
+      foundVersion?: number;
+      logPath: string;
+      recentLogLines: string[];
+    };
+
+type RecoveryState = Extract<StartupState, { mode: "recovery" }>;
+type Failure = Pick<RecoveryState, "reason" | "title" | "message" | "lockHolder" | "unknownMigrations" | "foundVersion">;
+
 export type PickDataDirResult =
   | { status: "switched"; dataDir: string }
   | { status: "cancelled" }
@@ -65,6 +106,10 @@ export type SaveKaoyanConfigResult =
   | { status: "rejected"; message: string };
 
 let runtime: LocalRuntime | null = null;
+let activeWorkspaceLock: WorkspaceLockHandle | null = null;
+let staticAssetsFetch: ReturnType<typeof createAssetsFetcher> | null = null;
+let startupState: StartupState | null = null;
+let recoveryWindow: BrowserWindow | null = null;
 let mainWindow: BrowserWindow | null = null;
 let mainPreloadPath = "";
 let userDataDir = "";
@@ -75,6 +120,7 @@ let windowStateSave: Promise<void> = Promise.resolve();
 let scheduledInitTimer: ReturnType<typeof setTimeout> | null = null;
 let scheduledLoopTimer: ReturnType<typeof setInterval> | null = null;
 let switching: Promise<unknown> = Promise.resolve();
+let quitting = false;
 let quitReady = false;
 
 const SCHEDULED_INITIAL_DELAY_MS = 10_000;
@@ -120,22 +166,36 @@ function startScheduledPurge(): void {
   scheduledLoopTimer.unref();
 }
 
-function openRuntime(dataDir: string): Promise<LocalRuntime> {
+async function openRuntime(dataDir: string, lock: WorkspaceLockHandle): Promise<LocalRuntime> {
   const paths = resolveDesktopPaths(userDataDir, dataDir);
-  return openLocalRuntime({
+  const opened = await openLocalRuntime({
     dataDir: paths.dataDir,
     assetsDir: paths.assetsDir,
     migrationsDir: paths.migrationsDir,
     mode: "prod",
     sqliteFileName: "workbench.sqlite",
+    lock,
   });
+  // 配套服务也必须能加载，之后才能提交新指针并对外提供工作区。
+  try {
+    await htmlRegistry.load(dataDir);
+    await kaoyan.reload(dataDir);
+    return opened;
+  } catch (error) {
+    await opened.close().catch(() => undefined);
+    throw error;
+  }
 }
 
 /** 协议在启动时只安装一次，请求总是转给当前 runtime。 */
 function currentRuntimeFetch(request: Request): Promise<Response> {
   const active = runtime;
   if (active === null) {
-    return Promise.resolve(new Response("Service Unavailable", { status: 503 }));
+    const { pathname } = new URL(request.url);
+    if (pathname === "/api" || pathname.startsWith("/api/") || staticAssetsFetch === null) {
+      return Promise.resolve(new Response("Service Unavailable", { status: 503 }));
+    }
+    return staticAssetsFetch.fetch(request);
   }
   return active.fetch(request);
 }
@@ -144,10 +204,104 @@ async function closeRuntime(): Promise<void> {
   clearScheduledPurge();
   const active = runtime;
   runtime = null;
-  if (active !== null) {
-    await active.close();
+  try {
+    await active?.close();
+  } finally {
+    await kaoyan.close();
   }
-  await kaoyan.close();
+}
+
+async function releaseActiveWorkspaceLock(): Promise<void> {
+  const lock = activeWorkspaceLock;
+  activeWorkspaceLock = null;
+  await lock?.release().catch(() => undefined);
+}
+
+function classifyOpenFailure(error: unknown): Failure {
+  if (error instanceof SchemaVersionTooNewError) {
+    return {
+      reason: "version-too-new", title: "数据库版本高于当前程序", message: "请使用更新版本的程序打开此数据库。",
+      unknownMigrations: error.unknownMigrations, foundVersion: error.userVersion,
+    };
+  }
+  if (error instanceof WorkspaceVersionTooNewError) {
+    return {
+      reason: "version-too-new", title: "工作区版本高于当前程序", message: "请使用更新版本的程序打开此工作区。",
+      foundVersion: error.foundVersion,
+    };
+  }
+  if (error instanceof DatabaseCorruptError) {
+    return { reason: "corrupt-db", title: "数据库文件损坏", message: "数据库未通过完整性检查，请选择可用的备份目录。" };
+  }
+  switch ((error as NodeJS.ErrnoException | null)?.code) {
+    case "ENOENT": case "ENOTDIR": case "ENODEV":
+      return { reason: "missing-offline", title: "工作区目录离线或缺失", message: "数据目录不存在或所在磁盘离线" };
+    case "EACCES": case "EPERM": case "EROFS":
+      return { reason: "permission-denied", title: "没有目录读写权限", message: "没有该数据目录的读写权限" };
+    default:
+      return { reason: "open-failed", title: "无法打开工作区", message: "请检查工作区目录和磁盘状态后重试。" };
+  }
+}
+
+async function recordRecovery(phase: string, configuredPath: string | null, failure: Failure): Promise<RecoveryState> {
+  await appendRecoveryLog(userDataDir, {
+    phase, status: failure.reason, code: failure.reason.toUpperCase().replaceAll("-", "_"), message: failure.message,
+  });
+  const { logPath, lines } = await readRecentRecoveryLog(userDataDir);
+  return { mode: "recovery", ...failure, configuredPath, pointerPreserved: true, logPath, recentLogLines: lines };
+}
+
+function activateWorkspace(opened: LocalRuntime, lock: WorkspaceLockHandle, configured: boolean): StartupState {
+  runtime = opened;
+  activeWorkspaceLock = lock;
+  dataDirState = { dataDir: lock.canonicalDir, configured };
+  startScheduledPurge();
+  startupState = {
+    mode: "ready", ...dataDirState, workspaceId: opened.workspaceId, directoryOwnership: opened.directoryOwnership,
+  };
+  return startupState;
+}
+
+async function tryOpenWorkspace(targetDir: string, configured: boolean, configuredPath: string | null): Promise<StartupState> {
+  let lock;
+  try {
+    if (!configured) await mkdir(targetDir, { recursive: true });
+    lock = await acquireWorkspaceLock(targetDir, { userDataDir });
+  } catch (error) {
+    return recordRecovery("lock", configuredPath, classifyOpenFailure(error));
+  }
+  if (!lock.ok) {
+    return recordRecovery("lock", configuredPath, {
+      reason: "locked", title: "当前目录已被另一实例占用",
+      message: "检测到另一进程正在使用此工作区目录。请先关闭对应实例，再点击重试打开。",
+      lockHolder: lock.holder,
+    });
+  }
+  let opened: LocalRuntime;
+  try {
+    opened = await openRuntime(lock.handle.canonicalDir, lock.handle);
+  } catch (error) {
+    await lock.handle.release().catch(() => undefined);
+    return recordRecovery("open", configuredPath, classifyOpenFailure(error));
+  }
+  return activateWorkspace(opened, lock.handle, configured);
+}
+
+async function resolveInitialStartup(): Promise<StartupState> {
+  const inspection = await inspectDataDir(userDataDir);
+  if (inspection.dataDir === null) {
+    const titles = {
+      "corrupt-settings": "数据目录设置损坏",
+      "missing-offline": "工作区目录离线或缺失",
+      "permission-denied": "没有目录读写权限",
+    };
+    startupState = await recordRecovery("inspect", inspection.configuredPath, {
+      reason: inspection.status, title: titles[inspection.status], message: inspection.message,
+    });
+  } else {
+    startupState = await tryOpenWorkspace(inspection.dataDir, inspection.configured, inspection.configuredPath);
+  }
+  return startupState;
 }
 
 function installApplicationMenu(): void {
@@ -243,31 +397,7 @@ function findLocalHtmlOwnerUrl(frame: NavigationFrame): string | undefined {
   return undefined;
 }
 
-function createMainWindow(preloadPath: string): BrowserWindow {
-  mainPreloadPath = preloadPath;
-  const workAreas = screen.getAllDisplays().map((display) => display.workArea);
-  const initialBounds = sanitizeWindowBounds(lastWindowState, workAreas);
-  const win = new BrowserWindow({
-    width: initialBounds.width,
-    height: initialBounds.height,
-    ...(initialBounds.x !== undefined && initialBounds.y !== undefined
-      ? { x: initialBounds.x, y: initialBounds.y }
-      : {}),
-    autoHideMenuBar: process.platform === "win32",
-    show: true,
-    webPreferences: {
-      preload: preloadPath,
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-      webSecurity: true,
-    },
-  });
-
-  if (initialBounds.maximized) {
-    win.maximize();
-  }
-
+function applyWindowGuards(win: BrowserWindow): void {
   win.webContents.setWindowOpenHandler((details) => {
     if (
       process.env.WORKBENCH_DISABLE_EXTERNAL_OPEN !== "1" &&
@@ -308,7 +438,66 @@ function createMainWindow(preloadPath: string): BrowserWindow {
   win.webContents.on("will-navigate", guardNavigation);
   win.webContents.on("will-frame-navigate", guardNavigation);
   win.webContents.on("will-redirect", guardNavigation);
+}
 
+function createRecoveryWindow(preloadPath: string): BrowserWindow {
+  const win = new BrowserWindow({
+    width: 720,
+    height: 580,
+    title: "恢复工作区",
+    autoHideMenuBar: process.platform === "win32",
+    show: true,
+    webPreferences: {
+      preload: preloadPath,
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      webSecurity: true,
+    },
+  });
+  applyWindowGuards(win);
+  recoveryWindow = win;
+  win.on("closed", () => {
+    if (recoveryWindow === win) recoveryWindow = null;
+  });
+  void win.loadURL(`${WORKBENCH_ENTRY_URL}#/recovery`);
+  return win;
+}
+
+function enterMainWindowFromRecovery(): void {
+  if (quitting) return;
+  createMainWindow(mainPreloadPath);
+  if (recoveryWindow !== null && !recoveryWindow.isDestroyed()) {
+    recoveryWindow.close();
+  }
+}
+
+function createMainWindow(preloadPath: string): BrowserWindow {
+  mainPreloadPath = preloadPath;
+  const workAreas = screen.getAllDisplays().map((display) => display.workArea);
+  const initialBounds = sanitizeWindowBounds(lastWindowState, workAreas);
+  const win = new BrowserWindow({
+    width: initialBounds.width,
+    height: initialBounds.height,
+    ...(initialBounds.x !== undefined && initialBounds.y !== undefined
+      ? { x: initialBounds.x, y: initialBounds.y }
+      : {}),
+    autoHideMenuBar: process.platform === "win32",
+    show: true,
+    webPreferences: {
+      preload: preloadPath,
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      webSecurity: true,
+    },
+  });
+
+  if (initialBounds.maximized) {
+    win.maximize();
+  }
+
+  applyWindowGuards(win);
   win.on("resize", () => scheduleWindowStateSave(win));
   win.on("move", () => scheduleWindowStateSave(win));
   win.on("maximize", () => scheduleWindowStateSave(win));
@@ -383,7 +572,8 @@ function installLocalHtmlNetworkBlock(): void {
 
 /** 次实例请求唤回主窗口：最小化则还原，再显示并聚焦；窗口已关闭则重建。 */
 function revealMainWindow(): void {
-  const win = mainWindow;
+  if (quitting) return;
+  const win = mainWindow !== null && !mainWindow.isDestroyed() ? mainWindow : recoveryWindow;
   if (win !== null && !win.isDestroyed()) {
     if (win.isMinimized()) {
       win.restore();
@@ -393,7 +583,8 @@ function revealMainWindow(): void {
     return;
   }
   if (mainPreloadPath !== "" && app.isReady()) {
-    createMainWindow(mainPreloadPath);
+    if (startupState?.mode === "ready") createMainWindow(mainPreloadPath);
+    else if (startupState?.mode === "recovery") createRecoveryWindow(mainPreloadPath);
   }
 }
 
@@ -413,9 +604,25 @@ function isTrustedSender(event: IpcMainInvokeEvent): boolean {
 
 /** 串行执行切换，避免并发切换交错关闭或打开 runtime。 */
 function enqueueSwitch<T>(task: () => Promise<T>): Promise<T> {
+  if (quitting) return Promise.reject(new Error("程序正在退出"));
   const next = switching.then(task, task);
   switching = next.catch(() => undefined);
   return next;
+}
+
+async function restorePreviousWorkspace(previous: DataDirState, oldLock: WorkspaceLockHandle): Promise<void> {
+  try {
+    const opened = await openRuntime(previous.dataDir, oldLock);
+    activateWorkspace(opened, oldLock, previous.configured);
+  } catch (error) {
+    await releaseActiveWorkspaceLock();
+    startupState = await recordRecovery("rollback", previous.configured ? previous.dataDir : null, classifyOpenFailure(error));
+    if (!quitting) {
+      createRecoveryWindow(mainPreloadPath);
+      mainWindow?.close();
+    }
+    throw new Error(startupState.title);
+  }
 }
 
 async function switchDataDir(
@@ -424,51 +631,91 @@ async function switchDataDir(
   options?: { migrate?: boolean },
 ): Promise<DataDirState> {
   const previous = dataDirState;
-  const migrate = options?.migrate === true;
-  if (migrate && nextDir === previous.dataDir) {
-    throw new Error("目标目录与当前数据目录相同");
+  const oldLock = activeWorkspaceLock;
+  if (!oldLock || startupState?.mode !== "ready" || runtime === null) {
+    throw new Error("当前工作区不可用");
   }
-  if (nextDir !== previous.dataDir) {
+  const nextCanonical = await canonicalDataDir(nextDir);
+  if (normalizeCompareKey(nextCanonical) === normalizeCompareKey(previous.dataDir)) {
+    if (options?.migrate) {
+      throw new Error("目标目录与当前数据目录相同");
+    }
+    await writeDataDir(userDataDir, nextCanonical);
+    dataDirState = { dataDir: nextCanonical, configured: true };
+    startupState = { ...startupState, ...dataDirState };
+    return dataDirState;
+  }
+
+  const nextLock = await acquireWorkspaceLock(nextCanonical, { userDataDir });
+  if (!nextLock.ok) {
+    throw new Error("目标目录已被另一实例占用，请先关闭对应实例");
+  }
+
+  // 新指针落盘前保留旧锁。任何一步失败都在原锁下重新打开旧库。
+  let nextRuntime: LocalRuntime | undefined;
+  let migrationError: Error | undefined;
+  try {
     await closeRuntime();
-    if (migrate) {
-      const migrated = await migrateDataDir(previous.dataDir, nextDir);
+    if (options?.migrate) {
+      const migrated = await migrateDataDir(previous.dataDir, nextCanonical);
       if (!migrated.ok) {
-        runtime = await openRuntime(previous.dataDir);
-        startScheduledPurge();
-        await kaoyan.reload(previous.dataDir);
-        throw new Error(migrated.message);
+        migrationError = new Error(migrated.message);
+        throw migrationError;
       }
     }
-    try {
-      runtime = await openRuntime(nextDir);
-      startScheduledPurge();
-    } catch (error) {
-      runtime = await openRuntime(previous.dataDir);
-      startScheduledPurge();
-      await kaoyan.reload(previous.dataDir);
-      throw error;
-    }
-  }
-  try {
-    await writeDataDir(userDataDir, nextDir);
+    nextRuntime = await openRuntime(nextCanonical, nextLock.handle);
+    await writeDataDir(userDataDir, nextCanonical);
   } catch (error) {
-    if (nextDir !== previous.dataDir) {
-      await closeRuntime();
-      runtime = await openRuntime(previous.dataDir);
-      startScheduledPurge();
-      await kaoyan.reload(previous.dataDir);
-    }
-    throw error;
+    await nextRuntime?.close().catch(() => undefined);
+    await nextLock.handle.release().catch(() => undefined);
+    await restorePreviousWorkspace(previous, oldLock);
+    if (migrationError) throw migrationError;
+    const message = nextRuntime ? "无法保存数据目录设置" : classifyOpenFailure(error).title;
+    throw new Error(message, { cause: error });
   }
-  dataDirState = { dataDir: nextDir, configured: true };
-  if (nextDir !== previous.dataDir) {
-    await htmlRegistry.load(nextDir);
-    await kaoyan.reload(nextDir);
-    if (sender !== null && !sender.isDestroyed()) {
-      void sender.loadURL(WORKBENCH_ENTRY_URL);
-    }
+
+  activateWorkspace(nextRuntime, nextLock.handle, true);
+  await oldLock.release().catch(() => undefined);
+  if (sender !== null && !sender.isDestroyed()) {
+    void sender.loadURL(WORKBENCH_ENTRY_URL);
   }
   return dataDirState;
+}
+
+async function pickRecoveryDirectory(event: IpcMainInvokeEvent, create: boolean): Promise<PickDataDirResult> {
+  const previous = startupState;
+  if (previous?.mode !== "recovery") {
+    return { status: "rejected", message: "当前不在恢复模式" };
+  }
+  const sender = BrowserWindow.fromWebContents(event.sender);
+  const options = { properties: create ? ["openDirectory" as const, "createDirectory" as const] : ["openDirectory" as const] };
+  const picked = sender === null
+    ? await dialog.showOpenDialog(options)
+    : await dialog.showOpenDialog(sender, options);
+  if (picked.canceled || picked.filePaths[0] === undefined || quitting) {
+    return { status: "cancelled" };
+  }
+  const valid = await validateDataDir(picked.filePaths[0]);
+  if (valid === null) {
+    return { status: "rejected", message: "所选位置不是可用的目录" };
+  }
+  const state = await tryOpenWorkspace(valid, true, valid);
+  if (state.mode === "recovery") {
+    return { status: "rejected", message: state.title + "。" + state.message };
+  }
+  try {
+    await writeDataDir(userDataDir, valid);
+  } catch {
+    await closeRuntime().catch(() => undefined);
+    await releaseActiveWorkspaceLock();
+    dataDirState = { dataDir: "", configured: false };
+    startupState = await recordRecovery("write-settings", previous.configuredPath, {
+      reason: "open-failed", title: "无法保存数据目录设置", message: "请检查设置文件的写入权限后重试。",
+    });
+    return { status: "rejected", message: startupState.title };
+  }
+  enterMainWindowFromRecovery();
+  return { status: "switched", dataDir: valid };
 }
 
 async function pickKaoyanPath(
@@ -506,6 +753,59 @@ async function pickKaoyanPath(
 }
 
 function registerDesktopIpc(): void {
+  ipcMain.handle("workbench:startup:get", async (event): Promise<StartupState | null> => {
+    if (!isTrustedSender(event)) {
+      throw new Error("Forbidden sender");
+    }
+    await switching;
+    const state = startupState;
+    if (state?.mode !== "recovery") return state;
+    const { lines } = await readRecentRecoveryLog(userDataDir);
+    return { ...state, recentLogLines: lines };
+  });
+
+  ipcMain.handle("workbench:recovery:retry", (event) => {
+    if (!isTrustedSender(event)) {
+      throw new Error("Forbidden sender");
+    }
+    return enqueueSwitch(async () => {
+      if (startupState?.mode === "ready") {
+        return { status: "ready", state: startupState };
+      }
+      const state = await resolveInitialStartup();
+      if (state.mode === "ready") enterMainWindowFromRecovery();
+      return { status: state.mode, state };
+    });
+  });
+
+  ipcMain.handle("workbench:recovery:relocate", (event) => {
+    if (!isTrustedSender(event)) {
+      throw new Error("Forbidden sender");
+    }
+    return enqueueSwitch(() => pickRecoveryDirectory(event, false));
+  });
+
+  ipcMain.handle("workbench:recovery:create-new", (event, options?: { confirmed?: unknown }) => {
+    if (!isTrustedSender(event)) {
+      throw new Error("Forbidden sender");
+    }
+    if (options?.confirmed !== true) {
+      return { status: "rejected", message: "请先确认创建或切换新目录" };
+    }
+    return enqueueSwitch(() => pickRecoveryDirectory(event, true));
+  });
+
+  ipcMain.handle("workbench:recovery:open-log-dir", async (event) => {
+    if (!isTrustedSender(event)) {
+      throw new Error("Forbidden sender");
+    }
+    await mkdir(userDataDir, { recursive: true });
+    const logPath = recoveryLogPath(userDataDir);
+    const target = await access(logPath).then(() => logPath, () => userDataDir);
+    shell.showItemInFolder(target);
+    return { ok: true, logPath };
+  });
+
   ipcMain.handle("workbench:kaoyan:pick-profile", (event): Promise<PickHtmlPathResult> => {
     if (!isTrustedSender(event)) {
       throw new Error("Forbidden sender");
@@ -540,6 +840,7 @@ function registerDesktopIpc(): void {
       throw new Error("Forbidden sender");
     }
     return enqueueSwitch(async () => {
+      if (!runtime) return { status: "rejected", message: "当前工作区不可用" };
       const saved = await kaoyan.config.save(input);
       if (!saved.ok) {
         return { status: "rejected", message: saved.message };
@@ -554,6 +855,7 @@ function registerDesktopIpc(): void {
       throw new Error("Forbidden sender");
     }
     return enqueueSwitch(async () => {
+      if (!runtime) throw new Error("当前工作区不可用");
       await kaoyan.config.clear();
       await kaoyan.close();
       return { status: "cleared" };
@@ -675,10 +977,13 @@ app.on("before-quit", (event) => {
     return;
   }
   event.preventDefault();
+  if (quitting) return;
+  quitting = true;
   void switching
     .then(() => windowStateSave)
     .then(() => closeRuntime())
     .catch(() => undefined)
+    .then(() => releaseActiveWorkspaceLock())
     .finally(() => {
       quitReady = true;
       app.quit();
@@ -696,30 +1001,56 @@ if (!gotSingleInstanceLock) {
   });
 }
 
-void app.whenReady().then(async () => {
-  if (!gotSingleInstanceLock) {
-    return;
-  }
+async function initializeDesktop(): Promise<void> {
   userDataDir = resolve(app.getPath("userData"));
-  dataDirState = await readDataDir(userDataDir);
+  const paths = resolveDesktopPaths(userDataDir);
+  staticAssetsFetch = createAssetsFetcher(paths.assetsDir);
   lastWindowState = await readWindowState(userDataDir);
-  await htmlRegistry.load(dataDirState.dataDir);
-  await kaoyan.reload(dataDirState.dataDir);
-  runtime = await openRuntime(dataDirState.dataDir);
-  startScheduledPurge();
-  const desktopApiFetch = createDesktopApiHandler(htmlRegistry);
+  const desktopApiFetch = createDesktopApiHandler(htmlRegistry, {
+    getStatus: () => runtime === null ? null : {
+      ...dataDirState,
+      workspaceId: runtime.workspaceId,
+      directoryOwnership: runtime.directoryOwnership,
+      mirror: runtime.getMirrorStatus(),
+    },
+    rebuildMirror: async () => {
+      if (!runtime) throw new Error("当前工作区不可用");
+      return runtime.rebuildMirror();
+    },
+    switchMirrorDir: async (name) => {
+      if (!runtime) throw new Error("当前工作区不可用");
+      return runtime.switchMirrorDir(name);
+    },
+  });
+  function handleDesktopRequest(request: Request): Promise<Response> {
+    const active = runtime;
+    if (active === null && new URL(request.url).pathname !== "/api/desktop/workspace/status") {
+      return currentRuntimeFetch(request);
+    }
+    if (request.method === "GET") return desktopApiFetch(request);
+    // 在解析请求体前排队，避免旧窗口的写操作落在切换后的新库。
+    return enqueueSwitch(async () => active === runtime
+      ? desktopApiFetch(request)
+      : new Response("Workspace changed", { status: 409 }));
+  }
   const kaoyanApiFetch = createKaoyanApiHandler(kaoyan);
-  installWorkbenchProtocol(protocol, currentRuntimeFetch, logApiOrigin, desktopApiFetch, kaoyanApiFetch);
-  installLocalHtmlProtocol(protocol, (id) => htmlRegistry.get(id));
+  installWorkbenchProtocol(
+    protocol, currentRuntimeFetch, logApiOrigin, handleDesktopRequest,
+    (request) => runtime === null ? currentRuntimeFetch(request) : kaoyanApiFetch(request),
+  );
+  installLocalHtmlProtocol(protocol, (id) => runtime === null ? null : htmlRegistry.get(id));
   installLocalHtmlNetworkBlock();
   installApplicationMenu();
   registerDesktopIpc();
-  const { preloadPath } = resolveDesktopPaths(userDataDir);
-  createMainWindow(preloadPath);
+  await resolveInitialStartup();
+  mainPreloadPath = paths.preloadPath;
+  revealMainWindow();
+  app.on("activate", revealMainWindow);
+}
 
-  app.on("activate", () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      createMainWindow(preloadPath);
-    }
-  });
+void app.whenReady().then(() => {
+  if (gotSingleInstanceLock && !quitting) return enqueueSwitch(initializeDesktop);
+}).catch(() => {
+  // 若 Electron 自身初始化失败，不能在没有窗口的情况下继续持锁运行。
+  if (!quitting) app.quit();
 });

@@ -9,11 +9,19 @@ export interface DataDirState {
   configured: boolean;
 }
 
+export type DataDirInspection =
+  | { status: "first-launch"; dataDir: string; configured: false; configuredPath: null }
+  | { status: "ready"; dataDir: string; configured: true; configuredPath: string }
+  | { status: "corrupt-settings"; dataDir: null; configured: false; configuredPath: null; message: string }
+  | { status: "missing-offline"; dataDir: null; configured: true; configuredPath: string; message: string }
+  | { status: "permission-denied"; dataDir: null; configured: true; configuredPath: string; message: string };
+
 export type MigrateDataDirResult =
   | { ok: true; copied: string[] }
   | { ok: false; message: string };
 
 const MIGRATE_FILES = [
+  "workbench-workspace.json",
   "workbench.sqlite",
   "workbench.sqlite-wal",
   "workbench.sqlite-shm",
@@ -27,18 +35,28 @@ export function settingsFilePath(userDataDir: string): string {
   return resolve(userDataDir, DESKTOP_SETTINGS_FILE);
 }
 
-async function usableDirectory(candidate: string): Promise<string | null> {
+async function inspectDirectory(configuredPath: string): Promise<Extract<DataDirInspection, { configured: true }>> {
+  const unavailable = { dataDir: null, configured: true, configuredPath } as const;
   try {
-    const real = await realpath(candidate);
+    const real = await realpath(configuredPath);
     const info = await stat(real);
     if (!info.isDirectory()) {
-      return null;
+      return { ...unavailable, status: "missing-offline", message: "配置的指针不是一个目录" };
     }
     await access(real, constants.R_OK | constants.W_OK | constants.X_OK);
-    return real;
-  } catch {
-    return null;
+    return { status: "ready", dataDir: real, configured: true, configuredPath };
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "EACCES" || code === "EPERM" || code === "EROFS") {
+      return { ...unavailable, status: "permission-denied", message: "没有该数据目录的读写权限" };
+    }
+    const missing = code === "ENOENT" || code === "ENOTDIR" || code === "ENODEV";
+    return { ...unavailable, status: "missing-offline", message: missing ? "数据目录不存在或所在磁盘离线" : "无法访问该数据目录" };
   }
+}
+
+async function usableDirectory(candidate: string): Promise<string | null> {
+  return (await inspectDirectory(candidate)).dataDir;
 }
 
 /** 边界校验：必须是非空绝对路径，且指向当前可读写的已存在目录。通过时返回 realpath。 */
@@ -61,20 +79,29 @@ function parseSettings(text: string): unknown {
   }
 }
 
-/** 读取持久指针。文件缺失、损坏或指向不可用目录时回落到默认 userData，并视为未配置。 */
-export async function readDataDir(userDataDir: string): Promise<DataDirState> {
-  const fallback = resolve(userDataDir);
+/** 只读检查指针。仅在没有设置文件时使用默认目录。 */
+export async function inspectDataDir(userDataDir: string): Promise<DataDirInspection> {
+  const corrupt = { status: "corrupt-settings", dataDir: null, configured: false, configuredPath: null } as const;
   let text: string;
   try {
     text = await readFile(settingsFilePath(userDataDir), "utf8");
-  } catch {
-    return { dataDir: fallback, configured: false };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return { status: "first-launch", dataDir: resolve(userDataDir), configured: false, configuredPath: null };
+    }
+    return { ...corrupt, message: "无法读取数据目录设置" };
   }
-  const valid = await validateDataDir(parseSettings(text));
-  if (valid === null) {
-    return { dataDir: fallback, configured: false };
+  const rawDataDir = parseSettings(text);
+  if (typeof rawDataDir !== "string" || rawDataDir.trim() === "" || !isAbsolute(rawDataDir)) {
+    return { ...corrupt, message: "数据目录设置损坏或路径无效" };
   }
-  return { dataDir: valid, configured: true };
+  return inspectDirectory(resolve(rawDataDir));
+}
+
+/** 兼容旧调用方。启动流程必须直接检查指针状态。 */
+export async function readDataDir(userDataDir: string): Promise<DataDirState> {
+  const { dataDir, configured } = await inspectDataDir(userDataDir);
+  return dataDir === null ? { dataDir: resolve(userDataDir), configured: false } : { dataDir, configured };
 }
 
 /** 原子写入指针：同目录临时文件写完并 fsync 后 rename 覆盖。 */

@@ -4,6 +4,11 @@ contextBridge.exposeInMainWorld(
   "workbenchDesktop",
   Object.freeze({
     available: true,
+    getStartupState: () => ipcRenderer.invoke("workbench:startup:get"),
+    recoveryRetry: () => ipcRenderer.invoke("workbench:recovery:retry"),
+    recoveryRelocate: () => ipcRenderer.invoke("workbench:recovery:relocate"),
+    recoveryCreateNew: (options: { confirmed: boolean }) => ipcRenderer.invoke("workbench:recovery:create-new", options),
+    recoveryOpenLogDir: () => ipcRenderer.invoke("workbench:recovery:open-log-dir"),
     getDataDir: () => ipcRenderer.invoke("workbench:data-dir:get"),
     confirmDefaultDataDir: () => ipcRenderer.invoke("workbench:data-dir:default"),
     pickDataDir: (options?: { migrate?: boolean }) => ipcRenderer.invoke("workbench:data-dir:pick", options),

@@ -1,4 +1,17 @@
+import type { MirrorStatus } from "@workbench/local-runtime";
 import type { HtmlEntryKind, HtmlRegistryStore } from "./html-registry";
+
+export interface DesktopWorkspaceApi {
+  getStatus(): {
+    dataDir: string;
+    configured: boolean;
+    workspaceId: string;
+    directoryOwnership: string;
+    mirror: MirrorStatus | null;
+  } | null;
+  rebuildMirror(): Promise<MirrorStatus | null>;
+  switchMirrorDir(mirrorDirName: string): Promise<MirrorStatus | null>;
+}
 
 function jsonError(status: number, code: string, message: string): Response {
   return Response.json({ error: { code, message } }, { status });
@@ -21,10 +34,44 @@ const ENTRY_PATH_RE = /^\/api\/desktop\/html-registry\/entries\/([^/]+)$/;
 
 export function createDesktopApiHandler(
   registry: HtmlRegistryStore,
+  workspace?: DesktopWorkspaceApi,
 ): (request: Request) => Promise<Response> {
   return async (request: Request): Promise<Response> => {
     const url = new URL(request.url);
     const { pathname } = url;
+
+    if (workspace && pathname === "/api/desktop/workspace/status") {
+      if (request.method !== "GET") {
+        return jsonError(405, "METHOD_NOT_ALLOWED", "Method not allowed");
+      }
+      const status = workspace.getStatus();
+      return status === null
+        ? jsonError(503, "WORKSPACE_UNAVAILABLE", "当前工作区不可用")
+        : Response.json(status);
+    }
+
+    if (workspace && (pathname === "/api/desktop/workspace/mirror/rebuild" ||
+        pathname === "/api/desktop/workspace/mirror/alternate")) {
+      if (request.method !== "POST") {
+        return jsonError(405, "METHOD_NOT_ALLOWED", "Method not allowed");
+      }
+      if (pathname.endsWith("/rebuild")) {
+        try {
+          return Response.json({ mirror: await workspace.rebuildMirror() });
+        } catch {
+          return jsonError(500, "MIRROR_REBUILD_FAILED", "无法重建镜像，请检查目录和写入权限");
+        }
+      }
+      const body = await readJsonBody(request);
+      if (typeof body?.mirrorDirName !== "string" || !body.mirrorDirName.trim()) {
+        return jsonError(400, "INVALID_INPUT", "请提供有效的镜像目录名");
+      }
+      try {
+        return Response.json({ mirror: await workspace.switchMirrorDir(body.mirrorDirName) });
+      } catch {
+        return jsonError(400, "INVALID_INPUT", "无法切换镜像目录，请检查目录名和工作区元数据");
+      }
+    }
 
     if (pathname === "/api/desktop/html-registry") {
       if (request.method !== "GET") {
