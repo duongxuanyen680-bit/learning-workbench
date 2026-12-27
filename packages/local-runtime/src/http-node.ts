@@ -29,14 +29,15 @@ function toWebHeaders(raw: Record<string, string | string[] | undefined>): Heade
   return headers;
 }
 
-function toReadableStream(req: IncomingMessage): ReadableStream<Uint8Array> {
+function toReadableStream(req: IncomingMessage) {
   let closed = false;
   let onData: ((chunk: Uint8Array) => void) | null = null;
   let onEnd: (() => void) | null = null;
   let onError: ((error: Error) => void) | null = null;
   let onAborted: (() => void) | null = null;
 
-  const cleanup = () => {
+  const detach = () => {
+    closed = true;
     if (onData) req.off("data", onData);
     if (onEnd) req.off("end", onEnd);
     if (onError) req.off("error", onError);
@@ -47,7 +48,7 @@ function toReadableStream(req: IncomingMessage): ReadableStream<Uint8Array> {
     onAborted = null;
   };
 
-  return new ReadableStream<Uint8Array>({
+  const body = new ReadableStream<Uint8Array>({
     start(controller) {
       onData = (chunk) => {
         if (closed) {
@@ -62,24 +63,21 @@ function toReadableStream(req: IncomingMessage): ReadableStream<Uint8Array> {
         if (closed) {
           return;
         }
-        closed = true;
-        cleanup();
+        detach();
         controller.close();
       };
       onError = (error) => {
         if (closed) {
           return;
         }
-        closed = true;
-        cleanup();
+        detach();
         controller.error(error);
       };
       onAborted = () => {
         if (closed) {
           return;
         }
-        closed = true;
-        cleanup();
+        detach();
         controller.error(new Error("Request aborted"));
       };
       req.on("data", onData);
@@ -93,16 +91,15 @@ function toReadableStream(req: IncomingMessage): ReadableStream<Uint8Array> {
       }
     },
     cancel() {
-      if (closed) {
-        return;
-      }
-      closed = true;
-      cleanup();
+      if (closed) return;
+      detach();
+      req.pause();
     },
   });
+  return { body, detach };
 }
 
-function toWebRequest(req: IncomingMessage, fallbackHost: string): Request {
+function toWebRequest(req: IncomingMessage, fallbackHost: string): { request: Request; detach?: () => void } {
   const method = (req.method ?? "GET").toUpperCase();
   const hostHeader = typeof req.headers.host === "string" && req.headers.host.length > 0
     ? req.headers.host
@@ -110,15 +107,16 @@ function toWebRequest(req: IncomingMessage, fallbackHost: string): Request {
   const url = new URL(req.url ?? "/", `http://${hostHeader}`);
   const headers = toWebHeaders(req.headers);
   if (method === "GET" || method === "HEAD") {
-    return new Request(url, { method, headers });
+    return { request: new Request(url, { method, headers }) };
   }
+  const { body, detach } = toReadableStream(req);
   const init: RequestInit & { duplex: "half" } = {
     method,
     headers,
-    body: toReadableStream(req),
+    body,
     duplex: "half",
   };
-  return new Request(url, init);
+  return { request: new Request(url, init), detach };
 }
 
 function readSetCookies(headers: Headers): string[] {
@@ -156,22 +154,97 @@ function waitDrain(res: ServerResponse): Promise<void> {
   });
 }
 
+const MAX_DRAIN_BYTES = 8 * 1024 * 1024;
+const DRAIN_TIMEOUT_MS = 1000;
+
+function prepareConnection(req: IncomingMessage, res: ServerResponse): void {
+  // For larger or unknown uploads, Connection: close would make Node destroy
+  // the socket immediately at end(), even if we hit the drain limit.
+  if (!req.complete && Number(req.headers["content-length"]) <= MAX_DRAIN_BYTES) {
+    res.setHeader("connection", "close");
+  }
+}
+
+function drainRequest(req: IncomingMessage): Promise<void> {
+  return new Promise((resolve) => {
+    let bytes = 0;
+    const done = () => {
+      clearTimeout(timer);
+      req.off("data", onData);
+      req.off("end", done);
+      req.off("close", done);
+      req.off("aborted", done);
+      req.off("error", done);
+      resolve();
+    };
+    const stop = () => {
+      req.pause();
+      done();
+    };
+    const onData = (chunk: Uint8Array) => {
+      bytes += chunk.byteLength;
+      if (bytes >= MAX_DRAIN_BYTES) stop();
+    };
+    const timer = setTimeout(stop, DRAIN_TIMEOUT_MS);
+    req.on("end", done);
+    req.on("close", done);
+    req.on("aborted", done);
+    req.on("error", done);
+    req.on("data", onData);
+    req.resume();
+  });
+}
+
+// The local node:http declarations omit IncomingMessage.socket.
+interface RequestSocket {
+  readonly destroyed: boolean;
+  end(): void;
+  destroy(): void;
+  once(event: "close", listener: () => void): void;
+}
+
+function closeAfterFlush(req: IncomingMessage, res: ServerResponse): void {
+  const { socket } = req as IncomingMessage & { socket: RequestSocket };
+  res.once("close", () => {
+    if (socket.destroyed) return;
+    // Send FIN without discarding the queued response. A stalled peer still
+    // gets a fixed deadline to close its end, with no more request reads.
+    socket.end();
+    const timer = setTimeout(() => socket.destroy(), DRAIN_TIMEOUT_MS);
+    socket.once("close", () => clearTimeout(timer));
+  });
+}
+
+async function finishResponse(req: IncomingMessage, res: ServerResponse, detach?: () => void): Promise<void> {
+  if (!req.complete && !req.destroyed && !res.destroyed) {
+    // Send even a bodyless response's headers before waiting for a slow uploader.
+    if (!res.headersSent) res.write("");
+    // A streaming response may have consumed the request. Only take over now,
+    // before end() can close a socket with unread data and cause a Windows RST.
+    detach?.();
+    await drainRequest(req);
+    if (!req.complete && !req.destroyed && !res.destroyed) {
+      closeAfterFlush(req, res);
+    }
+  }
+  if (!res.writableEnded && !res.destroyed) {
+    res.end();
+  }
+}
+
 async function writeWebResponse(
   response: Response,
   req: IncomingMessage,
   method: string,
   res: ServerResponse,
+  detach?: () => void,
 ): Promise<void> {
   res.statusCode = response.status;
   copyHeaders(response, res);
-  if (!req.complete) {
-    res.setHeader("connection", "close");
-  }
+  prepareConnection(req, res);
   if (method === "HEAD" || !response.body) {
     await response.body?.cancel().catch(() => undefined);
-    if (!res.writableEnded && !res.destroyed) {
-      res.end();
-    }
+    await finishResponse(req, res, detach);
     return;
   }
   const reader = response.body.getReader();
@@ -197,9 +270,7 @@ async function writeWebResponse(
   } finally {
     res.off("close", onClose);
     await reader.cancel().catch(() => undefined);
-    if (!res.writableEnded && !res.destroyed) {
-      res.end();
-    }
+    await finishResponse(req, res, detach);
   }
 }
 
@@ -228,15 +299,19 @@ export async function startHttpServer(options: StartHttpServerOptions): Promise<
 
   const server = createServer((req, res) => {
     void (async () => {
+      let detach: (() => void) | undefined;
       try {
-        const request = toWebRequest(req, fallbackHost);
-        const response = await options.fetch(request);
-        await writeWebResponse(response, req, request.method, res);
+        const web = toWebRequest(req, fallbackHost);
+        detach = web.detach;
+        const response = await options.fetch(web.request);
+        await writeWebResponse(response, req, web.request.method, res, detach);
       } catch {
         if (!res.headersSent && !res.destroyed) {
           res.statusCode = 500;
           res.setHeader("content-type", "text/plain; charset=utf-8");
-          res.end("Internal Server Error");
+          prepareConnection(req, res);
+          res.write("Internal Server Error");
+          await finishResponse(req, res, detach);
         } else if (!res.destroyed) {
           res.destroy();
         }
