@@ -12,8 +12,8 @@ import {
   type MenuItemConstructorOptions,
   type OpenDialogOptions,
 } from "electron";
-import { access, mkdir } from "node:fs/promises";
-import { resolve } from "node:path";
+import { access, lstat, mkdir } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import {
   acquireWorkspaceLock,
   canonicalDataDir,
@@ -717,6 +717,22 @@ async function pickRecoveryDirectory(event: IpcMainInvokeEvent, create: boolean)
   const valid = await validateDataDir(picked.filePaths[0]);
   if (valid === null) {
     return { status: "rejected", message: "所选位置不是可用的目录" };
+  }
+  if (!create) {
+    let database;
+    try {
+      database = await lstat(join(valid, "workbench.sqlite"));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        return { status: "rejected", message: classifyOpenFailure(error).message };
+      }
+    }
+    if (!database?.isFile()) {
+      return {
+        status: "rejected",
+        message: "所选目录不包含已有工作台数据库（workbench.sqlite）。如需新建或改用其他目录，请使用“选择或新建其他目录”。",
+      };
+    }
   }
   const state = await tryOpenWorkspace(valid, true, valid);
   if (state.mode === "recovery") {

@@ -397,12 +397,22 @@ test("A1 脱机恢复、损坏库与高版本库：保留原指针打开恢复�
     assert.equal(created.status, 201, created.text);
     await session.close();
 
-    // 1. 模拟拔掉盘符/目录脱机：原指针必须保留，恢复后点击重试进入主窗口
+    // 1. 模拟拔掉盘符/目录脱机：原指针必须保留，定位空目录被拒绝且不建空库，恢复后点击重试进入主窗口
     await rename(dataDir, offlineDir);
+    const wrongEmptyDir = path.join(tmp, "wrong-empty");
+    await mkdir(wrongEmptyDir, { recursive: true });
     session = await launchDesktopSession({ userDataDir: userData });
     sessions.push(session);
     await session.page.locator('[data-recovery-screen][data-recovery-reason="missing-offline"]').waitFor({ timeout: 15000 });
     assert.equal((await session.page.locator("[data-recovery-pointer]").textContent())?.trim(), dataDir);
+    assert.deepEqual(JSON.parse(await readFile(path.join(userData, "desktop-settings.json"), "utf8")), { dataDir });
+
+    await stubDialog(session.app, { canceled: false, filePaths: [wrongEmptyDir] });
+    await session.page.getByRole("button", { name: "定位原库", exact: true }).click();
+    const relocateAlert = session.page.locator(".recovery-feedback");
+    await relocateAlert.waitFor({ timeout: 10000 });
+    assert.match(await relocateAlert.innerText(), /workbench\.sqlite/);
+    assert.equal(existsSync(path.join(wrongEmptyDir, "workbench.sqlite")), false, "定位原库拒绝空目录时不得新建数据库");
     assert.deepEqual(JSON.parse(await readFile(path.join(userData, "desktop-settings.json"), "utf8")), { dataDir });
 
     await rename(offlineDir, dataDir);

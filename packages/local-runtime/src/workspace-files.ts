@@ -23,13 +23,15 @@ export async function writeAtomic(
   target: string,
   text: string,
   canReplace?: () => Promise<boolean>,
+  options?: { linkFile?: typeof link },
 ): Promise<boolean> {
+  const bytes = new TextEncoder().encode(text);
   const temp = join(dirname(target), ".tmp-" + randomUUID());
   const file = await open(temp, "wx");
   let moved = false;
   try {
     try {
-      await file.writeFile(new TextEncoder().encode(text));
+      await file.writeFile(bytes);
       await file.sync();
     } finally {
       await file.close();
@@ -49,10 +51,29 @@ export async function writeAtomic(
       }
     } else {
       try {
-        await link(temp, target);
+        await (options?.linkFile ?? link)(temp, target);
       } catch (error) {
         if (hasCode(error, "EEXIST")) return false;
-        throw error;
+        if (!hasCode(error, "ENOTSUP", "EOPNOTSUPP", "ENOSYS", "EXDEV", "EINVAL", "EPERM", "EMLINK")) {
+          throw error;
+        }
+        // 不支持硬链接时独占创建，失败时只清理由本次调用创建的文件。
+        let created = false;
+        try {
+          const direct = await open(target, "wx");
+          created = true;
+          try {
+            await direct.writeFile(bytes);
+            await direct.sync();
+          } finally {
+            await direct.close();
+          }
+          return true;
+        } catch (fallbackError) {
+          if (!created && hasCode(fallbackError, "EEXIST")) return false;
+          if (created) await unlink(target).catch(() => undefined);
+          throw fallbackError;
+        }
       }
     }
     return true;

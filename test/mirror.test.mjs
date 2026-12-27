@@ -544,3 +544,41 @@ test("A1 陌生目录保护：已有 mirror/ 下的手工文件与未知子目�
     await rm(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
+
+test("writeAtomic：不支持硬链接的文件系统回退到独占创建，且已有文件绝不被覆盖", async () => {
+  const { writeAtomic } = await import(
+    pathToFileURL(path.join(root, "packages", "local-runtime", "src", "workspace-files.ts")).href
+  );
+  const dir = await makeDataDir("workbench-write-atomic-nolink-");
+  try {
+    const target = path.join(dir, "workbench-workspace.json");
+    const makeLinkError = (code) => Object.assign(new Error(`mock ${code}`), { code });
+    const created = await writeAtomic(target, "{\"ok\":true}\n", undefined, {
+      linkFile: async () => {
+        throw makeLinkError("ENOTSUP");
+      },
+    });
+    assert.equal(created, true);
+    assert.equal(await readFile(target, "utf8"), "{\"ok\":true}\n");
+
+    const preserved = await writeAtomic(target, "{\"ok\":false}\n", undefined, {
+      linkFile: async () => {
+        throw makeLinkError("EPERM");
+      },
+    });
+    assert.equal(preserved, false);
+    assert.equal(await readFile(target, "utf8"), "{\"ok\":true}\n");
+
+    const otherTarget = path.join(dir, "exdev.json");
+    const createdExdev = await writeAtomic(otherTarget, "exdev-ok\n", undefined, {
+      linkFile: async () => {
+        throw makeLinkError("EXDEV");
+      },
+    });
+    assert.equal(createdExdev, true);
+    assert.equal(await readFile(otherTarget, "utf8"), "exdev-ok\n");
+    assert.deepEqual((await readdir(dir)).filter((name) => name.startsWith(".tmp-")), []);
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
