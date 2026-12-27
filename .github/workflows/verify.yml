@@ -144,7 +144,6 @@ jobs:
         run: npm run build
       # Skips only the single WO04 concurrent-rename EPERM test inside
       # `fs-object-store.test.mjs`; the other 13 storage safety tests stay blocking.
-      # `files.test.mjs:752` remains unskipped until Work Order 04 hardens it.
       - name: Unit tests (blocking subset)
         run: node --test --test-concurrency=1 --test-skip-pattern="并发覆盖同一 key 时读到的始终是某一次完整写入" test/boundaries.test.mjs test/bundle.test.mjs test/fs-object-store.test.mjs test/http-node.test.mjs test/licenses.test.mjs test/mirror.test.mjs test/repo-hygiene.test.mjs test/review-queue.test.mjs test/sqlite-d1.test.mjs
       - name: Kaoyan tests
