@@ -4,6 +4,7 @@ import { ACCENT_PRESETS, paintAccent } from "./accent";
 import { clearAccent, loadAccent, loadModules, saveAccent, setModuleEnabled, type ModuleView } from "./api";
 import { FilesPage } from "./files";
 import { HtmlStandPage } from "./html-stand";
+import { RecoveryScreen, type DesktopStartupState, type RecoveryDesktopBridge } from "./recovery";
 import { LibraryPage, PageProvider, SidebarPages, TrashPage } from "./materials";
 import { KaoyanSettingsCard, KaoyanSkillsPage, KaoyanTodayPage, KaoyanTrendsPage, KaoyanWeaknessPage } from "./kaoyan-views";
 import { hrefFor, libraryPageId, pageFromHash, pages, reviewSubjectFilter, type ShellPage } from "./nav";
@@ -195,16 +196,21 @@ type DesktopPickHtmlResult =
   | { status: "picked"; path: string }
   | { status: "cancelled" };
 
+type DesktopPickHtmlFilesResult =
+  | { status: "picked"; paths: string[] }
+  | { status: "cancelled" };
+
 type DesktopRevealHtmlResult =
   | { status: "revealed"; path: string }
   | { status: "not-found" };
 
-interface DesktopBridge {
+interface DesktopBridge extends RecoveryDesktopBridge {
   available: true;
   getDataDir(): Promise<DesktopDataDirState>;
   confirmDefaultDataDir(): Promise<DesktopDataDirState>;
   pickDataDir(options?: { migrate?: boolean }): Promise<DesktopPickResult>;
   pickHtmlFile(): Promise<DesktopPickHtmlResult>;
+  pickHtmlAssetFiles(): Promise<DesktopPickHtmlFilesResult>;
   pickHtmlDirectory(): Promise<DesktopPickHtmlResult>;
   revealHtmlEntry(id: string): Promise<DesktopRevealHtmlResult>;
 }
@@ -302,27 +308,71 @@ function DataDirFirstLaunch() {
   );
 }
 
+interface WorkspaceMirrorConflict {
+  relativePath: string;
+  reason: "unmanaged-existing" | "externally-modified" | "path-type-conflict";
+  action: "preserved";
+  detail: string;
+}
+
+interface WorkspaceMirrorStatus {
+  mirrorDirName: string;
+  rootPath: string;
+  lastSyncedAt: string | null;
+  lastError: string | null;
+  conflicts: WorkspaceMirrorConflict[];
+  legacyDetected: boolean;
+  legacyPreview: { relativePath: string; status: "same" | "different" | "extra" }[];
+  writtenCount: number;
+  skippedCount: number;
+  removedCount: number;
+}
+
+interface WorkspaceStatusResponse {
+  dataDir: string;
+  configured: boolean;
+  workspaceId: string;
+  directoryOwnership: string;
+  mirror: WorkspaceMirrorStatus | null;
+}
+
 function DataDirSettings() {
   const bridge = desktopBridge();
   const [dataDir, setDataDir] = useState<string | null>(null);
+  const [workspaceStatus, setWorkspaceStatus] = useState<WorkspaceStatusResponse | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  async function loadWorkspaceStatus(aliveRef?: { current: boolean }): Promise<void> {
+    try {
+      const response = await fetch("/api/desktop/workspace/status");
+      if (!response.ok) return;
+      const body = (await response.json()) as WorkspaceStatusResponse;
+      if (!aliveRef || aliveRef.current) {
+        setWorkspaceStatus(body);
+      }
+    } catch {
+      // ignore transient status fetch error in settings card
+    }
+  }
 
   useEffect(() => {
     if (!bridge) {
       return;
     }
-    let alive = true;
+    const aliveRef = { current: true };
     bridge.getDataDir().then(
       (state) => {
-        if (alive) setDataDir(state.dataDir);
+        if (aliveRef.current) setDataDir(state.dataDir);
       },
       () => {
-        if (alive) setFailed("没能读取数据目录");
+        if (aliveRef.current) setFailed("没能读取数据目录");
       },
     );
+    void loadWorkspaceStatus(aliveRef);
     return () => {
-      alive = false;
+      aliveRef.current = false;
     };
   }, [bridge]);
 
@@ -333,11 +383,13 @@ function DataDirSettings() {
   async function change(migrate: boolean) {
     if (!bridge || busy) return;
     setFailed(null);
+    setNotice(null);
     setBusy(true);
     try {
       const result = migrate ? await bridge.pickDataDir({ migrate: true }) : await bridge.pickDataDir();
       if (result.status === "switched") {
         setDataDir(result.dataDir);
+        void loadWorkspaceStatus();
       } else if (result.status === "rejected") {
         setFailed(result.message);
       }
@@ -348,10 +400,94 @@ function DataDirSettings() {
     }
   }
 
+  async function rebuildMirror() {
+    if (busy) return;
+    setFailed(null);
+    setNotice(null);
+    setBusy(true);
+    try {
+      const response = await fetch("/api/desktop/workspace/mirror/rebuild", { method: "POST" });
+      if (!response.ok) {
+        setFailed("没能重建镜像");
+        return;
+      }
+      const body = (await response.json()) as { mirror: WorkspaceMirrorStatus | null };
+      setWorkspaceStatus((current) => current ? { ...current, mirror: body.mirror } : current);
+      setNotice("已完成镜像检查与更新，未托管或手工修改的文件已保留。");
+    } catch {
+      setFailed("没能重建镜像");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function switchMirrorDir() {
+    if (busy) return;
+    setFailed(null);
+    setNotice(null);
+    setBusy(true);
+    try {
+      const response = await fetch("/api/desktop/workspace/mirror/alternate", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ mirrorDirName: "mirror-workbench" }),
+      });
+      if (!response.ok) {
+        setFailed("没能另建镜像目录");
+        return;
+      }
+      const body = (await response.json()) as { mirror: WorkspaceMirrorStatus | null };
+      setWorkspaceStatus((current) => current ? { ...current, mirror: body.mirror } : current);
+      setNotice("已切换到新的镜像目录 mirror-workbench，原有目录内容已保留。");
+    } catch {
+      setFailed("没能另建镜像目录");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const mirror = workspaceStatus?.mirror ?? null;
+  const hasMirrorIssues = Boolean(mirror && (mirror.conflicts.length > 0 || mirror.legacyDetected || mirror.lastError));
+
   return (
     <div className="card data-dir" data-desktop-data-dir>
       <h2>数据目录</h2>
       {dataDir !== null ? <p className="data-dir-path">{dataDir}</p> : null}
+      {workspaceStatus ? (
+        <p className="note ky-num" data-workspace-id={workspaceStatus.workspaceId}>
+          工作区标识 {workspaceStatus.workspaceId}
+        </p>
+      ) : null}
+      {mirror ? (
+        <p className="note">
+          当前镜像目录 {mirror.mirrorDirName}
+        </p>
+      ) : null}
+      {hasMirrorIssues && mirror ? (
+        <div className="mirror-conflicts" data-mirror-conflicts role="status">
+          <p className="note">
+            {mirror.lastError
+              ? `镜像状态异常：${mirror.lastError}`
+              : `检测到 ${mirror.conflicts.length} 处未托管或外部改动项，原文件已保留。`}
+          </p>
+          {mirror.legacyDetected ? (
+            <p className="note">发现已有镜像目录缺少清单记录，未改动现有陌生文件。可另建纯净镜像目录。</p>
+          ) : null}
+          {mirror.conflicts.length > 0 ? (
+            <ul className="recovery-list">
+              {mirror.conflicts.slice(0, 10).map((item) => (
+                <li key={`${item.reason}:${item.relativePath}`}>
+                  {item.relativePath}（{item.detail}）
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          {mirror.conflicts.length > 10 ? (
+            <p className="note">其余 {mirror.conflicts.length - 10} 项已同样保留。</p>
+          ) : null}
+        </div>
+      ) : null}
+      {notice ? <p role="status" className="note">{notice}</p> : null}
       {failed ? <p role="alert">{failed}</p> : null}
       <div className="ky-settings-actions">
         <button type="button" className="ghost hit" disabled={busy} onClick={() => void change(false)}>
@@ -360,6 +496,14 @@ function DataDirSettings() {
         <button type="button" className="ghost hit" disabled={busy} onClick={() => void change(true)}>
           迁移并更换目录
         </button>
+        <button type="button" className="ghost hit" disabled={busy} onClick={() => void rebuildMirror()}>
+          重建镜像
+        </button>
+        {hasMirrorIssues && mirror?.mirrorDirName !== "mirror-workbench" ? (
+          <button type="button" className="ghost hit" disabled={busy} onClick={() => void switchMirrorDir()}>
+            另建镜像目录
+          </button>
+        ) : null}
       </div>
     </div>
   );
@@ -574,6 +718,57 @@ function PageView({
 
 export function App() {
   const hash = useHash();
+  const bridge = desktopBridge();
+  const isRecoveryRoute = hash.startsWith("#/recovery");
+  const [startupState, setStartupState] = useState<DesktopStartupState | null>(null);
+
+  useEffect(() => {
+    if (!bridge) {
+      return;
+    }
+    let alive = true;
+    bridge.getStartupState().then(
+      (state) => {
+        if (alive && state !== null) {
+          setStartupState(state);
+        }
+      },
+      () => undefined,
+    );
+    return () => {
+      alive = false;
+    };
+  }, [bridge]);
+
+  if (bridge && startupState?.mode === "recovery") {
+    return (
+      <RecoveryScreen
+        bridge={bridge}
+        initialState={startupState}
+        onRecovered={(readyState) => {
+          setStartupState(readyState);
+          if (window.location.hash.startsWith("#/recovery")) {
+            window.location.hash = "#/";
+          }
+        }}
+      />
+    );
+  }
+
+  if (bridge && isRecoveryRoute && startupState === null) {
+    return (
+      <main className="recovery-page">
+        <div className="sheet recovery-sheet">
+          <p role="status" className="note">正在检查工作区状态</p>
+        </div>
+      </main>
+    );
+  }
+
+  return <WorkbenchShell hash={hash} />;
+}
+
+function WorkbenchShell({ hash }: { hash: string }) {
   const page = pageFromHash(hash);
   const narrow = useNarrow();
   const [open, setOpen] = useState(false);

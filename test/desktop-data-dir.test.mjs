@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { register } from "node:module";
 import { test } from "node:test";
@@ -13,7 +14,7 @@ import { realTmpdir } from "../scripts/test-helpers.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 register(pathToFileURL(path.join(root, "scripts", "load-ts.mjs")));
-const { readDataDir, validateDataDir, writeDataDir } = await import(
+const { inspectDataDir, readDataDir, validateDataDir, writeDataDir } = await import(
   pathToFileURL(path.join(root, "apps", "desktop", "src", "data-dir.ts")).href
 );
 
@@ -110,22 +111,54 @@ test("data-dir 边界：配置缺失或损坏回落默认目录，写入原子�
   const userData = await mkdtemp(path.join(realTmpdir(), "workbench-datadir-unit-"));
   const other = await mkdtemp(path.join(realTmpdir(), "workbench-datadir-other-"));
   try {
+    assert.deepEqual(await inspectDataDir(userData), {
+      status: "first-launch",
+      dataDir: userData,
+      configured: false,
+      configuredPath: null,
+    });
     assert.deepEqual(await readDataDir(userData), { dataDir: userData, configured: false });
 
     await writeDataDir(userData, other);
     const stored = JSON.parse(await readFile(path.join(userData, "desktop-settings.json"), "utf8"));
     assert.deepEqual(stored, { dataDir: other });
+    assert.deepEqual(await inspectDataDir(userData), {
+      status: "ready",
+      dataDir: other,
+      configured: true,
+      configuredPath: other,
+    });
     assert.deepEqual(await readDataDir(userData), { dataDir: other, configured: true });
 
     await writeFile(path.join(userData, "desktop-settings.json"), "{ not json");
+    const corrupt = await inspectDataDir(userData);
+    assert.equal(corrupt.status, "corrupt-settings");
+    assert.equal(corrupt.dataDir, null);
+    assert.equal(await readFile(path.join(userData, "desktop-settings.json"), "utf8"), "{ not json");
     assert.deepEqual(await readDataDir(userData), { dataDir: userData, configured: false });
 
     await writeFile(path.join(userData, "desktop-settings.json"), JSON.stringify({ dataDir: "relative/dir" }));
+    const relInspect = await inspectDataDir(userData);
+    assert.equal(relInspect.status, "corrupt-settings");
+    assert.equal(relInspect.dataDir, null);
+    assert.equal(
+      await readFile(path.join(userData, "desktop-settings.json"), "utf8"),
+      JSON.stringify({ dataDir: "relative/dir" }),
+    );
     assert.deepEqual(await readDataDir(userData), { dataDir: userData, configured: false });
 
+    const missingPath = path.join(userData, "missing");
     await writeFile(
       path.join(userData, "desktop-settings.json"),
-      JSON.stringify({ dataDir: path.join(userData, "missing") }),
+      JSON.stringify({ dataDir: missingPath }),
+    );
+    const missingInspect = await inspectDataDir(userData);
+    assert.equal(missingInspect.status, "missing-offline");
+    assert.equal(missingInspect.dataDir, null);
+    assert.equal(missingInspect.configuredPath, missingPath);
+    assert.deepEqual(
+      JSON.parse(await readFile(path.join(userData, "desktop-settings.json"), "utf8")),
+      { dataDir: missingPath },
     );
     assert.deepEqual(await readDataDir(userData), { dataDir: userData, configured: false });
 
@@ -336,5 +369,171 @@ test("浏览器模式（HTTP 本地壳）设置页不渲染数据目录控件", 
   } finally {
     await browser.close();
     await server.stop();
+  }
+});
+
+test("A1 脱机恢复、损坏库与高版本库：保留原指针打开恢复窗口，恢复后可重试进入", async () => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const tmp = await mkdtemp(path.join(realTmpdir(), "workbench-a1-recovery-"));
+  const userData = path.join(tmp, "user");
+  const dataDir = path.join(tmp, "data");
+  const offlineDir = path.join(tmp, "data-offline");
+  const corruptUser = path.join(tmp, "corrupt-user");
+  const corruptData = path.join(tmp, "corrupt-data");
+  const futureUser = path.join(tmp, "future-user");
+  const futureData = path.join(tmp, "future-data");
+  const sessions = [];
+  const sha = async (file) => createHash("sha256").update(await readFile(file)).digest("hex");
+
+  try {
+    for (const dir of [userData, dataDir, corruptUser, corruptData, futureUser, futureData]) {
+      await mkdir(dir, { recursive: true });
+    }
+    await writeDataDir(userData, dataDir);
+    let session = await launchDesktopSession({ userDataDir: userData });
+    sessions.push(session);
+    await waitForShell(session.page);
+    const created = await api(session.page, "/api/pages", jsonInit("POST", { title: "脱机保留笔记", icon: null, parentId: null }));
+    assert.equal(created.status, 201, created.text);
+    await session.close();
+
+    // 1. 模拟拔掉盘符/目录脱机：原指针必须保留，定位空目录被拒绝且不建空库，恢复后点击重试进入主窗口
+    await rename(dataDir, offlineDir);
+    const wrongEmptyDir = path.join(tmp, "wrong-empty");
+    await mkdir(wrongEmptyDir, { recursive: true });
+    session = await launchDesktopSession({ userDataDir: userData });
+    sessions.push(session);
+    await session.page.locator('[data-recovery-screen][data-recovery-reason="missing-offline"]').waitFor({ timeout: 15000 });
+    assert.equal((await session.page.locator("[data-recovery-pointer]").textContent())?.trim(), dataDir);
+    assert.deepEqual(JSON.parse(await readFile(path.join(userData, "desktop-settings.json"), "utf8")), { dataDir });
+
+    await stubDialog(session.app, { canceled: false, filePaths: [wrongEmptyDir] });
+    await session.page.getByRole("button", { name: "定位原库", exact: true }).click();
+    const relocateAlert = session.page.locator(".recovery-feedback");
+    await relocateAlert.waitFor({ timeout: 10000 });
+    assert.match(await relocateAlert.innerText(), /workbench\.sqlite/);
+    assert.equal(existsSync(path.join(wrongEmptyDir, "workbench.sqlite")), false, "定位原库拒绝空目录时不得新建数据库");
+    assert.deepEqual(JSON.parse(await readFile(path.join(userData, "desktop-settings.json"), "utf8")), { dataDir });
+
+    await rename(offlineDir, dataDir);
+    const nextMainPromise = session.app.waitForEvent("window", { timeout: 15000 });
+    await session.page.getByRole("button", { name: "重试打开", exact: true }).click();
+    const recoveredPage = await nextMainPromise;
+    await recoveredPage.waitForLoadState("domcontentloaded");
+    await waitForShell(recoveredPage);
+    const titles = (await listPages(recoveredPage)).map((item) => item.title);
+    assert.ok(titles.includes("脱机保留笔记"), JSON.stringify(titles));
+    await session.close();
+
+    // 2. 损坏数据库：进入恢复窗口，不留锁文件，原指针不变
+    await writeDataDir(corruptUser, corruptData);
+    await writeFile(path.join(corruptData, "workbench.sqlite"), "NOT_A_VALID_SQLITE_FILE", "utf8");
+    session = await launchDesktopSession({ userDataDir: corruptUser });
+    sessions.push(session);
+    await session.page.locator('[data-recovery-screen][data-recovery-reason="corrupt-db"]').waitFor({ timeout: 15000 });
+    assert.deepEqual(JSON.parse(await readFile(path.join(corruptUser, "desktop-settings.json"), "utf8")), { dataDir: corruptData });
+    await session.page.getByRole("button", { name: "查看日志", exact: true }).click();
+    await session.page.locator("[data-recovery-log-panel]").waitFor({ timeout: 5000 });
+    await session.close();
+    assert.equal(existsSync(path.join(corruptData, ".workbench.lock")), false, "关闭恢复窗口后不得遗留写锁");
+
+    // 3. 高版本数据库：进入版本过高恢复窗口，原数据库字节不变，原指针不变
+    await writeDataDir(futureUser, futureData);
+    session = await launchDesktopSession({ userDataDir: futureUser });
+    sessions.push(session);
+    await waitForShell(session.page);
+    await session.close();
+
+    const futureDb = path.join(futureData, "workbench.sqlite");
+    const db = new DatabaseSync(futureDb);
+    try {
+      db.prepare("INSERT INTO schema_migrations (name) VALUES (?)").run("9999_future_migration.sql");
+    } finally {
+      db.close();
+    }
+    const futureHashBefore = await sha(futureDb);
+    session = await launchDesktopSession({ userDataDir: futureUser });
+    sessions.push(session);
+    await session.page.locator('[data-recovery-screen][data-recovery-reason="version-too-new"]').waitFor({ timeout: 15000 });
+    assert.ok((await session.page.locator("[data-recovery-version-info]").textContent())?.includes("9999_future_migration.sql"));
+    assert.deepEqual(JSON.parse(await readFile(path.join(futureUser, "desktop-settings.json"), "utf8")), { dataDir: futureData });
+    assert.equal(await sha(futureDb), futureHashBefore, "高版本库打开失败后不得被改写");
+    await session.close();
+  } finally {
+    for (const item of sessions) {
+      await item.close().catch(() => undefined);
+    }
+    await rm(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
+test("A1 同库互斥：不同 userData 及目录别名指向同一 dataDir 时至多一个写者，释放后可重试打开", async () => {
+  const tmp = await mkdtemp(path.join(realTmpdir(), "workbench-a1-mutex-"));
+  const sharedData = path.join(tmp, "shared-data");
+  const aliasData = path.join(tmp, "shared-alias");
+  const userA = path.join(tmp, "user-a");
+  const userB = path.join(tmp, "user-b");
+  const userC = path.join(tmp, "user-c");
+  const userD = path.join(tmp, "user-d");
+  const otherData = path.join(tmp, "other-data");
+  const sessions = [];
+
+  try {
+    for (const dir of [sharedData, userA, userB, userC, userD, otherData]) {
+      await mkdir(dir, { recursive: true });
+    }
+    await symlink(sharedData, aliasData, process.platform === "win32" ? "junction" : "dir");
+    await writeDataDir(userA, sharedData);
+    await writeDataDir(userB, sharedData);
+    await writeDataDir(userC, aliasData);
+    await writeDataDir(userD, otherData);
+
+    const sessionA = await launchDesktopSession({ userDataDir: userA });
+    sessions.push(sessionA);
+    await waitForShell(sessionA.page);
+    const lockJson = JSON.parse(await readFile(path.join(sharedData, ".workbench.lock"), "utf8"));
+    const pidA = lockJson.pid;
+    assert.ok(Number.isInteger(pidA) && pidA > 0);
+
+    // 不同 userData 指向同一实际目录 -> 恢复窗口 locked
+    const sessionB = await launchDesktopSession({ userDataDir: userB });
+    sessions.push(sessionB);
+    await sessionB.page.locator('[data-recovery-screen][data-recovery-reason="locked"]').waitFor({ timeout: 15000 });
+    const holderText = (await sessionB.page.locator("[data-recovery-lock-holder]").textContent()) ?? "";
+    assert.ok(holderText.includes(String(pidA)), `expected PID ${pidA} in ${JSON.stringify(holderText)}`);
+
+    // junction / symlink 别名指向同一实际目录 -> 恢复窗口 locked
+    const sessionC = await launchDesktopSession({ userDataDir: userC });
+    sessions.push(sessionC);
+    await sessionC.page.locator('[data-recovery-screen][data-recovery-reason="locked"]').waitFor({ timeout: 15000 });
+    await sessionC.close();
+
+    // 在设置页尝试切换到已被 A 占用的目录 -> 拒绝且保留 D 原目录
+    const sessionD = await launchDesktopSession({ userDataDir: userD });
+    sessions.push(sessionD);
+    await waitForShell(sessionD.page);
+    await stubDialog(sessionD.app, { canceled: false, filePaths: [sharedData] });
+    await openSettings(sessionD.page);
+    await sessionD.page.getByRole("button", { name: "更换目录", exact: true }).click();
+    const alert = sessionD.page.locator('[data-desktop-data-dir] [role="alert"]');
+    await alert.waitFor({ timeout: 15000 });
+    assert.match(await alert.innerText(), /占用/);
+    assert.equal(await shownDataDir(sessionD.page), otherData);
+    await sessionD.close();
+
+    // 关闭 A 后，B 点击重试打开即可正常获取锁并进入主窗口
+    await sessionA.close();
+    const recoveredWinPromise = sessionB.app.waitForEvent("window", { timeout: 15000 });
+    await sessionB.page.getByRole("button", { name: "重试打开", exact: true }).click();
+    const recoveredPage = await recoveredWinPromise;
+    await recoveredPage.waitForLoadState("domcontentloaded");
+    await waitForShell(recoveredPage);
+    assert.equal(await shownDataDir(recoveredPage), sharedData);
+    await sessionB.close();
+  } finally {
+    for (const item of sessions) {
+      await item.close().catch(() => undefined);
+    }
+    await rm(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });

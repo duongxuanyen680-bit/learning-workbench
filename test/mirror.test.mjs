@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { register } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -11,7 +11,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 register(pathToFileURL(path.join(root, "scripts", "load-ts.mjs")));
 const { pageToMarkdown, markdownToPage } = await import("@workbench/domain");
-const { openLocalRuntime, createMirrorWriter } = await import("@workbench/local-runtime");
+const { openLocalRuntime, createMirrorWriter, MIRROR_MANIFEST_FILE } = await import("@workbench/local-runtime");
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -332,10 +332,16 @@ test("MirrorWriter：400ms 内连续 schedule 合并；导出进行中的新请�
     writer.schedule();
     await writer.close();
     const names = (await readdir(path.join(dataDir, "mirror", "pages"))).sort();
-    assert.deepEqual(names, ["p1.md"]);
+    assert.deepEqual(names, ["p1.md", "stale.md"], "未登记文件必须保留，仅清理 .tmp-* 残留");
+    assert.equal(await readFile(path.join(dataDir, "mirror", "pages", "stale.md"), "utf8"), "旧");
+    assert.equal(
+      writer.getStatus().conflicts.some((item) => item.relativePath === "pages/stale.md" && item.reason === "unmanaged-existing"),
+      true,
+      JSON.stringify(writer.getStatus().conflicts),
+    );
     writer.schedule();
     await sleep(600);
-    assert.equal((await readdir(path.join(dataDir, "mirror", "pages"))).length, 1);
+    assert.deepEqual((await readdir(path.join(dataDir, "mirror", "pages"))).sort(), ["p1.md", "stale.md"]);
   } finally {
     await rm(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
@@ -453,5 +459,126 @@ test("mirror：数据库行正文落盘到 databases/<dbId>/rows/<rowId>.md、in
   } finally {
     await runtime.close();
     await rm(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
+test("A1 陌生目录保护：已有 mirror/ 下的手工文件与未知子目录在打开、关闭、重建镜像后 SHA-256 不变，且可另建镜像目录", async () => {
+  const dataDir = await makeDataDir("workbench-mirror-stranger-");
+  const hashFile = async (filePath) => createHash("sha256").update(await readFile(filePath)).digest("hex");
+  const pagesDir = path.join(dataDir, "mirror", "pages");
+  const dbsDir = path.join(dataDir, "mirror", "databases");
+  const photosDir = path.join(dbsDir, "photos");
+  const handMd = path.join(pagesDir, "hand.md");
+  const keepCsv = path.join(dbsDir, "keep.csv");
+  const keepTxt = path.join(photosDir, "keep.txt");
+  await mkdir(pagesDir, { recursive: true });
+  await mkdir(photosDir, { recursive: true });
+  await writeFile(handMd, "# 手工笔记\n不要删除\n", "utf8");
+  await writeFile(keepCsv, "id,note\n1,保留\n", "utf8");
+  await writeFile(keepTxt, "KEEP_PHOTO_MARKER\n", "utf8");
+  const before = {
+    hand: await hashFile(handMd),
+    csv: await hashFile(keepCsv),
+    txt: await hashFile(keepTxt),
+  };
+
+  let runtime = await openRuntime(dataDir, "prod");
+  try {
+    assert.equal(runtime.directoryOwnership, "stranger-non-empty");
+    const pageId = await createPage(runtime, "工作台新建笔记");
+    const rebuilt = await runtime.rebuildMirror();
+    assert.ok(rebuilt);
+    assert.equal(rebuilt.legacyDetected, true);
+    assert.ok(rebuilt.legacyPreview.some((item) => item.relativePath === "pages/hand.md" && item.status === "extra"));
+    assert.ok(rebuilt.conflicts.some((item) => item.relativePath === "pages/hand.md" && item.reason === "unmanaged-existing"));
+    assert.ok(rebuilt.conflicts.some((item) => item.relativePath === "databases/keep.csv" && item.reason === "unmanaged-existing"));
+    assert.ok(rebuilt.conflicts.some((item) => item.relativePath === "databases/photos" && item.reason === "unmanaged-existing"));
+    assert.equal(existsSync(path.join(pagesDir, pageId + ".md")), true);
+
+    await runtime.close();
+    assert.deepEqual(
+      { hand: await hashFile(handMd), csv: await hashFile(keepCsv), txt: await hashFile(keepTxt) },
+      before,
+    );
+
+    runtime = await openRuntime(dataDir, "prod");
+    assert.equal(runtime.directoryOwnership, "workbench");
+    const reopenedStatus = await runtime.rebuildMirror();
+    assert.ok(reopenedStatus);
+    assert.equal(existsSync(path.join(dataDir, "mirror", MIRROR_MANIFEST_FILE)), true);
+    assert.equal(reopenedStatus.writtenCount, 0, "内容未变更时重建不应重复改写文件");
+    assert.deepEqual(
+      { hand: await hashFile(handMd), csv: await hashFile(keepCsv), txt: await hashFile(keepTxt) },
+      before,
+    );
+
+    // 外部修改受管文件：保留手工修改并报告 externally-modified，即使删除该页面也不删外部改动文件
+    const managedMd = path.join(pagesDir, pageId + ".md");
+    const editedContent = "# 外部手工编辑\n禁止覆盖\n";
+    await writeFile(managedMd, editedContent, "utf8");
+    const editedHash = await hashFile(managedMd);
+    const conflictStatus = await runtime.rebuildMirror();
+    assert.ok(
+      conflictStatus.conflicts.some((item) => item.relativePath === "pages/" + pageId + ".md" && item.reason === "externally-modified"),
+      JSON.stringify(conflictStatus.conflicts),
+    );
+    assert.equal(await hashFile(managedMd), editedHash);
+    const deleted = await call(runtime, "DELETE", "/api/pages/" + pageId);
+    assert.equal(deleted.status, 200, deleted.text);
+    const afterDeleteStatus = await runtime.rebuildMirror();
+    assert.ok(afterDeleteStatus.conflicts.some((item) => item.relativePath === "pages/" + pageId + ".md" && item.reason === "externally-modified"));
+    assert.equal(await hashFile(managedMd), editedHash);
+
+    // 另建镜像目录：新建纯净镜像目录，原陌生目录内容保持不变
+    const altStatus = await runtime.switchMirrorDir("mirror-workbench");
+    assert.ok(altStatus);
+    assert.equal(altStatus.mirrorDirName, "mirror-workbench");
+    assert.equal(existsSync(path.join(dataDir, "mirror-workbench", "index.json")), true);
+    assert.deepEqual(
+      { hand: await hashFile(handMd), csv: await hashFile(keepCsv), txt: await hashFile(keepTxt) },
+      before,
+    );
+    await runtime.close();
+  } finally {
+    await runtime.close().catch(() => undefined);
+    await rm(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
+test("writeAtomic：不支持硬链接的文件系统回退到独占创建，且已有文件绝不被覆盖", async () => {
+  const { writeAtomic } = await import(
+    pathToFileURL(path.join(root, "packages", "local-runtime", "src", "workspace-files.ts")).href
+  );
+  const dir = await makeDataDir("workbench-write-atomic-nolink-");
+  try {
+    const target = path.join(dir, "workbench-workspace.json");
+    const makeLinkError = (code) => Object.assign(new Error(`mock ${code}`), { code });
+    const created = await writeAtomic(target, "{\"ok\":true}\n", undefined, {
+      linkFile: async () => {
+        throw makeLinkError("ENOTSUP");
+      },
+    });
+    assert.equal(created, true);
+    assert.equal(await readFile(target, "utf8"), "{\"ok\":true}\n");
+
+    const preserved = await writeAtomic(target, "{\"ok\":false}\n", undefined, {
+      linkFile: async () => {
+        throw makeLinkError("EPERM");
+      },
+    });
+    assert.equal(preserved, false);
+    assert.equal(await readFile(target, "utf8"), "{\"ok\":true}\n");
+
+    const otherTarget = path.join(dir, "exdev.json");
+    const createdExdev = await writeAtomic(otherTarget, "exdev-ok\n", undefined, {
+      linkFile: async () => {
+        throw makeLinkError("EXDEV");
+      },
+    });
+    assert.equal(createdExdev, true);
+    assert.equal(await readFile(otherTarget, "utf8"), "exdev-ok\n");
+    assert.deepEqual((await readdir(dir)).filter((name) => name.startsWith(".tmp-")), []);
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });

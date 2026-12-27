@@ -162,6 +162,15 @@ test("桌面窗口：笔记与数据库 2 秒内镜像到 mirror/，再编辑自
     const indexA = JSON.parse(await readFile(path.join(dirA, "mirror", "index.json"), "utf8"));
     assert.ok(indexA.pages.some((entry) => entry.id === noteId && entry.path === "pages/" + noteId + ".md"), JSON.stringify(indexA));
 
+    const manifestPathA = path.join(dirA, "mirror", ".workbench-manifest.json");
+    const mdARel = "pages/" + noteId + ".md";
+    const mdAHash = createHash("sha256").update(await readFile(mdA)).digest("hex");
+    await until(async () => {
+      if (!existsSync(manifestPathA)) return false;
+      const manifest = JSON.parse(await readFile(manifestPathA, "utf8"));
+      return manifest.files?.[mdARel]?.sha256 === mdAHash;
+    }, "A 的 mirror manifest 未提交最新正文哈希", 3000);
+
     // 切到目录 B
     await session.app.evaluate(({ dialog }, stub) => {
       dialog.showOpenDialog = async () => stub;

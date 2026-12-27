@@ -650,7 +650,14 @@ test("M2 硬验收 3：拦截全部外部 http(s) 请求后，数学公式、PDF
     const item = page.locator("[data-html-entry-list] > li").filter({ hasText: "考研驾驶舱" });
     await item.waitFor({ timeout: 15000 });
     const entryId = await item.getAttribute("data-entry-id");
+    const authRes = await api(
+      page,
+      "/api/desktop/html-registry/entries/" + encodeURIComponent(entryId) + "/authorization",
+      jsonInit("PATCH", { mode: "companion-assets", allowedFiles: [path.join(cockpitDir, "stamp.js")] }),
+    );
+    assert.equal(authRes.status, 200, authRes.text);
     await item.locator("button.html-stand-item").click();
+    await page.getByRole("button", { name: "刷新", exact: true }).click();
     await until(async () => {
       const frame = findLocalHtmlFrame(page, entryId);
       return frame !== null && (await frame.locator("#stamp").textContent()) === "STAMP_JS_LOADED";
@@ -756,9 +763,27 @@ test("M2 硬验收 4：保存不阻塞、mirror 2 秒内更新且无 BOM、切�
     await until(() => existsSync(rowMdA), "数据库行正文未镜像到 rows/", 2000);
     assertNoBom(await readFile(rowMdA), "数据库行正文 mirror");
     assertNoBom(await readFile(path.join(dirA, "mirror", "README.md")), "mirror README");
-    const mirrorIndex = JSON.parse(await readFile(path.join(dirA, "mirror", "index.json"), "utf8"));
-    const dbMirror = mirrorIndex.databases.find((entry) => entry.id === dbId);
+    const mirrorIndexPath = path.join(dirA, "mirror", "index.json");
+    let mirrorIndex = null;
+    let dbMirror = null;
+    await until(async () => {
+      if (!existsSync(mirrorIndexPath)) return false;
+      const parsed = JSON.parse(await readFile(mirrorIndexPath, "utf8"));
+      const entry = parsed.databases.find((item) => item.id === dbId);
+      if (!entry || !entry.rows.some((r) => r.id === rowId && r.title === "验收行甲")) return false;
+      mirrorIndex = parsed;
+      dbMirror = entry;
+      return true;
+    }, "index.json 未在 2 秒内同步写入验收行甲", 2000);
     assert.ok(dbMirror && dbMirror.rows.some((r) => r.id === rowId && r.title === "验收行甲"), JSON.stringify(mirrorIndex));
+
+    const manifestPathA = path.join(dirA, "mirror", ".workbench-manifest.json");
+    const rowRel = "databases/" + dbId + "/rows/" + rowId + ".md";
+    await until(async () => {
+      if (!existsSync(manifestPathA)) return false;
+      const manifest = JSON.parse(await readFile(manifestPathA, "utf8"));
+      return Boolean(manifest.files && manifest.files[rowRel]);
+    }, "mirror manifest 未提交验收行甲", 3000);
 
     const mdText = await readFile(mdA, "utf8");
     assertNoBom(await readFile(mdA), "笔记 mirror");
