@@ -1,10 +1,10 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { _electron as electron } from "playwright";
+import { realTmpdir } from "./test-helpers.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const desktopDir = path.join(root, "apps", "desktop");
@@ -67,7 +67,7 @@ export async function launchDesktopSession(options = {}) {
     throw new Error(`Missing Electron binary at ${electronBinary}. Run: node node_modules/electron/install.js`);
   }
   const ownedDir = !options.userDataDir;
-  const userDataDir = options.userDataDir ?? await mkdtemp(path.join(os.tmpdir(), "workbench-desktop-"));
+  const userDataDir = options.userDataDir ?? await mkdtemp(path.join(realTmpdir(), "workbench-desktop-"));
   const args = [
     desktopDir,
     "--no-sandbox",
@@ -267,7 +267,7 @@ export async function probeProductListeningPorts(options = {}) {
     throw new Error(`Missing Electron binary at ${binary}. Run: node node_modules/electron/install.js`);
   }
   const ownedDir = !options.userDataDir;
-  const userDataDir = options.userDataDir ?? await mkdtemp(path.join(os.tmpdir(), "workbench-noport-"));
+  const userDataDir = options.userDataDir ?? await mkdtemp(path.join(realTmpdir(), "workbench-noport-"));
   const timeoutMs = options.timeoutMs ?? 15000;
   const settleMs = options.settleMs ?? 1200;
 
@@ -279,7 +279,7 @@ export async function probeProductListeningPorts(options = {}) {
   const args = needsXvfb ? ["-a", binary, ...electronArgs] : electronArgs;
 
   const child = spawn(command, args, {
-    cwd: options.executablePath ? os.tmpdir() : root,
+    cwd: options.executablePath ? realTmpdir() : root,
     env: cleanEnv(options.env),
     stdio: ["ignore", "pipe", "pipe"],
   });

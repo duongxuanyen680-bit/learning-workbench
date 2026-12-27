@@ -1,12 +1,11 @@
 import assert from "node:assert/strict";
 import { copyFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { launchDesktopSession, probeProductListeningPorts } from "../scripts/desktop-session.mjs";
 import { TEXT_WORD, textPdf } from "../scripts/pdf-text-fixture.mjs";
-import { createDirSymlink, tryCreateFileSymlink } from "../scripts/test-helpers.mjs";
+import { createDirSymlink, realTmpdir, tryCreateFileSymlink } from "../scripts/test-helpers.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const fixturesDir = path.join(root, "test", "fixtures", "html-stand");
@@ -164,8 +163,8 @@ test("硬验收 1：单命令产品启动出现独立窗口，进程树在 ss -l
 });
 
 test("硬验收 2：桌面窗口新建笔记、公式库切换表格/看板、PDF 全文检索，切换目录并退出重启后数据完整", async (t) => {
-  const dirA = await mkdtemp(path.join(os.tmpdir(), "workbench-accept-a-"));
-  const dirB = await mkdtemp(path.join(os.tmpdir(), "workbench-accept-b-"));
+  const dirA = await mkdtemp(path.join(realTmpdir(), "workbench-accept-a-"));
+  const dirB = await mkdtemp(path.join(realTmpdir(), "workbench-accept-b-"));
   const sessions = [];
   const launch = async () => {
     const session = await launchDesktopSession({ userDataDir: dirA });
@@ -341,7 +340,7 @@ test("硬验收 2：桌面窗口新建笔记、公式库切换表格/看板、PD
 });
 
 test("硬验收 3+4：点击打开三份本地 HTML 且相对资源生效，展台脚本跨源与路径穿越全部被拦截", async (t) => {
-  const tmp = await mkdtemp(path.join(os.tmpdir(), "workbench-accept-html-"));
+  const tmp = await mkdtemp(path.join(realTmpdir(), "workbench-accept-html-"));
   const userDataDir = path.join(tmp, "user-data");
   const cockpitDir = path.join(tmp, "cockpit");
   const planDir = path.join(tmp, "plan");
@@ -479,7 +478,7 @@ test("硬验收 3+4：点击打开三份本地 HTML 且相对资源生效，展�
         postLocalHtml: await probe("./stamp.js", { method: "POST" }),
         crossEntry: await probe(`local-html://${planId}/复习计划.html`),
       };
-    }, { marker: SECRET_MARKER, planId, checkFileLink: fileLink.created, tempDir: os.tmpdir() });
+    }, { marker: SECRET_MARKER, planId, checkFileLink: fileLink.created, tempDir: realTmpdir() });
     t.diagnostic(`隔离探测结果: ${JSON.stringify(report)}`);
 
     assert.equal(report.bridge, false, "iframe 不应看到 workbenchDesktop");

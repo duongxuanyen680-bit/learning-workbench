@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -13,6 +12,7 @@ import {
   resolvePythonBin,
   stopProcessTree,
 } from "../scripts/desktop-session.mjs";
+import { realTmpdir } from "../scripts/test-helpers.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const packRoot = path.join(root, "dist-pack");
@@ -106,7 +106,7 @@ function assertAppLayout(appDir) {
 async function runPackColdStart(t, appDir, binaryName, label) {
   const binary = path.join(appDir, binaryName);
   requireArtifact(binary, process.platform === "win32" ? "npm run pack:win" : "npm run pack:linux");
-  const userDataDir = await mkdtemp(path.join(os.tmpdir(), "workbench-pack-cold-"));
+  const userDataDir = await mkdtemp(path.join(realTmpdir(), "workbench-pack-cold-"));
   const sqlite = path.join(userDataDir, "workbench.sqlite");
   const launchArgs = process.platform === "win32"
     ? [`--user-data-dir=${userDataDir}`]
@@ -118,7 +118,7 @@ async function runPackColdStart(t, appDir, binaryName, label) {
     let app = await electron.launch({
       executablePath: binary,
       args: launchArgs,
-      cwd: os.tmpdir(),
+      cwd: realTmpdir(),
       env: cleanEnv(),
     });
     try {
@@ -156,7 +156,7 @@ async function runPackColdStart(t, appDir, binaryName, label) {
     app = await electron.launch({
       executablePath: binary,
       args: launchArgs,
-      cwd: os.tmpdir(),
+      cwd: realTmpdir(),
       env: cleanEnv(),
     });
     try {
@@ -183,12 +183,12 @@ async function runPackColdStart(t, appDir, binaryName, label) {
 async function runPackZeroPorts(t, appDir, binaryName) {
   const binary = path.join(appDir, binaryName);
   requireArtifact(binary, process.platform === "win32" ? "npm run pack:win" : "npm run pack:linux");
-  const userDataDir = await mkdtemp(path.join(os.tmpdir(), "workbench-pack-noport-"));
+  const userDataDir = await mkdtemp(path.join(realTmpdir(), "workbench-pack-noport-"));
   const launchArgs = process.platform === "win32"
     ? [`--user-data-dir=${userDataDir}`]
     : ["--no-sandbox", `--user-data-dir=${userDataDir}`];
   const child = spawn(binary, launchArgs, {
-    cwd: os.tmpdir(),
+    cwd: realTmpdir(),
     env: cleanEnv(),
     stdio: ["ignore", "ignore", "pipe"],
   });

@@ -679,7 +679,7 @@ test("M3 硬验收 1：六类写回只经白名单原生 CLI、写后界面回�
         // gone
       }
     }
-    await rm(tmp, { recursive: true, force: true });
+    await rm(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -726,7 +726,7 @@ test("M3 硬验收 2：隔离副本上写回后 verify_repo.py --scope all 退�
     assert.equal(execFileSync("git", ["-C", KAOYAN_REPO, "status", "--short"], { encoding: "utf8" }).trim(), "");
   } finally {
     for (const s of sessions) await s.close().catch(() => undefined);
-    await rm(tmp, { recursive: true, force: true });
+    await rm(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -879,7 +879,7 @@ test("M3 硬验收 3：原生打包产物冷启动、真实笔记重启持久化
     assert.ok(!existsSync(path.join(nativeDir, "desktop-settings.json")), "安装目录不应出现 desktop-settings.json");
   } finally {
     if (session !== null) await session.app.close().catch(() => undefined);
-    await rm(userDataDir, { recursive: true, force: true });
+    await rm(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   // win32-x64 结构与便携 zip（Windows 上必需；Linux 上仅在产物已存在时核对）
