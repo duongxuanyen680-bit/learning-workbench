@@ -83,8 +83,10 @@ export async function treeSha256(dir) {
   return out;
 }
 
-export function cliInspect(profilePath) {
-  const stdout = execFileSync(PYTHON_BIN, ["-B", DASHBOARD_PY, "inspect", "--config", profilePath, "--format", "json"], {
+export function cliInspect(profilePath, now) {
+  const args = ["-B", DASHBOARD_PY, "inspect", "--config", profilePath, "--format", "json"];
+  if (now) args.push("--now", now);
+  const stdout = execFileSync(PYTHON_BIN, args, {
     env: { ...process.env, ...PY_ENV },
     encoding: "utf8",
   });
@@ -115,10 +117,13 @@ async function makeService(dataDir, bridgeOptions = {}) {
 test("舱 2 桥接：inspect 逐项一致、禁用科目零访问、降级、崩溃恢复与只读校验", async () => {
   const tmp = await mkdtemp(path.join(os.tmpdir(), "workbench-kaoyan-unit-"));
   const services = [];
+  const previousDate = process.env.WORKBENCH_TEST_DATE;
+  const testDate = "2026-12-25";
   try {
+    process.env.WORKBENCH_TEST_DATE = testDate;
     const fixture = await createKaoyanFixture(tmp);
     const before = { fixture: await treeSha256(fixture.workspace), repo: await treeSha256(KAOYAN_REPO) };
-    const expected = cliInspect(fixture.profilePath);
+    const expected = cliInspect(fixture.profilePath, testDate);
     assert.deepEqual(expected.enabled_subjects, ["math", "vocab", "reading", "writing", "major"]);
     assert.ok(expected.counts.math > 0);
 
@@ -153,6 +158,7 @@ test("舱 2 桥接：inspect 逐项一致、禁用科目零访问、降级、崩
     const status = await call(api, "/api/kaoyan/status");
     assert.equal(status.status, 200);
     assert.equal(status.body.state, "ready", JSON.stringify(status.body));
+    assert.equal(status.body.inspect.as_of, testDate);
     assert.deepEqual(status.body.inspect, expected);
     assert.deepEqual(Object.keys(status.body.inspect), Object.keys(expected));
     const pid = service.bridgePid;
@@ -160,6 +166,7 @@ test("舱 2 桥接：inspect 逐项一致、禁用科目零访问、降级、崩
 
     const model = await call(api, "/api/kaoyan/model");
     assert.equal(model.status, 200);
+    assert.equal(model.body.as_of, testDate);
     assert.deepEqual(model.body.enabled_subjects, expected.enabled_subjects);
     assert.deepEqual(model.body.subject_status, expected.subject_status);
     assert.deepEqual(
@@ -288,7 +295,7 @@ test("舱 2 桥接：inspect 逐项一致、禁用科目零访问、降级、崩
     }
 
     const after = { fixture: await treeSha256(tmp), repo: await treeSha256(KAOYAN_REPO) };
-    assert.deepEqual(after.repo, before.repo, "/workspace/kaoyan-skills 发生变化");
+    assert.deepEqual(after.repo, before.repo, "kaoyan-skills 发生变化");
     assert.deepEqual(await treeSha256(fixture.workspace), before.fixture, "夹具目录发生变化");
   } finally {
     for (const s of services) {
@@ -296,6 +303,8 @@ test("舱 2 桥接：inspect 逐项一致、禁用科目零访问、降级、崩
     }
     delete process.env.KAOYAN_AUDIT_LOG;
     delete process.env.KAOYAN_DISABLED_DIR;
+    if (previousDate === undefined) delete process.env.WORKBENCH_TEST_DATE;
+    else process.env.WORKBENCH_TEST_DATE = previousDate;
     await rm(tmp, { recursive: true, force: true });
   }
 });
@@ -343,7 +352,8 @@ test("P0-1：Python 真实探活、Windows 候选顺序与 py -3、自定义路�
       await chmod(path.join(dZero, "python3"), 0o755);
       await makeScript(d9009, "python3", "#!/bin/sh\nexit 9009\n");
       await makeScript(dOld, "python3", "#!/bin/sh\nexit 1\n");
-      goodPy = await makeScript(dGood, "python3", "#!/bin/sh\nexec /usr/bin/python3 \"$@\"\n");
+      const execPython = `exec '${REAL_PYTHON_EXE.replaceAll("'", "'\"'\"'")}' "$@"\n`;
+      goodPy = await makeScript(dGood, "python3", "#!/bin/sh\n" + execPython);
 
       invalidatePythonLaunchCache();
       const resolved = await resolvePythonLaunch({
@@ -358,9 +368,9 @@ test("P0-1：Python 真实探活、Windows 候选顺序与 py -3、自定义路�
       const winPyLauncher = await makeScript(
         dWin,
         "py",
-        "#!/bin/sh\nif [ \"$1\" != \"-3\" ]; then exit 2; fi\nshift\nexec /usr/bin/python3 \"$@\"\n",
+        "#!/bin/sh\nif [ \"$1\" != \"-3\" ]; then exit 2; fi\nshift\n" + execPython,
       );
-      await makeScript(dWin, "python3", "#!/bin/sh\nexec /usr/bin/python3 \"$@\"\n");
+      await makeScript(dWin, "python3", "#!/bin/sh\n" + execPython);
       invalidatePythonLaunchCache();
       const winResolved = await resolvePythonLaunch({
         platform: "win32",
@@ -370,7 +380,7 @@ test("P0-1：Python 真实探活、Windows 候选顺序与 py -3、自定义路�
 
       // 3) 缓存命中与失效：删除 goodPy 后未清缓存仍命中缓存；清缓存后重新探活失败
       const dCache = path.join(tmp, "bin-cache");
-      const cachePy = await makeScript(dCache, "python3", "#!/bin/sh\nexec /usr/bin/python3 \"$@\"\n");
+      const cachePy = await makeScript(dCache, "python3", "#!/bin/sh\n" + execPython);
       invalidatePythonLaunchCache();
       const first = await resolvePythonLaunch({ platform: "linux", env: { PATH: dCache } });
       assert.equal(first.ok, true);

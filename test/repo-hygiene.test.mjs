@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 
@@ -14,7 +15,7 @@ function run(...args) {
 }
 
 function fixture(t, files) {
-  const dir = mkdtempSync(join(root, ".repo-hygiene-"));
+  const dir = mkdtempSync(join(tmpdir(), "workbench-repo-hygiene-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   for (const [file, content] of Object.entries(files)) {
     const path = join(dir, file);

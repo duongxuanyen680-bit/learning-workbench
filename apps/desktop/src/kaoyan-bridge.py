@@ -7,6 +7,8 @@
 from __future__ import annotations
 
 import json
+import os
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -46,7 +48,9 @@ def handle(request: Any) -> dict[str, Any]:
     from dashboard_core.config import ConfigError, resolve_config
 
     try:
-        cfg = resolve_config(config_path=profile_path)
+        test_date = os.environ.get("WORKBENCH_TEST_DATE", "").strip()
+        now_arg = test_date if re.fullmatch(r"\d{4}-\d{2}-\d{2}", test_date) else None
+        cfg = resolve_config(config_path=profile_path, now_arg=now_arg)
         model, input_hash = collect_data(cfg)
     except (ConfigError, BuildError, OSError, ValueError, KeyError, TypeError) as exc:
         return {"ok": False, "error": str(exc)}

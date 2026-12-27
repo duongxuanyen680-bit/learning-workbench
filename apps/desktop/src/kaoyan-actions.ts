@@ -242,7 +242,12 @@ export function buildCliArgv(
       return { argv: [scriptPath, "--manifest", context.inputPath], input: JSON.stringify(body.manifest) };
     case "weekly-build": {
       const argv = [scriptPath, "build", "--config", context.profilePath, "--output-dir", context.weeklyOutputDir];
-      if (typeof body.now === "string") argv.push("--now", body.now);
+      if (typeof body.now === "string") {
+        argv.push("--now", body.now);
+      } else {
+        const testDate = process.env.WORKBENCH_TEST_DATE?.trim();
+        if (isIsoDate(testDate)) argv.push("--now", testDate);
+      }
       return { argv, input: null };
     }
     default: {
