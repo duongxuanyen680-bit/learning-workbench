@@ -1,0 +1,165 @@
+name: verify
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+defaults:
+  run:
+    working-directory: workbench
+
+env:
+  KAOYAN_SKILLS_REPO: ${{ github.workspace }}/kaoyan-skills
+
+jobs:
+  static-and-build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout learning-workbench
+        uses: actions/checkout@v4
+        with:
+          path: workbench
+      - name: Checkout kaoyan-skills (pinned)
+        uses: actions/checkout@v4
+        with:
+          repository: duongxuanyen680-bit/kaoyan-skills
+          ref: e054bf13b58a6d5a45309b2b208d2f60988bdd3f
+          path: kaoyan-skills
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24.18.0
+          cache: npm
+          cache-dependency-path: workbench/package-lock.json
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: npm ci
+      - name: Install Electron binary
+        run: node node_modules/electron/install.js
+      - name: Check repo hygiene
+        run: npm run check-hygiene
+      - name: Check licenses
+        run: npm run check-licenses
+      - name: Check design gates
+        run: npm run check-design
+      - name: Build and typecheck
+        run: npm run build
+
+  linux-full:
+    needs: static-and-build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout learning-workbench
+        uses: actions/checkout@v4
+        with:
+          path: workbench
+      - name: Checkout kaoyan-skills (pinned)
+        uses: actions/checkout@v4
+        with:
+          repository: duongxuanyen680-bit/kaoyan-skills
+          ref: e054bf13b58a6d5a45309b2b208d2f60988bdd3f
+          path: kaoyan-skills
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24.18.0
+          cache: npm
+          cache-dependency-path: workbench/package-lock.json
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: npm ci
+      - name: Install Electron binary
+        run: node node_modules/electron/install.js
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+      - name: Ensure xvfb-run
+        run: command -v xvfb-run || (sudo apt-get update && sudo apt-get install -y xvfb)
+      - name: Build
+        run: npm run build
+      - name: Unit tests
+        run: npm run test:unit
+      - name: Kaoyan tests
+        run: npm run test:kaoyan
+      - name: API tests
+        run: npm run test:api
+      - name: UI tests
+        run: npm run test:ui
+      - name: Desktop tests
+        run: xvfb-run -a npm run test:desktop
+      - name: Package Linux and Windows artifacts
+        run: |
+          npm run pack:linux
+          npm run pack:win
+      - name: Pack tests
+        run: xvfb-run -a npm run test:pack
+      - name: Check clean working tree
+        run: test -z "$(git status --short)"
+
+  windows-pack-and-api:
+    needs: static-and-build
+    runs-on: windows-latest
+    steps:
+      - name: Checkout learning-workbench
+        uses: actions/checkout@v4
+        with:
+          path: workbench
+      - name: Checkout kaoyan-skills (pinned)
+        uses: actions/checkout@v4
+        with:
+          repository: duongxuanyen680-bit/kaoyan-skills
+          ref: e054bf13b58a6d5a45309b2b208d2f60988bdd3f
+          path: kaoyan-skills
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24.18.0
+          cache: npm
+          cache-dependency-path: workbench/package-lock.json
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: npm ci
+      - name: Install Electron binary
+        run: node node_modules/electron/install.js
+      - name: Install Playwright Chromium
+        run: npx playwright install chromium
+      - name: Build
+        run: npm run build
+      # Moves into full blocking `npm run test:unit` after Work Order 04 fixes
+      # `fs-object-store.test.mjs` L169 concurrent rename EPERM on Windows.
+      - name: Unit tests (blocking subset)
+        run: node --test --test-concurrency=1 test/boundaries.test.mjs test/bundle.test.mjs test/http-node.test.mjs test/licenses.test.mjs test/mirror.test.mjs test/repo-hygiene.test.mjs test/review-queue.test.mjs test/sqlite-d1.test.mjs
+      - name: Kaoyan tests
+        run: npm run test:kaoyan
+      - name: API tests
+        run: npm run test:api
+      - name: UI tests
+        run: npm run test:ui
+      # Moves into full blocking `npm run test:desktop` after Work Order 04 fixes
+      # `desktop-kaoyan-ui.test.mjs` L339 kaoyan-config.json rename EPERM on Windows.
+      - name: Desktop tests (blocking subset)
+        run: node --test --test-concurrency=1 test/desktop-acceptance.test.mjs test/desktop-data-dir.test.mjs test/desktop-fixes-regression.test.mjs test/desktop-html.test.mjs test/desktop-kaoyan.test.mjs test/desktop-kaoyan-actions.test.mjs test/desktop-kaoyan-write-ui.test.mjs test/desktop-m2-acceptance.test.mjs test/desktop-mirror.test.mjs test/desktop-shell.test.mjs
+      - name: Package Windows artifact
+        run: npm run pack:win
+      - name: Pack tests
+        run: npm run test:pack
+      - name: Check clean working tree
+        shell: pwsh
+        run: |
+          $status = git status --short
+          if ($status) { throw "Working tree is not clean:`n$status" }
