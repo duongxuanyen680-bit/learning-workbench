@@ -104,10 +104,10 @@ function assertAppLayout(appDir) {
     assert.ok(!/\.(sqlite|sqlite3|db)$/i.test(rel) && path.basename(rel) !== "desktop-settings.json", `安装目录不应含用户数据：${rel}`);
     assert.ok(!rel.split(path.sep).includes("__pycache__"), `不应出现 __pycache__：${rel}`);
   }
-  // 应用自身文件不得含开发机绝对路径（Electron 二进制内是 Chromium DevTools 的 models/workspace/ 源码名，不在此检查范围）
+  // 应用自身文件不得含开发机绝对路径（Electron 二进制内是 Chromium DevTools 的 models/workspace/ 源码名；排除 API 路由 /api/desktop/workspace/）
   for (const file of walk(app)) {
     const text = readFileSync(file, "latin1");
-    assert.ok(!text.includes("/workspace/"), `${path.relative(root, file)} 含开发机路径 /workspace/`);
+    assert.ok(!/(?:^|["'`\s(=:,]|file:\/\/)\/workspace\//.test(text), `${path.relative(root, file)} 含开发机路径 /workspace/`);
     assert.ok(!text.includes(root), `${path.relative(root, file)} 含仓库绝对路径`);
   }
 }

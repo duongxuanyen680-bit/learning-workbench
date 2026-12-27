@@ -969,7 +969,7 @@ test("M3 硬验收 3：原生打包产物冷启动、真实笔记重启持久化
     }
     for (const file of walkFiles(appDir)) {
       const text = readFileSync(file, "latin1");
-      assert.ok(!text.includes("/workspace/"), path.relative(root, file) + " 含开发机路径 /workspace/");
+      assert.ok(!/(?:^|["'`\s(=:,]|file:\/\/)\/workspace\//.test(text), path.relative(root, file) + " 含开发机路径 /workspace/");
       assert.ok(!text.includes(root), path.relative(root, file) + " 含仓库绝对路径");
     }
 
