@@ -244,8 +244,8 @@ export function buildCliArgv(
       const argv = [scriptPath, "build", "--config", context.profilePath, "--output-dir", context.weeklyOutputDir];
       if (typeof body.now === "string") {
         argv.push("--now", body.now);
-      } else {
-        const testDate = process.env.WORKBENCH_TEST_DATE?.trim();
+      } else if (process.env.WORKBENCH_ALLOW_TEST_CLOCK === "1") {
+        const testDate = process.env.WORKBENCH_TEST_DATE;
         if (isIsoDate(testDate)) argv.push("--now", testDate);
       }
       return { argv, input: null };

@@ -48,8 +48,11 @@ def handle(request: Any) -> dict[str, Any]:
     from dashboard_core.config import ConfigError, resolve_config
 
     try:
-        test_date = os.environ.get("WORKBENCH_TEST_DATE", "").strip()
-        now_arg = test_date if re.fullmatch(r"\d{4}-\d{2}-\d{2}", test_date) else None
+        now_arg = None
+        if os.environ.get("WORKBENCH_ALLOW_TEST_CLOCK") == "1":
+            test_date = os.environ.get("WORKBENCH_TEST_DATE", "")
+            if re.fullmatch(r"\d{4}-\d{2}-\d{2}", test_date):
+                now_arg = test_date
         cfg = resolve_config(config_path=profile_path, now_arg=now_arg)
         model, input_hash = collect_data(cfg)
     except (ConfigError, BuildError, OSError, ValueError, KeyError, TypeError) as exc:

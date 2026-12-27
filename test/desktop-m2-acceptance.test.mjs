@@ -215,6 +215,7 @@ async function writeAuditWrapper(baseDir, auditLog, disabledDir) {
   const wrapped = await createPythonAuditWrapper(baseDir, REAL_PYTHON_EXE, { audit: true });
   const env = {
     WORKBENCH_KAOYAN_PYTHON: wrapped.pythonBin,
+    WORKBENCH_ALLOW_TEST_CLOCK: "1",
     WORKBENCH_TEST_DATE: TEST_DATE,
     KAOYAN_AUDIT_LOG: auditLog,
     KAOYAN_DISABLED_DIR: disabledDir,

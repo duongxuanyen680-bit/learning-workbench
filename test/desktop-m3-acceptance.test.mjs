@@ -277,7 +277,13 @@ async function writeAuditWrapper(baseDir) {
 }
 
 function wrapperEnv(wrapped, extra = {}) {
-  const env = { WORKBENCH_KAOYAN_PYTHON: wrapped.pythonBin, WORKBENCH_TEST_DATE: TEST_DATE, ...PY_ENV, ...extra };
+  const env = {
+    WORKBENCH_KAOYAN_PYTHON: wrapped.pythonBin,
+    WORKBENCH_ALLOW_TEST_CLOCK: "1",
+    WORKBENCH_TEST_DATE: TEST_DATE,
+    ...PY_ENV,
+    ...extra,
+  };
   if (wrapped.siteDir !== null) {
     env.PYTHONPATH = process.env.PYTHONPATH
       ? `${wrapped.siteDir}${path.delimiter}${process.env.PYTHONPATH}`
@@ -695,7 +701,10 @@ test("M3 硬验收 2：隔离副本上写回后 verify_repo.py --scope all 退�
     const fixture = await seedWorkspace(path.join(tmp, "ws"), ALL);
     BODIES["math-manifest"] = { manifest: mathManifest({ stable: "m3verify|第3题" }) };
     const userV = await configure(tmp, "user-v", fixture, skillsCopy);
-    const session = await launchDesktopSession({ userDataDir: userV, env: { WORKBENCH_TEST_DATE: TEST_DATE } });
+    const session = await launchDesktopSession({
+      userDataDir: userV,
+      env: { WORKBENCH_ALLOW_TEST_CLOCK: "1", WORKBENCH_TEST_DATE: TEST_DATE },
+    });
     sessions.push(session);
     const { page } = session;
     await waitForShell(page);

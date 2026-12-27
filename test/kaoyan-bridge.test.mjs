@@ -115,12 +115,37 @@ async function makeService(dataDir, bridgeOptions = {}) {
   return service;
 }
 
+test("KaoyanBridge：未显式启用测试时钟时忽略 WORKBENCH_TEST_DATE", async () => {
+  const tmp = await mkdtemp(path.join(realTmpdir(), "workbench-kaoyan-clock-"));
+  const previousDate = process.env.WORKBENCH_TEST_DATE;
+  const previousAllow = process.env.WORKBENCH_ALLOW_TEST_CLOCK;
+  const bridge = new KaoyanBridge({ scriptPath: BRIDGE_PY });
+  try {
+    const { profilePath } = await createKaoyanFixture(tmp);
+    process.env.WORKBENCH_TEST_DATE = "2000-01-01";
+    delete process.env.WORKBENCH_ALLOW_TEST_CLOCK;
+    const result = await bridge.request("inspect", { profilePath, skillsRoot: KAOYAN_REPO });
+    assert.equal(result.state, "ok", JSON.stringify(result));
+    assert.match(result.inspect.as_of, /^\d{4}-\d{2}-\d{2}$/);
+    assert.notEqual(result.inspect.as_of, "2000-01-01");
+  } finally {
+    if (previousDate === undefined) delete process.env.WORKBENCH_TEST_DATE;
+    else process.env.WORKBENCH_TEST_DATE = previousDate;
+    if (previousAllow === undefined) delete process.env.WORKBENCH_ALLOW_TEST_CLOCK;
+    else process.env.WORKBENCH_ALLOW_TEST_CLOCK = previousAllow;
+    await bridge.close();
+    await rm(tmp, { recursive: true, force: true });
+  }
+});
+
 test("舱 2 桥接：inspect 逐项一致、禁用科目零访问、降级、崩溃恢复与只读校验", async () => {
   const tmp = await mkdtemp(path.join(realTmpdir(), "workbench-kaoyan-unit-"));
   const services = [];
   const previousDate = process.env.WORKBENCH_TEST_DATE;
+  const previousAllow = process.env.WORKBENCH_ALLOW_TEST_CLOCK;
   const testDate = "2026-12-25";
   try {
+    process.env.WORKBENCH_ALLOW_TEST_CLOCK = "1";
     process.env.WORKBENCH_TEST_DATE = testDate;
     const fixture = await createKaoyanFixture(tmp);
     const before = { fixture: await treeSha256(fixture.workspace), repo: await treeSha256(KAOYAN_REPO) };
@@ -306,6 +331,8 @@ test("舱 2 桥接：inspect 逐项一致、禁用科目零访问、降级、崩
     delete process.env.KAOYAN_DISABLED_DIR;
     if (previousDate === undefined) delete process.env.WORKBENCH_TEST_DATE;
     else process.env.WORKBENCH_TEST_DATE = previousDate;
+    if (previousAllow === undefined) delete process.env.WORKBENCH_ALLOW_TEST_CLOCK;
+    else process.env.WORKBENCH_ALLOW_TEST_CLOCK = previousAllow;
     await rm(tmp, { recursive: true, force: true });
   }
 });

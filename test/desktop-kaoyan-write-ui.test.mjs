@@ -249,7 +249,8 @@ test("桌面舱 2 写回界面：六类写回成功后按回读 model 刷新、�
     const fixture = await seedWorkspace(path.join(tmp, "ws"), ALL);
     const skillsRoot = await copySkills(path.join(tmp, "kaoyan-skills-copy"));
     const userA = await configure(tmp, "user-a", fixture, skillsRoot);
-    let session = await launchDesktopSession({ userDataDir: userA, env: { WORKBENCH_TEST_DATE: TEST_DATE } });
+    const clockEnv = { WORKBENCH_ALLOW_TEST_CLOCK: "1", WORKBENCH_TEST_DATE: TEST_DATE };
+    let session = await launchDesktopSession({ userDataDir: userA, env: clockEnv });
     sessions.push(session);
     const { page } = session;
     await waitForShell(page);
@@ -487,7 +488,7 @@ test("桌面舱 2 写回界面：六类写回成功后按回读 model 刷新、�
     const off = await seedWorkspace(path.join(tmp, "ws-off"), ["vocab", "reading", "writing", "major"]);
     const offSkills = await copySkills(path.join(tmp, "kaoyan-skills-copy-off"));
     const userOff = await configure(tmp, "user-off", off, offSkills);
-    session = await launchDesktopSession({ userDataDir: userOff, env: { WORKBENCH_TEST_DATE: TEST_DATE } });
+    session = await launchDesktopSession({ userDataDir: userOff, env: clockEnv });
     sessions.push(session);
     await waitForShell(session.page);
     await gotoHash(session.page, "#/skills");
