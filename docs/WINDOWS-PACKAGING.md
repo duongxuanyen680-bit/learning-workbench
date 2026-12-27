@@ -1,17 +1,20 @@
 # Windows 打包说明
 
-本仓库用 `@electron/packager@20.3.1` 产出应用目录。Linux 盒上可以生成并做结构校验 `win32-x64` 目录和便携 zip，但 **Windows 真机冷启动与 NSIS 安装包没有在本 Linux 盒上运行或生成过**。在拿到 Windows 真机结果之前，不能把 `workbench.exe` 写成已冷启动成功。
+本仓库用 `@electron/packager@20.3.1` 产出应用目录。Windows 真机上可通过 `npm run pack:win` 与 `npm run test:pack` 验证 `workbench.exe` 的无 `--no-sandbox` 沙箱冷启动、真实笔记重启持久化、零业务监听端口以及便携 zip 完整性；**可选的 NSIS 安装包（`electron-builder`）仍未执行生成**。
 
 ## 在 Linux 或 Windows 上生成应用目录
 
-需要 Node 24。先安装依赖，再执行：
+需要 Node 24（Windows PowerShell 如限制脚本执行，将 `npm` 替换为 `npm.cmd`）。先安装依赖并补下载 Electron 二进制文件（`npm ci` 时出现 `esbuild@0.25.12` 的 `allowScripts` 提示属正常警告），再执行打包与校验：
 
 ```bash
+npm ci
+node node_modules/electron/install.js
 npm run pack:linux   # 产出 dist-pack/workbench-linux-x64/
 npm run pack:win     # 产出 dist-pack/workbench-win32-x64/（含 workbench.exe）和 dist-pack/workbench-win32-x64-portable.zip
+npm run test:pack    # 校验原生打包产物冷启动、笔记持久化、零监听端口与便携 zip 结构
 ```
 
-两条命令都会先执行 `npm run build`。`dist-pack/` 已被 `.gitignore` 忽略。
+`pack:linux` 与 `pack:win` 都会先执行 `npm run build`。`dist-pack/` 已被 `.gitignore` 忽略。涉及 `kaoyan-skills` 的 `test:pack` 验收会读取同级目录 `../kaoyan-skills` 或 `KAOYAN_SKILLS_REPO`。
 
 绿色便携包就是 `workbench-win32-x64-portable.zip`。在 Windows 上解压到任意目录，双击 `workbench.exe` 即可运行，不需要安装。
 

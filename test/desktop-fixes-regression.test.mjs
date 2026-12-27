@@ -2,13 +2,13 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { register } from "node:module";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { launchDesktopSession, resolveKaoyanRepo, resolvePythonBin } from "../scripts/desktop-session.mjs";
 import { textPdf } from "../scripts/pdf-text-fixture.mjs";
+import { realTmpdir } from "../scripts/test-helpers.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const KAOYAN_REPO = resolveKaoyanRepo();
@@ -87,7 +87,7 @@ async function seedWorkspace(ws, enabled = ["math", "vocab", "reading", "writing
 }
 
 test("Batch-1 Python 修复：拒绝 .bat/.cmd、不缓存失败结果、WindowsApps 别名可达、major-feedback plan_id 校验", async () => {
-  const tmp = await mkdtemp(path.join(os.tmpdir(), "workbench-fix-py-"));
+  const tmp = await mkdtemp(path.join(realTmpdir(), "workbench-fix-py-"));
   try {
     const batFile = path.join(tmp, "python.bat");
     const cmdFile = path.join(tmp, "python.cmd");
@@ -166,7 +166,7 @@ test("Batch-1 Python 修复：拒绝 .bat/.cmd、不缓存失败结果、Windows
 });
 
 test("Batch-2 桥接 knownHash 缓存：未变化返回 unchanged 跳过整包，文件变化后回传新 model", async () => {
-  const tmp = await mkdtemp(path.join(os.tmpdir(), "workbench-fix-hash-"));
+  const tmp = await mkdtemp(path.join(realTmpdir(), "workbench-fix-hash-"));
   const services = [];
   try {
     const ws = await seedWorkspace(path.join(tmp, "ws"));
@@ -238,7 +238,7 @@ test("Batch-2 桥接 knownHash 缓存：未变化返回 unchanged 跳过整包�
 });
 
 test("Batch-2 LocalRuntime.runScheduled 定期清理 30 天过期废纸篓页面", async () => {
-  const tmp = await mkdtemp(path.join(os.tmpdir(), "workbench-fix-sched-"));
+  const tmp = await mkdtemp(path.join(realTmpdir(), "workbench-fix-sched-"));
   const runtime = await openLocalRuntime({
     dataDir: tmp,
     assetsDir: path.join(root, "apps", "web", "dist"),
@@ -274,7 +274,7 @@ test("Batch-2 LocalRuntime.runScheduled 定期清理 30 天过期废纸篓页面
 });
 
 test("Batch-2 window-state 与 migrateDataDir 单元边界", async () => {
-  const tmp = await mkdtemp(path.join(os.tmpdir(), "workbench-fix-winmig-"));
+  const tmp = await mkdtemp(path.join(realTmpdir(), "workbench-fix-winmig-"));
   try {
     const userData = path.join(tmp, "user");
     await mkdir(userData, { recursive: true });
@@ -323,7 +323,7 @@ test("Batch-2 window-state 与 migrateDataDir 单元边界", async () => {
 });
 
 test("Batch-2 Electron 实机：中文菜单、外链 openExternal 白名单、窗口尺寸记忆与「迁移并更换目录」", async () => {
-  const tmp = await mkdtemp(path.join(os.tmpdir(), "workbench-fix-e2e-"));
+  const tmp = await mkdtemp(path.join(realTmpdir(), "workbench-fix-e2e-"));
   const dirA = path.join(tmp, "dir-a");
   const dirC = path.join(tmp, "dir-c");
   const sessions = [];
@@ -458,7 +458,7 @@ test("Batch-2 Electron 实机：中文菜单、外链 openExternal 白名单、�
 });
 
 test("Batch-2 舱 2 M3 写回体验修复：vocab 错因+repair 修复轮、major issue 写回、reading 非整数题号保护", async () => {
-  const tmp = await mkdtemp(path.join(os.tmpdir(), "workbench-fix-m3ui-"));
+  const tmp = await mkdtemp(path.join(realTmpdir(), "workbench-fix-m3ui-"));
   const sessions = [];
   try {
     const ws = await seedWorkspace(path.join(tmp, "ws"));

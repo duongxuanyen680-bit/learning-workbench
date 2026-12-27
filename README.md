@@ -193,7 +193,7 @@ flowchart LR
 在仓库根目录执行（Windows PowerShell 如限制脚本执行，将命令中的 `npm` 替换为 `npm.cmd`）：
 
 ```sh
-# 1. 安装依赖（若未自动下载 Electron 二进制文件，补跑第二条）
+# 1. 安装依赖（npm ci 不会自动下载 Electron 二进制文件，需补跑第二条；esbuild@0.25.12 的 allowScripts 提示属正常警告）
 npm ci
 node node_modules/electron/install.js
 
@@ -206,18 +206,23 @@ npm run pack:linux
 ```
 
 - `npm run pack:win` 生成 `dist-pack/workbench-win32-x64/`（含 `workbench.exe`）与压缩包 `dist-pack/workbench-win32-x64-portable.zip`。打包产物自动裁剪冗余语言包（仅保留 `zh-CN.pak` 与 `en-US.pak`）与冗余字体（仅保留 KaTeX `.woff2`），不包含 `node_modules`、Python、`kaoyan-skills` 或任何用户数据。
-- 运行静态检查与测试：
+- 运行静态门禁与分层测试（Windows PowerShell 中将 `npm` 替换为 `npm.cmd`）：
 
 ```sh
-npm run typecheck
-npm run build
+npm run check-hygiene
 npm run check-licenses
-node scripts/check-design-md.mjs
-node scripts/check-subject-contrast.mjs
-npm test
+npm run check-design
+npm run build
+npm run test:unit
+npm run test:kaoyan
+npm run test:api
+npm run test:ui
+npm run test:desktop
+npm run pack:win
+npm run test:pack
 ```
 
-涉及 `kaoyan-skills` 的测试默认读取同级目录 `../kaoyan-skills`，也可通过环境变量 `KAOYAN_SKILLS_REPO` 指定路径。
+涉及 `kaoyan-skills` 的测试默认读取同级目录 `../kaoyan-skills`，也可通过环境变量 `KAOYAN_SKILLS_REPO` 指定路径。测试截图与临时产物默认写入系统临时目录并在结束后自动清理；如需保留排查，可设置 `WORKBENCH_KEEP_TEST_ARTIFACTS=1`，或通过 `WORKBENCH_TEST_ARTIFACTS_DIR` 指定输出目录。
 
 <details>
 <summary>仓库目录与设计文档索引</summary>
@@ -229,7 +234,7 @@ npm test
 | `packages/local-runtime/` | 基于 Node 24 `node:sqlite` 的本地存储适配层、`FsObjectStore`、迁移器与 `mirror/` 只读镜像生成器 |
 | `packages/domain/`、`packages/dal/`、`packages/modules/` | 共享数据模型校验、持久化访问层与模块注册 |
 | `worker/src/`、`worker/migrations/` | 复用的接口路由逻辑与 17 份 SQLite 迁移脚本 |
-| `scripts/`、`test/` | 打包脚本、许可证与设计规范门禁，以及 58 个自动化测试套件 |
+| `scripts/`、`test/` | 打包脚本、许可证与设计规范门禁，以及 60 个自动化测试套件 |
 | [docs/BLUEPRINT-LOCAL-DESKTOP-V2.md](docs/BLUEPRINT-LOCAL-DESKTOP-V2.md) | 本地原生工作台架构蓝图与三舱隔离设计 |
 | [docs/WINDOWS-PACKAGING.md](docs/WINDOWS-PACKAGING.md) | Windows 便携包与可选安装包构建说明 |
 | [DESIGN.md](DESIGN.md) | 界面视觉与交互设计规范 |

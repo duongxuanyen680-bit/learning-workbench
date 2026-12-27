@@ -1,5 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { KaoyanConfig, KaoyanInspect } from "./kaoyan-config";
 import { resolvePythonLaunch } from "./kaoyan-actions";
@@ -195,12 +195,15 @@ export class KaoyanBridge {
       throw new PythonMissingError(launch.message);
     }
     const stderrBuf = createStderrBuffer();
+    const scriptsDir = join(this.skillsRoot, "skills", "kaoyan-dashboard", "scripts");
+    const inheritedPythonPath = process.env.PYTHONPATH?.trim();
+    const pythonPath = inheritedPythonPath ? `${scriptsDir}${delimiter}${inheritedPythonPath}` : scriptsDir;
     return new Promise((resolve, reject) => {
       const env: NodeJS.ProcessEnv = {
         ...process.env,
         PYTHONUTF8: "1",
         PYTHONDONTWRITEBYTECODE: "1",
-        PYTHONPATH: join(this.skillsRoot, "skills", "kaoyan-dashboard", "scripts"),
+        PYTHONPATH: pythonPath,
         KAOYAN_PROFILE: this.profilePath,
       };
       let child: ChildProcessWithoutNullStreams;

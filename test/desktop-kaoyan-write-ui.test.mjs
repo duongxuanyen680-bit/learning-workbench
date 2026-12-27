@@ -8,6 +8,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { launchDesktopSession, listProcesses, resolveKaoyanRepo, resolvePythonBin } from "../scripts/desktop-session.mjs";
 
+const TEST_DATE = "2026-12-25";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const KAOYAN_REPO = resolveKaoyanRepo();
 const PYTHON_BIN = resolvePythonBin();
@@ -248,7 +249,7 @@ test("桌面舱 2 写回界面：六类写回成功后按回读 model 刷新、�
     const fixture = await seedWorkspace(path.join(tmp, "ws"), ALL);
     const skillsRoot = await copySkills(path.join(tmp, "kaoyan-skills-copy"));
     const userA = await configure(tmp, "user-a", fixture, skillsRoot);
-    let session = await launchDesktopSession({ userDataDir: userA });
+    let session = await launchDesktopSession({ userDataDir: userA, env: { WORKBENCH_TEST_DATE: TEST_DATE } });
     sessions.push(session);
     const { page } = session;
     await waitForShell(page);
@@ -415,7 +416,7 @@ test("桌面舱 2 写回界面：六类写回成功后按回读 model 刷新、�
     const sheetsAfterModel = (await modelOf(page)).weekly.sheets.length;
     assert.ok(sheetsAfterModel > sheetsBefore, "周复盘卷数量应增加");
     await until(async () => (await weekly.locator(".ky-weekly-sheet").count()) === sheetsAfterModel, "周复盘列表未刷新");
-    assert.ok((await weekly.innerText()).includes("2026-12-25"), "周复盘区域应出现新的日期条目");
+    assert.ok((await weekly.innerText()).includes(TEST_DATE), "周复盘区域应出现新的日期条目");
 
     // 9. 写回后「今天」数字与 GET /api/kaoyan/model 一致
     await gotoHash(page, "#/today");
@@ -486,7 +487,7 @@ test("桌面舱 2 写回界面：六类写回成功后按回读 model 刷新、�
     const off = await seedWorkspace(path.join(tmp, "ws-off"), ["vocab", "reading", "writing", "major"]);
     const offSkills = await copySkills(path.join(tmp, "kaoyan-skills-copy-off"));
     const userOff = await configure(tmp, "user-off", off, offSkills);
-    session = await launchDesktopSession({ userDataDir: userOff });
+    session = await launchDesktopSession({ userDataDir: userOff, env: { WORKBENCH_TEST_DATE: TEST_DATE } });
     sessions.push(session);
     await waitForShell(session.page);
     await gotoHash(session.page, "#/skills");
@@ -501,7 +502,7 @@ test("桌面舱 2 写回界面：六类写回成功后按回读 model 刷新、�
     await until(async () => ownElectron().length === 0, "退出后仍有 Electron 进程");
     assert.deepEqual(await findPycache(skillsRoot), [], "副本 skillsRoot 新增了 __pycache__");
     assert.deepEqual(await findPycache(offSkills), [], "副本 skillsRoot 新增了 __pycache__");
-    assert.deepEqual(await treeSha256(KAOYAN_REPO), repoBefore, "/workspace/kaoyan-skills 发生变化");
+    assert.deepEqual(await treeSha256(KAOYAN_REPO), repoBefore, "kaoyan-skills 发生变化");
   } finally {
     for (const s of sessions) {
       await s.close().catch(() => undefined);

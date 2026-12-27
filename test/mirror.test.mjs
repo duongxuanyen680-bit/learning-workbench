@@ -191,7 +191,7 @@ test("prod 镜像：含公式页面与数据库在 2 秒内写入 mirror/，UTF-
     assert.deepEqual(leftovers, []);
   } finally {
     await runtime.close();
-    await rm(dataDir, { recursive: true, force: true });
+    await rm(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -211,7 +211,7 @@ test("启动时完整导出已有数据；mode test 不创建 mirror/", async ()
     await until(() => existsSync(path.join(dataDir, "mirror", "pages", pageId + ".md")), "启动后未导出已有笔记");
   } finally {
     await runtime.close();
-    await rm(dataDir, { recursive: true, force: true });
+    await rm(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -227,7 +227,7 @@ test("close() 冲刷待执行的防抖并取消定时器，之后 1 秒 mirror/ 
   const before = await snapshotDir(path.join(dataDir, "mirror"));
   await sleep(1000);
   assert.deepEqual(await snapshotDir(path.join(dataDir, "mirror")), before);
-  await rm(dataDir, { recursive: true, force: true });
+  await rm(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
 test("目录 A 切到目录 B：A 的 mirror/ 不再变化，B 生成自己的 mirror/", async () => {
@@ -252,8 +252,8 @@ test("目录 A 切到目录 B：A 的 mirror/ 不再变化，B 生成自己的 m
       await b.close();
     }
   } finally {
-    await rm(dirA, { recursive: true, force: true });
-    await rm(dirB, { recursive: true, force: true });
+    await rm(dirA, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    await rm(dirB, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -337,7 +337,7 @@ test("MirrorWriter：400ms 内连续 schedule 合并；导出进行中的新请�
     await sleep(600);
     assert.equal((await readdir(path.join(dataDir, "mirror", "pages"))).length, 1);
   } finally {
-    await rm(dataDir, { recursive: true, force: true });
+    await rm(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -379,7 +379,8 @@ test("mirror：205 个普通页面全量分页镜像不触发 200 条上限，�
       await reopened.close();
     }
   } finally {
-    await rm(dataDir, { recursive: true, force: true });
+    await runtime.close();
+    await rm(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -416,8 +417,20 @@ test("mirror：数据库行正文落盘到 databases/<dbId>/rows/<rowId>.md、in
     );
     assert.equal(existsSync(path.join(dataDir, "mirror", "pages", row1.body.id + ".md")), false, "数据库行不应放进 pages/");
 
-    const index = JSON.parse(await readFile(path.join(dataDir, "mirror", "index.json"), "utf8"));
-    const dbEntry = index.databases.find((entry) => entry.id === dbId);
+    const indexPath = path.join(dataDir, "mirror", "index.json");
+    let index;
+    let dbEntry;
+    await until(async () => {
+      if (!existsSync(indexPath)) return false;
+      const parsed = JSON.parse(await readFile(indexPath, "utf8"));
+      const entry = parsed.databases.find((item) => item.id === dbId);
+      if (!entry) return false;
+      const ids = new Set(entry.rows.map((r) => r.id));
+      if (!ids.has(row1.body.id) || !ids.has(row2.body.id)) return false;
+      index = parsed;
+      dbEntry = entry;
+      return true;
+    }, "index.json 未同步写入该数据库的两行", 3000);
     assert.ok(dbEntry, "index.json 应包含该数据库");
     assert.equal(dbEntry.csv, "databases/" + dbId + ".csv");
     const row1Index = dbEntry.rows.find((r) => r.title === "错题行甲");
@@ -437,9 +450,8 @@ test("mirror：数据库行正文落盘到 databases/<dbId>/rows/<rowId>.md、in
     const deleted2 = await call(runtime, "DELETE", "/api/databases/" + dbId + "/rows/" + row2.body.id);
     assert.equal(deleted2.status, 200, deleted2.text);
     await until(() => !existsSync(path.join(dataDir, "mirror", "databases", dbId)), "全部删行后空数据库行目录应清理", 3000);
-
-    await runtime.close();
   } finally {
-    await rm(dataDir, { recursive: true, force: true });
+    await runtime.close();
+    await rm(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });

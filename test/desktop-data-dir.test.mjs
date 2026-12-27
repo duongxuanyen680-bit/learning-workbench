@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { register } from "node:module";
 import { test } from "node:test";
@@ -10,6 +9,7 @@ import { launchDesktopSession } from "../scripts/desktop-session.mjs";
 import { startLocalWorker } from "../scripts/local-worker.mjs";
 import { launchBrowser } from "../scripts/browser.mjs";
 import { textPdf } from "../scripts/pdf-text-fixture.mjs";
+import { realTmpdir } from "../scripts/test-helpers.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 register(pathToFileURL(path.join(root, "scripts", "load-ts.mjs")));
@@ -107,8 +107,8 @@ async function listFiles(page) {
 }
 
 test("data-dir 边界：配置缺失或损坏回落默认目录，写入原子且只含 dataDir", async () => {
-  const userData = await mkdtemp(path.join(os.tmpdir(), "workbench-datadir-unit-"));
-  const other = await mkdtemp(path.join(os.tmpdir(), "workbench-datadir-other-"));
+  const userData = await mkdtemp(path.join(realTmpdir(), "workbench-datadir-unit-"));
+  const other = await mkdtemp(path.join(realTmpdir(), "workbench-datadir-other-"));
   try {
     assert.deepEqual(await readDataDir(userData), { dataDir: userData, configured: false });
 
@@ -143,8 +143,8 @@ test("data-dir 边界：配置缺失或损坏回落默认目录，写入原子�
 });
 
 test("桌面数据目录：首次选择、切换到 B 重启为空、切回 A 重启后笔记/公式库/PDF 完整", async (t) => {
-  const dirA = await mkdtemp(path.join(os.tmpdir(), "workbench-dir-a-"));
-  const dirB = await mkdtemp(path.join(os.tmpdir(), "workbench-dir-b-"));
+  const dirA = await mkdtemp(path.join(realTmpdir(), "workbench-dir-a-"));
+  const dirB = await mkdtemp(path.join(realTmpdir(), "workbench-dir-b-"));
   const sessions = [];
   const launch = async () => {
     const session = await launchDesktopSession({ userDataDir: dirA });
@@ -290,8 +290,8 @@ test("桌面数据目录：首次选择、切换到 B 重启为空、切回 A �
 });
 
 test("首次启动选择其他目录：直接以所选目录启动，重启后保持", async () => {
-  const userData = await mkdtemp(path.join(os.tmpdir(), "workbench-first-"));
-  const chosen = await mkdtemp(path.join(os.tmpdir(), "workbench-first-chosen-"));
+  const userData = await mkdtemp(path.join(realTmpdir(), "workbench-first-"));
+  const chosen = await mkdtemp(path.join(realTmpdir(), "workbench-first-chosen-"));
   const sessions = [];
   try {
     let session = await launchDesktopSession({ userDataDir: userData });

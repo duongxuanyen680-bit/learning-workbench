@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { mkdtemp as mkdtempAsync, rm as rmAsync } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { startLocalWorker } from "../scripts/local-worker.mjs";
 import { applyLocalMigrations } from "../scripts/local-sql.mjs";
+import { runNpm } from "../scripts/test-helpers.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const USER_A = "usr_test_a";
@@ -93,7 +94,7 @@ async function searchHits(user, query) {
 describe("pdf text", { concurrency: false }, () => {
   before(async () => {
     previousDir = process.cwd();
-    persistDir = await mkdtempAsync(path.join("/tmp", "workbench-pdf-text-"));
+    persistDir = await mkdtempAsync(path.join(tmpdir(), "workbench-pdf-text-"));
     applyLocalMigrations(persistDir);
     worker = await startWorker();
   });
@@ -214,7 +215,7 @@ describe("pdf text", { concurrency: false }, () => {
       const text = readFileSync(file, "utf8");
       assert.equal(text.toLowerCase().includes(needle), false, path.relative(root, file));
     }
-    execFileSync("npm", ["run", "build", "-w", "@workbench/worker"], {
+    runNpm(["run", "build", "-w", "@workbench/worker"], {
       cwd: root,
       stdio: "pipe",
     });

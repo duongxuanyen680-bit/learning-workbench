@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdir } from "node:fs/promises";
+import { mkdir, rm } from "node:fs/promises";
 import { after, before, test } from "node:test";
 import { launchBrowser } from "../scripts/browser.mjs";
 import { startLocalWorker } from "../scripts/local-worker.mjs";
+import { createTestArtifactsDir, shouldKeepTestArtifacts } from "../scripts/test-helpers.mjs";
 
-const shotDir = "/workspace/workbench-wt/step8-ui/step8-shots";
+const shotDir = createTestArtifactsDir("templates-ui");
 
 let server;
 let browser;
@@ -176,6 +177,7 @@ before(async () => {
 after(async () => {
   await browser?.close();
   await server?.stop();
+  if (!shouldKeepTestArtifacts()) await rm(shotDir, { recursive: true, force: true });
 });
 
 test("单击新建仍是空白页，箭头菜单可以键盘新建空白模板", async () => {

@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { register } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { createDirSymlink, tryCreateFileSymlink } from "../scripts/test-helpers.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 await register(pathToFileURL(path.join(root, "scripts", "load-ts.mjs")).href, import.meta.url);
@@ -132,7 +133,7 @@ test("符号链接不能把读写带出 blobs 目录", async () => {
   await mkdir(outsideDir, { recursive: true });
   await writeFile(path.join(outsideDir, "secret"), "secret");
   await mkdir(blobs, { recursive: true });
-  await symlink(outsideDir, path.join(blobs, "linked"));
+  await createDirSymlink(outsideDir, path.join(blobs, "linked"));
   await assert.rejects(store.get("linked/secret"), /Invalid object key/);
   await assert.rejects(store.put("linked/new", new Uint8Array([1])), /Invalid object key/);
   await assert.rejects(store.delete("linked/secret"), /Invalid object key/);
@@ -236,12 +237,18 @@ test("assets：找不到的文件返回 404，不做 SPA 回退（与 not_found_
   }
 });
 
-test("assets：路径穿越被拒绝", async () => {
+test("assets：路径穿越被拒绝", async (t) => {
   const { assetsDir, fetcher } = await makeAssets();
   const outsideDir = path.join(dir, "assets-outside");
   await mkdir(outsideDir, { recursive: true });
   await writeFile(path.join(outsideDir, "leak.txt"), "leak");
-  await symlink(path.join(outsideDir, "leak.txt"), path.join(assetsDir, "leak-link.txt"));
+  await createDirSymlink(outsideDir, path.join(assetsDir, "leak-dir"));
+  async function assertBlocked(pathname) {
+    const response = await fetcher.fetch(`http://127.0.0.1${pathname}`);
+    assert.equal(response.status, 404, pathname);
+    const text = await response.text();
+    assert.equal(text.includes("secret") || text.includes("leak"), false, pathname);
+  }
   for (const pathname of [
     "/../secret.txt",
     "/assets/../../secret.txt",
@@ -252,13 +259,13 @@ test("assets：路径穿越被拒绝", async () => {
     "/assets%5c..%5csecret.txt",
     "/assets/app%00.js",
     "/%zz",
-    "/leak-link.txt",
+    "/leak-dir/leak.txt",
   ]) {
-    const response = await fetcher.fetch(`http://127.0.0.1${pathname}`);
-    assert.equal(response.status, 404, pathname);
-    const text = await response.text();
-    assert.equal(text.includes("secret") || text.includes("leak"), false, pathname);
+    await assertBlocked(pathname);
   }
+  const link = await tryCreateFileSymlink(path.join(outsideDir, "leak.txt"), path.join(assetsDir, "leak-link.txt"));
+  if (link.created) await assertBlocked("/leak-link.txt");
+  else t.diagnostic(link.reason);
 });
 
 test("assets：对真实 apps/web/dist 提供 / 与构建产物", async (t) => {

@@ -1,15 +1,15 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdir, readdir } from "node:fs/promises";
+import { mkdir, readdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { after, before, test } from "node:test";
-import { fileURLToPath } from "node:url";
 import { launchBrowser } from "../scripts/browser.mjs";
+import { resolvePythonBin } from "../scripts/desktop-session.mjs";
 import { startLocalWorker } from "../scripts/local-worker.mjs";
+import { createTestArtifactsDir, shouldKeepTestArtifacts } from "../scripts/test-helpers.mjs";
 
-const moreShotDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../qa");
-
-const shotDir = "/workspace/workbench-wt/step8-ui/step8-shots";
+const shotDir = createTestArtifactsDir("snapshots-ui");
+const moreShotDir = shotDir;
 const TEN_MINUTES = 10 * 60 * 1000;
 
 let server;
@@ -157,7 +157,7 @@ finally:
 `;
   let updated = 0;
   for (const file of files) {
-    const out = execFileSync("python3", ["-c", script, file, snapshotId], { encoding: "utf8" }).trim();
+    const out = execFileSync(resolvePythonBin(), ["-c", script, file, snapshotId], { encoding: "utf8" }).trim();
     updated += Number(out);
   }
   assert.equal(updated, 1, files.join(","));
@@ -187,6 +187,7 @@ before(async () => {
 after(async () => {
   await browser?.close();
   await server?.stop();
+  if (!shouldKeepTestArtifacts()) await rm(shotDir, { recursive: true, force: true });
 });
 
 test("历史对话框能预览和恢复标题、图标、正文，没变化时不新增版本", async () => {

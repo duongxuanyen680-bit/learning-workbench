@@ -3,11 +3,11 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { launchDesktopSession, listProcesses, resolveKaoyanRepo, resolvePythonBin } from "../scripts/desktop-session.mjs";
+import { realTmpdir } from "../scripts/test-helpers.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const KAOYAN_REPO = resolveKaoyanRepo();
@@ -158,7 +158,7 @@ async function gotoHash(page, hash) {
 }
 
 test("桌面舱 2 界面：未配置引导、四视图、薄弱点下钻、KaTeX 抽屉、复制到我的笔记与只读校验", async () => {
-  const tmp = await mkdtemp(path.join(os.tmpdir(), "workbench-kaoyan-ui-"));
+  const tmp = await mkdtemp(path.join(realTmpdir(), "workbench-kaoyan-ui-"));
   const sessions = [];
   const baselineBridges = new Set(processesMatching("kaoyan-bridge.py"));
   const ownBridges = () => processesMatching("kaoyan-bridge.py").filter((pid) => !baselineBridges.has(pid));
@@ -351,7 +351,7 @@ test("桌面舱 2 界面：未配置引导、四视图、薄弱点下钻、KaTeX
     await until(() => ownBridges().length === 0, "退出后仍有桥接进程");
 
     assert.deepEqual(await treeSha256(fixture.workspace), fixtureBefore, "夹具目录发生变化");
-    assert.deepEqual(await treeSha256(KAOYAN_REPO), repoBefore, "/workspace/kaoyan-skills 发生变化");
+    assert.deepEqual(await treeSha256(KAOYAN_REPO), repoBefore, "kaoyan-skills 发生变化");
     console.log("sha256 unchanged: fixture", Object.keys(fixtureBefore).length, "files+dirs; repo", Object.keys(repoBefore).length);
   } finally {
     for (const s of sessions) {

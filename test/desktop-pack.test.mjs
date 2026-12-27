@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -13,6 +12,7 @@ import {
   resolvePythonBin,
   stopProcessTree,
 } from "../scripts/desktop-session.mjs";
+import { realTmpdir } from "../scripts/test-helpers.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const packRoot = path.join(root, "dist-pack");
@@ -106,25 +106,48 @@ function assertAppLayout(appDir) {
 async function runPackColdStart(t, appDir, binaryName, label) {
   const binary = path.join(appDir, binaryName);
   requireArtifact(binary, process.platform === "win32" ? "npm run pack:win" : "npm run pack:linux");
-  const userDataDir = await mkdtemp(path.join(os.tmpdir(), "workbench-pack-cold-"));
+  const userDataDir = await mkdtemp(path.join(realTmpdir(), "workbench-pack-cold-"));
   const sqlite = path.join(userDataDir, "workbench.sqlite");
+  const launchArgs = process.platform === "win32"
+    ? [`--user-data-dir=${userDataDir}`]
+    : ["--no-sandbox", `--user-data-dir=${userDataDir}`];
+  const NOTE_TITLE = "PACK_PERSIST_CHECK";
+  let createdId = null;
   try {
     const started = Date.now();
     let app = await electron.launch({
       executablePath: binary,
-      args: ["--no-sandbox", `--user-data-dir=${userDataDir}`],
-      cwd: os.tmpdir(),
+      args: launchArgs,
+      cwd: realTmpdir(),
       env: cleanEnv(),
     });
     try {
       const page = await app.firstWindow();
       await page.locator("nav.side").waitFor({ timeout: 30000 });
       const elapsed = Date.now() - started;
-      t.diagnostic(`${label} 打包冷启动到侧栏出现：${elapsed}ms`);
+      t.diagnostic(`${label} 打包冷启动到侧栏出现：${elapsed}ms (sandbox=${process.platform === "win32" ? "on" : "off"})`);
       assert.ok(elapsed < 30000, `冷启动超过 30000ms：${elapsed}ms`);
       assert.equal(page.url(), "workbench://app/");
       assert.match(await page.title(), /学习工作台/);
       assert.ok(existsSync(sqlite), `临时用户目录应生成 workbench.sqlite：${sqlite}`);
+      const dialog = page.getByRole("dialog", { name: "选择数据目录" });
+      try {
+        await dialog.waitFor({ timeout: 3000 });
+        await dialog.getByRole("button", { name: "使用默认目录", exact: true }).click();
+        await dialog.waitFor({ state: "detached", timeout: 15000 });
+      } catch {
+        // already configured
+      }
+      const created = await page.evaluate(async (title) => {
+        const res = await fetch("workbench://app/api/pages", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ title, icon: null, parentId: null }),
+        });
+        return { status: res.status, text: await res.text() };
+      }, NOTE_TITLE);
+      assert.equal(created.status, 201, created.text);
+      createdId = JSON.parse(created.text).id;
     } finally {
       await app.close();
     }
@@ -132,14 +155,21 @@ async function runPackColdStart(t, appDir, binaryName, label) {
 
     app = await electron.launch({
       executablePath: binary,
-      args: ["--no-sandbox", `--user-data-dir=${userDataDir}`],
-      cwd: os.tmpdir(),
+      args: launchArgs,
+      cwd: realTmpdir(),
       env: cleanEnv(),
     });
     try {
       const page = await app.firstWindow();
       await page.locator("nav.side").waitFor({ timeout: 30000 });
       assert.ok(statSync(sqlite).size >= sizeAfterFirst, "重启后数据库应保留");
+      const listed = await page.evaluate(async () => {
+        const res = await fetch("workbench://app/api/pages");
+        return { status: res.status, text: await res.text() };
+      });
+      assert.equal(listed.status, 200, listed.text);
+      const pages = JSON.parse(listed.text).pages ?? [];
+      assert.ok(pages.some((item) => item.id === createdId && item.title === NOTE_TITLE), "重启后新建笔记应持久化");
     } finally {
       await app.close();
     }
@@ -153,9 +183,12 @@ async function runPackColdStart(t, appDir, binaryName, label) {
 async function runPackZeroPorts(t, appDir, binaryName) {
   const binary = path.join(appDir, binaryName);
   requireArtifact(binary, process.platform === "win32" ? "npm run pack:win" : "npm run pack:linux");
-  const userDataDir = await mkdtemp(path.join(os.tmpdir(), "workbench-pack-noport-"));
-  const child = spawn(binary, ["--no-sandbox", `--user-data-dir=${userDataDir}`], {
-    cwd: os.tmpdir(),
+  const userDataDir = await mkdtemp(path.join(realTmpdir(), "workbench-pack-noport-"));
+  const launchArgs = process.platform === "win32"
+    ? [`--user-data-dir=${userDataDir}`]
+    : ["--no-sandbox", `--user-data-dir=${userDataDir}`];
+  const child = spawn(binary, launchArgs, {
+    cwd: realTmpdir(),
     env: cleanEnv(),
     stdio: ["ignore", "ignore", "pipe"],
   });

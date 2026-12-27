@@ -1,14 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdir } from "node:fs/promises";
+import { mkdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
-import { fileURLToPath } from "node:url";
 import { launchBrowser } from "../scripts/browser.mjs";
 import { queryLocalSql } from "../scripts/local-sql.mjs";
 import { startLocalWorker } from "../scripts/local-worker.mjs";
+import { createTestArtifactsDir, shouldKeepTestArtifacts } from "../scripts/test-helpers.mjs";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const shotDir = path.join(root, "qa");
+const shotDir = createTestArtifactsDir("export-zip-ui");
 const LIMIT_BYTES = 20 * 1024 * 1024;
 
 let server;
@@ -89,6 +88,7 @@ before(async () => {
 after(async () => {
   await browser?.close();
   await server?.stop();
+  if (!shouldKeepTestArtifacts()) await rm(shotDir, { recursive: true, force: true });
 });
 
 describe("工作区导出界面", { concurrency: false }, () => {

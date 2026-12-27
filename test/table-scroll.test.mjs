@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdir } from "node:fs/promises";
+import { mkdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { after, before, test } from "node:test";
-import { fileURLToPath } from "node:url";
 import { launchBrowser } from "../scripts/browser.mjs";
 import { startLocalWorker } from "../scripts/local-worker.mjs";
+import { createTestArtifactsDir, shouldKeepTestArtifacts } from "../scripts/test-helpers.mjs";
 
-const shotDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../qa");
+const shotDir = createTestArtifactsDir("table-scroll");
 const HINT = "左右滑动查看其余列";
 
 let server;
@@ -125,6 +125,7 @@ before(async () => {
 after(async () => {
   await browser?.close();
   await server?.stop();
+  if (!shouldKeepTestArtifacts()) await rm(shotDir, { recursive: true, force: true });
 });
 
 test("560 宽下列多的表在表格里横滑，页面不被撑开，并写出提示", async () => {

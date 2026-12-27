@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
-import { writeFile } from "node:fs/promises";
+import { rm, writeFile } from "node:fs/promises";
+import path from "node:path";
 import { after, before, test } from "node:test";
 import { launchBrowser } from "../scripts/browser.mjs";
 import { startLocalWorker } from "../scripts/local-worker.mjs";
+import { createTestArtifactsDir, shouldKeepTestArtifacts } from "../scripts/test-helpers.mjs";
+
+const artifactsDir = createTestArtifactsDir("database-table");
 
 let server;
 let browser;
@@ -109,6 +113,7 @@ before(async () => {
 after(async () => {
   await browser?.close();
   await server?.stop();
+  if (!shouldKeepTestArtifacts()) await rm(artifactsDir, { recursive: true, force: true });
 });
 
 test("资料列表的主按钮仍是新建页面", async () => {
@@ -483,7 +488,7 @@ test("一千行滚动时页面上的行不超过 40，单帧间隔不超过 100 
         rowCount: scroller.dataset.rowCount ?? "",
       };
     });
-    await writeFile("/tmp/db-scroll.json", JSON.stringify(stats));
+    await writeFile(path.join(artifactsDir, "db-scroll.json"), JSON.stringify(stats));
     assert.equal(stats.rowCount, "1000", JSON.stringify(stats));
     assert.equal(stats.domRows <= 40, true, JSON.stringify(stats));
     assert.equal(stats.domRows > 0, true, JSON.stringify(stats));

@@ -310,7 +310,7 @@ test("桌面端舱 2 写回：主框六条 actions 可达、未配置 400 UNCONF
     await until(async () => ownBridges().length === 0, "退出后仍有桥接进程");
     await until(async () => ownElectron().length === 0, "退出后仍有 Electron 进程");
     assert.deepEqual(await findPycache(skillsRoot), [], "副本 skillsRoot 新增了 __pycache__");
-    assert.deepEqual(await treeSha256(KAOYAN_REPO), repoBefore, "/workspace/kaoyan-skills 发生变化");
+    assert.deepEqual(await treeSha256(KAOYAN_REPO), repoBefore, "kaoyan-skills 发生变化");
   } finally {
     for (const s of sessions) {
       await s.close().catch(() => undefined);

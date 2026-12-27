@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdir } from "node:fs/promises";
+import { mkdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { after, before, test } from "node:test";
-import { fileURLToPath } from "node:url";
 import { launchBrowser } from "../scripts/browser.mjs";
 import { startLocalWorker } from "../scripts/local-worker.mjs";
+import { createTestArtifactsDir, shouldKeepTestArtifacts } from "../scripts/test-helpers.mjs";
 
-const shotDir = "/workspace/workbench-plan/step7-ui-shots";
-const rootShot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../qa");
+const shotDir = createTestArtifactsDir("database-formula");
+const rootShot = shotDir;
 
 let server;
 let browser;
@@ -183,6 +183,7 @@ before(async () => {
 after(async () => {
   await browser?.close();
   await server?.stop();
+  if (!shouldKeepTestArtifacts()) await rm(shotDir, { recursive: true, force: true });
 });
 
 test("键盘建立双向关联后两边都看得到标题，清空后两边都空，单向不会给对方加列", async () => {

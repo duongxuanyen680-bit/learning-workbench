@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import http from "node:http";
-import os from "node:os";
 import path from "node:path";
 import { register } from "node:module";
 import { test } from "node:test";
@@ -10,6 +9,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { launchBrowser } from "../scripts/browser.mjs";
 import { launchDesktopSession, probeProductListeningPorts } from "../scripts/desktop-session.mjs";
 import { startLocalWorker } from "../scripts/local-worker.mjs";
+import { realTmpdir } from "../scripts/test-helpers.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const fixturesDir = path.join(root, "test", "fixtures", "html-stand");
@@ -83,7 +83,7 @@ async function tryFileSymlink(target, linkPath) {
 }
 
 test("html-registry 与 local-html 协议边界：损坏容错、越界 404、POST 405、A/B 隔离与子框导航限制", async () => {
-  const tmp = await mkdtemp(path.join(os.tmpdir(), "workbench-html-unit-"));
+  const tmp = await mkdtemp(path.join(realTmpdir(), "workbench-html-unit-"));
   const dataDir = path.join(tmp, "data");
   const dirA = path.join(tmp, "stand-a");
   const dirB = path.join(tmp, "stand-b");
@@ -200,7 +200,7 @@ test("html-registry 与 local-html 协议边界：损坏容错、越界 404、PO
 });
 
 test("桌面端舱 3 展台：登记、相对脚本/CSS、跨源隔离、分组收藏搜索刷新全屏、定位与重启持久化", async () => {
-  const tmp = await mkdtemp(path.join(os.tmpdir(), "workbench-html-e2e-"));
+  const tmp = await mkdtemp(path.join(realTmpdir(), "workbench-html-e2e-"));
   const userDataDir = path.join(tmp, "user-data");
   const cockpitDir = path.join(tmp, "cockpit");
   const planDir = path.join(tmp, "plan");
@@ -570,7 +570,7 @@ function probeFromFrame(frame, base) {
 }
 
 test("B1.2 舱 3：local-html 离线 CSP、单文件/目录后缀白名单、展台与嵌套 about:blank 出站请求全部拦截", async (t) => {
-  const tmp = await mkdtemp(path.join(os.tmpdir(), "workbench-html-b12-"));
+  const tmp = await mkdtemp(path.join(realTmpdir(), "workbench-html-b12-"));
   const userDataDir = path.join(tmp, "user-data");
   const singleDir = path.join(tmp, "single");
   const dirStand = path.join(tmp, "dir-stand");

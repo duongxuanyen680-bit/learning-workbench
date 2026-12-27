@@ -10,6 +10,7 @@ import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { resolveKaoyanRepo, resolvePythonBin } from "../scripts/desktop-session.mjs";
+import { createPythonAuditWrapper, realTmpdir } from "../scripts/test-helpers.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const KAOYAN_REPO = resolveKaoyanRepo();
@@ -99,81 +100,6 @@ async function seedWorkspace(ws, enabled) {
     { env: { ...process.env, ...PY_ENV }, cwd: path.dirname(ws), encoding: "utf8" },
   );
   return { workspace: ws, profilePath: path.join(ws, "profile.json") };
-}
-
-/** Python 包装器：记录 argv 与 PYTHONDONTWRITEBYTECODE，并可选安装 audit hook 记录对 TARGET 目录的访问。 */
-async function makePythonWrapper(dir, { audit }) {
-  if (process.platform === "win32") {
-    const hookDir = path.join(dir, audit ? "audit-site" : "log-site");
-    await mkdir(hookDir, { recursive: true });
-    const lines = [
-      "import os, sys, json",
-      "if sys.argv and sys.argv[0] != '-c' and os.environ.get('KAOYAN_ARGV_LOG'):",
-      "    with open(os.environ['KAOYAN_ARGV_LOG'], 'a', encoding='utf-8') as fh:",
-      "        argv = (['-B'] if sys.flags.dont_write_bytecode else []) + list(sys.argv)",
-      "        fh.write(json.dumps({'argv': argv, 'noB': os.environ.get('PYTHONDONTWRITEBYTECODE'), 'utf8': os.environ.get('PYTHONUTF8'), 'profile': os.environ.get('KAOYAN_PROFILE')}) + '\\n')",
-    ];
-    if (audit) {
-      lines.push(
-        "LOG = os.environ.get('KAOYAN_AUDIT_LOG', '')",
-        "TARGET_RAW = os.environ.get('KAOYAN_DISABLED_DIR', '')",
-        "TARGET = os.path.realpath(TARGET_RAW) if TARGET_RAW else ''",
-        "def _hook(event, args):",
-        "    if not LOG or not TARGET:",
-        "        return",
-        "    if event in ('open', 'os.listdir', 'os.scandir', 'os.mkdir', 'os.remove', 'os.rename', 'os.stat') and args:",
-        "        p = args[0]",
-        "        if isinstance(p, int) or p is None:",
-        "            return",
-        "        try:",
-        "            rp = os.path.realpath(os.fsdecode(p))",
-        "        except Exception:",
-        "            return",
-        "        if rp.lower() == TARGET.lower() or rp.lower().startswith(TARGET.lower() + os.sep):",
-        "            with open(LOG, 'a', encoding='utf-8') as fh:",
-        "                fh.write(event + ' ' + rp + '\\n')",
-        "sys.addaudithook(_hook)",
-      );
-    }
-    await writeFile(path.join(hookDir, "sitecustomize.py"), lines.join("\n") + "\n", "utf8");
-    return { pythonBin: REAL_PYTHON_EXE, siteDir: hookDir };
-  }
-  const wrapper = path.join(dir, audit ? "audit-python.sh" : "log-python.sh");
-  const lines = ["import os, sys, json, runpy"];
-  lines.push(
-    "with open(os.environ['KAOYAN_ARGV_LOG'], 'a', encoding='utf-8') as fh:",
-    "    fh.write(json.dumps({'argv': sys.argv[1:], 'noB': os.environ.get('PYTHONDONTWRITEBYTECODE'), 'utf8': os.environ.get('PYTHONUTF8'), 'profile': os.environ.get('KAOYAN_PROFILE')}) + '\\n')",
-  );
-  if (audit) {
-    lines.push(
-      "LOG = os.environ['KAOYAN_AUDIT_LOG']",
-      "TARGET = os.path.realpath(os.environ['KAOYAN_DISABLED_DIR'])",
-      "def _hook(event, args):",
-      "    if event in ('open', 'os.listdir', 'os.scandir', 'os.mkdir', 'os.remove', 'os.rename', 'os.stat') and args:",
-      "        p = args[0]",
-      "        if isinstance(p, int) or p is None:",
-      "            return",
-      "        try:",
-      "            rp = os.path.realpath(os.fsdecode(p))",
-      "        except Exception:",
-      "            return",
-      "        if rp == TARGET or rp.startswith(TARGET + os.sep):",
-      "            with open(LOG, 'a', encoding='utf-8') as fh:",
-      "                fh.write(event + ' ' + rp + '\\n')",
-      "sys.addaudithook(_hook)",
-    );
-  }
-  lines.push(
-    "argv = sys.argv[1:]",
-    "while argv and argv[0].startswith('-'):",
-    "    argv = argv[1:]",
-    "sys.argv = argv",
-    "runpy.run_path(argv[0], run_name='__main__')",
-  );
-  const hook = lines.join("\n");
-  await writeFile(wrapper, "#!/bin/sh\nexec /usr/bin/python3 -B -c \"" + hook.replace(/"/g, '\\"') + "\" \"$@\"\n", "utf8");
-  await chmod(wrapper, 0o755);
-  return { pythonBin: wrapper, siteDir: null };
 }
 
 async function makeService(dataDir, profilePath, skillsRoot, bridgeOptions = {}) {
@@ -273,11 +199,13 @@ const POLITICS_RECORD = {
 };
 
 test("舱 2 受控写回：六类成功、五类冲突拒绝且哈希不变、停用科目零访问、-B 与零 __pycache__", async () => {
-  const tmp = await mkdtemp(path.join(os.tmpdir(), "workbench-kaoyan-actions-"));
+  const tmp = await mkdtemp(path.join(realTmpdir(), "workbench-kaoyan-actions-"));
   const services = [];
   const repoBefore = await treeSha256(KAOYAN_REPO);
   const savedEnv = {};
-  for (const key of ["KAOYAN_ARGV_LOG", "KAOYAN_AUDIT_LOG", "KAOYAN_DISABLED_DIR", "PYTHONPATH"]) savedEnv[key] = process.env[key];
+  for (const key of ["KAOYAN_ARGV_LOG", "KAOYAN_AUDIT_LOG", "KAOYAN_DISABLED_DIR", "PYTHONPATH", "WORKBENCH_TEST_DATE"]) {
+    savedEnv[key] = process.env[key];
+  }
   const applySiteDir = (siteDir) => {
     if (siteDir !== null) {
       process.env.PYTHONPATH = savedEnv.PYTHONPATH ? `${siteDir}${path.delimiter}${savedEnv.PYTHONPATH}` : siteDir;
@@ -296,12 +224,13 @@ test("舱 2 受控写回：六类成功、五类冲突拒绝且哈希不变、�
 
     const argvLog = path.join(tmp, "argv.log");
     process.env.KAOYAN_ARGV_LOG = argvLog;
-    const logWrapper = await makePythonWrapper(tmp, { audit: false });
+    const logWrapper = await createPythonAuditWrapper(tmp, REAL_PYTHON_EXE, { audit: false });
     applySiteDir(logWrapper.siteDir);
 
     // ---------- 成功路径（politics 启用的夹具） ----------
     const all = await seedWorkspace(path.join(tmp, "ws-all"), ["math", "vocab", "reading", "writing", "politics", "major"]);
     await rm(path.join(all.workspace, "data", "vocab", ".grade-pending"), { recursive: true, force: true });
+    process.env.WORKBENCH_TEST_DATE = "2026-12-26";
     const svc = await makeService(path.join(tmp, "data-all"), all.profilePath, skillsRoot, { pythonBin: logWrapper.pythonBin });
     services.push(svc);
     const api = createKaoyanApiHandler(svc);
@@ -350,6 +279,9 @@ test("舱 2 受控写回：六类成功、五类冲突拒绝且哈希不变、�
     // weekly 输出落在 profile 的 weekly_output_dir，而不是临时 cwd
     const weeklyFiles = await readdir(path.join(ws, "weekly-reviews"));
     assert.ok(weeklyFiles.includes("weekly-review-2026-12-25.md"), JSON.stringify(weeklyFiles));
+    const weeklyDefault = await post(api, "weekly-build", {});
+    assert.equal(weeklyDefault.status, 200, JSON.stringify(weeklyDefault.body).slice(0, 600));
+    assert.ok((await readdir(path.join(ws, "weekly-reviews"))).includes("manifest-2026-12-26.json"));
 
     // 每次 Python 调用 argv 含 -B，环境含 PYTHONDONTWRITEBYTECODE=1 / PYTHONUTF8=1 / KAOYAN_PROFILE
     const calls = readFileSync(argvLog, "utf8").trim().split("\n").map((line) => JSON.parse(line));
@@ -494,7 +426,7 @@ test("舱 2 受控写回：六类成功、五类冲突拒绝且哈希不变、�
     const auditLog = path.join(tmp, "audit.log");
     process.env.KAOYAN_AUDIT_LOG = auditLog;
     process.env.KAOYAN_DISABLED_DIR = disabledDir;
-    const auditWrapper = await makePythonWrapper(tmp, { audit: true });
+    const auditWrapper = await createPythonAuditWrapper(tmp, REAL_PYTHON_EXE, { audit: true });
     applySiteDir(auditWrapper.siteDir);
     const offSvc = await makeService(path.join(tmp, "data-off"), off.profilePath, skillsRoot, { pythonBin: auditWrapper.pythonBin });
     services.push(offSvc);
@@ -535,8 +467,8 @@ test("舱 2 受控写回：六类成功、五类冲突拒绝且哈希不变、�
     for (const s of services) await s.close();
     assert.deepEqual(await findPycache(skillsRoot), [], "副本 skillsRoot 新增了 __pycache__");
     assert.deepEqual(await findPycache(tmp), [], "临时目录新增了 __pycache__");
-    assert.deepEqual(await treeSha256(KAOYAN_REPO), repoBefore, "/workspace/kaoyan-skills 发生变化");
-    const leftovers = (await readdir(os.tmpdir())).filter((n) => n.startsWith("workbench-kaoyan-action-"));
+    assert.deepEqual(await treeSha256(KAOYAN_REPO), repoBefore, "kaoyan-skills 发生变化");
+    const leftovers = (await readdir(realTmpdir())).filter((n) => n.startsWith("workbench-kaoyan-action-"));
     assert.deepEqual(leftovers, [], "临时输入目录未清理");
   } finally {
     for (const s of services) await s.close().catch(() => undefined);
@@ -549,7 +481,7 @@ test("舱 2 受控写回：六类成功、五类冲突拒绝且哈希不变、�
 });
 
 test("P0-1：受控写回共用 resolvePythonLaunch（坏自定义路径返 400 PYTHON_MISSING 且不回落 PATH）", async () => {
-  const tmp = await mkdtemp(path.join(os.tmpdir(), "workbench-kaoyan-action-p01-"));
+  const tmp = await mkdtemp(path.join(realTmpdir(), "workbench-kaoyan-action-p01-"));
   const services = [];
   try {
     const ws = path.join(tmp, "ws");

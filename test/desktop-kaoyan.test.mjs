@@ -300,7 +300,7 @@ test("桌面端舱 2：未配置与 Python 缺失降级、inspect 一致、local
     await until(async () => ownBridges().length === 0, "退出后仍有桥接进程");
 
     assert.deepEqual(await treeSha256(fixture.workspace), before.fixture, "夹具目录发生变化");
-    assert.deepEqual(await treeSha256(KAOYAN_REPO), before.repo, "/workspace/kaoyan-skills 发生变化");
+    assert.deepEqual(await treeSha256(KAOYAN_REPO), before.repo, "kaoyan-skills 发生变化");
   } finally {
     for (const s of sessions) {
       await s.close().catch(() => undefined);
