@@ -309,6 +309,35 @@ test("舱 2 桥接：inspect 逐项一致、禁用科目零访问、降级、崩
   }
 });
 
+test("KaoyanBridge：保留继承的 PYTHONPATH 并优先使用 dashboard 脚本目录", async () => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), "workbench-kaoyan-pythonpath-"));
+  const previousPythonPath = process.env.PYTHONPATH;
+  const bridge = new KaoyanBridge({ scriptPath: BRIDGE_PY });
+  try {
+    const { profilePath } = await createKaoyanFixture(tmp);
+    await writeFile(
+      path.join(tmp, "sitecustomize.py"),
+      [
+        "import os, sys",
+        "from pathlib import Path",
+        "if Path(sys.argv[0]).name == 'kaoyan-bridge.py':",
+        "    Path(__file__).with_name('pythonpath.txt').write_text(os.environ['PYTHONPATH'], encoding='utf-8')",
+      ].join("\n"),
+      "utf8",
+    );
+    process.env.PYTHONPATH = tmp;
+    const result = await bridge.request("inspect", { profilePath, skillsRoot: KAOYAN_REPO });
+    assert.equal(result.state, "ok", JSON.stringify(result));
+    const pythonPath = await readFile(path.join(tmp, "pythonpath.txt"), "utf8");
+    assert.deepEqual(pythonPath.split(path.delimiter), [path.dirname(DASHBOARD_PY), tmp]);
+  } finally {
+    if (previousPythonPath === undefined) delete process.env.PYTHONPATH;
+    else process.env.PYTHONPATH = previousPythonPath;
+    await bridge.close();
+    await rm(tmp, { recursive: true, force: true });
+  }
+});
+
 test("P0-1：Python 真实探活、Windows 候选顺序与 py -3、自定义路径校验/不回落、缓存失效与 stderr 环形缓冲", async () => {
   const tmp = await mkdtemp(path.join(os.tmpdir(), "workbench-p01-python-"));
   const services = [];
