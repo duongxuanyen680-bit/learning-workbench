@@ -9,7 +9,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { launchDesktopSession, listProcesses, resolveKaoyanRepo, resolvePythonBin } from "../scripts/desktop-session.mjs";
 import { TEXT_WORD, textPdf } from "../scripts/pdf-text-fixture.mjs";
-import { createPythonAuditWrapper, createTestArtifactsDir, shouldKeepTestArtifacts } from "../scripts/test-helpers.mjs";
+import { createPythonAuditWrapper, createTestArtifactsDir, realTmpdir, shouldKeepTestArtifacts } from "../scripts/test-helpers.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const fixturesDir = path.join(root, "test", "fixtures", "html-stand");
@@ -310,7 +310,7 @@ function findLocalHtmlFrame(page, entryId) {
 }
 
 test("M2 硬验收 1+2+5：舱 2 与 CLI 逐项一致、全树 SHA-256 零变化、停用科目零访问、三档布局无溢出", async (t) => {
-  const tmp = await mkdtemp(path.join(os.tmpdir(), "workbench-m2-accept-cabin2-"));
+  const tmp = await mkdtemp(path.join(realTmpdir(), "workbench-m2-accept-cabin2-"));
   const sessions = [];
   const baselineBridges = new Set(processesMatching("kaoyan-bridge.py"));
   const ownBridges = () => processesMatching("kaoyan-bridge.py").filter((pid) => !baselineBridges.has(pid));
@@ -508,7 +508,7 @@ test("M2 硬验收 1+2+5：舱 2 与 CLI 逐项一致、全树 SHA-256 零变化
 });
 
 test("M2 硬验收 3：拦截全部外部 http(s) 请求后，数学公式、PDF、HTML 展台仍离线渲染", async (t) => {
-  const tmp = await mkdtemp(path.join(os.tmpdir(), "workbench-m2-accept-offline-"));
+  const tmp = await mkdtemp(path.join(realTmpdir(), "workbench-m2-accept-offline-"));
   const sessions = [];
   try {
     const fixture = await createKaoyanFixture(tmp);
@@ -639,7 +639,7 @@ test("M2 硬验收 3：拦截全部外部 http(s) 请求后，数学公式、PDF
 });
 
 test("M2 硬验收 4：保存不阻塞、mirror 2 秒内更新且无 BOM、切目录零串写并回收旧 Python 进程", async (t) => {
-  const tmp = await mkdtemp(path.join(os.tmpdir(), "workbench-m2-accept-mirror-"));
+  const tmp = await mkdtemp(path.join(realTmpdir(), "workbench-m2-accept-mirror-"));
   const sessions = [];
   const baselineBridges = new Set(listProcesses("kaoyan-bridge.py").map((p) => p.pid));
   const ownBridgeProcs = () => listProcesses("kaoyan-bridge.py").filter((p) => !baselineBridges.has(p.pid));

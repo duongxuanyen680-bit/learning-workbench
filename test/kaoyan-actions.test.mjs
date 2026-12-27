@@ -10,7 +10,7 @@ import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { resolveKaoyanRepo, resolvePythonBin } from "../scripts/desktop-session.mjs";
-import { createPythonAuditWrapper } from "../scripts/test-helpers.mjs";
+import { createPythonAuditWrapper, realTmpdir } from "../scripts/test-helpers.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const KAOYAN_REPO = resolveKaoyanRepo();
@@ -199,7 +199,7 @@ const POLITICS_RECORD = {
 };
 
 test("舱 2 受控写回：六类成功、五类冲突拒绝且哈希不变、停用科目零访问、-B 与零 __pycache__", async () => {
-  const tmp = await mkdtemp(path.join(os.tmpdir(), "workbench-kaoyan-actions-"));
+  const tmp = await mkdtemp(path.join(realTmpdir(), "workbench-kaoyan-actions-"));
   const services = [];
   const repoBefore = await treeSha256(KAOYAN_REPO);
   const savedEnv = {};
@@ -468,7 +468,7 @@ test("舱 2 受控写回：六类成功、五类冲突拒绝且哈希不变、�
     assert.deepEqual(await findPycache(skillsRoot), [], "副本 skillsRoot 新增了 __pycache__");
     assert.deepEqual(await findPycache(tmp), [], "临时目录新增了 __pycache__");
     assert.deepEqual(await treeSha256(KAOYAN_REPO), repoBefore, "kaoyan-skills 发生变化");
-    const leftovers = (await readdir(os.tmpdir())).filter((n) => n.startsWith("workbench-kaoyan-action-"));
+    const leftovers = (await readdir(realTmpdir())).filter((n) => n.startsWith("workbench-kaoyan-action-"));
     assert.deepEqual(leftovers, [], "临时输入目录未清理");
   } finally {
     for (const s of services) await s.close().catch(() => undefined);
@@ -481,7 +481,7 @@ test("舱 2 受控写回：六类成功、五类冲突拒绝且哈希不变、�
 });
 
 test("P0-1：受控写回共用 resolvePythonLaunch（坏自定义路径返 400 PYTHON_MISSING 且不回落 PATH）", async () => {
-  const tmp = await mkdtemp(path.join(os.tmpdir(), "workbench-kaoyan-action-p01-"));
+  const tmp = await mkdtemp(path.join(realTmpdir(), "workbench-kaoyan-action-p01-"));
   const services = [];
   try {
     const ws = path.join(tmp, "ws");

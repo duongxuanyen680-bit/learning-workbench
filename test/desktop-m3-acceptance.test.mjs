@@ -19,7 +19,7 @@ import {
   stopProcessTree,
 } from "../scripts/desktop-session.mjs";
 import { startLocalWorker } from "../scripts/local-worker.mjs";
-import { createPythonAuditWrapper, runNpm } from "../scripts/test-helpers.mjs";
+import { createPythonAuditWrapper, realTmpdir, runNpm } from "../scripts/test-helpers.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const fixturesDir = path.join(root, "test", "fixtures", "html-stand");
@@ -355,7 +355,7 @@ async function assertUiMatchesCli(page, profilePath, label) {
 }
 
 test("M3 硬验收 1：六类写回只经白名单原生 CLI、写后界面回读刷新、冲突拒绝且哈希不变、local-html 403、停用科目零访问", async (t) => {
-  const tmp = await mkdtemp(path.join(os.tmpdir(), "workbench-m3-accept-write-"));
+  const tmp = await mkdtemp(path.join(realTmpdir(), "workbench-m3-accept-write-"));
   const sessions = [];
   const baselineBridges = new Set(processes("kaoyan-bridge.py").map((p) => p.pid));
   const baselineElectron = new Set(processes(path.join(root, "node_modules", "electron")).map((p) => p.pid));
@@ -591,7 +591,8 @@ test("M3 硬验收 1：六类写回只经白名单原生 CLI、写后界面回�
       const script = scriptOf(entry);
       if (samePath(script, bridgeScript)) continue;
       assert.ok([...cliScripts].some((allowed) => samePath(allowed, script)), "出现白名单之外的 Python 脚本调用：" + JSON.stringify(entry));
-      assert.ok(entry.cwd.toLowerCase().startsWith(path.join(os.tmpdir(), "workbench-kaoyan-action-").toLowerCase()), "写回 CLI 的 cwd 应为 os.tmpdir() 下的独立临时目录：" + entry.cwd);
+      const tempPrefixes = [realTmpdir(), os.tmpdir()].map((d) => path.join(d, "workbench-kaoyan-action-").toLowerCase());
+      assert.ok(tempPrefixes.some((prefix) => entry.cwd.toLowerCase().startsWith(prefix)), "写回 CLI 的 cwd 应为 os.tmpdir() 下的独立临时目录：" + entry.cwd);
       cliCalls.push(path.relative(skillsRoot, script).split(path.sep).join("/"));
     }
     assert.ok(log.some((entry) => samePath(scriptOf(entry), bridgeScript)), "审计日志应记录只读桥调用");
@@ -687,7 +688,7 @@ function action2ReadingCheck(model) {
 }
 
 test("M3 硬验收 2：隔离副本上写回后 verify_repo.py --scope all 退出 0，原仓库 git status 为空且全树 SHA-256 不变", async (t) => {
-  const tmp = await mkdtemp(path.join(os.tmpdir(), "workbench-m3-accept-verify-"));
+  const tmp = await mkdtemp(path.join(realTmpdir(), "workbench-m3-accept-verify-"));
   const sessions = [];
   try {
     const skillsCopy = await copySkills(path.join(tmp, "kaoyan-skills-copy"));
@@ -815,7 +816,7 @@ test("M3 硬验收 3：原生打包产物冷启动、真实笔记重启持久化
   const nativeLabel = process.platform === "win32" ? "Windows" : "Linux";
   const binary = path.join(nativeDir, nativeBinary);
   assert.ok(existsSync(binary), `缺少 ${nativeLabel} 打包产物`);
-  const userDataDir = await mkdtemp(path.join(os.tmpdir(), "workbench-m3-accept-pack-"));
+  const userDataDir = await mkdtemp(path.join(realTmpdir(), "workbench-m3-accept-pack-"));
   let session = null;
   const sqlite = path.join(userDataDir, "workbench.sqlite");
   const NOTE_TITLE = "M3 验收笔记 M3ACCEPT";

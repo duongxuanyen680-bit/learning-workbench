@@ -10,6 +10,7 @@ import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { resolveKaoyanRepo, resolvePythonBin } from "../scripts/desktop-session.mjs";
+import { realTmpdir } from "../scripts/test-helpers.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const KAOYAN_REPO = resolveKaoyanRepo();
@@ -115,7 +116,7 @@ async function makeService(dataDir, bridgeOptions = {}) {
 }
 
 test("舱 2 桥接：inspect 逐项一致、禁用科目零访问、降级、崩溃恢复与只读校验", async () => {
-  const tmp = await mkdtemp(path.join(os.tmpdir(), "workbench-kaoyan-unit-"));
+  const tmp = await mkdtemp(path.join(realTmpdir(), "workbench-kaoyan-unit-"));
   const services = [];
   const previousDate = process.env.WORKBENCH_TEST_DATE;
   const testDate = "2026-12-25";
@@ -310,7 +311,7 @@ test("舱 2 桥接：inspect 逐项一致、禁用科目零访问、降级、崩
 });
 
 test("KaoyanBridge：保留继承的 PYTHONPATH 并优先使用 dashboard 脚本目录", async () => {
-  const tmp = await mkdtemp(path.join(os.tmpdir(), "workbench-kaoyan-pythonpath-"));
+  const tmp = await mkdtemp(path.join(realTmpdir(), "workbench-kaoyan-pythonpath-"));
   const previousPythonPath = process.env.PYTHONPATH;
   const bridge = new KaoyanBridge({ scriptPath: BRIDGE_PY });
   try {
@@ -339,7 +340,7 @@ test("KaoyanBridge：保留继承的 PYTHONPATH 并优先使用 dashboard 脚本
 });
 
 test("P0-1：Python 真实探活、Windows 候选顺序与 py -3、自定义路径校验/不回落、缓存失效与 stderr 环形缓冲", async () => {
-  const tmp = await mkdtemp(path.join(os.tmpdir(), "workbench-p01-python-"));
+  const tmp = await mkdtemp(path.join(realTmpdir(), "workbench-p01-python-"));
   const services = [];
   try {
     const fixture = await createKaoyanFixture(tmp);

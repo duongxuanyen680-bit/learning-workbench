@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync } from "node:fs";
 import { chmod, mkdir, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -9,6 +9,10 @@ export function runNpm(args, options = {}) {
   if (existsSync(npmCli)) return execFileSync(process.execPath, [npmCli, ...args], options);
   if (process.platform === "win32") return execFileSync("npm.cmd", args, { ...options, shell: true });
   return execFileSync("npm", args, options);
+}
+
+export function realTmpdir() {
+  return realpathSync(os.tmpdir());
 }
 
 export function shouldKeepTestArtifacts() {
@@ -83,14 +87,18 @@ export async function createPythonAuditWrapper(dir, realPythonExe, { audit } = {
   const wrapper = path.join(dir, audit ? "audit-python.sh" : "log-python.sh");
   const lines = ["import os, sys, json, runpy"];
   lines.push(
-    "with open(os.environ['KAOYAN_ARGV_LOG'], 'a', encoding='utf-8') as fh:",
-    "    fh.write(json.dumps({'argv': sys.argv[1:], 'cwd': os.getcwd(), 'noB': os.environ.get('PYTHONDONTWRITEBYTECODE'), 'utf8': os.environ.get('PYTHONUTF8'), 'profile': os.environ.get('KAOYAN_PROFILE')}) + '\\n')",
+    "if os.environ.get('KAOYAN_ARGV_LOG'):",
+    "    with open(os.environ['KAOYAN_ARGV_LOG'], 'a', encoding='utf-8') as fh:",
+    "        fh.write(json.dumps({'argv': sys.argv[1:], 'cwd': os.getcwd(), 'noB': os.environ.get('PYTHONDONTWRITEBYTECODE'), 'utf8': os.environ.get('PYTHONUTF8'), 'profile': os.environ.get('KAOYAN_PROFILE')}) + '\\n')",
   );
   if (audit) {
     lines.push(
-      "LOG = os.environ['KAOYAN_AUDIT_LOG']",
-      "TARGET = os.path.realpath(os.environ['KAOYAN_DISABLED_DIR'])",
+      "LOG = os.environ.get('KAOYAN_AUDIT_LOG', '')",
+      "TARGET_RAW = os.environ.get('KAOYAN_DISABLED_DIR', '')",
+      "TARGET = os.path.realpath(TARGET_RAW) if TARGET_RAW else ''",
       "def _hook(event, args):",
+      "    if not LOG or not TARGET:",
+      "        return",
       "    if event in ('open', 'os.listdir', 'os.scandir', 'os.mkdir', 'os.remove', 'os.rename', 'os.stat') and args:",
       "        p = args[0]",
       "        if isinstance(p, int) or p is None:",
