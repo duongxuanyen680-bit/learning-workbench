@@ -7,12 +7,13 @@ import { after } from "node:test";
 import { desktopProcessMarker, launchDesktopSession, listProcesses } from "./desktop-session.mjs";
 import { realTmpdir } from "./test-helpers.mjs";
 
-/** 每个候选包用例文件一个临时根目录，结束时关闭窗口并清理。 */
-export async function candidateSandbox(name) {
+/** 每个候选包用例文件一个临时根目录。结束时依次关闭窗口、执行 release、删除目录。 */
+export async function candidateSandbox(name, release = async () => {}) {
   const base = await mkdtemp(path.join(realTmpdir(), `workbench-候选 ${name}-`));
   const sessions = [];
   after(async () => {
     for (const session of sessions) await session.close();
+    await release();
     await rm(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
   return {

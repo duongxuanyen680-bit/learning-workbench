@@ -557,7 +557,7 @@ test("镜像清单更新失败或中断后，下一轮仍能认出自己写出�
     const saved = await readFile(manifest);
     const originalRename = fsPromises.rename;
     mock.method(fsPromises, "rename", async (from, to) => {
-      if (to === manifest) throw Object.assign(new Error("占用"), { code: "EIO" });
+      if (path.basename(to) === MIRROR_MANIFEST_FILE) throw Object.assign(new Error("占用"), { code: "EIO" });
       return originalRename(from, to);
     });
     syncBuiltinESMExports();

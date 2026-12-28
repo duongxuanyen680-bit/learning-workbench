@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, open, readdir, rm, statfs, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { after, test } from "node:test";
+import { test } from "node:test";
 import {
   call, candidateSandbox, createPage, pageTitles, pointerOf, pointTo, recovery, retryOpen, shell,
 } from "../../../scripts/candidate-helpers.mjs";
@@ -14,7 +14,8 @@ assert.ok(process.env.GITHUB_ACTIONS === "true" && process.env.WB_RUNNER_KIND ==
   "本用例会挂载虚拟磁盘，只能在 GitHub 托管的 Windows 机器上运行");
 assert.ok(packagedApp, "请通过 npm run test:candidate 运行");
 
-const box = await candidateSandbox("disk");
+// 虚拟磁盘文件在临时目录内，必须先卸载才能删除。
+const box = await candidateSandbox("disk", async () => { if (existsSync(drive)) await detach(); });
 const vhd = path.join(box.base, "disk.vhdx");
 const letter = [..."ZYXWVUTSRQP"].find((item) => !existsSync(item + ":\\"));
 const drive = letter + ":\\";
@@ -46,7 +47,6 @@ const detach = async () => {
 await diskpart(`create vdisk file="${vhd}" maximum=128 type=expandable`, `select vdisk file="${vhd}"`, "attach vdisk",
   "create partition primary", "format fs=ntfs quick label=WBTEST", `assign letter=${letter}`);
 await until(() => existsSync(drive), "虚拟磁盘未就绪");
-after(async () => { if (existsSync(drive)) await detach(); });
 
 async function fillDisk(file) {
   const handle = await open(file, "w");
