@@ -57,7 +57,7 @@ export function Backlinks({ pageId }: { pageId: string }) {
   return (
     <section className="backlinks" aria-label="反向链接">
       <h2 className="backlink-title">反向链接</h2>
-      {items === null && !failed ? <p role="status">正在读取</p> : null}
+      {items === null && !failed ? <p role="status" className="loading">正在读取</p> : null}
       {failed ? (
         <p role="alert">
           没能读取反向链接。

@@ -1,3 +1,4 @@
+import { useLeave, useSheet } from "./motion";
 import { afterSaved } from "./editor-save";
 import type { BlockNoteEditor } from "@blocknote/core";
 import { SideMenuExtension } from "@blocknote/core/extensions";
@@ -552,6 +553,7 @@ function BlockMenuPanel({
   trapTab?: boolean;
 }) {
   const panelRef = useRef<HTMLDivElement>(null);
+  const panel = useLeave(panelRef, "menu");
   const [query, setQuery] = useState("");
   const [sub, setSub] = useState<string | null>(null);
   const [spot, setSpot] = useState({ top: VIEW_MARGIN, left: VIEW_MARGIN, maxHeight: 320, ready: false });
@@ -638,7 +640,7 @@ function BlockMenuPanel({
 
   return createPortal(
     <div
-      ref={panelRef}
+      ref={panel}
       className="block-ops bn-root"
       role="menu"
       aria-label="块操作"
@@ -895,6 +897,7 @@ export function PagePicker({
   onClose: () => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const sheet = useSheet(ref);
   const [query, setQuery] = useState("");
   const titleId = "move-target-title";
   useEffect(() => {
@@ -911,7 +914,7 @@ export function PagePicker({
   const shown = pages.filter((page) => needle === "" || page.label.toLowerCase().includes(needle));
   return (
     <dialog
-      ref={ref}
+      ref={sheet}
       className="db-dialog"
       aria-labelledby={titleId}
       onCancel={(event) => {
@@ -957,6 +960,7 @@ export function TemplateInsertMenu({
   const [busy, setBusy] = useState(false);
   const gate = useRef(false);
   const menuRef = useRef<HTMLDivElement>(null);
+  const menu = useLeave(menuRef, "menu");
   useEffect(() => {
     let alive = true;
     listTemplates({ kind: "page" }).then(
@@ -1042,9 +1046,9 @@ export function TemplateInsertMenu({
     );
   }
   return (
-    <div ref={menuRef} className="template-menu" role="menu" aria-label="插入模板" onKeyDown={onMenuKey}>
+    <div ref={menu} className="template-menu" role="menu" aria-label="插入模板" onKeyDown={onMenuKey}>
       <p className="menu-caption">插入模板</p>
-      {templates === null && !failed ? <p className="note" role="status">正在读取</p> : null}
+      {templates === null && !failed ? <p className="note loading" role="status">正在读取</p> : null}
       {failed ? <p role="alert">没能读取模板</p> : null}
       {templates !== null && templates.length === 0 ? <p className="note">还没有模板</p> : null}
       {templates?.map((item) => (

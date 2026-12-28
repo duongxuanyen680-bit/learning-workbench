@@ -1,3 +1,4 @@
+import { useFlip, useLeave, useSheet, useThumb } from "./motion";
 import { downloadDraft, draftPrefix, flushEditors, readDrafts, registerEditor, removeDraft, requireSaved, writeDraft, type Draft } from "./editor-save";
 import {
   DndContext,
@@ -22,11 +23,13 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
+  type Ref,
   type RefObject,
 } from "react";
 import {
@@ -70,6 +73,7 @@ import {
   indexPages,
   isUnder,
   pageLabel,
+  placePage,
   planMove,
   remainingDays,
   visibleRows,
@@ -87,6 +91,9 @@ const treeKeyboardCoordinates: KeyboardCoordinateGetter = (event, args) => {
   return sortableKeyboardCoordinates(event, args);
 };
 
+const SORT_TRANSITION = { duration: 260, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)" };
+// 边栏自己滚动，默认的触发范围会占掉它上下各五分之一，轻轻一拖列表就跑。
+const TREE_SCROLL = { threshold: { x: 0, y: 0.08 }, acceleration: 6 };
 const pointerSensor = { activationConstraint: { distance: 6 } };
 const keyboardSensor = {
   coordinateGetter: treeKeyboardCoordinates,
@@ -300,7 +307,21 @@ export function PageProvider({ children }: { children: ReactNode }) {
         }
       },
       async move(id, parentId, beforeId) {
-        const result = await movePage(id, parentId, beforeId);
+        // 松手就落位，保存在后台走。没存上时重新读一遍，回到服务器上的顺序。
+        refreshSeq.current += 1;
+        setPages((current) => placePage(current, id, parentId, beforeId));
+        let result: "ok" | "cycle";
+        try {
+          result = await movePage(id, parentId, beforeId);
+        } catch (error) {
+          setPages(pages);
+          await refresh().catch(() => undefined);
+          throw error;
+        }
+        if (result === "cycle") {
+          setPages(pages);
+          await refresh().catch(() => undefined);
+        }
         if (result === "ok") {
           try {
             await refresh();
@@ -419,6 +440,9 @@ export function SidebarPages({ hash }: { hash: string }) {
   const depthOffset = useRef(0);
   const skipBlur = useRef(false);
   const menuRef = useRef<HTMLDivElement>(null);
+  const treeRef = useRef<HTMLDivElement>(null);
+  const holdTree = useFlip(treeRef);
+  const treeMenu = useLeave(menuRef, "menu");
   const currentId = libraryPageId(hash);
   const rows = useMemo(() => visibleRows(index, collapsed), [index, collapsed]);
   const sensors = useSensors(useSensor(PointerSensor, pointerSensor), useSensor(KeyboardSensor, keyboardSensor));
@@ -597,6 +621,7 @@ export function SidebarPages({ hash }: { hash: string }) {
     const activeId = String(event.active.id);
     const overId = event.over ? String(event.over.id) : activeId;
     const plan = planMove(index, rows, activeId, overId, offset);
+    holdTree();
     if (!plan.ok) {
       setNotice(plan.reason === "cycle" ? CYCLE : "没能移动页面");
       return;
@@ -619,13 +644,14 @@ export function SidebarPages({ hash }: { hash: string }) {
 
   return (
     <>
-      {status === "loading" ? <p className="side-note" role="status">正在读取</p> : null}
+      {status === "loading" ? <p className="side-note loading" role="status">正在读取</p> : null}
       {problem ? <p className="side-note" role="alert">{problem}</p> : null}
       {notice ? <p className="side-note" role="alert">{notice}</p> : null}
       {status === "ready" && rows.length > 0 ? (
         <DndContext
           sensors={sensors}
           collisionDetection={closestCenter}
+          autoScroll={TREE_SCROLL}
           accessibility={{ announcements: dragAnnouncements, screenReaderInstructions: dragInstructions }}
           onDragStart={() => {
             depthOffset.current = 0;
@@ -634,10 +660,11 @@ export function SidebarPages({ hash }: { hash: string }) {
           onDragEnd={onDragEnd}
           onDragCancel={() => {
             depthOffset.current = 0;
+            holdTree();
           }}
         >
           <SortableContext items={rows.map((row) => row.id)} strategy={verticalListSortingStrategy}>
-            <div role="tree" aria-label="页面树" onKeyDown={onTreeKeyDown}>
+            <div ref={treeRef} role="tree" aria-label="页面树" onKeyDown={onTreeKeyDown}>
               {index.roots.map((id) => (
                 <TreeBranch
                   key={id}
@@ -648,7 +675,7 @@ export function SidebarPages({ hash }: { hash: string }) {
                   toggle={toggle}
                   menuId={menuId}
                   setMenuId={setMenuId}
-                  menuRef={menuRef}
+                  menuRef={treeMenu}
                   renamingId={renamingId}
                   setRenamingId={setRenamingId}
                   activeItem={activeItem ?? firstId}
@@ -693,7 +720,7 @@ function TreeBranch(props: {
   toggle: (id: string) => void;
   menuId: string | null;
   setMenuId: (id: string | null) => void;
-  menuRef: RefObject<HTMLDivElement | null>;
+  menuRef: Ref<HTMLDivElement>;
   renamingId: string | null;
   setRenamingId: (id: string | null) => void;
   activeItem: string | null;
@@ -706,7 +733,7 @@ function TreeBranch(props: {
   onDepthKey: (code: string) => void;
 }) {
   const page = props.index.byId.get(props.id);
-  const sortable = useSortable({ id: props.id, animateLayoutChanges: () => false });
+  const sortable = useSortable({ id: props.id, animateLayoutChanges: () => false, transition: SORT_TRANSITION });
   if (!page) {
     return null;
   }
@@ -719,7 +746,7 @@ function TreeBranch(props: {
     paddingLeft: props.depth * INDENT,
   };
   return (
-    <div>
+    <div className="tree-branch">
       <div
         id={`tree-item-${page.id}`}
         role="treeitem"
@@ -729,8 +756,9 @@ function TreeBranch(props: {
         aria-current={page.id === props.currentId ? "page" : undefined}
         tabIndex={props.activeItem === page.id ? 0 : -1}
         data-page-id={page.id}
+        data-flip={page.id}
         data-current={page.id === props.currentId ? "true" : undefined}
-        className={props.menuId === page.id ? "tree-row menu-open" : "tree-row"}
+        className={`tree-row${props.menuId === page.id ? " menu-open" : ""}${sortable.isDragging ? " is-lifted" : ""}`}
         ref={sortable.setNodeRef}
         style={style}
       >
@@ -863,6 +891,36 @@ function TreeBranch(props: {
   );
 }
 
+/** 首页：最近改过的页面。一页都没有时显示调用方给的空状态。 */
+export function RecentPages({ empty }: { empty: ReactNode }) {
+  const store = usePages();
+  const now = Date.now();
+  if (store.status === "loading") {
+    return <p role="status" className="loading">正在读取</p>;
+  }
+  if (store.pages.length === 0) {
+    return empty;
+  }
+  const recent = [...store.pages].sort((left, right) => (left.updatedAt < right.updatedAt ? 1 : left.updatedAt > right.updatedAt ? -1 : 0)).slice(0, 6);
+  return (
+    <section className="recent" aria-labelledby="recent-title">
+      <h2 id="recent-title">最近编辑</h2>
+      <div className="board">
+        {recent.map((page) => {
+          const path = ancestorPages(store.index, page.id).map((item) => pageLabel(item.title)).join(" / ");
+          return (
+            <a key={page.id} className="card recent-card" href={pageHref(page.id)}>
+              <PageMark name={page.icon} />
+              <span className="recent-name">{pageLabel(page.title)}</span>
+              <span className="recent-meta">{path === "" ? editedLabel(page.updatedAt, now) : `${path}，${editedLabel(page.updatedAt, now)}`}</span>
+            </a>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
 function templateMenuLabel(title: string): string {
   return title === "" ? "无标题模板" : title;
 }
@@ -952,11 +1010,17 @@ function LibraryList() {
   const [exporting, setExporting] = useState(false);
   const [exportProblem, setExportProblem] = useState<"too-large" | "failed" | null>(null);
   const templateRef = useRef<HTMLDivElement>(null);
+  const templateMenu = useLeave<HTMLDivElement>(undefined, "menu");
+  const pillsRef = useRef<HTMLDivElement>(null);
+  useThumb(pillsRef, "[aria-pressed=true]");
+  const rowsRef = useRef<HTMLTableSectionElement>(null);
+  // 第一次读完会把有子页的行收起来，这一步和切换筛选都不是用户在挪行，不播位移。
+  useFlip(rowsRef, folded === null ? "loading" : filter);
   const arrowRef = useRef<HTMLButtonElement>(null);
   const returnArrowFocus = useRef(false);
   const now = Date.now();
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (folded !== null || store.status !== "ready") {
       return;
     }
@@ -1153,9 +1217,9 @@ function LibraryList() {
             </span>
           </button>
           {templateOpen ? (
-            <div className="template-menu" role="menu" aria-label="从模板新建" onKeyDown={onTemplateKey}>
+            <div ref={templateMenu} className="template-menu" role="menu" aria-label="从模板新建" onKeyDown={onTemplateKey}>
               <p className="menu-caption">从模板新建</p>
-              {templates === null && !templateFailed ? <p className="note" role="status">正在读取</p> : null}
+              {templates === null && !templateFailed ? <p className="note loading" role="status">正在读取</p> : null}
               {templateFailed ? <p role="alert">没能读取模板</p> : null}
               {templates !== null && templates.length === 0 ? <p className="note">还没有模板</p> : null}
               {templateAlert ? <p role="alert">{templateAlert}</p> : null}
@@ -1188,7 +1252,7 @@ function LibraryList() {
       ) : null}
       {exportProblem === "failed" ? <p role="alert">没能导出工作区</p> : null}
       {importOpen ? <MarkdownImportDialog onClose={() => setImportOpen(false)} /> : null}
-      <div className="pills" role="group" aria-label="筛选">
+      <div ref={pillsRef} className="pills seg" role="group" aria-label="筛选">
         <button type="button" aria-pressed={filter === "all"} onClick={() => setFilter("all")}>
           全部
         </button>
@@ -1196,7 +1260,7 @@ function LibraryList() {
           收藏
         </button>
       </div>
-      {store.status === "loading" ? <p role="status">正在读取</p> : null}
+      {store.status === "loading" ? <p role="status" className="loading">正在读取</p> : null}
       {store.problem ? <p role="alert">{store.problem}</p> : null}
       {failed ? <p role="alert">没能新建页面</p> : null}
       {store.status === "ready" && tableRows.length === 0 ? (
@@ -1210,7 +1274,7 @@ function LibraryList() {
               <th scope="col">上次编辑时间</th>
             </tr>
           </thead>
-          <tbody>
+          <tbody ref={rowsRef}>
             {tableRows.map(({ page, depth }) => {
               const kids = store.index.childrenOf.get(page.id) ?? [];
               const open = kids.length > 0 && !foldedSet.has(page.id);
@@ -1218,6 +1282,7 @@ function LibraryList() {
               return (
                 <tr
                   key={page.id}
+                  data-flip={page.id}
                   onClick={(event) => {
                     const target = event.target;
                     if (target instanceof Element && target.closest("a, button")) {
@@ -1355,7 +1420,7 @@ function PageSurface({
     );
   }
   if (link === undefined || blockCount === null) {
-    return <p role="status">正在读取</p>;
+    return <p role="status" className="loading">正在读取</p>;
   }
   if (link?.role === "host") {
     return <DatabaseTable databaseId={link.id} variant="page" />;
@@ -1400,6 +1465,7 @@ function PageDetail({ id }: { id: string }) {
   const [menuError, setMenuError] = useState<string | null>(null);
   const [epoch, setEpoch] = useState(0);
   const [templateNote, setTemplateNote] = useState(false);
+  const previewPanel = useLeave<HTMLElement>(undefined, "panel");
   const [slashAt, setSlashAt] = useState<string | null>(null);
   const [insertStatus, setInsertStatus] = useState<{ role: "status" | "alert"; text: string } | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -1734,7 +1800,7 @@ function PageDetail({ id }: { id: string }) {
   }, [previewId, store]);
 
   if (store.status === "loading" || (store.status === "ready" && !listed && lookup?.id !== id)) {
-    return <p role="status">正在读取</p>;
+    return <p role="status" className="loading">正在读取</p>;
   }
   if (!page) {
     return (
@@ -1891,7 +1957,7 @@ function PageDetail({ id }: { id: string }) {
       />
       <PageSurface key={`${page.id}:${epoch}`} page={page} pages={pages} onTemplate={setSlashAt} />
       {previewId ? (
-        <aside className="side-preview" aria-label="侧边预览">
+        <aside ref={previewPanel} className="side-preview" aria-label="侧边预览">
           <button type="button" className="ghost db-hit" onClick={() => void changePreview(null)}>
             关闭预览
           </button>
@@ -2135,7 +2201,7 @@ export function TrashPage() {
     <div className="sheet library-sheet">
       <h1>垃圾箱</h1>
       <p className="note trash-note">超过 {TRASH_RETENTION_MS / (24 * 60 * 60 * 1000)} 天会自动彻底删除</p>
-      {rows === null && !failed ? <p role="status">正在读取</p> : null}
+      {rows === null && !failed ? <p role="status" className="loading">正在读取</p> : null}
       {failed ? <p role="alert">没能读取垃圾箱</p> : null}
       {actionError ? <p role="alert">{actionError}</p> : null}
       {rows !== null && rows.length === 0 ? <p className="note">垃圾箱是空的</p> : null}
@@ -2198,6 +2264,7 @@ function ConfirmPurge({
   onConfirm: () => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const sheet = useSheet(ref);
   useEffect(() => {
     const dialog = ref.current;
     if (!dialog) {
@@ -2210,7 +2277,7 @@ function ConfirmPurge({
   }, []);
   return (
     <dialog
-      ref={ref}
+      ref={sheet}
       aria-labelledby="purge-title"
       onCancel={(event) => {
         event.preventDefault();
@@ -2223,7 +2290,7 @@ function ConfirmPurge({
         <button type="button" className="ghost" onClick={onCancel}>
           取消
         </button>
-        <button type="button" className="ghost" onClick={onConfirm}>
+        <button type="button" className="ghost danger" onClick={onConfirm}>
           彻底删除
         </button>
       </div>

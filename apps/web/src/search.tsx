@@ -1,3 +1,4 @@
+import { useSheet } from "./motion";
 import { useEffect, useRef, useState } from "react";
 import { searchWorkbench, type SearchHitView } from "./api";
 
@@ -35,12 +36,27 @@ function foldPageHits(hits: readonly SearchHitView[]): SearchHitView[] {
   });
 }
 
+const OPEN_EVENT = "workbench:search";
+
+export function openSearch(): void {
+  window.dispatchEvent(new Event(OPEN_EVENT));
+}
+
 export function SearchHost() {
   const [open, setOpen] = useState(false);
   const back = useRef<HTMLElement | null>(null);
   const openRef = useRef(false);
 
   useEffect(() => {
+    const show = () => {
+      if (openRef.current) {
+        return;
+      }
+      const active = document.activeElement;
+      back.current = active instanceof HTMLElement ? active : null;
+      openRef.current = true;
+      setOpen(true);
+    };
     const onKey = (event: KeyboardEvent) => {
       if (event.isComposing || event.key === "Process" || event.altKey || event.shiftKey || !(event.metaKey || event.ctrlKey)) {
         return;
@@ -55,13 +71,14 @@ export function SearchHost() {
         setOpen(false);
         return;
       }
-      const active = document.activeElement;
-      back.current = active instanceof HTMLElement ? active : null;
-      openRef.current = true;
-      setOpen(true);
+      show();
     };
     window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
+    window.addEventListener(OPEN_EVENT, show);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener(OPEN_EVENT, show);
+    };
   }, []);
 
   if (!open) {
@@ -81,6 +98,7 @@ export function SearchHost() {
 
 function SearchDialog({ back, onClose }: { back: HTMLElement | null; onClose: () => void }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const sheet = useSheet(dialogRef);
   const inputRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<SearchHitView[]>([]);
@@ -150,12 +168,22 @@ function SearchDialog({ back, onClose }: { back: HTMLElement | null; onClose: ()
 
   return (
     <dialog
-      ref={dialogRef}
+      ref={sheet}
       className="search-dialog"
       aria-labelledby="search-title"
       onCancel={(event) => {
         event.preventDefault();
         onClose();
+      }}
+      onPointerDown={(event) => {
+        // 点在面板外面的遮罩上，事件目标就是 dialog 自己。
+        if (event.target !== event.currentTarget) {
+          return;
+        }
+        const box = event.currentTarget.getBoundingClientRect();
+        if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) {
+          onClose();
+        }
       }}
     >
       <h2 id="search-title">
@@ -199,7 +227,7 @@ function SearchDialog({ back, onClose }: { back: HTMLElement | null; onClose: ()
         }}
       />
       {phase === "idle" ? <p className="note">输入关键字</p> : null}
-      {phase === "loading" ? <p role="status">正在搜索</p> : null}
+      {phase === "loading" ? <p role="status" className="loading">正在搜索</p> : null}
       {phase === "empty" ? <p className="note">没有匹配</p> : null}
       {phase === "error" ? <p role="alert">没能搜索。再试一次。</p> : null}
       {phase === "ready" ? (

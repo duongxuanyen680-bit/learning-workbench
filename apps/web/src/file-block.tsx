@@ -42,7 +42,7 @@ export function StoredFileBlock({ blockType, fileId, name }: { blockType: FileBl
 
   return (
     <div className="file-block" contentEditable={false}>
-      {view === "loading" ? <p role="status">正在读取</p> : null}
+      {view === "loading" ? <p role="status" className="loading">正在读取</p> : null}
       {view === "missing" ? <p role="alert">文件已删除</p> : null}
       {view === "error" ? (
         <p role="alert">

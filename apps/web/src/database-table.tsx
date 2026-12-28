@@ -1,3 +1,4 @@
+import { useLeave, useSheet } from "./motion";
 import {
   compileFormula,
   evaluateFormula,
@@ -373,6 +374,7 @@ function capRows(rows: DatabaseQueryRow[], nextCursor: string | null): { rows: D
 
 export function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const sheet = useSheet(ref);
   const titleId = useId();
   useEffect(() => {
     const dialog = ref.current;
@@ -386,7 +388,7 @@ export function Modal({ title, onClose, children }: { title: string; onClose: ()
   }, []);
   return (
     <dialog
-      ref={ref}
+      ref={sheet}
       className="db-dialog"
       aria-labelledby={titleId}
       onCancel={(event) => {
@@ -1096,7 +1098,7 @@ function RelationDialog({
     <Modal title={property.name} onClose={onClose}>
       {failed ? <p role="alert">{failed}</p> : null}
       <p className="note">勾上要连上的行。</p>
-      {items === null && !failed ? <p className="note">正在读取</p> : null}
+      {items === null && !failed ? <p className="note loading">正在读取</p> : null}
       {items && items.length === 0 ? <p className="note">还没有行</p> : null}
       <div className="db-choices">
         {items?.map((item) => (
@@ -1243,7 +1245,7 @@ function FileDialog({ onClose, onSave }: { onClose: () => void; onSave: (fileId:
   return (
     <Modal title="选择文件" onClose={onClose}>
       {failed ? <p role="alert">没能读取资料库</p> : null}
-      {files === null && !failed ? <p role="status">正在读取</p> : null}
+      {files === null && !failed ? <p role="status" className="loading">正在读取</p> : null}
       {files !== null && files.length === 0 ? <p className="note">资料库里还没有文件</p> : null}
       <div className="db-choices">
         {files?.map((file) => (
@@ -1295,6 +1297,7 @@ function AnchorMenu({
   onEdit?: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const menu = useLeave(ref, "menu");
   useEffect(() => {
     ref.current?.querySelector<HTMLElement>("[role=menuitem]")?.focus();
   }, []);
@@ -1315,7 +1318,7 @@ function AnchorMenu({
   }, [onDismiss]);
   return (
     <div
-      ref={ref}
+      ref={menu}
       id="db-menu"
       role="menu"
       aria-label={label}
@@ -1837,8 +1840,25 @@ export function DatabaseTable({ databaseId, variant }: { databaseId: string; var
     }
   }
 
+  /** 单选、状态和日期的值和服务器存的一样，可以先画出来。 */
+  function paintCell(rowId: string, propertyId: string, value: PublicCell | null, expected?: PublicCell | null) {
+    setRows((current) => {
+      const next = current.map((item) =>
+        item.id === rowId && (expected === undefined || item.cells[propertyId] === expected) ? { ...item, cells: { ...item.cells, [propertyId]: value } } : item,
+      );
+      rowsRef.current = next;
+      return next;
+    });
+  }
+
   async function commitValue(row: DatabaseQueryRow, property: DatabaseProperty, value: unknown) {
     setNotice(null);
+    const early =
+      (property.type === "select" || property.type === "status" || property.type === "date") && (typeof value === "string" || value === null) ? value : undefined;
+    const previous = row.cells[property.id] ?? null;
+    if (early !== undefined) {
+      paintCell(row.id, property.id, early);
+    }
     try {
       const saved = await saveDatabaseCell(databaseId, row.id, property.id, value);
       setRows((current) => {
@@ -1848,6 +1868,9 @@ export function DatabaseTable({ databaseId, variant }: { databaseId: string; var
       });
       setDialog(null);
     } catch (error) {
+      if (early !== undefined) {
+        paintCell(row.id, property.id, previous, early);
+      }
       setNotice("没能保存这一格");
       throw error;
     }
@@ -1859,7 +1882,7 @@ export function DatabaseTable({ databaseId, variant }: { databaseId: string; var
   }
 
   if (phase === "loading") {
-    return <p role="status">正在读取</p>;
+    return <p role="status" className="loading">正在读取</p>;
   }
   if (phase === "error" || !detail) {
     return (

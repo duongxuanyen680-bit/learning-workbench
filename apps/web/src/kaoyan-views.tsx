@@ -1,3 +1,4 @@
+import { useThumb } from "./motion";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   checkKaoyanWorkspace,
@@ -466,7 +467,7 @@ function KaoyanShell({
           {data.refreshNotice}
         </p>
       ) : null}
-      {load === null ? <p role="status">正在读取考研数据</p> : null}
+      {load === null ? <p role="status" className="loading">正在读取考研数据</p> : null}
       {load !== null && load.kind !== "ready" ? <SetupGuide load={load} onSaved={() => void data.reload()} /> : null}
       {load !== null && load.kind === "ready" ? (
         <>
@@ -802,6 +803,8 @@ function SkillsView({ model, hash, onModel }: { model: KaoyanModel; hash: string
   const [statusFilter, setStatusFilter] = useState("");
   const [sort, setSort] = useState<SortKey>("default");
   // 抽屉记住条目 id，写回后 model 更新时抽屉里的状态、版本随之更新。
+  const tabsRef = useRef<HTMLDivElement>(null);
+  useThumb(tabsRef, ".is-active");
   const [open, setOpen] = useState<{ kind: "item"; id: string } | { kind: "entry"; entry: KaoyanDrawerEntry } | null>(null);
 
   const subjectOf = useMemo(() => {
@@ -859,7 +862,7 @@ function SkillsView({ model, hash, onModel }: { model: KaoyanModel; hash: string
           </p>
         ) : null}
         {subjects.length === 0 ? <p className="card">没有启用的科目</p> : null}
-        <div className="ky-tabs" role="tablist" aria-label="科目" data-ky-tabs>
+        <div ref={tabsRef} className="ky-tabs seg" role="tablist" aria-label="科目" data-ky-tabs>
           {subjects.map((subject) => (
             <button
               key={subject}

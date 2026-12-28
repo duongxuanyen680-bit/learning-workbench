@@ -4,6 +4,7 @@ import {
   dialog,
   ipcMain,
   Menu,
+  nativeTheme,
   protocol,
   screen,
   session,
@@ -543,6 +544,11 @@ function applyWindowGuards(win: BrowserWindow): void {
   });
 }
 
+// 页面画出来之前窗口先是这个颜色，深色模式下打开时不闪白。值与 shell.css 的 --page 一致。
+function windowBackground(): string {
+  return nativeTheme.shouldUseDarkColors ? "#161617" : "#ffffff";
+}
+
 function createRecoveryWindow(preloadPath: string): BrowserWindow {
   const win = new BrowserWindow({
     width: 720,
@@ -550,6 +556,7 @@ function createRecoveryWindow(preloadPath: string): BrowserWindow {
     title: "恢复工作区",
     autoHideMenuBar: process.platform === "win32",
     show: true,
+    backgroundColor: windowBackground(),
     webPreferences: {
       preload: preloadPath,
       contextIsolation: true,
@@ -593,6 +600,7 @@ function createMainWindow(preloadPath: string): BrowserWindow {
       : {}),
     autoHideMenuBar: process.platform === "win32",
     show: true,
+    backgroundColor: windowBackground(),
     webPreferences: {
       preload: preloadPath,
       contextIsolation: true,

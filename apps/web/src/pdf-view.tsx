@@ -152,7 +152,7 @@ export function PdfView({ fileId, name }: { fileId: string; name: string }) {
   const note = <PdfTextNote name={name} phase={textPhase} onRetry={() => setAttempt((current) => current + 1)} />;
 
   if (load.kind === "loading") {
-    return <p role="status">正在读取</p>;
+    return <p role="status" className="loading">正在读取</p>;
   }
   if (load.kind === "missing") {
     return <p role="alert">文件已删除</p>;

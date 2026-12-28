@@ -1,3 +1,4 @@
+import { useLeave, useSheet } from "./motion";
 import {
   appendViewFilter,
   filterOperators,
@@ -219,6 +220,7 @@ function sortLabel(detail: DatabaseDetail, sort: ViewSort): string {
 
 function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const sheet = useSheet(ref);
   const titleId = useId();
   useEffect(() => {
     const dialog = ref.current;
@@ -232,7 +234,7 @@ function Modal({ title, onClose, children }: { title: string; onClose: () => voi
   }, []);
   return (
     <dialog
-      ref={ref}
+      ref={sheet}
       className="db-dialog"
       aria-labelledby={titleId}
       onCancel={(event) => {
@@ -435,6 +437,7 @@ function Popover({
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const menu = useLeave(ref, "menu");
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
   const spot = placeBox(anchor);
@@ -469,7 +472,7 @@ function Popover({
   }, []);
   return (
     <div
-      ref={ref}
+      ref={menu}
       className="db-pop"
       role={role}
       aria-label={label}
