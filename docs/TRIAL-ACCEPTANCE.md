@@ -17,7 +17,7 @@
 | A3 数据库被独占、目录拒绝写入、数据库损坏 | 通过 | `candidate/trial`，同时检查残留进程和写锁 |
 | A3 空间不足和异常中断（注入故障） | 通过 | `safe-writes.test`、`backup-restore.test` |
 | A3 页面保存失败时整笔回滚，不留下部分内容 | 通过 | `sqlite-d1.test` |
-| A3 真实磁盘写满和掉盘 | 未验证 | `candidate/volume`，在托管 Windows 的虚拟磁盘上运行 |
+| A3 真实磁盘写满和掉盘 | 通过 | `candidate/volume`，在托管 Windows 的虚拟磁盘上运行 |
 | A4 超过 200 页和 20 MiB 附件的备份、恢复、编辑、重启 | 通过 | `backup-restore.test`、`candidate/trial` |
 | A4 损坏备份被拒绝，磁盘满和升级中断后原库可打开 | 通过 | `backup-restore.test`、`candidate/trial` |
 | A5 提交号、环境、产物摘要、已知限制 | 通过 | `BUILD-INFO.json`、`SHA256SUMS.txt`、`使用前必读.txt`，由 `test:pack` 核对 |
