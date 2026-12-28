@@ -5,7 +5,7 @@ import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { launchDesktopSession } from "../scripts/desktop-session.mjs";
+import { collectProcessTree, launchDesktopSession, stopProcessTree } from "../scripts/desktop-session.mjs";
 
 async function until(check, message, ms = 15000) {
   const deadline = performance.now() + ms;
@@ -326,8 +326,16 @@ test("06 快速关窗、重载和强制终止后重开，已确认的正文和�
     assert.match(attempted.message, /未保存/);
     assert.equal(existsSync(path.join(otherDir, ".workbench.lock")), false);
     assert.equal(await page.evaluate(() => document.body.inert), false);
-    session.app.process().kill("SIGKILL");
+    const electronPid = await session.app.evaluate(() => process.pid);
+    const launcher = session.app.process();
+    if (process.platform === "win32") {
+      // Playwright launches via cmd.exe on Windows. Killing only cmd leaves the profile locked.
+      await stopProcessTree(launcher, () => collectProcessTree(launcher.pid));
+    } else {
+      launcher.kill("SIGKILL");
+    }
     await waitForExit();
+    assert.throws(() => process.kill(electronPid, 0), { code: "ESRCH" });
     page = await open();
     await page.getByText(/最近写入时间/).waitFor();
     const persisted = await api(page, "/api/pages/" + id + "/blocks");
