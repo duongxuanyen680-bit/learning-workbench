@@ -106,6 +106,12 @@ export async function routePages(request: Request, url: URL, data: UserData): Pr
     return Response.json({ pages: page.items, nextCursor: page.nextCursor, blocks });
   }
 
+  const duplicate = path.match(/^\/api\/pages\/([^/]+)\/duplicate$/);
+  if (duplicate && request.method === "POST") {
+    const created = await data.duplicatePage(parsePathId(duplicate[1] ?? ""));
+    return created ? Response.json(created, { status: 201 }) : missing();
+  }
+
   const blockRestore = path.match(/^\/api\/trash\/blocks\/([^/]+)\/restore$/);
   if (blockRestore && request.method === "POST") {
     const stored = await data.restoreTrashBlock(parsePathId(blockRestore[1] ?? ""));

@@ -3060,3 +3060,24 @@ div.ky-md-formula-error { display: block; padding: 8px 12px; }
   border-top: 1px solid var(--line);
 }
 .backup-coverage .badge { justify-self: start; align-self: start; }
+
+.draft-actions, .draft-comparison {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.5rem 1rem;
+  margin-block: 0.75rem;
+  overflow-wrap: anywhere;
+}
+.draft-comparison > div {
+  flex: 1 1 16rem;
+  min-width: 0;
+}
+.draft-comparison pre {
+  white-space: pre-wrap;
+  max-height: 18rem;
+  overflow: auto;
+  padding: 0.75rem;
+  border: 1px solid currentColor;
+  border-radius: 0.5rem;
+}

@@ -650,19 +650,7 @@ export async function copyKaoyanItemToNote(source: KaoyanNoteSource): Promise<{ 
     flattenDrafts(markdownToNoteDrafts(source.markdown), null, upserts);
     const deletes = existing.map((block) => ({ id: block.id, baseVersion: block.version }));
     if (upserts.length === 0 && deletes.length === 0) return { id: page.id, title };
-    // 服务端每次最多 50 个操作：首批带上删除，其余分批追加。
-    let first = true;
-    let cursor = 0;
-    do {
-      const batchDeletes = first ? deletes : [];
-      const room = 50 - batchDeletes.length;
-      const batch = upserts.slice(cursor, cursor + room);
-      cursor += batch.length;
-      if (batch.length > 0 || batchDeletes.length > 0) {
-        await putBlockDiff(page.id, { upserts: batch, deletes: batchDeletes });
-      }
-      first = false;
-    } while (cursor < upserts.length);
+    await putBlockDiff(page.id, { upserts, deletes });
     return { id: page.id, title };
   } catch (error) {
     await trashPage(page.id).catch(() => undefined);

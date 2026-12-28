@@ -4,6 +4,24 @@ contextBridge.exposeInMainWorld(
   "workbenchDesktop",
   Object.freeze({
     available: true,
+    onSaveRequest: (save: () => Promise<boolean>, resume: () => void) => {
+      const listener = async (_event: Electron.IpcRendererEvent, nonce: string) => {
+        let ok = false;
+        try {
+          ok = await save();
+        } finally {
+          await ipcRenderer.invoke("workbench:save:result", nonce, ok);
+        }
+      };
+      const onResume = () => resume();
+      ipcRenderer.on("workbench:save", listener);
+      ipcRenderer.on("workbench:resume", onResume);
+      void ipcRenderer.invoke("workbench:save:ready");
+      return () => {
+        ipcRenderer.removeListener("workbench:save", listener);
+        ipcRenderer.removeListener("workbench:resume", onResume);
+      };
+    },
     readDiagnostics: () => ipcRenderer.invoke("workbench:diagnostics:read"),
     onMirrorChange: (callback: () => void) => {
       const listener = () => callback();

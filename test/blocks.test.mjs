@@ -5,7 +5,7 @@ import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { startLocalWorker } from "../scripts/local-worker.mjs";
-import { applyLocalMigrations } from "../scripts/local-sql.mjs";
+import { applyLocalMigrations, queryLocalSql } from "../scripts/local-sql.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const USER_A = "usr_test_a";
@@ -275,6 +275,41 @@ describe("blocks", { concurrency: false }, () => {
     assert.equal(kept.blocks[0].version, 1);
     const other = await listed(USER_B, mine.id);
     assert.deepEqual(other.blocks, []);
+  });
+
+  test("06 本地整组写入、复制和删除，冲突和中途失败都不改变旧版本", async () => {
+    const headers = { "x-workbench-atomic": "1" };
+    const countBlocks = (id) => queryLocalSql(persistDir,
+      `SELECT count(*) AS n FROM blocks WHERE page_id = '${id}' AND deleted_at IS NULL`)[0].n;
+    for (const n of [49, 50, 51, 500]) {
+      const page = await createPage(USER_A, { title: `大页${n}` });
+      const rows = Array.from({ length: n }, (_, i) => block({
+        id: `bulk-${n}-${i}`, content: `旧${i}`, parentBlockId: i ? `bulk-${n}-0` : null,
+      }));
+      const result = await put(USER_A, page.id, rows, [], headers);
+      assert.equal(result.status, 200, result.text);
+      assert.equal(countBlocks(page.id), n);
+      const duplicate = () => send(USER_A, `/api/pages/${page.id}/duplicate`, { method: "POST" });
+      const copied = await duplicate();
+      assert.equal(copied.status, 201, copied.text);
+      const copy = body(copied);
+      assert.equal(countBlocks(copy.id), n);
+      const newer = rows.map((item) => ({ ...item, content: "新", baseVersion: 1 }));
+      const stale = newer.with(-1, { ...newer.at(-1), baseVersion: 0 });
+      assertError(await put(USER_A, page.id, stale, [], headers), 409, "CONFLICT");
+      queryLocalSql(persistDir, `CREATE TRIGGER fail_half BEFORE UPDATE ON blocks WHEN OLD.id = '${rows[Math.floor(n/2)].id}'
+        BEGIN SELECT RAISE(ABORT, 'simulated failure'); END`);
+      try {
+        assert.ok((await put(USER_A, page.id, newer, [], headers)).status >= 400);
+      } finally {
+        queryLocalSql(persistDir, "DROP TRIGGER fail_half");
+      }
+      assert.equal(queryLocalSql(persistDir, `SELECT count(*) AS n FROM blocks WHERE page_id = '${page.id}' AND version = 1`)[0].n, n);
+      const removed = await put(USER_A, page.id, [], rows.map(({ id }) => ({ id, baseVersion: 1 })), headers);
+      assert.equal(removed.status, 200, removed.text);
+      assert.equal(countBlocks(page.id), 0);
+      assert.equal(countBlocks(copy.id), n);
+    }
   });
 
   test("空 diff、第 51 个操作、非法类型和非法排序键都是 400", async () => {

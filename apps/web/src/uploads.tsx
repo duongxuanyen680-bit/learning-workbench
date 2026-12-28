@@ -258,6 +258,7 @@ export function filesFromTransfer(data: DataTransfer | null): File[] {
 export function useUploadQueue(pageId: string | null, onReady: (file: ReadyUpload, replaceId?: string) => void) {
   const [jobs, setJobs] = useState<UploadJob[]>([]);
   const tail = useRef<Promise<void>>(Promise.resolve());
+  const pending = useRef(0);
   const onReadyRef = useRef(onReady);
   const pageRef = useRef(pageId);
   onReadyRef.current = onReady;
@@ -299,11 +300,12 @@ export function useUploadQueue(pageId: string | null, onReady: (file: ReadyUploa
           setJobs((current) => current.map((job) => (job.id === localId ? { ...job, phase: "failed", message } : job)));
         }
       };
-      tail.current = tail.current.then(run, run);
+      pending.current += 1;
+      tail.current = tail.current.then(run, run).finally(() => { pending.current -= 1; });
     });
   }, []);
 
-  return { jobs, enqueue };
+  return { jobs, enqueue, pending: () => pending.current > 0, settled: () => tail.current };
 }
 
 export function UploadJobList({ jobs }: { jobs: readonly UploadJob[] }) {

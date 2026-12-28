@@ -1354,3 +1354,198 @@ test("颜色子菜单滚到背景蓝色后停住", async () => {
     await page.close();
   }
 });
+
+test("06 输入后 100 ms 快速切页，最后一个字已提交", async () => {
+  const first = await createPage("快速切页甲");
+  const second = await createPage("快速切页乙");
+  const page = await browser.newPage();
+  try {
+    await openPage(page, first.id);
+    await page.locator(".bn-editor").click();
+    await page.keyboard.type("保留末字");
+    await page.waitForTimeout(100);
+    await page.evaluate((id) => { location.hash = "#/library/" + id; }, second.id);
+    await page.locator(".bn-editor").filter({ hasNotText: "保留末字" }).waitFor({ timeout: 5000 });
+    assert.match(JSON.stringify(await getBlocks(first.id)), /保留末字/);
+  } finally {
+    await page.close();
+  }
+});
+
+test("06 旧请求返回时有新输入，第二次失败不能显示已保存，拒绝切页后重试", async () => {
+  const first = await createPage("旧回执");
+  const next = await createPage("稍后再去");
+  const page = await browser.newPage();
+  try {
+    await openPage(page, first.id);
+    const start = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    let writes = 0;
+    await page.route("**/blocks", async (route) => {
+      if (route.request().method() !== "PUT") return route.continue();
+      if (++writes === 1) {
+        const response = await route.fetch();
+        start.resolve();
+        await release.promise;
+        return route.fulfill({ response });
+      }
+      return route.fulfill({ status: 503, json: {} });
+    });
+    await page.locator(".bn-editor").click();
+    await page.keyboard.type("第一次");
+    await start.promise;
+    await page.keyboard.type("第二次");
+    release.resolve();
+    await page.getByText(/没能保存正文/).waitFor();
+    assert.equal(await page.getByText("已保存", { exact: true }).count(), 0);
+    await page.evaluate((id) => { location.hash = "#/library/" + id; }, next.id);
+    await until(() => page.url().endsWith(first.id), "保存失败应该取消切页");
+    assert.match(await page.locator(".bn-editor").innerText(), /第二次/);
+    await page.unroute("**/blocks");
+    await page.getByRole("button", { name: "重试保存" }).click();
+    await waitSaved(page, first.id, ["第一次", "第二次"]);
+  } finally {
+    await page.close();
+  }
+});
+
+test("06 冲突后重开只能比较、另存或保留，不能覆盖其他版本", async () => {
+  const first = await createPage("本地草稿");
+  const page = await browser.newPage();
+  try {
+    await putBlocks(first.id, [paragraph("stale-draft", "a0", "旧文")]);
+    await openPage(page, first.id);
+    await page.getByText("旧文", { exact: true }).click();
+    await putBlocks(first.id, [{ ...paragraph("stale-draft", "a0", "已变更"), baseVersion: 1 }]);
+    await page.keyboard.press("End");
+    await page.keyboard.type("本地末字");
+    await page.getByText(/已保留本地草稿/).waitFor();
+    await page.getByText(/在别处被改过/).waitFor();
+    await page.reload();
+    await page.getByText(/最近写入时间/).waitFor();
+    assert.equal(await page.getByRole("button", { name: "恢复草稿" }).count(), 0);
+    await page.getByRole("button", { name: "比较版本" }).click();
+    const versions = await page.locator(".draft-comparison").innerText();
+    assert.match(versions, /本地末字/);
+    assert.match(versions, /已变更/);
+    const download = page.waitForEvent("download");
+    await page.getByRole("button", { name: "另存草稿" }).click();
+    const { readFile } = await import("node:fs/promises");
+    assert.match(await readFile(await (await download).path(), "utf8"), /本地末字/);
+    assert.doesNotMatch(JSON.stringify(await getBlocks(first.id)), /本地末字/);
+  } finally {
+    await page.close();
+  }
+});
+
+test("06 真实编辑器粘贴 49、50、51、500 段，每次整组提交并可整组删除", async () => {
+  const page = await browser.newPage();
+  try {
+    for (const count of [49, 50, 51, 500]) {
+      const created = await createPage("粘贴" + count);
+      await page.goto("about:blank");
+      await openPage(page, created.id);
+      const editor = page.locator(".bn-editor");
+      await editor.click();
+      const writes = [];
+      const watch = (request) => {
+        if (request.method() === "PUT" && request.url().includes(created.id + "/blocks")) writes.push(request.postDataJSON());
+      };
+      page.on("request", watch);
+      await editor.evaluate((element, n) => {
+        const data = new DataTransfer();
+        const lines = Array.from({ length: n }, (_, i) => "粘贴段落" + (i + 1));
+        data.setData("text/plain", lines.join("\n\n"));
+        data.setData("text/html", lines.map((text) => `<p>${text}</p>`).join(""));
+        element.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+      }, count);
+      await waitSaved(page, created.id, ["粘贴段落" + count]);
+      assert.equal(writes.length, 1);
+      assert.ok(writes[0].upserts.length >= count);
+      await page.keyboard.press("Control+a");
+      await page.keyboard.press("Control+a");
+      await page.keyboard.press("Backspace");
+      await until(async () => writes.length >= 2 && (await page.getByText("已保存", { exact: true }).count()) > 0, "整组删除已保存");
+      assert.equal(writes.length, 2);
+      assert.doesNotMatch(JSON.stringify(await getBlocks(created.id)), /粘贴段落/);
+      page.off("request", watch);
+    }
+  } finally {
+    await page.close();
+  }
+});
+
+test("06 重开时忽略仅补全默认样式的重复草稿，保留真正的样式变更", async () => {
+  const created = await createPage("草稿样式");
+  const page = await browser.newPage();
+  try {
+    const stored = paragraph("default-props", "a0", "正文相同");
+    await putBlocks(created.id, [stored]);
+    await openPage(page, created.id);
+    // Simulate a crash between committing an undo and clearing the local checkpoint.
+    async function seed(color) {
+      await page.evaluate(async ({ id, stored, color }) => {
+        const db = await new Promise((resolve, reject) => {
+          const open = indexedDB.open("workbench-editor");
+          open.onsuccess = () => resolve(open.result);
+          open.onerror = () => reject(open.error);
+        });
+        const tx = db.transaction("drafts", "readwrite");
+        tx.objectStore("drafts").put({
+          key: JSON.stringify([null, null, id, "body"]) + "/undo",
+          schema: 1, revision: 2, persistedAt: Date.now(), base: JSON.stringify([[stored.id, 1]]),
+          value: [{ ...stored, version: 1, loaded: true, props: {
+            backgroundColor: "default", textColor: color, textAlignment: "left",
+          } }],
+        });
+        await new Promise((resolve, reject) => {
+          tx.oncomplete = () => resolve();
+          tx.onabort = () => reject(tx.error);
+        });
+        db.close();
+      }, { id: created.id, stored, color });
+    }
+    await seed("default");
+    await page.reload();
+    await page.locator(".bn-editor").getByText("正文相同", { exact: true }).waitFor();
+    await seed("red");
+    await page.reload();
+    await page.getByRole("button", { name: "恢复草稿" }).waitFor();
+    assert.deepEqual((await getBlocks(created.id))[0].props, {});
+  } finally {
+    await page.close();
+  }
+});
+
+test("06 撤销后即使草稿清理事务中断，重载也不会把旧删除当成未保存修改", async () => {
+  const created = await createPage("撤销清理");
+  await putBlocks(created.id, [paragraph("undo-abort", "a0", "撤销保留")]);
+  const page = await browser.newPage();
+  try {
+    await openPage(page, created.id);
+    await openHandle(page, "撤销保留");
+    await page.getByRole("menuitem", { name: "移至垃圾箱", exact: true }).click();
+    await page.getByText(/已保留本地草稿/).waitFor();
+    await page.evaluate(() => {
+      const original = IDBObjectStore.prototype.delete;
+      IDBObjectStore.prototype.delete = function (key) {
+        const request = original.call(this, key);
+        if (this.name === "drafts") {
+          this.transaction.abort();
+          window.cleanupInterrupted = true;
+        }
+        return request;
+      };
+    });
+    await page.locator(".bn-editor").click();
+    await page.keyboard.press("Control+z");
+    await page.getByText("撤销保留", { exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => window.cleanupInterrupted), true);
+    await page.reload();
+    await page.locator(".bn-editor, [aria-label=恢复草稿]").first().waitFor();
+    assert.equal(await page.getByRole("region", { name: "恢复草稿" }).count(), 0);
+    await page.locator(".bn-editor").getByText("撤销保留", { exact: true }).waitFor();
+  } finally {
+    await page.close();
+  }
+});

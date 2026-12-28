@@ -1,3 +1,4 @@
+import { afterSaved } from "./editor-save";
 import type { BlockNoteEditor } from "@blocknote/core";
 import { SideMenuExtension } from "@blocknote/core/extensions";
 import { useBlockNoteEditor, useExtension, useExtensionState } from "@blocknote/react";
@@ -1023,7 +1024,7 @@ export function TemplateInsertMenu({
     }
     gate.current = true;
     setBusy(true);
-    void insertPageTemplate(pageId, templateId, afterBlockId, key).then(
+    void afterSaved(() => insertPageTemplate(pageId, templateId, afterBlockId, key)).then(
       () => {
         settleIntent(intentId, true);
         onResult({
@@ -1125,7 +1126,7 @@ export function PageBlockMenu({
           setStatus({ role: "alert", text: "上一次还在处理，稍后再试" });
           return;
         }
-        void savePageAsTemplate(page.id, key).then(
+        void afterSaved(() => savePageAsTemplate(page.id, key)).then(
           () => {
             settleIntent(intentId, true);
             setStatus({ role: "status", text: "已存成模板" });

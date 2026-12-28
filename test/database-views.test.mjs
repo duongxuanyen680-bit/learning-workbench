@@ -1,3 +1,4 @@
+import { queryLocalSql } from "../scripts/local-sql.mjs";
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { launchBrowser } from "../scripts/browser.mjs";
@@ -1398,7 +1399,8 @@ test("画廊封面只用文件地址，文字和已删除的文件都不成图�
   await writeCell(database.id, text.id, cover.id, notes);
   await writeCell(database.id, missing.id, cover.id, gone);
   const removed = await api(`/api/files/${gone}`, { method: "DELETE" });
-  assert.equal(removed.status, 200, removed.text);
+  assert.equal(removed.status, 409, removed.text);
+  queryLocalSql(server.persistDir, `DELETE FROM files WHERE id = '${gone}'`);
   await putView(database.id, {
     filters: [],
     sorts: [],

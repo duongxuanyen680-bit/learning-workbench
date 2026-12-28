@@ -50,6 +50,7 @@ export {
   BLOCK_TYPES,
   MAX_BLOCK_DIFF_BYTES,
   MAX_BLOCK_OPS,
+  MAX_LOCAL_BLOCK_OPS,
   mentionPageIds,
   parseBlockDiff,
   planBlockDiff,
@@ -731,6 +732,7 @@ export type UserData = {
   getPage(id: string): Promise<LivePage | null>;
   pageMarkdown(pageId: string): Promise<{ markdown: string; filename: string } | null>;
   importMarkdown(markdown: string, parentId: string | null, createKey: string | null): Promise<LivePage | null>;
+  duplicatePage(pageId: string): Promise<LivePage | null>;
   createPage(input: PageCreate, createKey?: string | null): Promise<LivePage | null>;
   createTemplate(input: TemplateCreate, createKey?: string | null): Promise<TemplateCreated | null>;
   savePageAsTemplate(pageId: string, createKey: string | null): Promise<TemplateCreated | null>;

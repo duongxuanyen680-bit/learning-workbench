@@ -1,3 +1,4 @@
+import { flushEditors, hasPendingEdits } from "./editor-save";
 import { APP_NAME } from "@workbench/domain";
 import { Component, Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { ACCENT_PRESETS, paintAccent } from "./accent";
@@ -78,9 +79,47 @@ function linkCurrent(item: ShellPage, page: ShellPage | null, hash: string): boo
 function useHash(): string {
   const [hash, setHash] = useState(() => window.location.hash);
   useEffect(() => {
-    const onChange = () => setHash(window.location.hash);
+    let current = window.location.hash;
+    let ticket = 0;
+    const onChange = async () => {
+      const key = ++ticket;
+      const next = window.location.hash;
+      const ok = await flushEditors();
+      if (ticket !== key || next !== window.location.hash) return;
+      if (ok) {
+        current = next;
+        setHash(next);
+      } else {
+        window.history.replaceState(null, "", current || "#/");
+      }
+    };
+    const reload = (event: KeyboardEvent) => {
+      if (event.key !== "F5" && !((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "r")) return;
+      event.preventDefault();
+      void flushEditors().then((ok) => { if (ok) window.location.reload(); });
+    };
+    const guard = (event: BeforeUnloadEvent) => {
+      if (hasPendingEdits() && window.workbenchDesktop?.available) {
+        event.preventDefault();
+        event.returnValue = true;
+      }
+    };
+    const unsubscribe = window.workbenchDesktop?.onSaveRequest?.(async () => {
+      document.body.inert = true;
+      const ok = await flushEditors();
+      if (!ok) document.body.inert = false;
+      return ok;
+    }, () => { document.body.inert = false; });
     window.addEventListener("hashchange", onChange);
-    return () => window.removeEventListener("hashchange", onChange);
+    window.addEventListener("beforeunload", guard);
+    window.addEventListener("keydown", reload, true);
+    return () => {
+      ++ticket;
+      unsubscribe?.();
+      window.removeEventListener("hashchange", onChange);
+      window.removeEventListener("beforeunload", guard);
+      window.removeEventListener("keydown", reload, true);
+    };
   }, []);
   return hash;
 }
@@ -208,6 +247,7 @@ type DesktopRevealHtmlResult =
 interface DesktopBridge extends RecoveryDesktopBridge {
   available: true;
   readDiagnostics(): Promise<string[]>;
+  onSaveRequest(save: () => Promise<boolean>, resume: () => void): () => void;
   onMirrorChange(callback: () => void): () => void;
   getDataDir(): Promise<DesktopDataDirState>;
   confirmDefaultDataDir(): Promise<DesktopDataDirState>;

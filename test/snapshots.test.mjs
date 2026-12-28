@@ -652,7 +652,7 @@ describe("snapshots", { concurrency: false }, () => {
     assert.equal(archivedPreview.icon, "乙");
   });
 
-  test("恢复时多出来的内联数据库不会留下库和行", async () => {
+  test("恢复会移除新增内联库时拒绝操作，保留库、行和历史", async () => {
     const page = await createPage(USER_A, "库会留下");
     const kept = body(
       await send(USER_A, "/api/databases", {
@@ -697,21 +697,15 @@ describe("snapshots", { concurrency: false }, () => {
       method: "POST",
       headers: clock(911_000),
     });
-    assert.equal(restored.status, 200, restored.text);
+    assertError(restored, 409, "CONFLICT");
     const live = await allBlocks(USER_A, page.id);
-    assert.deepEqual(
-      live.map((item) => item.id),
-      [keptBlockId],
-    );
-    const gone = await send(USER_A, `/api/databases/${extra.id}`);
-    assertError(gone, 404, "NOT_FOUND");
-    assert.equal(gone.text.includes("孤儿行"), false);
-    const rowPage = await send(USER_A, `/api/pages/${row.id}`);
-    assertError(rowPage, 404, "NOT_FOUND");
+    assert.deepEqual(live.map((item) => item.id), [keptBlockId, written[0].id]);
+    assert.equal((await send(USER_A, `/api/databases/${extra.id}`)).status, 200);
+    assert.equal((await send(USER_A, `/api/pages/${row.id}`)).status, 200);
     const still = await send(USER_A, `/api/databases/${kept.id}`);
     assert.equal(still.status, 200, still.text);
     const catalog = body(await send(USER_A, "/api/databases?pageSize=50"));
-    assert.equal(catalog.databases.some((item) => item.id === extra.id), false);
+    assert.equal(catalog.databases.some((item) => item.id === extra.id), true);
     assert.equal(catalog.databases.some((item) => item.id === kept.id), true);
   });
 

@@ -94,6 +94,7 @@ export function createTestHandler(deps: LocalHandlerDeps): FetchHandler {
         userId,
         forUser(deps.db, userId, deps.objects, () => now),
         deps.objects,
+        { localAtomic: true },
       );
     } catch (error) {
       return mapError(error);

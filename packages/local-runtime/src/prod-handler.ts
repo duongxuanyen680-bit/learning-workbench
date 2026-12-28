@@ -19,6 +19,7 @@ export function createProdHandler(deps: LocalHandlerDeps): ProdHandler {
         userId,
         forUser(deps.db, userId, deps.objects),
         deps.objects,
+        { localAtomic: true },
       );
     },
     async runScheduled(now = Date.now()): Promise<void> {

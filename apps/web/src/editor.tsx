@@ -1,6 +1,6 @@
 import {
   BLOCK_TYPES,
-  MAX_BLOCK_OPS,
+  MAX_LOCAL_BLOCK_OPS,
   MAX_RECORD_JSON_BYTES,
   ROW_ID_PATTERN,
   sortKeyBetween,
@@ -41,6 +41,7 @@ import { redoDepth, undoDepth } from "prosemirror-history";
 import { Plugin, PluginKey, TextSelection } from "prosemirror-state";
 import { Component, createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type ReactNode } from "react";
 import { BlockSaveError, createDatabase, createSnapshot, loadPageBlocks, putBlockDiff, type ServerBlock } from "./api";
+import { downloadDraft, draftPrefix, readDrafts, registerEditor, removeDraft, requireSaved, undoDraft, writeDraft, type Draft } from "./editor-save";
 import { Backlinks } from "./backlinks";
 import { bindEditorSession, BlockDragHandle, duplicateBlock, EditorPageContext, moveBlockTo, PagePicker, sessionOf } from "./block-menu";
 import { DatabaseTable } from "./database-table";
@@ -51,7 +52,7 @@ import { filesFromTransfer, UploadJobList, useUploadQueue, type FileBlockType, t
 const UNREADABLE = "这一页有一块读不出来，没有打开编辑器，也没有保存。";
 const OFFLINE = "没能保存正文。这段还在页面上，恢复网络后再试。";
 const TOO_BIG = "这一块超过 32KB，没有写入。内容还在编辑器里。";
-const TOO_MANY = "一次改动超过 50 块，没有写入。内容还在编辑器里。";
+const TOO_MANY = "本次改动超过本地保存上限，内容仍在编辑器里。请分次修改或另存草稿。";
 const CONFLICT = "没能保存。这一页在别处被改过。你输入的还在。";
 const FORMULA_CAP = 4000;
 
@@ -931,8 +932,25 @@ function rowsFromDocument(nodes: readonly EditorNode[], previous: ReadonlyMap<st
   return out;
 }
 
-function signature(rows: readonly Snap[]): string {
-  return JSON.stringify(rows.map((row) => [row.id, row.parentBlockId, row.sortKey, row.type, canon(row.props), canon(row.content)]));
+function baseline(rows: ReadonlyMap<string, Snap>) {
+  return JSON.stringify([...rows.values()].filter((row) => row.loaded).map((row) => [row.id, row.version]).sort());
+}
+
+function draftBlocks(rows: Snap[]): ServerBlock[] {
+  return rows.map((row) => ({ ...row, version: row.version ?? 0, updatedAt: "" }));
+}
+
+function Compare({ saved, local }: { saved: ServerBlock[]; local: Snap[] }) {
+  const render = (rows: ServerBlock[]) => orderServer(rows).map((row) => {
+    const text = plainToString(row.content);
+    return text || JSON.stringify([row.type, row.props, row.content]);
+  }).join("\n");
+  return (
+    <div className="draft-comparison">
+      <div>资料库中的版本<pre>{render(saved)}</pre></div>
+      <div>本地草稿<pre>{render(draftBlocks(local))}</pre></div>
+    </div>
+  );
 }
 
 function emptyUnsaved(row: Snap, rows: readonly Snap[]): boolean {
@@ -970,6 +988,16 @@ function orderServer(blocks: readonly ServerBlock[]): ServerBlock[] {
   return out;
 }
 
+function visibleProps(type: string, props: Record<string, unknown>) {
+  // BlockNote materializes defaults on undo, even when older server rows omit them.
+  const spec = schema.blockSchema[type as keyof typeof schema.blockSchema];
+  const result = { ...props };
+  for (const [name, property] of Object.entries(spec?.propSchema ?? {})) {
+    if (result[name] === property.default) delete result[name];
+  }
+  return canon(result);
+}
+
 function sameVisible(server: readonly ServerBlock[], local: readonly Snap[]): boolean {
   const filtered = local.filter((row) => !emptyUnsaved(row, local));
   const ordered = orderServer(server);
@@ -982,7 +1010,8 @@ function sameVisible(server: readonly ServerBlock[], local: readonly Snap[]): bo
     if (left.id !== right.id || left.parentBlockId !== right.parentBlockId || left.type !== right.type) {
       return false;
     }
-    if (canon(normalize(left.props)) !== canon(right.props) || canon(canonicalContent(left.type, left.content)) !== canon(right.content)) {
+    if (visibleProps(left.type, left.props) !== visibleProps(right.type, right.props)
+      || canon(canonicalContent(left.type, left.content)) !== canon(right.content)) {
       return false;
     }
   }
@@ -1293,13 +1322,17 @@ function paragraphIsSlashSlot(block: { type: string; content: unknown }): boolea
 function EditorSession({
   pageId,
   blocks,
+  draftKey,
+  recovery,
   onTemplate,
 }: {
   pageId: string;
   blocks: ServerBlock[];
+  draftKey: string;
+  recovery: Draft<Snap[]> | null;
   onTemplate?: (blockId: string) => void;
 }) {
-  const initial = toInitial(blocks);
+  const initial = toInitial(recovery ? draftBlocks(recovery.value) : blocks);
   const editor = useCreateBlockNote(
     {
       schema,
@@ -1329,7 +1362,16 @@ function EditorSession({
   const userChanged = useRef(false);
   const alive = useRef(true);
   const timer = useRef(0);
-  const tail = useRef<Promise<void>>(Promise.resolve());
+  const revision = useRef(recovery?.revision ?? 0);
+  const committed = useRef(0);
+  const writing = useRef<Promise<boolean> | null>(null);
+  const creating = useRef<Promise<void> | null>(null);
+  const draftWrite = useRef(Promise.resolve(true));
+  const leaveWithDraft = useRef(false);
+  const [durable, setDurable] = useState<boolean | null>(recovery ? true : null);
+  const [dirty, setDirty] = useState(Boolean(recovery));
+  const [comparison, setComparison] = useState<ServerBlock[] | null>(null);
+  const [cached, setCached] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const pickRef = useRef<HTMLInputElement>(null);
   const replaceRef = useRef<string | undefined>(undefined);
@@ -1460,7 +1502,11 @@ function EditorSession({
     };
   }, []);
 
-  async function addInlineDatabase() {
+  function addInlineDatabase() {
+    return creating.current ??= createInline().finally(() => { creating.current = null; });
+  }
+
+  async function createInline() {
     const replaceId = editor.getTextCursorPosition().block.id;
     setAlert(null);
     let databaseId = "";
@@ -1556,13 +1602,30 @@ function EditorSession({
         baseline.set(id, saved);
       }
     }
-    acknowledged.current = baseline;
+    acknowledged.current = recovery ? server : baseline;
     ready.current = true;
-    const pending = diffRows(live, baseline);
-    if (pending.upserts.length + pending.deletes.length > 0) {
+    const pending = diffRows(live, acknowledged.current);
+    if (recovery || pending.upserts.length + pending.deletes.length > 0) {
+      markDirty();
       enqueue();
     }
+    const unregister = registerEditor({
+      pending: () => queue.pending() || !!creating.current || !!writing.current
+        || (!leaveWithDraft.current && committed.current !== revision.current),
+      async flush() {
+        await creating.current;
+        await queue.settled();
+        if (writing.current) return writing.current;
+        if (leaveWithDraft.current) return draftWrite.current;
+        if (revision.current === committed.current) {
+          await draftWrite.current;
+          return true;
+        }
+        return enqueue();
+      },
+    });
     return () => {
+      unregister();
       alive.current = false;
       ready.current = false;
       window.clearTimeout(timer.current);
@@ -1583,7 +1646,7 @@ function EditorSession({
         return;
       }
       flying = true;
-      void createSnapshot(pageId, "auto")
+      void requireSaved().then(() => createSnapshot(pageId, "auto"))
         .catch(() => undefined)
         .finally(() => {
           flying = false;
@@ -1618,128 +1681,132 @@ function EditorSession({
     };
   }, []);
 
-  async function reconcile() {
-    try {
-      const server = await loadPageBlocks(pageId);
-      if (!alive.current) {
-        return;
-      }
-      const local = rowsFromDocument(asBlocks(editor.document), acknowledged.current);
-      if (!sameVisible(server, local)) {
-        setAlert(CONFLICT);
-        return;
-      }
-      const base = serverRows(server);
-      const adopted = rowsFromDocument(asBlocks(editor.document), base);
-      acknowledged.current = new Map(
-        adopted.map((row) => {
-          const savedRow = base.get(row.id);
-          return [row.id, savedRow ? { ...row, version: savedRow.version, loaded: true } : row];
-        }),
-      );
-      setAlert(null);
-      setSaved(true);
-    } catch {
-      if (alive.current) {
-        setAlert(OFFLINE);
-      }
-    }
+  function currentRows() {
+    return rowsFromDocument(asBlocks(editor.document), acknowledged.current);
   }
 
-  async function persist(depth: number): Promise<void> {
-    if (!ready.current || !alive.current) {
-      return;
-    }
-    const sent = rowsFromDocument(asBlocks(editor.document), acknowledged.current);
-    const change = diffRows(sent, acknowledged.current);
-    const count = change.upserts.length + change.deletes.length;
-    if (count === 0) {
-      return;
-    }
-    // shortcut: a single edit over 50 blocks is refused instead of split, because a split delete can orphan a parent and 400
-    if (count > MAX_BLOCK_OPS) {
-      setAlert(TOO_MANY);
-      return;
-    }
-    if (change.upserts.some((item) => recordBytes(item.props, item.content) > MAX_RECORD_JSON_BYTES)) {
-      setAlert(TOO_BIG);
-      return;
-    }
-    try {
-      const written = await putBlockDiff(pageId, change);
-      const versions = new Map(written.map((block) => [block.id, block.version]));
-      setTimes((current) => {
-        const next = new Map(current);
-        for (const block of written) {
-          if (block.updatedAt) {
-            next.set(block.id, block.updatedAt);
-          }
-        }
-        return next;
-      });
-      acknowledged.current = new Map(
-        sent.map((row) => {
+  function checkpoint(rows = currentRows()) {
+    const serial = revision.current;
+    const row: Draft<Snap[]> = {
+      key: draftKey, schema: 1, revision: serial, persistedAt: Date.now(),
+      base: baseline(acknowledged.current), value: rows,
+    };
+    setDurable(null);
+    const write = writeDraft(row).then(() => true, () => false);
+    draftWrite.current = write;
+    void write.then((ok) => {
+      if (alive.current && draftWrite.current === write && serial !== committed.current) setDurable(ok);
+    });
+  }
+
+  function markDirty(rows = currentRows()) {
+    ++revision.current;
+    leaveWithDraft.current = false;
+    setDirty(true);
+    setSaved(false);
+    checkpoint(rows);
+  }
+
+  async function persist(): Promise<boolean> {
+    while (alive.current && ready.current && revision.current !== committed.current) {
+      const serial = revision.current;
+      const sent = currentRows();
+      const change = diffRows(sent, acknowledged.current);
+      leaveWithDraft.current = false;
+      const count = change.upserts.length + change.deletes.length;
+      if (count > MAX_LOCAL_BLOCK_OPS) {
+        setAlert(TOO_MANY);
+        return false;
+      }
+      if (change.upserts.some((item) => recordBytes(item.props, item.content) > MAX_RECORD_JSON_BYTES)) {
+        setAlert(TOO_BIG);
+        return false;
+      }
+      try {
+        const written = count ? await putBlockDiff(pageId, change) : [];
+        const versions = new Map(written.map((block) => [block.id, block.version]));
+        setTimes((current) => {
+          const next = new Map(current);
+          for (const block of written) if (block.updatedAt) next.set(block.id, block.updatedAt);
+          return next;
+        });
+        acknowledged.current = new Map(sent.map((row) => {
           const version = versions.get(row.id);
           return [row.id, version === undefined ? row : { ...row, version, loaded: true }];
-        }),
-      );
-      if (alive.current) {
-        const latest = rowsFromDocument(asBlocks(editor.document), acknowledged.current);
-        if (depth < 4 && signature(latest) !== signature(sent)) {
-          await persist(depth + 1);
+        }));
+      } catch (error) {
+        if (!alive.current) return false;
+        const message = error instanceof BlockSaveError ? error.message : "";
+        if (error instanceof BlockSaveError && (error.status === 409 || message === "Block version conflict")) {
+          const server = await loadPageBlocks(pageId);
+          if (!sameVisible(server, sent) && !sameVisible(server, currentRows())) {
+            setAlert(CONFLICT);
+            return false;
+          }
+          acknowledged.current = serverRows(server);
+        } else {
+          if (serial !== revision.current) continue;
+          const pending = change.upserts.find((item) => item.type === "databaseBlock" && item.baseVersion === null);
+          if (message === "Block is larger than 32KB") setAlert(TOO_BIG);
+          else if (message === "Block diff is too large") setAlert(TOO_MANY);
+          else if (message === "Column layout is not allowed") setAlert("分栏要有两栏或三栏，栏里不能再放分栏");
+          else if (pending && typeof pending.props.databaseId === "string") {
+            setAttach({ databaseId: pending.props.databaseId });
+            setAlert("数据库已建，页面没保存");
+          } else setAlert(OFFLINE);
+          return false;
         }
       }
-      if (depth !== 0) {
-        return;
+      if (!alive.current) return false;
+      if (revision.current !== serial) {
+        // A newer draft must be rebased on the acknowledged versions, never cleared by this response.
+        checkpoint();
+        continue;
       }
-      if (!alive.current) {
-        return;
-      }
+      await removeDraft(draftKey).catch(() => undefined);
+      if (revision.current !== serial) continue;
+      committed.current = serial;
+      setComparison(null);
       setAttach(null);
       setAlert(null);
+      setDirty(false);
       setSaved(true);
-    } catch (error) {
-      if (!alive.current) {
-        return;
-      }
-      if (error instanceof BlockSaveError && (error.status === 409 || error.message === "Block version conflict")) {
-        await reconcile();
-        return;
-      }
-      if (error instanceof BlockSaveError && error.message === "Block is larger than 32KB") {
-        setAlert(TOO_BIG);
-        return;
-      }
-      if (error instanceof BlockSaveError && error.message === "Column layout is not allowed") {
-        setAlert("分栏要有两栏或三栏，栏里不能再放分栏");
-        return;
-      }
-      const pending = change.upserts.find((item) => item.type === "databaseBlock" && item.baseVersion === null && typeof item.props.databaseId === "string" && item.props.databaseId);
-      if (pending && typeof pending.props.databaseId === "string") {
-        setAttach({ databaseId: pending.props.databaseId });
-        setAlert("数据库已建，页面没保存");
-        return;
-      }
-      setAlert(OFFLINE);
     }
+    return revision.current === committed.current;
   }
 
-  function enqueue() {
-    const run = tail.current.then(() => persist(0));
-    tail.current = run.then(
-      () => undefined,
-      () => undefined,
-    );
+  function enqueue(): Promise<boolean> {
+    window.clearTimeout(timer.current);
+    if (writing.current) return writing.current;
+    const run = persist().catch(() => {
+      if (alive.current) setAlert(OFFLINE);
+      return false;
+    }).finally(() => { writing.current = null; });
+    writing.current = run;
+    return run;
   }
 
   function poke() {
-    if (!ready.current || !userChanged.current) {
-      return;
-    }
+    if (!ready.current || !userChanged.current) return;
     window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => {
-      enqueue();
-    }, 800);
+    const rows = currentRows();
+    if (!writing.current) {
+      const change = diffRows(rows, acknowledged.current);
+      if (!change.upserts.length && !change.deletes.length) {
+        // Undo can return to the exact normalized baseline before the debounce fires.
+        if (committed.current !== revision.current) {
+          draftWrite.current = undoDraft(draftKey, revision.current).then(() => true, () => false);
+          committed.current = ++revision.current;
+          setDirty(false);
+          setSaved(true);
+          setAlert(null);
+          setComparison(null);
+        }
+        return;
+      }
+    }
+    markDirty(rows);
+    timer.current = window.setTimeout(() => { void enqueue(); }, 800);
   }
 
   const moveTargets = pages
@@ -1760,6 +1827,27 @@ function EditorSession({
           ) : null}
         </p>
       ) : null}
+      {dirty ? <p role="status" className="note">未保存{durable === true ? " · 已保留本地草稿" : durable === false ? " · 本地草稿写入失败" : ""}</p> : null}
+      {dirty && alert ? (
+        <div className="draft-actions">
+          <button type="button" className="ghost" onClick={() => { void enqueue(); }}>重试保存</button>
+          <button type="button" className="ghost" onClick={() => {
+            void loadPageBlocks(pageId).then(
+              (data) => { setCached(false); setComparison(data); },
+              () => { setCached(true); setComparison(blocks); },
+            );
+          }}>比较版本</button>
+          <button type="button" className="ghost" onClick={() => downloadDraft(pageId, currentRows())}>另存草稿</button>
+          {durable ? <button type="button" className="ghost" onClick={() => {
+            if (writing.current) return;
+            window.clearTimeout(timer.current);
+            leaveWithDraft.current = true;
+            setMenuNote("草稿已保留。现在可以离开，下次打开此页时可恢复。");
+          }}>保留草稿并允许离开</button> : null}
+        </div>
+      ) : null}
+      {comparison && cached ? <p className="note">无法获取最新版本，以下为打开页面时的内容。</p> : null}
+      {comparison ? <Compare saved={comparison} local={currentRows()} /> : null}
       {saved && !alert ? (
         <p role="status" className="note">
           已保存
@@ -1832,6 +1920,10 @@ export function PageEditor({
   onTemplate?: (blockId: string) => void;
 }) {
   const cssReady = useEditorStyles();
+  const [key, setKey] = useState("");
+  const [recovery, setRecovery] = useState<Draft<Snap[]> | null>(null);
+  const [drafts, setDrafts] = useState<Draft<Snap[]>[]>([]);
+  const [compare, setCompare] = useState(false);
   const [state, setState] = useState<{ kind: "loading" | "error" | "bad" | "ready"; blocks: ServerBlock[] }>({
     kind: "loading",
     blocks: [],
@@ -1840,11 +1932,18 @@ export function PageEditor({
   useEffect(() => {
     let alive = true;
     setState({ kind: "loading", blocks: [] });
-    loadPageBlocks(pageId).then(
-      (blocks) => {
-        if (!alive) {
-          return;
-        }
+    Promise.all([loadPageBlocks(pageId), draftPrefix(pageId, "body").then(async (prefix) => ({
+      key: prefix + crypto.randomUUID(), drafts: await readDrafts<Snap[]>(prefix).catch(() => []),
+    }))]).then(
+      ([blocks, local]) => {
+        if (!alive) return;
+        setKey(local.key);
+        setRecovery(null);
+        setDrafts(local.drafts.filter((draft) => {
+          if (!sameVisible(blocks, draft.value)) return true;
+          void removeDraft(draft.key, draft).catch(() => undefined);
+          return false;
+        }));
         setState(readable(blocks) ? { kind: "ready", blocks } : { kind: "bad", blocks: [] });
       },
       () => {
@@ -1867,10 +1966,32 @@ export function PageEditor({
   if (state.kind === "bad") {
     return <p role="alert">{UNREADABLE}</p>;
   }
+  const draft = drafts[0];
+  if (draft && !recovery) {
+    const safe = draft.base === baseline(serverRows(state.blocks)) && readable(draftBlocks(draft.value));
+    return (
+      <section className="page-editor" aria-label="恢复草稿">
+        <p role="status">发现未提交的本地草稿，最近写入时间 {new Date(draft.persistedAt).toLocaleString()}。</p>
+        {!safe ? <p role="alert">资料库版本已变化。请比较版本或另存草稿，避免覆盖新内容。</p> : null}
+        <div className="draft-actions">
+          {safe ? <button type="button" className="primary" onClick={() => setRecovery(draft)}>恢复草稿</button> : null}
+          <button type="button" className="ghost" onClick={() => setCompare(!compare)}>比较版本</button>
+          <button type="button" className="ghost" onClick={() => downloadDraft(pageId, draft.value)}>另存草稿</button>
+          <button type="button" className="ghost" onClick={() => setDrafts([])}>保留草稿，打开已保存版本</button>
+          <button type="button" className="ghost" onClick={() => {
+            if (window.confirm("确定丢弃这份本地草稿？")) {
+              void removeDraft(draft.key, draft).then(() => setDrafts(drafts.slice(1)));
+            }
+          }}>丢弃草稿</button>
+        </div>
+        {compare ? <Compare saved={state.blocks} local={draft.value} /> : null}
+      </section>
+    );
+  }
   return (
     <PageListContext.Provider value={pages}>
       <EditorGuard key={pageId}>
-        <EditorSession pageId={pageId} blocks={state.blocks} onTemplate={onTemplate} />
+        <EditorSession pageId={pageId} draftKey={recovery?.key ?? key} recovery={recovery} blocks={state.blocks} onTemplate={onTemplate} />
       </EditorGuard>
     </PageListContext.Provider>
   );

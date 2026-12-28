@@ -17,13 +17,13 @@ function missing(): Response {
   return jsonError(404, "NOT_FOUND", "Not found");
 }
 
-async function readBlockDiff(request: Request): Promise<unknown> {
+async function readBlockDiff(request: Request, limit: number): Promise<unknown> {
   const declared = request.headers.get("content-length");
-  if (declared !== null && /^[0-9]+$/.test(declared) && Number(declared) > MAX_BLOCK_DIFF_BYTES) {
+  if (declared !== null && /^[0-9]+$/.test(declared) && Number(declared) > limit) {
     throw new ValidationError("Block diff is too large");
   }
   const text = await request.text();
-  if (new TextEncoder().encode(text).byteLength > MAX_BLOCK_DIFF_BYTES) {
+  if (new TextEncoder().encode(text).byteLength > limit) {
     throw new ValidationError("Block diff is too large");
   }
   try {
@@ -38,7 +38,7 @@ function versionRolledBack(error: unknown): boolean {
   return /constraint failed/i.test(message);
 }
 
-export async function routeBlocks(request: Request, url: URL, data: UserData): Promise<Response | null> {
+export async function routeBlocks(request: Request, url: URL, data: UserData, local = false): Promise<Response | null> {
   const match = url.pathname.match(/^\/api\/pages\/([^/]+)\/blocks$/);
   if (!match) {
     return null;
@@ -52,7 +52,8 @@ export async function routeBlocks(request: Request, url: URL, data: UserData): P
     return Response.json({ blocks: page.items, nextCursor: page.nextCursor });
   }
   if (request.method === "PUT") {
-    const diff = parseBlockDiff(await readBlockDiff(request));
+    const atomic = local && request.headers.get("x-workbench-atomic") === "1";
+    const diff = parseBlockDiff(await readBlockDiff(request, atomic ? 40_000_000 : MAX_BLOCK_DIFF_BYTES), atomic);
     try {
       const written = await data.applyBlockDiff(pageId, diff);
       if (!written) {

@@ -462,6 +462,38 @@ describe("files", { concurrency: false }, () => {
     assert.equal(percents.results.every((hit) => hit.title.includes("%") || hit.snippet.includes("%")), true);
   });
 
+  test("06 只在历史中引用的附件仍受保护，手动和定时清理都保留关联页面", async () => {
+    const time = Date.UTC(2026, 10, 1);
+    const owner = await create(USER_A, { title: "附件宿主" }, clock(time));
+    const page = await create(USER_A, { title: "历史引用" }, clock(time));
+    const image = await upload(USER_A, { name: "历史.png", contentType: "image/png", pageId: owner.id }, PNG, clock(time));
+    const pathName = `/api/pages/${page.id}`;
+    assert.equal((await putBlocks(USER_A, page.id, [block({
+      id: "history-image", type: "imageBlock", props: { fileId: image.meta.id, name: "历史.png", contentType: "image/png" }, content: null,
+    })])).status, 200);
+    const snapshot = await send(USER_A, pathName + "/snapshots", {
+      method: "POST", body: JSON.stringify({ source: "manual" }),
+    });
+    assert.equal(snapshot.status, 200, snapshot.text);
+    assert.equal((await send(USER_A, pathName + "/blocks", {
+      method: "PUT", body: JSON.stringify({ upserts: [], deletes: [{ id: "history-image", baseVersion: 1 }] }),
+    })).status, 200);
+    assert.equal((await send(USER_A, "/api/trash/blocks/history-image", { method: "DELETE" })).status, 200);
+    assertError(await send(USER_A, `/api/files/${image.meta.id}`, { method: "DELETE" }), 409, "CONFLICT");
+    for (const id of [owner.id, page.id]) {
+      assert.equal((await send(USER_A, `/api/pages/${id}`, { method: "DELETE", headers: clock(time) })).status, 200);
+      assertError(await send(USER_A, `/api/trash/${id}`, { method: "DELETE", headers: clock(time) }), 409, "CONFLICT");
+    }
+    const remaining = await send(USER_A, "/api/trash", { headers: clock(time + 31 * DAY) });
+    assert.equal(remaining.status, 200, remaining.text);
+    for (const id of [owner.id, page.id]) {
+      assert.ok(body(remaining).pages.some((item) => item.id === id));
+      assert.equal((await send(USER_A, `/api/trash/${id}/restore`, { method: "POST" })).status, 200);
+    }
+    assert.equal((await send(USER_A, pathName + `/snapshots/${body(snapshot).id}/restore`, { method: "POST" })).status, 200);
+    assert.equal((await content(USER_A, image.meta.id)).status, 200);
+  });
+
   test("图片块只能引用自己的 ready 图片，文件删了以后原来的引用还能再保存", async () => {
     const page = await create(USER_A, { title: "块引用" });
     const image = await upload(USER_A, { name: "块图.png", contentType: "image/png", pageId: page.id }, PNG);
@@ -537,7 +569,10 @@ describe("files", { concurrency: false }, () => {
     assert.equal(indexed.results.some((hit) => hit.id === "blk-file-img"), false);
 
     const removed = await send(USER_A, `/api/files/${image.meta.id}`, { method: "DELETE" });
-    assert.equal(removed.status, 200, removed.text);
+    assertError(removed, 409, "CONFLICT");
+    assert.equal((await content(USER_A, image.meta.id)).status, 200);
+    // Simulate a missing legacy attachment without bypassing the API guard in production.
+    queryLocalSql(persistDir, `DELETE FROM files WHERE id = '${image.meta.id}'`);
     const again = block({ ...imageBlock, baseVersion: 1 });
     const kept = await putBlocks(USER_A, page.id, [
       again,

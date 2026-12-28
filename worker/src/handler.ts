@@ -39,6 +39,7 @@ export async function handle(
   userId: UserId,
   data: UserData,
   objects: ObjectStore,
+  options: { localAtomic?: boolean } = {},
 ): Promise<Response> {
   const url = new URL(request.url);
   const path = url.pathname;
@@ -190,7 +191,7 @@ export async function handle(
     if (files) {
       return files;
     }
-    const blocks = await routeBlocks(request, url, data);
+    const blocks = await routeBlocks(request, url, data, options.localAtomic);
     if (blocks) {
       return blocks;
     }

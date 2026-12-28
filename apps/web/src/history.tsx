@@ -168,6 +168,7 @@ function HistoryDialog({
     setNotice(null);
     setProblem(null);
     try {
+      await beforeRestore?.();
       const saved = await createSnapshot(pageId, "manual");
       if (!saved.saved) {
         setNotice("没有新的改动");
@@ -235,8 +236,8 @@ function HistoryDialog({
       const next = await listSnapshots(pageId);
       setRows(next.snapshots);
       setNextCursor(next.nextCursor);
-    } catch {
-      setProblem("没能恢复");
+    } catch (error) {
+      setProblem(error instanceof Error && error.message === "protected" ? "内联库或附件与当前页面不一致，已暂停恢复。" : "没能恢复");
     } finally {
       setBusy(false);
     }
