@@ -279,9 +279,9 @@ test("06 快速关窗、重载和强制终止后重开，已确认的正文和�
     await page.keyboard.press("Control+End");
     await page.keyboard.type(text);
   }
-  async function waitForExit() {
-    const process = session.app.process();
-    await until(() => process.exitCode !== null || process.signalCode !== null, "桌面进程应退出");
+  // Playwright disposes the app handle on disconnect. Keep the child before triggering exit.
+  async function waitForExit(launcher) {
+    await until(() => launcher.exitCode !== null || launcher.signalCode !== null, "桌面进程应退出");
     session = undefined;
   }
   try {
@@ -292,8 +292,9 @@ test("06 快速关窗、重载和强制终止后重开，已确认的正文和�
       await type(page, text);
       await page.waitForTimeout(delay);
       if (delay === 800) await page.getByLabel("页面标题").fill("未失焦的标题");
+      const launcher = session.app.process();
       await session.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
-      await waitForExit();
+      await waitForExit(launcher);
       page = await open();
       await page.locator(".bn-editor").filter({ hasText: text }).waitFor();
     }
@@ -334,7 +335,7 @@ test("06 快速关窗、重载和强制终止后重开，已确认的正文和�
     } else {
       launcher.kill("SIGKILL");
     }
-    await waitForExit();
+    await waitForExit(launcher);
     assert.throws(() => process.kill(electronPid, 0), { code: "ESRCH" });
     page = await open();
     await page.getByText(/最近写入时间/).waitFor();
