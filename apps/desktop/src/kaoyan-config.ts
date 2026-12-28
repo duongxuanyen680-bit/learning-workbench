@@ -27,7 +27,7 @@ export type KaoyanStatus =
   | { state: "unconfigured" }
   | { state: "python-missing"; message: string }
   | { state: "error"; message: string }
-  | { state: "ready"; inspect: KaoyanInspect };
+  | { state: "ready"; inspect: KaoyanInspect; binding: import("./kaoyan-bridge").WorkspaceInfo };
 
 /** 读盘结果：文件不存在是 unconfigured，文件损坏或路径失效是 invalid。 */
 export type KaoyanConfigLoad =

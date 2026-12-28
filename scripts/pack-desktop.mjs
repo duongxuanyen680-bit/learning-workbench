@@ -66,12 +66,12 @@ async function stageApp(stageDir) {
   const desktopDist = path.join(repoRoot, "apps", "desktop", "dist");
   const webDist = path.join(repoRoot, "apps", "web", "dist");
   const migrations = path.join(repoRoot, "worker", "migrations");
-  for (const name of ["main.mjs", "preload.cjs", "kaoyan-bridge.py"]) requirePath(path.join(desktopDist, name), "桌面构建产物");
+  for (const name of ["main.mjs", "preload.cjs", "kaoyan-bridge.py", "kaoyan_verify.py"]) requirePath(path.join(desktopDist, name), "桌面构建产物");
   requirePath(path.join(webDist, "index.html"), "前端构建产物");
   requirePath(path.join(migrations, "0001_init.sql"), "数据库迁移");
 
   await mkdir(path.join(stageDir, "dist"), { recursive: true });
-  for (const name of ["main.mjs", "preload.cjs", "kaoyan-bridge.py"]) {
+  for (const name of ["main.mjs", "preload.cjs", "kaoyan-bridge.py", "kaoyan_verify.py"]) {
     await cp(path.join(desktopDist, name), path.join(stageDir, "dist", name));
   }
   await cp(webDist, path.join(stageDir, "web"), { recursive: true });

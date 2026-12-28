@@ -1,0 +1,237 @@
+"""Read-only evidence from the resolved stores. Never perform a skill write here."""
+
+import csv
+import hashlib
+import json
+import platform
+import runpy
+import sys
+from pathlib import Path
+
+from dashboard_core.builder import BUILDER_VERSION, SKILL_ROOT, collect_data
+from dashboard_core.config import resolve_config
+
+SCRIPTS = {
+    "major": "kaoyan-major-recite/scripts/review.py",
+    "math": "kaoyan-math-review/scripts/local_store.py",
+    "politics": "kaoyan-politics/scripts/politics.py",
+    "reading": "kaoyan-reading/scripts/stats.py",
+    "vocab": "kaoyan-vocab/scripts/review.py",
+    "weekly": "kaoyan-weekly-review/scripts/weekly_review.py",
+}
+
+
+def json_file(path):
+    return json.loads(path.read_text(encoding="utf-8-sig"))
+
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False,
+                                     separators=(",", ":")).encode()).hexdigest()
+
+
+def file_hash(path):
+    h = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def paths(cfg):
+    return {**{k: cfg["stores"][k] for k in cfg["enabled_subjects"]},
+            "weekly": cfg["weekly_output_dir"]}
+
+
+def describe(cfg):
+    targets = {k: str(v) if v else "" for k, v in paths(cfg).items()}
+    scripts = {}
+    for key, name in SCRIPTS.items():
+        script = SKILL_ROOT.parent / name
+        if key in targets and script.is_file():
+            scripts[key] = file_hash(script)
+    info = {
+        "profile": str(cfg["profile_path"]),
+        "paths": targets,
+        "python": sys.executable,
+        "pythonVersion": platform.python_version(),
+        "examDate": cfg["exam_profile"]["exam_date"],
+        "builderVersion": BUILDER_VERSION,
+        "scripts": scripts,
+    }
+    info["fingerprint"] = digest([info, str(SKILL_ROOT), file_hash(cfg["profile_path"])])
+    return info
+
+
+def inventory(root):
+    """Compare the actual subject files, including ones omitted by the dashboard."""
+    files = {}
+    def visit(p):
+        if p.is_symlink() or p.resolve() != p:
+            raise ValueError("台账内含链接，请改用独立的普通文件")
+        if p.is_dir():
+            for child in p.iterdir():
+                visit(child)
+        elif p.is_file() and p.stat().st_nlink == 1:
+            files[str(p.relative_to(root))] = file_hash(p)
+        else:
+            raise ValueError("台账内含共享或特殊文件")
+    if root and root.exists():
+        visit(root)
+    return files
+
+
+def verify_backup(cfg, model, backup_path):
+    backup = resolve_config(config_path=backup_path, now_arg=cfg["as_of_str"])
+    root = backup["workspace_dir"]
+    live = paths(cfg)
+    # An external live store may be rebound inside the recovered copy.
+    if any(p and (root.is_relative_to(p) or p.is_relative_to(root))
+           for p in [cfg["workspace_dir"], *live.values()]):
+        raise ValueError("请选择与原工作区和各科目录独立的副本")
+    if backup["profile_path"].stat().st_nlink != 1:
+        raise ValueError("副本配置不能与其他文件共享")
+    def settings(c):
+        raw = json_file(c["profile_path"])
+        raw.pop("paths", None)
+        return raw
+    if settings(cfg) != settings(backup):
+        raise ValueError("副本的科目或配置与原工作区不同")
+    for key, copy in paths(backup).items():
+        if not copy or not live[key] or not copy.is_relative_to(root):
+            raise ValueError(f"{key} 未配置或副本仍引用外部路径，请在副本中重新绑定")
+        if inventory(live[key]) != inventory(copy):
+            raise ValueError(f"{key} 副本缺失或内容不一致")
+    recovered, _ = collect_data(backup)
+    if recovered["tables"] != model["tables"] or recovered["weekly"] != model["weekly"]:
+        raise ValueError("副本重开后的题库或周练与原库不同")
+
+
+def rows(path):
+    if not path.is_file():
+        return []
+    with path.open(encoding="utf-8-sig", newline="") as stream:
+        return list(csv.DictReader(stream))
+
+
+def one(records, **identity):
+    found = [r for r in records if all(r.get(k) == v for k, v in identity.items())]
+    return found[0] if len(found) == 1 else None
+
+
+def helpers(subject):
+    # Reuse official normalizers and validators without invoking main().
+    script = SKILL_ROOT.parent / SCRIPTS[subject]
+    if script.resolve() != script:
+        raise ValueError("技能脚本路径异常")
+    return runpy.run_path(str(script))
+
+
+def vocab_matches(root, records, counts):
+    logs = rows(root / "review_log.csv")
+    vocab = rows(root / "vocab.csv")
+    normalize = helpers("vocab")["normalize_word"]
+    for r in records:
+        word = normalize(r["word"])
+        phase = r.get("phase", "first")
+        log = one((x for x in logs if normalize(x["word"]) == word),
+                  session_id=r["session_id"].strip(), phase=phase)
+        entry = one(x for x in vocab if normalize(x["word"]) == word)
+        counts.append(int(entry.get("review_count") or 0) if entry else None)
+        yield bool(log and entry and log["result"] == r["result"]
+                   and log["quiz_type"] == r.get("quiz_type", "meaning")
+                   and log["error_type"] == r.get("error_type", "")
+                   and log["user_answer"] == r.get("answer", "")
+                   and log["expected"] == (r.get("expected") or entry["meaning"])
+                   and not (root / ".grade-pending").exists())
+
+
+def major_matches(path, body):
+    data = json_file(path)
+    batch = body["batch_id"]
+    request = {"op": "feedback", **{k: body[k] for k in ("batch_id", "date", "entries", "plan_id") if k in body}}
+    for index, entry in enumerate(body["entries"]):
+        event = one(data["events"], id=f"{batch}:{index}", qid=entry["id"],
+                    date=body["date"], version=entry["expected_version"],
+                    rating=entry["rating"], complete=entry["complete"],
+                    issue=entry.get("issue", ""), raw=entry.get("raw", ""))
+        yield bool(event and data.get("batches", {}).get(batch) == digest(request))
+
+
+def politics_matches(root, records):
+    questions = rows(root / "data/questions.csv")
+    attempts = rows(root / "data/attempts.csv")
+    normalize = helpers("politics")["normalize_record"]
+    for raw in records:
+        r = normalize(raw)
+        attempt = one(attempts, attempt_id=r["attempt_id"])
+        question = one(questions, question_id=r["question_id"])
+        yield bool(question and attempt and all(attempt[k] == r[k] for k in (
+            "question_id", "batch_id", "attempt_type", "timestamp", "my_answer",
+            "correct_answer", "root_cause", "lesson", "performance", "evidence_paths")))
+
+
+def math_matches(root, manifest):
+    mod = helpers("math")
+    snapshot = root / "记录快照.json"
+    tables = json_file(snapshot)["tables"] if snapshot.is_file() else []
+    items = [r for table in tables for r in table["rows"]]
+    norm = mod["_norm_text"]
+    def same(path, text):
+        return path.is_file() and norm(path.read_text(encoding="utf-8-sig")) == norm(text)
+    for op in manifest["operations"]:
+        expected = op["expected"]
+        body = str(expected.get("body") or "")
+        if op["kind"] == "summary":
+            key = str(op.get("key") or expected.get("page_id") or "summary").strip()
+            yield same(root / "正文/报告" / mod["report_name"](key), body)
+        elif op["kind"] in ("row", "transfer"):
+            props = expected["properties"]
+            key = mod["canon_ident"](op.get("stable_key") or mod["key"](props))
+            matches = [r for r in items if mod["key"](r) == key]
+            name = mod["body_name"](key)
+            stem = mod["cell"](props.get("题干"))
+            compare = mod["_norm_cmp_row"]
+            yield (len(matches) == 1 and mod["_rows_equal"](compare(matches[0], key), compare(props, key))[0]
+                   and same(root / "正文/错题" / name, body)
+                   and (not stem or same(root / "正文/题干" / name, stem))
+                   and not (root / ".manifest-pending.json").exists())
+        else:
+            raise ValueError("不支持核对该数学操作")
+
+
+def weekly_pairs(root, day):
+    validate = helpers("weekly")["validate_pair"]
+    for path in root.glob(f"manifest-{day}*.json"):
+        manifest = json_file(path)
+        page = root / ("weekly-review-" + path.stem[len("manifest-"):] + ".md")
+        if (page.is_file() and manifest.get("generated_date") == day
+                and manifest.get("artifact_kind") == "build"
+                and not validate(manifest, page.read_text(encoding="utf-8-sig"))):
+            yield path.name
+
+
+def evidence(cfg, action, body):
+    stores = cfg["stores"]
+    if action == "weekly-build":
+        pairs = sorted(weekly_pairs(cfg["weekly_output_dir"], body.get("now", cfg["as_of_str"])))
+        return {"matched": bool(pairs)}
+    if action == "reading-redo":
+        key = {k: str(body.get(k, "")) for k in ("year", "module", "unit", "variant", "item")}
+        if "exam" in body:
+            key["exam"] = body["exam"]
+        row = one(rows(stores["reading"] / "errors.csv"), **key)
+        return {"matched": bool(row and row["redo_status"] == body["status"]), "missing": row is None}
+    if action == "major-feedback":
+        matched = list(major_matches(stores["major"], body))
+    elif action == "vocab-grade":
+        counts = []
+        matched = list(vocab_matches(stores["vocab"], body["records"], counts))
+        return {"matched": bool(matched) and all(matched), "counts": counts}
+    elif action == "politics-upsert":
+        matched = list(politics_matches(stores["politics"], body["records"]))
+    elif action == "math-manifest":
+        matched = list(math_matches(stores["math"], body["manifest"]))
+    else:
+        raise ValueError("未知核对操作")
+    return {"matched": bool(matched) and all(matched)}

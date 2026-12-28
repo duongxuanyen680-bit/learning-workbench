@@ -31,7 +31,7 @@ import { createDesktopApiHandler } from "./desktop-api";
 import { HtmlRegistryStore } from "./html-registry";
 import { createKaoyanApiHandler, KaoyanService } from "./kaoyan-api";
 import { KaoyanBridge } from "./kaoyan-bridge";
-import { KaoyanConfigStore, type KaoyanConfig, type KaoyanConfigLoad } from "./kaoyan-config";
+import { KaoyanConfigStore, validateKaoyanConfig, type KaoyanConfig, type KaoyanConfigLoad } from "./kaoyan-config";
 import {
   HtmlBlockedTracker,
   LOCAL_HTML_SCHEME_PRIVILEGE,
@@ -869,18 +869,34 @@ function registerDesktopIpc(): void {
     return kaoyan.config.state;
   });
 
+  ipcMain.handle("workbench:kaoyan:config:preview", (event, input: unknown) => {
+    if (!isTrustedSender(event)) throw new Error("Forbidden sender");
+    return enqueueSwitch(async () => {
+      if (!runtime) return { message: "当前工作区不可用" };
+      const valid = await validateKaoyanConfig(input);
+      if ("message" in valid) return valid;
+      const preview = new KaoyanBridge();
+      try {
+        const result = await preview.request("inspect", valid.config);
+        return result.state === "ok" ? { paths: result.workspace.paths } : { message: result.message };
+      } finally {
+        await preview.close();
+      }
+    });
+  });
+
   // 保存即用户确认：校验通过后写入当前数据目录，并结束旧桥，下次请求按新配置启动。
   ipcMain.handle("workbench:kaoyan:config:save", (event, input: unknown): Promise<SaveKaoyanConfigResult> => {
     if (!isTrustedSender(event)) {
       throw new Error("Forbidden sender");
     }
+    const active = runtime;
     return enqueueSwitch(async () => {
-      if (!runtime) return { status: "rejected", message: "当前工作区不可用" };
-      const saved = await kaoyan.config.save(input);
+      if (!runtime || active !== runtime) return { status: "rejected", message: "当前工作区不可用" };
+      const saved = await kaoyan.saveConfig(input);
       if (!saved.ok) {
         return { status: "rejected", message: saved.message };
       }
-      await kaoyan.close();
       return { status: "saved", config: saved.config };
     });
   });
@@ -889,10 +905,10 @@ function registerDesktopIpc(): void {
     if (!isTrustedSender(event)) {
       throw new Error("Forbidden sender");
     }
+    const active = runtime;
     return enqueueSwitch(async () => {
-      if (!runtime) throw new Error("当前工作区不可用");
-      await kaoyan.config.clear();
-      await kaoyan.close();
+      if (!runtime || active !== runtime) throw new Error("当前工作区不可用");
+      await kaoyan.clearConfig();
       return { status: "cleared" };
     });
   });
@@ -1085,7 +1101,13 @@ async function initializeDesktop(): Promise<void> {
   const kaoyanApiFetch = createKaoyanApiHandler(kaoyan);
   installWorkbenchProtocol(
     protocol, currentRuntimeFetch, logApiOrigin, handleDesktopRequest,
-    (request) => runtime === null ? currentRuntimeFetch(request) : kaoyanApiFetch(request),
+    (request) => {
+      const active = runtime;
+      if (!active) return currentRuntimeFetch(request);
+      return enqueueSwitch(() => active === runtime
+        ? kaoyanApiFetch(request)
+        : Promise.resolve(new Response("Workspace changed", { status: 409 })));
+    },
   );
   installLocalHtmlProtocol(
     protocol,

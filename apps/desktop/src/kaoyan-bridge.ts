@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { pythonEnv, pythonProcess, stopTree } from "./kaoyan-process";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -6,13 +8,32 @@ import { resolvePythonLaunch } from "./kaoyan-actions";
 
 export type KaoyanBridgeMethod = "inspect" | "model" | "refresh";
 
+export interface WorkspaceInfo {
+  profile: string;
+  paths: Record<string, string>;
+  fingerprint: string;
+  python: string;
+  pythonVersion: string;
+  builderVersion: string;
+  scripts: Record<string, string>;
+  examDate: string | null;
+}
+
+export interface Evidence {
+  matched: boolean;
+  missing?: boolean;
+  counts?: number[];
+}
+
 export type KaoyanBridgeResult =
-  | { state: "ok"; inspect: KaoyanInspect; model: unknown; unchanged: boolean }
+  | { state: "ok"; inspect: KaoyanInspect; model: unknown; unchanged: boolean; workspace: WorkspaceInfo; evidence?: Evidence }
   | { state: "python-missing"; message: string }
   | { state: "error"; message: string };
 
 export interface KaoyanBridgeRequestOptions {
   knownHash?: string;
+  backup?: string;
+  check?: { action: string; body: Record<string, unknown> };
 }
 
 export interface KaoyanBridgeOptions {
@@ -29,6 +50,8 @@ interface BridgeResponse {
   inspect?: KaoyanInspect;
   model?: unknown;
   error?: string;
+  workspace?: WorkspaceInfo;
+  evidence?: Evidence;
 }
 
 class PythonMissingError extends Error {}
@@ -90,6 +113,7 @@ export class KaoyanBridge {
   private readonly scriptPath: string;
   private readonly timeoutMs: number;
   private child: ChildProcessWithoutNullStreams | null = null;
+  private exchanging: ChildProcessWithoutNullStreams | null = null;
   private childStderr: StderrRingBuffer = createStderrBuffer();
   private exited: Promise<void> = Promise.resolve();
   private skillsRoot = "";
@@ -132,26 +156,27 @@ export class KaoyanBridge {
     if (this.closed) {
       return { state: "error", message: "考研桥接已关闭" };
     }
-    if ((this.skillsRoot !== config.skillsRoot || this.pythonPath !== config.pythonPath) && this.child !== null) {
+    if ((this.profilePath !== config.profilePath || this.skillsRoot !== config.skillsRoot || this.pythonPath !== config.pythonPath) && this.child !== null) {
       await this.stopChild();
     }
     this.skillsRoot = config.skillsRoot;
     this.profilePath = config.profilePath;
     this.pythonPath = config.pythonPath;
     try {
-      return await this.runOnce(method, config.profilePath, options?.knownHash);
+      return await this.runOnce(method, config.profilePath, options);
     } catch (error) {
       if (error instanceof PythonMissingError) {
         return { state: "python-missing", message: error.message };
       }
       if (!(error instanceof BridgeProcessError)) {
+        await this.stopChild(true);
         return { state: "error", message: String(error) };
       }
-      // 子进程异常退出或超时：结束它，下一次尝试重启一次。
+      // 仅只读进程意外退出可重新启动。超时、协议错误立即隔离。
       await this.stopChild();
     }
     try {
-      return await this.runOnce(method, config.profilePath, options?.knownHash);
+      return await this.runOnce(method, config.profilePath, options);
     } catch (error) {
       if (error instanceof PythonMissingError) {
         return { state: "python-missing", message: error.message };
@@ -164,23 +189,26 @@ export class KaoyanBridge {
   private async runOnce(
     method: KaoyanBridgeMethod,
     profilePath: string,
-    knownHash?: string,
+    options?: KaoyanBridgeRequestOptions,
   ): Promise<KaoyanBridgeResult> {
     const child = this.child ?? (await this.startChild());
-    const payload: Record<string, unknown> = { method, profilePath };
-    if (typeof knownHash === "string" && knownHash !== "") {
-      payload.knownHash = knownHash;
-    }
+    const payload = { ...options, id: randomUUID(), method, profilePath };
     const response = await this.exchange(child, this.childStderr, payload);
     if (!response.ok) {
       return { state: "error", message: response.error ?? "考研数据读取失败" };
     }
-    if (response.inspect === undefined) {
-      return { state: "error", message: "考研桥接响应缺少 inspect" };
+    if (!response.inspect || !response.workspace || !response.inspect.input_hash ||
+        !response.workspace.fingerprint || !isRecord(response.workspace.paths) ||
+        (method !== "inspect" && !response.unchanged &&
+          (!isRecord(response.model) || response.model.input_hash !== response.inspect.input_hash ||
+            response.model.as_of !== response.inspect.as_of))) {
+      throw new Error("考研桥接响应缺少工作区或版本不一致");
     }
     return {
       state: "ok",
       inspect: response.inspect,
+      workspace: response.workspace,
+      evidence: response.evidence,
       model: response.model ?? null,
       unchanged: response.unchanged === true,
     };
@@ -199,19 +227,13 @@ export class KaoyanBridge {
     const inheritedPythonPath = process.env.PYTHONPATH?.trim();
     const pythonPath = inheritedPythonPath ? `${scriptsDir}${delimiter}${inheritedPythonPath}` : scriptsDir;
     return new Promise((resolve, reject) => {
-      const env: NodeJS.ProcessEnv = {
-        ...process.env,
-        PYTHONUTF8: "1",
-        PYTHONDONTWRITEBYTECODE: "1",
-        PYTHONPATH: pythonPath,
-        KAOYAN_PROFILE: this.profilePath,
-      };
+      const env = { ...pythonEnv(process.env, this.profilePath), PYTHONPATH: pythonPath };
       let child: ChildProcessWithoutNullStreams;
       try {
         child = spawn(launch.command, [...launch.prefixArgs, "-B", this.scriptPath], {
           env,
           stdio: ["pipe", "pipe", "pipe"],
-          windowsHide: true,
+          ...pythonProcess,
         });
       } catch (error) {
         reject(spawnFailure(error, launch.command));
@@ -233,6 +255,13 @@ export class KaoyanBridge {
           child.stdin.on("error", () => undefined);
           child.stderr.on("data", (chunk: Buffer | string) => {
             stderrBuf.push(chunk);
+          });
+          // 两个请求间出现的额外输出同样污染协议。
+          child.stdout.on("data", () => {
+            if (this.exchanging !== child && this.child === child) {
+              this.child = null;
+              stopTree(child);
+            }
           });
           this.child = child;
           this.childStderr = stderrBuf;
@@ -257,6 +286,7 @@ export class KaoyanBridge {
       let buffer = "";
       const cleanup = (): void => {
         clearTimeout(timer);
+        if (this.exchanging === child) this.exchanging = null;
         child.stdout.off("data", onData);
         child.off("close", onClose);
       };
@@ -269,7 +299,7 @@ export class KaoyanBridge {
         cleanup();
         try {
           const parsed: unknown = JSON.parse(buffer.slice(0, newline));
-          if (!isRecord(parsed) || typeof parsed.ok !== "boolean") {
+          if (buffer.slice(newline + 1) !== "" || !isRecord(parsed) || parsed.id !== payload.id || typeof parsed.ok !== "boolean") {
             reject(new Error("考研桥接响应格式无效"));
             return;
           }
@@ -278,6 +308,8 @@ export class KaoyanBridge {
             unchanged: parsed.unchanged === true,
             inspect: isRecord(parsed.inspect) ? (parsed.inspect as unknown as KaoyanInspect) : undefined,
             model: parsed.model,
+            workspace: isRecord(parsed.workspace) ? parsed.workspace as unknown as WorkspaceInfo : undefined,
+            evidence: isRecord(parsed.evidence) ? parsed.evidence as unknown as Evidence : undefined,
             error: typeof parsed.error === "string" ? parsed.error : undefined,
           });
         } catch (error) {
@@ -290,8 +322,9 @@ export class KaoyanBridge {
       };
       const timer = setTimeout(() => {
         cleanup();
-        reject(new BridgeProcessError(appendStderr(`Python 子进程响应超时（${this.timeoutMs}ms）`, stderrBuf)));
+        reject(new Error(appendStderr(`Python 子进程响应超时（${this.timeoutMs}ms）`, stderrBuf)));
       }, this.timeoutMs);
+      this.exchanging = child;
       child.stdout.setEncoding("utf8");
       child.stdout.on("data", onData);
       child.once("close", onClose);
@@ -304,37 +337,23 @@ export class KaoyanBridge {
     });
   }
 
-  private async stopChild(): Promise<void> {
+  private async stopChild(force = false): Promise<void> {
     const child = this.child;
     if (child === null) {
       return;
     }
     const exited = this.exited;
-    child.stdin.end();
-    if (await settledWithin(exited, STOP_GRACE_MS)) {
-      return;
+    if (!force) {
+      child.stdin.end();
+      if (await settledWithin(exited, STOP_GRACE_MS)) return;
     }
-    if (process.platform === "win32" && child.pid !== undefined) {
-      // Windows venv 启动器（PEP 397）会派生子 python.exe，单独 kill 父进程会留下孤儿进程。
-      try {
-        const killer = spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
-          stdio: "ignore",
-          windowsHide: true,
-        });
-        killer.once("error", () => child.kill("SIGKILL"));
-      } catch {
-        child.kill("SIGKILL");
-      }
-      if (await settledWithin(exited, STOP_GRACE_MS)) {
-        return;
-      }
+    stopTree(child);
+    if (!(await settledWithin(exited, STOP_GRACE_MS))) {
+      child.stdout.destroy();
+      child.stderr.destroy();
+      child.stdin.destroy();
+      if (this.child === child) this.child = null;
     }
-    child.kill("SIGTERM");
-    if (await settledWithin(exited, STOP_GRACE_MS)) {
-      return;
-    }
-    child.kill("SIGKILL");
-    await exited;
   }
 
   /** 结束子进程并等待退出，保证切换目录或退出应用后没有残留桥接进程。 */

@@ -1,3 +1,4 @@
+import { verifyFixture, boundBody } from "../scripts/kaoyan-test.mjs";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -438,6 +439,7 @@ test("M3 硬验收 1：六类写回只经白名单原生 CLI、写后界面回�
     const { app, page } = session;
     await waitForShell(page);
     assert.equal((await api(page, "/api/kaoyan/status")).body.state, "ready");
+    await verifyFixture(page, fixture.workspace);
 
     // 浏览阶段不改夹具
     for (const subject of ALL) await openSkillsTab(page, subject);
@@ -483,7 +485,7 @@ test("M3 硬验收 1：六类写回只经白名单原生 CLI、写后界面回�
     for (const action of ["reading-redo", "politics-upsert", "math-manifest", "weekly-build"]) {
       const beforeFiles = await treeSha256(ws);
       hashBefore = (await modelOf(page)).input_hash;
-      const res = await api(page, "/api/kaoyan/actions/" + action, postJson(BODIES[action]));
+      const res = await api(page, "/api/kaoyan/actions/" + action, postJson(await boundBody(page, BODIES[action])));
       assert.equal(res.status, 200, action + " 写回应成功：" + res.text.slice(0, 600));
       assert.equal(res.body.ok, true);
       assert.equal(res.body.action, action);
@@ -501,7 +503,8 @@ test("M3 硬验收 1：六类写回只经白名单原生 CLI、写后界面回�
         }
       }
     }
-    // 接口写回不经过界面，界面仍是上次加载的 model；再经抽屉走一次 reading 写回，题库行必须显示回读后的新状态
+    // 外部接口已更新台账，刷新基线后经抽屉再次写回。
+    await page.reload();
     assert.ok(action2ReadingCheck(await modelOf(page)), "reading-redo 后 reading-0 状态应为 重做已对");
     await openSkillsTab(page, "reading");
     assert.notEqual((await page.locator('[data-ky-row="reading-0"] td').nth(1).innerText()).trim(), "重做仍错", "reading-0 初始状态不应已是目标值");
@@ -533,7 +536,7 @@ test("M3 硬验收 1：六类写回只经白名单原生 CLI、写后界面回�
     const conflicts = ["VERSION_CONFLICT(ui)"];
     async function expectConflict(action, body, status, code, pattern, target) {
       const before = await treeSha256(target);
-      const res = await api(page, "/api/kaoyan/actions/" + action, postJson(body));
+      const res = await api(page, "/api/kaoyan/actions/" + action, postJson(await boundBody(page, body)));
       assert.equal(res.status, status, action + " " + code + "：" + res.text);
       assert.equal(res.body.error.code, code, res.text);
       assert.match(res.body.error.message, pattern, res.text);
@@ -579,7 +582,7 @@ test("M3 硬验收 1：六类写回只经白名单原生 CLI、写后界面回�
       const before = await treeSha256(dir);
       await writeFile(lock, JSON.stringify({ pid: process.pid, created: Math.round(Date.now()) / 1000 }) + "\n", "utf8");
       try {
-        const res = await api(page, "/api/kaoyan/actions/math-manifest", postJson(BODIES["math-manifest"]));
+        const res = await api(page, "/api/kaoyan/actions/math-manifest", postJson(await boundBody(page, BODIES["math-manifest"])));
         assert.equal(res.status, 409, res.text);
         assert.equal(res.body.error.code, "LOCK_CONFLICT", res.text);
         assert.match(res.body.error.message, /无法获取本地错题库写锁/);
@@ -704,7 +707,10 @@ test("M3 硬验收 1：六类写回只经白名单原生 CLI、写后界面回�
     tracker.registerSession(session);
     sessions.push(session);
     await waitForShell(session.page);
-    const positive = await api(session.page, "/api/kaoyan/actions/politics-upsert", postJson({ records: [{ ...POLITICS_RECORD, question_no: 7, batch_id: "m3-accept-pol-2" }] }));
+    await verifyFixture(session.page, fixture.workspace);
+    const positive = await api(session.page, "/api/kaoyan/actions/politics-upsert", postJson(await boundBody(session.page, {
+      records: [{ ...POLITICS_RECORD, question_no: 7, batch_id: "m3-accept-pol-2" }],
+    })));
     assert.equal(positive.status, 200, positive.text.slice(0, 400));
     tracker.snapshot();
     await session.close();
@@ -766,8 +772,9 @@ test("M3 硬验收 2：隔离副本上写回后 verify_repo.py --scope all 退�
     const { page } = session;
     await waitForShell(page);
     assert.equal((await api(page, "/api/kaoyan/status")).body.state, "ready");
+    await verifyFixture(page, fixture.workspace);
     for (const action of ACTIONS) {
-      const res = await api(page, "/api/kaoyan/actions/" + action, postJson(BODIES[action]));
+      const res = await api(page, "/api/kaoyan/actions/" + action, postJson(await boundBody(page, BODIES[action])));
       assert.equal(res.status, 200, action + " 写回应成功：" + res.text.slice(0, 600));
       assert.equal(res.body.cli.exitCode, 0);
     }

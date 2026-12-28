@@ -20,6 +20,7 @@ contextBridge.exposeInMainWorld(
     pickKaoyanSkillsRoot: () => ipcRenderer.invoke("workbench:kaoyan:pick-skills-root"),
     pickKaoyanPython: () => ipcRenderer.invoke("workbench:kaoyan:pick-python"),
     getKaoyanConfig: () => ipcRenderer.invoke("workbench:kaoyan:config:get"),
+    previewKaoyanConfig: (config: unknown) => ipcRenderer.invoke("workbench:kaoyan:config:preview", config),
     saveKaoyanConfig: (config: { profilePath: string; skillsRoot: string; pythonPath?: string }) =>
       ipcRenderer.invoke("workbench:kaoyan:config:save", config),
     clearKaoyanConfig: () => ipcRenderer.invoke("workbench:kaoyan:config:clear"),

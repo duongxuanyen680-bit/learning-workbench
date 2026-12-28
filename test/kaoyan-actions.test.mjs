@@ -125,6 +125,11 @@ async function post(handler, action, body, method = "POST") {
   return { status: response.status, body: await response.json() };
 }
 
+async function postBound(api, action, body, method) {
+  if (typeof body === "object") body = { ...body, operation: operation(await getModel(api)) };
+  return post(api, action, body, method);
+}
+
 async function getModel(handler) {
   const response = await handler(new Request("workbench://app/api/kaoyan/model"));
   return response.json();
@@ -258,6 +263,7 @@ test("舱 2 受控写回：六类成功、五类冲突拒绝且哈希不变、�
     process.env.WORKBENCH_TEST_DATE = "2026-12-26";
     const svc = await makeService(path.join(tmp, "data-all"), all.profilePath, skillsRoot, { pythonBin: logWrapper.pythonBin });
     services.push(svc);
+    await enableWrites(svc, all.workspace, path.join(tmp, "all-backup"));
     const api = createKaoyanApiHandler(svc);
     const ws = all.workspace;
     const targets = {
@@ -280,7 +286,7 @@ test("舱 2 受控写回：六类成功、五类冲突拒绝且哈希不变、�
     for (const action of ACTIONS) {
       const beforeFiles = await treeSha256(ws);
       const hashBefore = (await getModel(api)).input_hash;
-      const res = await post(api, action, bodies[action]);
+      const res = await postBound(api, action, bodies[action]);
       assert.equal(res.status, 200, action + " 应成功：" + JSON.stringify(res.body).slice(0, 600));
       assert.equal(res.body.ok, true);
       assert.equal(res.body.action, action);
@@ -298,13 +304,17 @@ test("舱 2 受控写回：六类成功、五类冲突拒绝且哈希不变、�
       assert.equal(typeof res.body.model.input_hash, "string");
       assert.notEqual(res.body.model.input_hash, hashBefore, action + " 回读 input_hash 未变化");
       assert.deepEqual(res.body.model, await getModel(api), action + " 回读模型与 GET model 不一致");
+      assert.equal(res.body.outcome, "written");
+      const duplicate = await postBound(api, action, bodies[action]);
+      assert.equal(duplicate.body.outcome, "already_processed", action + " 不得误报新增：" + JSON.stringify(duplicate.body.error));
+      assert.deepEqual(await treeSha256(ws), afterFiles, action + " 重复提交改变了台账");
       succeeded.push(action);
     }
     assert.deepEqual(succeeded, ACTIONS);
     // weekly 输出落在 profile 的 weekly_output_dir，而不是临时 cwd
     const weeklyFiles = await readdir(path.join(ws, "weekly-reviews"));
     assert.ok(weeklyFiles.includes("weekly-review-2026-12-25.md"), JSON.stringify(weeklyFiles));
-    const weeklyDefault = await post(api, "weekly-build", {});
+    const weeklyDefault = await postBound(api, "weekly-build", {});
     assert.equal(weeklyDefault.status, 200, JSON.stringify(weeklyDefault.body).slice(0, 600));
     assert.ok((await readdir(path.join(ws, "weekly-reviews"))).includes("manifest-2026-12-26.json"));
 
@@ -333,12 +343,12 @@ test("舱 2 受控写回：六类成功、五类冲突拒绝且哈希不变、�
     );
 
     // 方法与请求体边界
-    assert.equal((await post(api, "vocab-grade", {}, "GET")).status, 405);
-    assert.equal((await post(api, "no-such-action", {})).status, 404);
-    const badJson = await post(api, "vocab-grade", "{not json");
+    assert.equal((await postBound(api, "vocab-grade", {}, "GET")).status, 405);
+    assert.equal((await postBound(api, "no-such-action", {})).status, 404);
+    const badJson = await postBound(api, "vocab-grade", "{not json");
     assert.equal(badJson.status, 400);
     assert.equal(badJson.body.error.code, "BAD_REQUEST");
-    const missing = await post(api, "major-feedback", { batch_id: "x" });
+    const missing = await postBound(api, "major-feedback", { batch_id: "x" });
     assert.equal(missing.status, 400);
     assert.equal(missing.body.error.code, "BAD_REQUEST");
     // reading-redo：module / unit / item 缺失或为空 -> 400 BAD_REQUEST，且不启动 CLI
@@ -347,11 +357,11 @@ test("舱 2 受控写回：六类成功、五类冲突拒绝且哈希不变、�
     for (const key of ["module", "unit", "item"]) {
       const partial = { ...readingFull };
       delete partial[key];
-      const res = await post(api, "reading-redo", partial);
+      const res = await postBound(api, "reading-redo", partial);
       assert.equal(res.status, 400, "reading-redo 缺 " + key + "：" + JSON.stringify(res.body));
       assert.equal(res.body.error.code, "BAD_REQUEST");
     }
-    const emptyUnit = await post(api, "reading-redo", { ...readingFull, unit: "" });
+    const emptyUnit = await postBound(api, "reading-redo", { ...readingFull, unit: "" });
     assert.equal(emptyUnit.status, 400);
     assert.equal(emptyUnit.body.error.code, "BAD_REQUEST");
     assert.deepEqual(await treeSha256(path.join(ws, "data", "reading")), readingBefore);
@@ -362,7 +372,7 @@ test("舱 2 受控写回：六类成功、五类冲突拒绝且哈希不变、�
     {
       const store = path.join(ws, "data", "major", "recite-store.json");
       const before = await fileSha(store);
-      const res = await post(api, "major-feedback", { date: "2026-12-25", batch_id: "ui-major-conflict", entries: [{ id: "Q1", rating: "模糊", complete: true, expected_version: 99, issue: "", raw: "" }] });
+      const res = await postBound(api, "major-feedback", { date: "2026-12-25", batch_id: "ui-major-conflict", entries: [{ id: "Q1", rating: "模糊", complete: true, expected_version: 99, issue: "", raw: "" }] });
       assert.equal(res.status, 409, JSON.stringify(res.body));
       assert.equal(res.body.error.code, "VERSION_CONFLICT");
       assert.match(res.body.error.message, /答案版本已变化/);
@@ -374,7 +384,7 @@ test("舱 2 受控写回：六类成功、五类冲突拒绝且哈希不变、�
       const files = [path.join(ws, "data", "vocab", "vocab.csv"), path.join(ws, "data", "vocab", "review_log.csv")];
       const before = await Promise.all(files.map(fileSha));
       await mkdir(path.join(ws, "data", "vocab", ".grade-pending"));
-      const res = await post(api, "vocab-grade", bodies["vocab-grade"]);
+      const res = await postBound(api, "vocab-grade", bodies["vocab-grade"]);
       assert.equal(res.status, 409, JSON.stringify(res.body));
       assert.equal(res.body.error.code, "LOCK_CONFLICT");
       assert.match(res.body.error.message, /存在未完成或正在执行的评分/);
@@ -386,7 +396,7 @@ test("舱 2 受控写回：六类成功、五类冲突拒绝且哈希不变、�
     {
       const errors = path.join(ws, "data", "reading", "errors.csv");
       const before = await fileSha(errors);
-      const res = await post(api, "reading-redo", { exam: "en1", year: "2020", module: "阅读", unit: "Text 1", item: 21, status: "重做已对" });
+      const res = await postBound(api, "reading-redo", { exam: "en1", year: "2020", module: "阅读", unit: "Text 1", item: 21, status: "重做已对" });
       assert.equal(res.status, 409, JSON.stringify(res.body));
       assert.equal(res.body.error.code, "RECORD_COUNT");
       assert.match(res.body.error.message, /目标记录数量应为 1/);
@@ -397,7 +407,7 @@ test("舱 2 受控写回：六类成功、五类冲突拒绝且哈希不变、�
     {
       const dir = path.join(ws, "data", "politics");
       const before = await treeSha256(dir);
-      const res = await post(api, "politics-upsert", { records: [{ ...POLITICS_RECORD, confirmed: false, question_no: 3 }] });
+      const res = await postBound(api, "politics-upsert", { records: [{ ...POLITICS_RECORD, confirmed: false, question_no: 3 }] });
       assert.equal(res.status, 400, JSON.stringify(res.body));
       assert.equal(res.body.error.code, "NOT_CONFIRMED");
       assert.match(res.body.error.message, /confirmed=true/);
@@ -409,14 +419,14 @@ test("舱 2 受控写回：六类成功、五类冲突拒绝且哈希不变、�
       const dir = path.join(ws, "data", "math");
       const before = await treeSha256(dir);
       const conflict = mathManifest({ before: { properties: { 题目: "旧基线" }, body: "旧" }, mastery: "B｜主动复述" });
-      const res = await post(api, "math-manifest", { manifest: conflict });
+      const res = await postBound(api, "math-manifest", { manifest: conflict });
       assert.equal(res.status, 409, JSON.stringify(res.body));
       assert.equal(res.body.error.code, "MANIFEST_CONFLICT");
       assert.match(res.body.error.message, /CONFLICT:/);
       assert.deepEqual(await treeSha256(dir), before);
       const bad = mathManifest({ before: null, mastery: "C｜被动理解" });
       bad.manifest_hash = "0".repeat(64);
-      const res2 = await post(api, "math-manifest", { manifest: bad });
+      const res2 = await postBound(api, "math-manifest", { manifest: bad });
       assert.ok(res2.status === 409 || res2.status === 400, JSON.stringify(res2.body));
       assert.match(res2.body.error.message, /manifest_hash 校验失败/);
       assert.deepEqual(await treeSha256(dir), before);
@@ -432,7 +442,7 @@ test("舱 2 受控写回：六类成功、五类冲突拒绝且哈希不变、�
       // 锁内容为存活 PID 的 JSON（与 local_store.py 写入格式一致），否则会被当作陈旧锁回收
       await writeFile(lock, JSON.stringify({ pid: process.pid, created: Math.round(Date.now()) / 1000 }) + "\n", "utf8");
       try {
-        const res = await post(api, "math-manifest", bodies["math-manifest"]);
+        const res = await postBound(api, "math-manifest", bodies["math-manifest"]);
         assert.equal(res.status, 409, JSON.stringify(res.body));
         assert.equal(res.body.error.code, "LOCK_CONFLICT");
         assert.match(res.body.error.message, /无法获取本地错题库写锁/);
@@ -469,7 +479,8 @@ test("舱 2 受控写回：六类成功、五类冲突拒绝且哈希不变、�
     const onSvc = await makeService(path.join(tmp, "data-on"), all.profilePath, skillsRoot, { pythonBin: auditWrapper.pythonBin });
     services.push(onSvc);
     process.env.KAOYAN_DISABLED_DIR = path.join(ws, "data", "politics");
-    const positive = await post(createKaoyanApiHandler(onSvc), "politics-upsert", { records: [{ ...POLITICS_RECORD, question_no: 5, confirmed_concept: "实践观二" }] });
+    await enableWrites(onSvc, all.workspace, path.join(tmp, "on-backup"));
+    const positive = await postBound(createKaoyanApiHandler(onSvc), "politics-upsert", { records: [{ ...POLITICS_RECORD, question_no: 5, confirmed_concept: "实践观二" }] });
     assert.equal(positive.status, 200, JSON.stringify(positive.body).slice(0, 400));
     assert.ok(readFileSync(auditLog, "utf8").toLowerCase().includes(path.join(ws, "data", "politics").toLowerCase()), "阳性对照未触发 audit hook，钩子无效");
 
@@ -548,4 +559,174 @@ test("P0-1：受控写回共用 resolvePythonLaunch（坏自定义路径返 400 
     for (const s of services) await s.close().catch(() => undefined);
     await rm(tmp, { recursive: true, force: true });
   }
+});
+
+function operation(model, requestId = crypto.randomUUID()) {
+  return { workspaceId: model.binding.id, requestId, asOf: model.as_of, inputHash: model.input_hash };
+}
+
+async function enableWrites(service, workspace, backup) {
+  const model = (await service.model("model")).body;
+  assert.equal(model.binding.writable, false);
+  await cp(workspace, backup, { recursive: true });
+  const result = await service.verifyBackup(model.binding.id, path.join(backup, "profile.json"));
+  assert.equal(result.status, 200, JSON.stringify(result.body).slice(0, 500));
+}
+
+const grade = { records: [{ word: "obscure", result: "uncertain", session_id: "wo07", phase: "first" }] };
+
+test("07：宿主指向 B，绑定 A 后读取、写回、重复点击、重启和切换均隔离", async (t) => {
+  const tmp = await mkdtemp(path.join(realTmpdir(), "wo07-"));
+  const a = await seedWorkspace(path.join(tmp, "A"), ["vocab"]);
+  const b = await seedWorkspace(path.join(tmp, "B"), ["vocab"]);
+  for (const ws of [a, b]) await rm(path.join(ws.workspace, "data/vocab/.grade-pending"), { recursive: true });
+  const bVocab = path.join(b.workspace, "data/vocab");
+  await writeFile(path.join(bVocab, "vocab.csv"), (await readFile(path.join(bVocab, "vocab.csv"), "utf8")).replace("obscure", "other"));
+  const beforeB = await treeSha256(b.workspace);
+  const dir = path.join(tmp, "desktop");
+  const svc = await makeService(dir, a.profilePath, KAOYAN_REPO);
+  const api = createKaoyanApiHandler(svc);
+  const env = { KAOYAN_VOCAB_DATA_DIR: bVocab, KAOYAN_PROFILE: b.profilePath, WRITING_DATA_DIR: bVocab };
+  for (const [key, value] of Object.entries(env)) {
+    const old = process.env[key];
+    t.after(() => { if (old === undefined) delete process.env[key]; else process.env[key] = old; });
+    process.env[key] = value;
+  }
+  t.after(async () => { await svc.close(); await rm(tmp, { recursive: true, force: true }); });
+
+  const model = await getModel(api);
+  assert.equal(model.tables.vocab[0].title, "obscure");
+  assert.equal((await post(api, "vocab-grade", { ...grade, operation: operation(model) })).body.error.code, "READ_ONLY");
+  assert.notEqual((await svc.verifyBackup(model.binding.id, a.profilePath)).status, 200);
+  const damaged = path.join(tmp, "damaged");
+  await cp(a.workspace, damaged, { recursive: true });
+  await writeFile(path.join(damaged, "data/vocab/review_log.csv"), "");
+  assert.notEqual((await svc.verifyBackup(model.binding.id, path.join(damaged, "profile.json"))).status, 200);
+  assert.equal((await getModel(api)).binding.writable, false);
+  await enableWrites(svc, a.workspace, path.join(tmp, "backup"));
+  assert.equal((await post(api, "vocab-grade", grade)).body.error.code, "STALE_WORKSPACE");
+  const request = { ...grade, operation: operation(await getModel(api)) };
+  const [first, second] = await Promise.all([post(api, "vocab-grade", request), post(api, "vocab-grade", request)]);
+  assert.equal(first.body.outcome, "written", JSON.stringify(first.body.error));
+  assert.equal(second.body.outcome, "already_processed");
+  assert.equal((await post(api, "vocab-grade", { ...grade, operation: operation(await getModel(api)) })).body.outcome, "already_processed");
+  const log = path.join(a.workspace, "data/vocab/review_log.csv");
+  assert.equal((await readFile(log, "utf8")).split("wo07").length, 2);
+  const old = await getModel(api);
+  assert.equal((await post(api, "vocab-grade", { ...grade, operation: { ...operation(old), asOf: "2000-01-01" } })).body.error.code, "DATE_CHANGED");
+  await svc.close();
+  await svc.reload(dir);
+  assert.equal((await getModel(api)).input_hash, old.input_hash);
+  await svc.saveConfig({ profilePath: b.profilePath, skillsRoot: KAOYAN_REPO });
+  assert.equal((await post(api, "vocab-grade", request)).body.error.code, "STALE_WORKSPACE");
+  assert.deepEqual(await treeSha256(b.workspace), beforeB);
+});
+
+test("07：正式命令落盘后超时，关闭进程树、重启只对账不重复提交", async (t) => {
+  const tmp = await mkdtemp(path.join(realTmpdir(), "wo07-timeout-"));
+  const a = await seedWorkspace(path.join(tmp, "A"), ["vocab"]);
+  await rm(path.join(a.workspace, "data/vocab/.grade-pending"), { recursive: true });
+  const skillsRoot = path.join(tmp, "skills-copy");
+  await cp(KAOYAN_REPO, skillsRoot, { recursive: true });
+  const script = path.join(skillsRoot, "skills/kaoyan-vocab/scripts/review.py");
+  const cli = await readFile(script, "utf8");
+  const marker = path.join(tmp, "child-alive");
+  await writeFile(script, cli.replace("    raise SystemExit(main())", [
+    "    import subprocess",
+    "    code = main()",
+    "    subprocess.Popen([sys.executable, '-B', '-c', \"import sys,time,pathlib;time.sleep(2);pathlib.Path(sys.argv[1]).touch()\", " + JSON.stringify(marker) + "])",
+    "    time.sleep(60)",
+  ].join("\n")));
+  const dir = path.join(tmp, "desktop");
+  await mkdir(dir);
+  await writeFile(path.join(dir, "kaoyan-config.json"), JSON.stringify({ profilePath: a.profilePath, skillsRoot }));
+  const svc = new KaoyanService({
+    config: new KaoyanConfigStore(), createBridge: () => new KaoyanBridge({ scriptPath: BRIDGE_PY }), cliTimeoutMs: 1500,
+  });
+  t.after(async () => { await svc.close(); await rm(tmp, { recursive: true, force: true }); });
+  await svc.reload(dir);
+  await enableWrites(svc, a.workspace, path.join(tmp, "backup"));
+  const api = createKaoyanApiHandler(svc);
+  const op = operation(await getModel(api));
+  const response = await post(api, "vocab-grade", { ...grade, operation: op });
+  assert.equal(response.body.error.code, "UNCERTAIN");
+  assert.equal(response.body.cli.timedOut, true);
+  assert.equal(response.body.requestId, op.requestId);
+  assert.equal(response.body.ok, undefined);
+  await svc.close();
+  await svc.reload(dir);
+  const current = await getModel(api);
+  assert.equal(current.binding.pending, op.requestId);
+  assert.equal((await postBound(api, "vocab-grade", grade)).body.error.code, "UNCERTAIN");
+  assert.equal((await svc.reconcile(current.binding.id, op.requestId)).body.outcome, "already_processed");
+  const logs = await readFile(path.join(a.workspace, "data/vocab/review_log.csv"), "utf8");
+  assert.equal(logs.split("wo07").length, 2);
+  assert.equal((await getModel(api)).binding.pending, undefined);
+  await new Promise((done) => setTimeout(done, 2100));
+  assert.equal(existsSync(marker), false, "超时子进程仍在执行");
+});
+
+test("07：写回和换库排队，A 的结果只来自 A，旧请求不能进入 B", async (t) => {
+  const tmp = await mkdtemp(path.join(realTmpdir(), "wo07-switch-"));
+  const a = await seedWorkspace(path.join(tmp, "A"), ["reading"]);
+  const b = await seedWorkspace(path.join(tmp, "B"), ["reading"]);
+  const beforeB = await treeSha256(b.workspace);
+  const svc = await makeService(path.join(tmp, "desktop"), a.profilePath, KAOYAN_REPO);
+  t.after(async () => { await svc.close(); await rm(tmp, { recursive: true, force: true }); });
+  const api = createKaoyanApiHandler(svc);
+  const errors = path.join(a.workspace, "data/reading/errors.csv");
+  const [header, ...rows] = (await readFile(errors, "utf8")).trimEnd().split(/\r?\n/);
+  await enableWrites(svc, a.workspace, path.join(tmp, "backup"));
+  const old = await getModel(api);
+  const target = { exam: "en2", year: "2024", module: "新题型", unit: "新题型", variant: "多项对应", item: 41, status: "重做已对" };
+  await writeFile(errors, [header, ...rows.reverse()].join("\n") + "\n");
+  const stale = await post(api, "reading-redo", { ...target, operation: operation(old) });
+  assert.equal(stale.body.error.code, "VERSION_CONFLICT");
+  const request = { ...target, operation: operation(await getModel(api)) };
+  const write = svc.action("reading-redo", request);
+  const save = svc.saveConfig({ profilePath: b.profilePath, skillsRoot: KAOYAN_REPO });
+  const late = svc.action("reading-redo", request);
+  const result = await write;
+  assert.equal(result.body.outcome, "written");
+  assert.equal(result.body.model.binding.id, old.binding.id);
+  assert.equal(result.body.model.tables.reading.find((r) => String(r.item_no) === "41").status, "重做已对");
+  assert.equal((await save).ok, true);
+  assert.equal((await late).body.error.code, "STALE_WORKSPACE");
+  assert.deepEqual(await treeSha256(b.workspace), beforeB);
+});
+
+test("07：外置科目只用已核验的路径，空成功和无关变更均不能冒充写入", async (t) => {
+  const tmp = await mkdtemp(path.join(realTmpdir(), "wo07-external-"));
+  const a = await seedWorkspace(path.join(tmp, "A"), ["vocab"]);
+  await rm(path.join(a.workspace, "data/vocab/.grade-pending"), { recursive: true });
+  const external = path.join(tmp, "external");
+  await cp(path.join(a.workspace, "data/vocab"), external, { recursive: true });
+  const backup = path.join(tmp, "backup");
+  await cp(a.workspace, backup, { recursive: true });
+  const profile = JSON.parse(await readFile(a.profilePath, "utf8"));
+  profile.paths.vocab_dir = external;
+  await writeFile(a.profilePath, JSON.stringify(profile));
+  const skillsRoot = path.join(tmp, "skills-copy");
+  await cp(KAOYAN_REPO, skillsRoot, { recursive: true });
+  const script = path.join(skillsRoot, "skills/kaoyan-vocab/scripts/review.py");
+  await writeFile(script, (await readFile(script, "utf8")).replace("    raise SystemExit(main())", [
+    "    unrelated = Path(os.environ['KAOYAN_VOCAB_DATA_DIR']) / 'vocab.csv'",
+    "    unrelated.write_bytes(unrelated.read_bytes().replace(b'yield', b'other'))",
+    "    print('obscure: first uncertain; ok')",
+  ].join("\n")));
+  const svc = await makeService(path.join(tmp, "desktop"), a.profilePath, skillsRoot);
+  t.after(async () => { await svc.close(); await rm(tmp, { recursive: true, force: true }); });
+  const api = createKaoyanApiHandler(svc);
+  const current = await getModel(api);
+  assert.equal(current.binding.paths.vocab, external);
+  const restored = path.join(backup, "profile.json");
+  assert.equal((await svc.verifyBackup(current.binding.id, restored)).status, 200);
+  const response = await postBound(api, "vocab-grade", grade);
+  assert.equal(response.body.cli.exitCode, 0);
+  assert.equal(response.body.error.code, "UNCERTAIN");
+  const next = await getModel(api);
+  assert.notEqual(next.input_hash, current.input_hash);
+  assert.equal(next.binding.writable, false);
+  assert.equal((await svc.reconcile(next.binding.id, next.binding.pending)).body.error.code, "UNCERTAIN");
+  assert.equal(await fileSha(path.join(a.workspace, "data/vocab/vocab.csv")), await fileSha(path.join(backup, "data/vocab/vocab.csv")));
 });

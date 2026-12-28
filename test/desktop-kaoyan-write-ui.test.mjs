@@ -271,6 +271,34 @@ test("桌面舱 2 写回界面：六类写回成功后按回读 model 刷新、�
     assert.equal((await page.locator("[data-ky-settings] h2").innerText()).trim(), "考研数据（受控写回）");
     assert.deepEqual(await treeSha256(fixture.workspace), browseBefore, "只浏览不应改动夹具");
 
+    // 预览不会更改配置。重新确认路径后仍需核验副本。
+    const settings = page.locator("[data-ky-settings]");
+    await settings.locator("[data-ky-verify]").waitFor({ timeout: 15000 });
+    const previous = await modelOf(page);
+    assert.equal(previous.binding.writable, false);
+    await session.app.evaluate(({ dialog }, file) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [file] });
+    }, fixture.profilePath);
+    await settings.getByRole("button", { name: "选择 profile.json", exact: true }).click();
+    await settings.getByRole("button", { name: "预览路径", exact: true }).click();
+    await settings.getByRole("button", { name: "确认路径并保存" }).waitFor({ timeout: 15000 });
+    assert.ok((await settings.locator("[data-ky-config]").innerText()).includes(previous.binding.paths.vocab));
+    assert.equal((await modelOf(page)).binding.id, previous.binding.id);
+    await settings.getByRole("button", { name: "确认路径并保存" }).click();
+    await settings.getByText("已保存配置", { exact: true }).waitFor({ timeout: 15000 });
+    const saved = await modelOf(page);
+    assert.notEqual(saved.binding.id, previous.binding.id);
+    assert.equal(saved.binding.writable, false);
+
+    // 通过设置页选择独立恢复的副本。本次连接才有写权限。
+    const backup = path.join(tmp, "recovered");
+    await cp(fixture.workspace, backup, { recursive: true });
+    await session.app.evaluate(({ dialog }, file) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [file] });
+    }, path.join(backup, "profile.json"));
+    await page.locator("[data-ky-verify]").click();
+    await page.getByText("副本已核验，本次连接可写回", { exact: true }).waitFor({ timeout: 15000 });
+
     // 1. vocab 抽屉点「模糊」
     const vocabCsv = path.join(fixture.workspace, "data", "vocab", "vocab.csv");
     const vocabBefore = await fileSha(vocabCsv);
@@ -343,6 +371,7 @@ test("桌面舱 2 写回界面：六类写回成功后按回读 model 刷新、�
     assert.equal(await fileSha(readingErrors), readingConflictBefore, "冲突后 reading errors.csv 不应变化");
     await drawer.getByRole("button", { name: "关闭", exact: true }).click();
 
+    await page.reload(); // 重新获取上两次外部修改后的基线。
     // 6. 政治表单：不勾选 confirmed 不发请求；勾选后成功写入
     await openSkillsTab(page, "politics");
     const polForm = page.locator("[data-ky-politics-form]");
