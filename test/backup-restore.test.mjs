@@ -13,7 +13,7 @@ import { realTmpdir } from "../scripts/test-helpers.mjs";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 register(pathToFileURL(path.join(root, "scripts", "load-ts.mjs")));
 const {
-  expiredDailyBackups, listBackups, openLocalRuntime, pruneDailyBackups, readRestoreRecord, restoreWorkspace, verifyBackup,
+  acquireWorkspaceLock, expiredDailyBackups, listBackups, openLocalRuntime, pruneDailyBackups, readRestoreRecord, restoreWorkspace, verifyBackup,
 } = await import("@workbench/local-runtime");
 const { migrateDataDir } = await import(pathToFileURL(path.join(root, "apps", "desktop", "src", "data-dir.ts")).href);
 
@@ -512,6 +512,51 @@ test("定时清理改动数据库后会触发下一次每日备份", async () =>
   const second = await newest();
   assert.notEqual(second.id, first.id);
   assert.equal(dump(path.join(second.path, "data")).pages.some((row) => row.includes(page.id)), false);
+  assert.deepEqual(failures, []);
+  await runtime.close();
+});
+test("恢复从写入到试打开和回滚都持有目标锁，其他实例不能中途打开", async () => {
+  const { runtime } = await smallLibrary();
+  const { backup } = await backupOf(runtime, await makeDir("backups"));
+  await runtime.close();
+  // 试打开前读取 assetsDir，借此在交接时刻尝试抢占目标目录。
+  const restoreWith = (targetDir, assetsDir) => restoreWorkspace({
+    backupDir: backup.path, targetDir, migrationsDir, get assetsDir() { return assetsDir(); },
+  });
+  const target = await makeDir("contended");
+  let rival;
+  const { report } = await restoreWith(target, () => {
+    rival ??= acquireWorkspaceLock(target);
+    return path.join(base, "assets");
+  });
+  assert.equal((await rival).ok, false);
+  assert.equal(report.opened, true);
+
+  const failed = await makeDir("rolled-back");
+  await assert.rejects(restoreWith(failed, () => {
+    rival = acquireWorkspaceLock(failed);
+    throw new Error("试打开失败");
+  }), /试打开失败/);
+  assert.equal((await rival).ok, false);
+  assert.deepEqual(await readdir(failed), []);
+  const free = await acquireWorkspaceLock(failed);
+  assert.equal(free.ok, true);
+  await free.handle.release();
+});
+
+test("更换备份位置后，即使资料没有变化也会在新位置生成每日备份", async () => {
+  const { dir, runtime } = await smallLibrary();
+  const { service, newest, later, failures } = await dailyService(dir, runtime);
+  await service.checkDaily();
+  const first = await newest();
+  const moved = await makeDir("moved");
+  assert.deepEqual(await service.setRoot(moved), { status: "done" });
+  await service.checkDaily(later(1));
+  const backups = await listBackups(moved);
+  assert.deepEqual(backups.map((item) => [item.kind, item.state]), [["daily", "ok"]]);
+  assert.equal((await newest()).id, first.id);
+  await service.checkDaily(later(2));
+  assert.equal((await listBackups(moved))[0].id, backups[0].id);
   assert.deepEqual(failures, []);
   await runtime.close();
 });

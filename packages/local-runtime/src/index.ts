@@ -10,7 +10,7 @@ import { startHttpServer, type FetchHandler, type LocalHttpServer, type StartHtt
 import { codedError } from "./verified-copy";
 import { applyMigrations, databaseChanges, inspectSqliteBeforeOpen, pendingUpgradeCount } from "./migrate";
 import {
-  createBackup, discardRestored, holdableObjects, readRestoreRecord, restoreBackup, UpgradeBackupError, writeRestoreRecord,
+  createBackup, holdableObjects, readRestoreRecord, restoreBackup, UpgradeBackupError, writeRestoreRecord,
   type BackupOptions, type BackupResult, type BackupSource, type RestoreOptions, type RestoreRecord,
 } from "./backup";
 import { createMirrorWriter, type MirrorStatus } from "./mirror";
@@ -27,7 +27,7 @@ export { openSqliteD1, querySqlite, type SqliteD1 };
 export { applyMigrations, DatabaseCorruptError, SchemaVersionTooNewError, inspectSqliteBeforeOpen } from "./migrate";
 export {
   BACKUP_MANIFEST_FILE, BackupDamagedError, configFingerprint, DAILY_KEEP, expiredDailyBackups, hasDailyBackupOn, isBackupData, isInside,
-  listBackups, pruneDailyBackups, readRestoreRecord, RESTORE_RECORD_FILE, RESTORE_REPORT_FILE, restoreBackup, sameVolume,
+  listBackups, pruneDailyBackups, readRestoreRecord, RESTORE_RECORD_FILE, RESTORE_REPORT_FILE, sameVolume,
   UpgradeBackupError, verifyBackup, WEEKLY_KEEP, writeRestoreRecord,
   type BackupKind, type BackupManifest, type BackupOptions, type BackupProgress, type BackupResult, type BackupSummary,
   type CoverageItem, type ExternalKind, type RestoreOptions, type RestoreRecord, type RestoreReport,
@@ -266,14 +266,12 @@ async function openLockedRuntime(
 }
 
 /** 恢复到空目录，再用当前程序实际打开并读取一次。失败时清除本次放入目标的内容。 */
-export async function restoreWorkspace(options: RestoreOptions & { assetsDir: string }): Promise<RestoreRecord> {
+export function restoreWorkspace(options: RestoreOptions & { assetsDir: string }): Promise<RestoreRecord> {
   const started = Date.now();
-  await restoreBackup(options);
-  const { targetDir } = options;
-  try {
+  return restoreBackup(options, async (lock) => {
     const opened = await openLocalRuntime({
-      dataDir: targetDir, assetsDir: options.assetsDir, migrationsDir: options.migrationsDir,
-      mode: "prod", sqliteFileName: "workbench.sqlite",
+      dataDir: lock.canonicalDir, assetsDir: options.assetsDir, migrationsDir: options.migrationsDir,
+      mode: "prod", sqliteFileName: "workbench.sqlite", lock,
     });
     try {
       const response = await opened.fetch(new Request("http://127.0.0.1/api/pages"));
@@ -282,13 +280,10 @@ export async function restoreWorkspace(options: RestoreOptions & { assetsDir: st
     } finally {
       await opened.close();
     }
-    const record = (await readRestoreRecord(targetDir))!;
+    const record = (await readRestoreRecord(lock.canonicalDir))!;
     record.report.opened = true;
     record.report.durationMs = Date.now() - started;
-    await writeRestoreRecord(targetDir, record);
+    await writeRestoreRecord(lock.canonicalDir, record);
     return record;
-  } catch (error) {
-    await discardRestored(targetDir).catch(() => undefined);
-    throw error;
-  }
+  });
 }

@@ -12,7 +12,7 @@ import {
   assertFreeSpace, clearStagingMarker, codedError, copyVerified, createStaging, hashFile, removeStaleStaging,
   removeTree, renameSettled, SourceReadError, writeNewFile, type CopyIo, type FileDigest,
 } from "./verified-copy";
-import { acquireWorkspaceLock, normalizeCompareKey } from "./workspace-lock";
+import { acquireWorkspaceLock, normalizeCompareKey, type WorkspaceLockHandle } from "./workspace-lock";
 import { inspectWorkspaceDirectory, WORKSPACE_META_FILE } from "./workspace-meta";
 
 export const BACKUP_MANIFEST_FILE = "manifest.json";
@@ -595,7 +595,7 @@ function renderReport(report: RestoreReport): string {
 }
 
 /** 目标目录在恢复前必须为空，因此可以安全清除本次恢复放入的条目。 */
-export async function discardRestored(targetDir: string): Promise<void> {
+async function discardRestored(targetDir: string): Promise<void> {
   const { metadata } = await inspectWorkspaceDirectory(targetDir);
   const names = [DATABASE, DATABASE + "-wal", DATABASE + "-shm", "blobs", WORKSPACE_META_FILE,
     RESTORE_RECORD_FILE, RESTORE_REPORT_FILE, metadata?.mirrorDir ?? "mirror"];
@@ -606,7 +606,10 @@ async function assertAbsent(path: string): Promise<void> {
   if (await lstatIfPresent(path)) throw codedError("EEXIST", "目标目录在恢复期间出现了其他文件");
 }
 
-export async function restoreBackup(options: RestoreOptions): Promise<RestoreRecord> {
+/** 文件就位、试打开和失败回滚共用同一把目标锁，其他实例不能在中途打开目标目录。 */
+export async function restoreBackup(
+  options: RestoreOptions, tryOpen: (lock: WorkspaceLockHandle) => Promise<RestoreRecord>,
+): Promise<RestoreRecord> {
   const started = Date.now();
   const { signal, io } = options;
   const backupDir = await realpath(options.backupDir);
@@ -621,6 +624,7 @@ export async function restoreBackup(options: RestoreOptions): Promise<RestoreRec
   if (!lock.ok) throw codedError("LOCKED", "目标目录正在被另一实例使用");
   let staging: string | undefined;
   const placed: string[] = [];
+  let complete = false;
   try {
     await removeStaleStaging(targetDir, RESTORE_STAGING, "restore");
     if ((await inspectWorkspaceDirectory(targetDir)).existingEntries.length) {
@@ -700,9 +704,11 @@ export async function restoreBackup(options: RestoreOptions): Promise<RestoreRec
     // 数据库最后就位，中断时目标目录不会被当成可用工作区。
     await place(DATABASE, join(data, DATABASE));
     await removeTree(staging);
-    return record;
+    complete = true;
+    return await tryOpen(lock.handle);
   } catch (error) {
-    for (const path of placed.reverse()) await removeTree(path).catch(() => undefined);
+    if (complete) await discardRestored(targetDir).catch(() => undefined);
+    else for (const path of placed.reverse()) await removeTree(path).catch(() => undefined);
     if (staging) await removeTree(staging).catch(() => undefined);
     throw error;
   } finally {
