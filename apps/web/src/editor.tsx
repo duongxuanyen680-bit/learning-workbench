@@ -988,6 +988,16 @@ function orderServer(blocks: readonly ServerBlock[]): ServerBlock[] {
   return out;
 }
 
+function visibleProps(type: string, props: Record<string, unknown>) {
+  // BlockNote materializes defaults on undo, even when older server rows omit them.
+  const spec = schema.blockSchema[type as keyof typeof schema.blockSchema];
+  const result = { ...props };
+  for (const [name, property] of Object.entries(spec?.propSchema ?? {})) {
+    if (result[name] === property.default) delete result[name];
+  }
+  return canon(result);
+}
+
 function sameVisible(server: readonly ServerBlock[], local: readonly Snap[]): boolean {
   const filtered = local.filter((row) => !emptyUnsaved(row, local));
   const ordered = orderServer(server);
@@ -1000,7 +1010,8 @@ function sameVisible(server: readonly ServerBlock[], local: readonly Snap[]): bo
     if (left.id !== right.id || left.parentBlockId !== right.parentBlockId || left.type !== right.type) {
       return false;
     }
-    if (canon(normalize(left.props)) !== canon(right.props) || canon(canonicalContent(left.type, left.content)) !== canon(right.content)) {
+    if (visibleProps(left.type, left.props) !== visibleProps(right.type, right.props)
+      || canon(canonicalContent(left.type, left.content)) !== canon(right.content)) {
       return false;
     }
   }
@@ -1599,7 +1610,8 @@ function EditorSession({
       enqueue();
     }
     const unregister = registerEditor({
-      pending: () => !leaveWithDraft.current && (committed.current !== revision.current || !!creating.current),
+      pending: () => queue.pending() || !!creating.current || !!writing.current
+        || (!leaveWithDraft.current && committed.current !== revision.current),
       async flush() {
         await creating.current;
         await queue.settled();

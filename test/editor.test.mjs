@@ -1474,3 +1474,45 @@ test("06 真实编辑器粘贴 49、50、51、500 段，每次整组提交并可
     await page.close();
   }
 });
+
+test("06 重开时忽略仅补全默认样式的重复草稿，保留真正的样式变更", async () => {
+  const created = await createPage("草稿样式");
+  const page = await browser.newPage();
+  try {
+    const stored = paragraph("default-props", "a0", "正文相同");
+    await putBlocks(created.id, [stored]);
+    await openPage(page, created.id);
+    // Simulate a crash between committing an undo and clearing the local checkpoint.
+    async function seed(color) {
+      await page.evaluate(async ({ id, stored, color }) => {
+        const db = await new Promise((resolve, reject) => {
+          const open = indexedDB.open("workbench-editor");
+          open.onsuccess = () => resolve(open.result);
+          open.onerror = () => reject(open.error);
+        });
+        const tx = db.transaction("drafts", "readwrite");
+        tx.objectStore("drafts").put({
+          key: JSON.stringify([null, null, id, "body"]) + "/undo",
+          schema: 1, revision: 2, persistedAt: Date.now(), base: JSON.stringify([[stored.id, 1]]),
+          value: [{ ...stored, version: 1, loaded: true, props: {
+            backgroundColor: "default", textColor: color, textAlignment: "left",
+          } }],
+        });
+        await new Promise((resolve, reject) => {
+          tx.oncomplete = () => resolve();
+          tx.onabort = () => reject(tx.error);
+        });
+        db.close();
+      }, { id: created.id, stored, color });
+    }
+    await seed("default");
+    await page.reload();
+    await page.locator(".bn-editor").getByText("正文相同", { exact: true }).waitFor();
+    await seed("red");
+    await page.reload();
+    await page.getByRole("button", { name: "恢复草稿" }).waitFor();
+    assert.deepEqual((await getBlocks(created.id))[0].props, {});
+  } finally {
+    await page.close();
+  }
+});

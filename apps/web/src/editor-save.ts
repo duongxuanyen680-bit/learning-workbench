@@ -31,6 +31,11 @@ export async function requireSaved() {
   if (!(await flushEditors())) throw new Error("请先处理未保存的更改");
 }
 
+// Keep the original event turn for clean editors, including reentrant menu actions.
+export function afterSaved<T>(action: () => Promise<T>): Promise<T> {
+  return hasPendingEdits() ? requireSaved().then(action) : action();
+}
+
 export interface Draft<T> {
   key: string;
   schema: 1;

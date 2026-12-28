@@ -640,6 +640,11 @@ function remapPropertyConfig(
       }
       record.relation = body;
     }
+    const formula = record.formula;
+    if (typeof formula === "object" && formula !== null && "source" in formula && typeof formula.source === "string") {
+      // Stored formulas contain property IDs. Only rewrite prop(...) arguments, never text literals.
+      record.formula = { ...formula, source: displayFormula(formula.source, (id) => propertyIds.get(id) ?? null) };
+    }
     const rollup = record.rollup;
     if (typeof rollup === "object" && rollup !== null && !Array.isArray(rollup)) {
       const body = { ...(rollup as Record<string, unknown>) };

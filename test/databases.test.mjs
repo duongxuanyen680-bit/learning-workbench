@@ -688,7 +688,13 @@ describe("databases", { concurrency: false }, () => {
     const host = await createPage(USER_A, { title: "整页原子复制" });
     const db = await createDatabase(USER_A, host.id, "inline");
     const prop = await addProperty(USER_A, db.id, { name: "摘要", type: "text" });
+    const number = await addProperty(USER_A, db.id, { name: "数量", type: "number" });
+    const doubled = await addProperty(USER_A, db.id, {
+      name: "翻倍", type: "formula", formula: { source: 'prop("数量") * 2' },
+    });
     const row = await addRow(USER_A, db.id, "复制行");
+    await writeCell(USER_A, db.id, row.id, number.id, 3);
+    assert.equal(rowByTitle(await rowsOf(USER_A, db.id), "复制行").cells[doubled.id], 6);
     await writeCell(USER_A, db.id, row.id, prop.id, "原值");
     assert.equal((await putBlocks(USER_A, row.id, [block({ id: "copy-row-text", content: "行内文字" })])).status, 200);
     assert.equal((await putBlocks(USER_A, host.id, [block({
@@ -715,7 +721,17 @@ describe("databases", { concurrency: false }, () => {
     assert.notEqual(nextId, db.id);
     const next = rowByTitle(await rowsOf(USER_A, nextId), "复制行");
     assert.notEqual(next.id, row.id);
-    const nextProp = Object.keys(next.cells)[0];
+    const columns = (await databaseOf(USER_A, nextId)).properties;
+    const nextProp = columns.find((col) => col.name === "摘要").id;
+    const nextNumber = columns.find((col) => col.name === "数量").id;
+    const nextFormula = columns.find((col) => col.name === "翻倍");
+    assert.notEqual(nextNumber, number.id);
+    assert.notEqual(nextFormula.id, doubled.id);
+    assert.equal(next.cells[nextFormula.id], 6);
+    assert.equal(nextFormula.formula.source, 'prop("数量") * 2');
+    await writeCell(USER_A, nextId, next.id, nextNumber, 7);
+    assert.equal(rowByTitle(await rowsOf(USER_A, nextId), "复制行").cells[nextFormula.id], 14);
+    assert.equal(rowByTitle(await rowsOf(USER_A, db.id), "复制行").cells[doubled.id], 6);
     assert.notEqual(nextProp, prop.id);
     assert.equal(next.cells[nextProp], "原值");
     assert.match((await send(USER_A, `/api/pages/${next.id}/blocks`)).text, /行内文字/);
