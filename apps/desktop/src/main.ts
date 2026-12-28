@@ -621,9 +621,9 @@ function createMainWindow(preloadPath: string): BrowserWindow {
     }
   });
   win.webContents.on("will-prevent-unload", () => reloadAfterSave());
-  win.webContents.on("did-start-navigation", (details) => {
-    if (details.isMainFrame && !details.isSameDocument) resetSaveClient(win);
-  });
+  // A blocked or cancelled navigation still emits did-start-navigation. The current
+  // document owns the save handler until a replacement main document commits.
+  win.webContents.on("did-navigate", () => resetSaveClient(win));
   win.webContents.on("render-process-gone", () => resetSaveClient(win));
   win.on("closed", () => resetSaveClient(win));
 

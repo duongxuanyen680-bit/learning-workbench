@@ -258,6 +258,15 @@ test("06 快速关窗、重载和强制终止后重开，已确认的正文和�
     const { page } = session;
     await waitForShell(page);
     if (!id) {
+      // A rejected navigation must not unregister the still-visible editor before close.
+      await session.app.evaluate(({ BrowserWindow }) => {
+        BrowserWindow.getAllWindows()[0].webContents.once("did-start-navigation", (event) => {
+          process.stdout.write("WO06_NAV " + event.url + "\n");
+        });
+      });
+      await page.evaluate(() => { location.assign("https://example.com/"); });
+      await until(() => session.stdoutLines.includes("WO06_NAV https://example.com/"), "已拦截外部跳转");
+      assert.equal(await page.evaluate(() => location.origin), "workbench://app");
       const created = await api(page, "/api/pages", jsonInit("POST", { title: "退出前" }));
       assert.equal(created.status, 201, created.text);
       id = created.body.id;
