@@ -7,6 +7,7 @@
 | 验收项 | 状态 | 证据 |
 | --- | --- | --- |
 | A1 陌生目录中的手工文件不变 | 通过 | `mirror.test`，便携包 `candidate/trial` |
+| A1 镜像清单暂时无法更新后可恢复，外部改动仍保留 | 通过 | `mirror.test` |
 | A1 同一资料库至多一个写者 | 通过 | `desktop-data-dir`、`desktop-shell` 的单实例用例 |
 | A1 盘符移除后保留原指针 | 通过 | `candidate/trial` 用虚拟盘符移除后重启，接回后重试打开 |
 | A2 100 至 800 毫秒内切页、关窗、重开 | 通过 | `editor.test`、`desktop-mirror` |

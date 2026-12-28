@@ -2,10 +2,11 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import { register } from "node:module";
+import fsPromises from "node:fs/promises";
+import { register, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -545,6 +546,82 @@ test("A1 陌生目录保护：已有 mirror/ 下的手工文件与未知子目�
   }
 });
 
+test("镜像清单更新失败或中断后，下一轮仍能认出自己写出的文件，外部改动照旧保留", async () => {
+  const dataDir = await makeDataDir("workbench-mirror-unrecorded-");
+  const root = path.join(dataDir, "mirror");
+  const manifest = path.join(root, MIRROR_MANIFEST_FILE);
+  const hidden = path.join(dataDir, "manifest-saved");
+  let runtime = await openRuntime(dataDir, "prod");
+  /** 让清单替换失败，其余文件照常写出。 */
+  const failManifest = async (change) => {
+    const saved = await readFile(manifest);
+    const originalRename = fsPromises.rename;
+    mock.method(fsPromises, "rename", async (from, to) => {
+      if (to === manifest) throw Object.assign(new Error("占用"), { code: "EIO" });
+      return originalRename(from, to);
+    });
+    syncBuiltinESMExports();
+    try {
+      await change();
+      const status = await runtime.rebuildMirror();
+      assert.equal(status.errorCode, "EIO");
+      assert.deepEqual(await readFile(manifest), saved);
+    } finally {
+      mock.restoreAll();
+      syncBuiltinESMExports();
+    }
+  };
+  try {
+    await runtime.rebuildMirror();
+    let pageId;
+    await failManifest(async () => { pageId = await createPage(runtime, "第一版"); });
+    const managed = path.join(root, "pages", pageId + ".md");
+    assert.match(await readFile(managed, "utf8"), /第一版/);
+
+    // 同一进程内，内容又有变化时仍应更新。
+    const renamed = await call(runtime, "PATCH", "/api/pages/" + pageId, { title: "第二版" });
+    assert.equal(renamed.status, 200, renamed.text);
+    let status = await runtime.rebuildMirror();
+    assert.deepEqual([status.lastError, status.conflicts], [null, []]);
+    assert.match(await readFile(managed, "utf8"), /第二版/);
+
+    // 写出文件后进程中断：清单停在旧版，重开后按相同内容补记。
+    await writeFile(hidden, await readFile(manifest));
+    const third = await call(runtime, "PATCH", "/api/pages/" + pageId, { title: "第三版" });
+    assert.equal(third.status, 200, third.text);
+    await runtime.close();
+    await writeFile(manifest, await readFile(hidden));
+    runtime = await openRuntime(dataDir, "prod");
+    status = await runtime.rebuildMirror();
+    assert.deepEqual([status.lastError, status.conflicts], [null, []]);
+
+    // 不在清单中的文件即使内容相同也不认领，重建多少次都保留。
+    const foreign = JSON.parse(await readFile(manifest, "utf8"));
+    delete foreign.files["pages/" + pageId + ".md"];
+    await runtime.close();
+    await writeFile(manifest, JSON.stringify(foreign));
+    runtime = await openRuntime(dataDir, "prod");
+    for (let i = 0; i < 2; i += 1) {
+      status = await runtime.rebuildMirror();
+      assert.deepEqual(status.conflicts.map((item) => item.reason), ["unmanaged-existing"]);
+    }
+    await runtime.close();
+    await writeFile(manifest, await readFile(hidden));
+    runtime = await openRuntime(dataDir, "prod");
+    status = await runtime.rebuildMirror();
+    assert.deepEqual([status.lastError, status.conflicts], [null, []]);
+
+    // 清单失败后又被外部修改的文件不能覆盖。
+    await failManifest(() => call(runtime, "PATCH", "/api/pages/" + pageId, { title: "第四版" }));
+    await writeFile(managed, "外部改动");
+    status = await runtime.rebuildMirror();
+    assert.deepEqual(status.conflicts.map((item) => [item.relativePath, item.reason]), [["pages/" + pageId + ".md", "externally-modified"]]);
+    assert.equal(await readFile(managed, "utf8"), "外部改动");
+  } finally {
+    await runtime.close();
+    await rm(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
 test("writeAtomic：不支持硬链接的文件系统回退到独占创建，且已有文件绝不被覆盖", async () => {
   const { writeAtomic } = await import(
     pathToFileURL(path.join(root, "packages", "local-runtime", "src", "workspace-files.ts")).href
