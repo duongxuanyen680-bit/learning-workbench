@@ -46,7 +46,8 @@ type PublishOptions = {
   platform?: string;
 };
 
-const BACKOFF_MS = [10, 20, 40, 80, 120, 160, 200, 250];
+// 总等待 880 毫秒。持续读取时每次替换约有一半机会遇到占用，间隔过长会偶尔用尽次数。
+const BACKOFF_MS = [10, 20, ...Array<number>(17).fill(50)];
 
 // Windows 的共享冲突也可能映射为 EPERM/EACCES。只对可写普通文件上的疑似占用退避。
 // 不用带截断的打开方式探测。只读属性、目录、ACL 拒绝及离线磁盘立即返回。

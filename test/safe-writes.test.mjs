@@ -107,6 +107,19 @@ if (process.argv[2] === "interrupt") {
     assert.deepEqual(await readdir(dir), ["file"]);
   });
 
+  test("04 持续读取造成多次短暂占用时仍能完成替换", async (t) => {
+    const file = join(await sandbox(t), "file");
+    await writeFile(file, "old");
+    let attempts = 0;
+    assert.equal(await writeAtomic(file, "new", async () => true, {
+      async renameFile(temp, dest) {
+        if (++attempts <= 15) throw issue("EBUSY");
+        await rename(temp, dest);
+      },
+    }), true);
+    assert.equal(await readFile(file, "utf8"), "new");
+  });
+
   test("04 长期占用有上限，权限不足、空间不足和断盘不重试，原件始终可读", async (t) => {
     const dir = await sandbox(t);
     const file = join(dir, "file");
@@ -116,7 +129,7 @@ if (process.argv[2] === "interrupt") {
       await assert.rejects(writeAtomic(file, "new", async () => true, {
         platform: "linux", async renameFile() { attempts++; throw issue(code); },
       }), { code });
-      if (code === "EBUSY") assert.ok(attempts > 1 && attempts <= 12);
+      if (code === "EBUSY") assert.ok(attempts > 1 && attempts <= 20);
       else assert.equal(attempts, 1, code);
       assert.equal(await readFile(file, "utf8"), "old");
       assert.deepEqual(await readdir(dir), ["file"]);
