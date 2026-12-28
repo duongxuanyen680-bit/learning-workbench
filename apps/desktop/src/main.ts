@@ -402,7 +402,7 @@ function installApplicationMenu(): void {
     {
       label: "视图",
       submenu: [
-        { label: "刷新", role: "reload" },
+        { label: "刷新", click: () => reloadAfterSave() },
         { type: "separator" },
         { label: "重置缩放", role: "resetZoom" },
         { label: "放大", role: "zoomIn" },
@@ -609,16 +609,23 @@ function createMainWindow(preloadPath: string): BrowserWindow {
   win.on("move", () => scheduleWindowStateSave(win));
   win.on("maximize", () => scheduleWindowStateSave(win));
   win.on("unmaximize", () => scheduleWindowStateSave(win));
-  win.on("close", () => {
-    if (quitting) return;
-    if (windowStateTimer !== null) {
-      clearTimeout(windowStateTimer);
-      windowStateTimer = null;
-    }
-    if (!win.isDestroyed()) {
-      queueWindowStateSave(captureWindowState(win));
+  win.on("close", (event) => {
+    if (quitReady || startupState?.mode !== "ready") return;
+    event.preventDefault();
+    if (!quitting) app.quit();
+  });
+  win.webContents.on("before-input-event", (event, input) => {
+    if (input.type === "keyDown" && (input.key === "F5" || ((input.control || input.meta) && input.key.toLowerCase() === "r"))) {
+      event.preventDefault();
+      reloadAfterSave();
     }
   });
+  win.webContents.on("will-prevent-unload", () => reloadAfterSave());
+  win.webContents.on("did-start-navigation", (details) => {
+    if (details.isMainFrame && !details.isSameDocument) resetSaveClient(win);
+  });
+  win.webContents.on("render-process-gone", () => resetSaveClient(win));
+  win.on("closed", () => resetSaveClient(win));
 
   win.on("closed", () => {
     if (mainWindow === win) {
@@ -692,6 +699,51 @@ function revealMainWindow(): void {
   }
 }
 
+let saveClient: BrowserWindow | null = null;
+let request: { nonce: string; finish: (ok: boolean) => void } | null = null;
+
+function resetSaveClient(win: BrowserWindow) {
+  if (saveClient !== win) return;
+  saveClient = null;
+  request?.finish(false);
+}
+
+function resumeEditor() {
+  if (saveClient && !saveClient.isDestroyed()) saveClient.webContents.send("workbench:resume");
+}
+
+// Switches and reloads run on the same queue. Quit waits for the queue before issuing its own request.
+function saveBeforeLeaving(): Promise<boolean> {
+  const win = saveClient;
+  if (!win || win.isDestroyed() || win.webContents.isCrashed()) return Promise.resolve(true);
+  const nonce = randomUUID();
+  return new Promise((resolve) => {
+    const finish = (ok: boolean) => {
+      if (request?.nonce !== nonce) return;
+      clearTimeout(timer);
+      request = null;
+      if (!ok) resumeEditor();
+      resolve(ok);
+    };
+    const timer = setTimeout(() => finish(false), 30_000);
+    request = { nonce, finish };
+    try {
+      win.webContents.send("workbench:save", nonce);
+    } catch {
+      finish(false);
+    }
+  });
+}
+
+function reloadAfterSave() {
+  if (quitting) return;
+  void enqueueSwitch(async () => {
+    if (!await saveBeforeLeaving()) return;
+    const target = mainWindow ?? recoveryWindow;
+    if (target && !target.isDestroyed()) target.webContents.reload();
+  });
+}
+
 function isTrustedSender(event: IpcMainInvokeEvent): boolean {
   const frame = event.senderFrame;
   if (frame === null || frame.parent !== null) {
@@ -762,6 +814,11 @@ async function switchDataDir(
     throw new Error("目标目录已被另一实例占用，请先关闭对应实例");
   }
 
+  if (!await saveBeforeLeaving()) {
+    await nextLock.handle.release();
+    throw new Error("请先处理未保存的更改，工作区没有切换。");
+  }
+
   // 新指针落盘前保留旧锁。任何一步失败都在原锁下重新打开旧库。
   let nextRuntime: LocalRuntime | undefined;
   let migrationError: Error | undefined;
@@ -780,6 +837,7 @@ async function switchDataDir(
     await nextRuntime?.close().catch(() => undefined);
     await nextLock.handle.release().catch(() => undefined);
     await restorePreviousWorkspace(previous, oldLock);
+    resumeEditor();
     if (migrationError) throw migrationError;
     const message = nextRuntime
       ? "无法保存数据目录设置。" + writeFailure("write-settings", error)
@@ -940,6 +998,14 @@ function registerBackupIpc(): void {
 
 function registerDesktopIpc(): void {
   registerBackupIpc();
+  ipcMain.handle("workbench:save:ready", (event) => {
+    if (isTrustedSender(event) && event.sender === mainWindow?.webContents) saveClient = mainWindow;
+  });
+  ipcMain.handle("workbench:save:result", (event, nonce, ok) => {
+    if (isTrustedSender(event) && event.sender === saveClient?.webContents && request && nonce === request.nonce) {
+      request.finish(ok === true);
+    }
+  });
   ipcMain.handle("workbench:diagnostics:read", async (event) => {
     if (!isTrustedSender(event)) throw new Error("Forbidden sender");
     return (await readRecentRecoveryLog(userDataDir)).lines;
@@ -1205,20 +1271,29 @@ app.on("before-quit", (event) => {
   event.preventDefault();
   if (quitting) return;
   quitting = true;
-  backups.stop();
-  if (windowStateTimer) clearTimeout(windowStateTimer);
-  if (mainWindow && !mainWindow.isDestroyed()) queueWindowStateSave(captureWindowState(mainWindow));
-  void switching
-    .then(() => windowStateSave)
-    .then(() => closeRuntime())
-    .catch((error) => { writeFailure("close", error); })
-    .then(() => backups.settled())
-    .then(() => releaseActiveWorkspaceLock())
-    .then(() => flushRecoveryLog())
-    .finally(() => {
+  void switching.then(async () => {
+    if (!await saveBeforeLeaving()) {
+      quitting = false;
+      return;
+    }
+    backups.stop();
+    if (windowStateTimer) clearTimeout(windowStateTimer);
+    if (mainWindow && !mainWindow.isDestroyed()) queueWindowStateSave(captureWindowState(mainWindow));
+    try {
+      await windowStateSave;
+      await closeRuntime();
+    } catch (error) {
+      writeFailure("close", error);
+    }
+    try {
+      await backups.settled();
+      await releaseActiveWorkspaceLock();
+      await flushRecoveryLog();
+    } finally {
       quitReady = true;
       app.quit();
-    });
+    }
+  });
 });
 
 // Electron 启动时已应用 --user-data-dir，锁按最终 userData 目录划分。

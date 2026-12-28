@@ -28,6 +28,7 @@ export type BlockType = (typeof BLOCK_TYPES)[number];
 const BLOCK_TYPE_SET = new Set<string>(BLOCK_TYPES);
 
 export const MAX_BLOCK_OPS = 50;
+export const MAX_LOCAL_BLOCK_OPS = 2_000;
 export const MAX_BLOCK_DIFF_BYTES = 2_000_000;
 // shortcut: JSON deeper than 32 levels is rejected, raise the cap if a stored block shape needs it
 const MAX_JSON_DEPTH = 32;
@@ -241,7 +242,7 @@ function parseDelete(value: unknown): BlockDelete {
   };
 }
 
-export function parseBlockDiff(value: unknown): BlockDiff {
+export function parseBlockDiff(value: unknown, localAtomic = false): BlockDiff {
   const body = plainObject(value);
   if (!body || !Array.isArray(body.upserts) || !Array.isArray(body.deletes)) {
     throw new ValidationError("Block diff must include upserts and deletes");
@@ -250,8 +251,9 @@ export function parseBlockDiff(value: unknown): BlockDiff {
   if (count === 0) {
     throw new ValidationError("Block diff is empty");
   }
-  if (count > MAX_BLOCK_OPS) {
-    throw new ValidationError("Block diff has more than 50 operations");
+  const limit = localAtomic ? MAX_LOCAL_BLOCK_OPS : MAX_BLOCK_OPS;
+  if (count > limit) {
+    throw new ValidationError(`Block diff has more than ${limit} operations`);
   }
   const upserts = body.upserts.map(parseUpsert);
   const deletes = body.deletes.map(parseDelete);

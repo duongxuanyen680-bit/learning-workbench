@@ -1,3 +1,4 @@
+import { fileReferences } from "./file-references";
 import {
   CSV_EXPORT_NOTE,
   MAX_FORMULA_HOPS,
@@ -352,9 +353,9 @@ function assertTemplateBlocks(blocks: readonly StoredBlock[]): void {
   assertCopyLimit(blocks);
 }
 
-function rewriteMentions(value: unknown, fromId: string, toId: string): unknown {
+function rewriteMentions(value: unknown, pages: ReadonlyMap<string, string>): unknown {
   if (Array.isArray(value)) {
-    return value.map((item) => rewriteMentions(item, fromId, toId));
+    return value.map((item) => rewriteMentions(item, pages));
   }
   if (typeof value !== "object" || value === null) {
     return value;
@@ -362,12 +363,12 @@ function rewriteMentions(value: unknown, fromId: string, toId: string): unknown 
   const record = value as Record<string, unknown>;
   const next: Record<string, unknown> = {};
   for (const [key, child] of Object.entries(record)) {
-    next[key] = rewriteMentions(child, fromId, toId);
+    next[key] = rewriteMentions(child, pages);
   }
   if (next.type === "pageMention" && typeof next.props === "object" && next.props !== null && !Array.isArray(next.props)) {
     const props = { ...(next.props as Record<string, unknown>) };
-    if (props.pageId === fromId) {
-      props.pageId = toId;
+    if (typeof props.pageId === "string" && pages.has(props.pageId)) {
+      props.pageId = pages.get(props.pageId);
     }
     next.props = props;
   }
@@ -376,7 +377,7 @@ function rewriteMentions(value: unknown, fromId: string, toId: string): unknown 
 
 function rewrittenContent(contentJson: string, fromId: string, toId: string): string {
   try {
-    return JSON.stringify(rewriteMentions(JSON.parse(contentJson), fromId, toId));
+    return JSON.stringify(rewriteMentions(JSON.parse(contentJson), new Map([[fromId, toId]])));
   } catch {
     return contentJson;
   }
@@ -960,7 +961,7 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
   async function deleteWhere(predicate: string, binds: unknown[]): Promise<boolean> {
     const deletedAt = now();
     const cte = `
-      WITH RECURSIVE seed(id) AS (
+      WITH RECURSIVE ${fileReferences}, seed(id) AS (
         SELECT id FROM pages WHERE user_id = ? AND ${predicate}
       ),
       doomed(id) AS (
@@ -971,6 +972,16 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
         JOIN doomed ON child.user_id = ? AND child.parent_id = doomed.id AND child.database_id IS NOT NULL
       )`;
     const seed = [userId, ...binds, userId];
+    const unsafe = await db.prepare(
+      `${cte}
+       SELECT 1 FROM databases WHERE user_id = ? AND placement = 'inline' AND page_id IN doomed
+       UNION ALL SELECT 1 FROM pages WHERE user_id = ? AND id IN doomed AND trash_block_id IS NOT NULL
+       UNION ALL SELECT 1 FROM page_snapshots WHERE user_id = ? AND page_id IN doomed
+       UNION ALL SELECT 1 FROM files f WHERE f.user_id = ? AND f.page_id IN doomed
+         AND EXISTS (SELECT 1 FROM file_refs r WHERE r.user_id = f.user_id AND r.file_id = f.id AND r.page_id NOT IN doomed)
+       LIMIT 1`,
+    ).bind(...seed, userId, userId, userId, userId).first();
+    if (unsafe) throw new ConflictError("Page has protected references");
     const token = crypto.randomUUID();
     const keys = await db
       .prepare(
@@ -1078,7 +1089,9 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
     const roots = await db
       .prepare(
         `SELECT id FROM blocks
-         WHERE user_id = ? AND deleted_at IS NOT NULL AND deleted_at < ? AND trashed_root = id`,
+         WHERE user_id = ? AND deleted_at IS NOT NULL AND deleted_at < ? AND trashed_root = id
+         AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = blocks.user_id
+           AND b.trashed_root = blocks.id AND b.type = 'databaseBlock')`,
       )
       .bind(userId, cutoff)
       .all<Row>();
@@ -1125,7 +1138,16 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
       .bind(userId, cutoff)
       .first<Row>();
     if (pending) {
-      await deleteWhere("deleted_at IS NOT NULL AND deleted_at < ?", [cutoff]);
+      const expired = await db.prepare(
+        "SELECT id FROM pages WHERE user_id = ? AND deleted_at < ? AND id = trashed_root",
+      ).bind(userId, cutoff).all<Row>();
+      for (const row of expired.results) {
+        try {
+          await deleteWhere("trashed_root = ? AND deleted_at < ?", [row.id, cutoff]);
+        } catch (error) {
+          if (!(error instanceof ConflictError)) throw error;
+        }
+      }
     }
     await purgeExpiredBlocks(cutoff);
   }
@@ -1603,6 +1625,16 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
     );
     const live = await liveBlocks(db, userId, pageId);
     const liveById = new Map(live.map((block) => [block.id, block]));
+    if (live.filter((b) => b.type === "databaseBlock").length !== snapBlocks.filter((b) => b.type === "databaseBlock").length) {
+      throw new ConflictError("Database block does not match");
+    }
+    const missing = await db.prepare(
+      `SELECT 1 FROM page_snapshot_blocks b
+       LEFT JOIN files f ON f.user_id = b.user_id AND f.id = json_extract(b.content_json, '$.props.fileId') AND f.status = 'ready'
+       WHERE b.user_id = ? AND b.snapshot_id = ? AND json_extract(b.content_json, '$.props.fileId') IS NOT NULL
+         AND f.id IS NULL LIMIT 1`,
+    ).bind(userId, snapshotId).first();
+    if (missing) throw new ConflictError("Missing snapshot attachment");
     for (const block of snapBlocks) {
       if (block.type !== "databaseBlock") {
         continue;
@@ -1665,13 +1697,6 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
         ...replaceBlockLinkStatements(db, userId, pageId, block.id, block.contentJson),
       );
     }
-    const keptDatabases = new Set<string>();
-    for (const block of snapBlocks) {
-      const databaseId = linkedDatabaseId(block);
-      if (databaseId !== null) {
-        keptDatabases.add(databaseId);
-      }
-    }
     for (const block of live) {
       if (snapIds.has(block.id)) {
         continue;
@@ -1681,10 +1706,6 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
         db.prepare("DELETE FROM page_links WHERE user_id = ? AND source_block_id = ?").bind(userId, block.id),
         db.prepare("DELETE FROM blocks WHERE user_id = ? AND page_id = ? AND id = ?").bind(userId, pageId, block.id),
       );
-      const databaseId = linkedDatabaseId(block);
-      if (databaseId !== null && !keptDatabases.has(databaseId)) {
-        statements.push(...purgeInlineDatabaseStatements(databaseId, pageId));
-      }
     }
     const restoredTitle = snapshotText(header.title);
     if (restoredTitle !== null) {
@@ -1705,112 +1726,11 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
     return true;
   }
 
-  function purgeInlineDatabaseStatements(databaseId: string, pageId: string): D1PreparedStatement[] {
-    const deletedAt = now();
-    const guard = `EXISTS (
-      SELECT 1 FROM databases
-      WHERE user_id = ? AND id = ? AND page_id = ? AND placement = 'inline'
-    )`;
-    const rowIds = `(SELECT id FROM pages WHERE user_id = ? AND database_id = ?)`;
-    const guardBinds = [userId, databaseId, pageId];
-    return [
-      db
-        .prepare(
-          `DELETE FROM page_properties
-           WHERE user_id = ? AND ${guard}
-             AND (
-               page_id IN ${rowIds}
-               OR property_id IN (SELECT id FROM database_properties WHERE user_id = ? AND database_id = ?)
-             )`,
-        )
-        .bind(userId, ...guardBinds, userId, databaseId, userId, databaseId),
-      db
-        .prepare(
-          `DELETE FROM page_links
-           WHERE user_id = ? AND ${guard}
-             AND (source_page_id IN ${rowIds} OR target_page_id IN ${rowIds})`,
-        )
-        .bind(userId, ...guardBinds, userId, databaseId, userId, databaseId),
-      db
-        .prepare(
-          `DELETE FROM page_snapshot_blocks
-           WHERE user_id = ? AND ${guard}
-             AND snapshot_id IN (
-               SELECT id FROM page_snapshots WHERE user_id = ? AND page_id IN ${rowIds}
-             )`,
-        )
-        .bind(userId, ...guardBinds, userId, userId, databaseId),
-      db
-        .prepare(
-          `DELETE FROM page_snapshots
-           WHERE user_id = ? AND ${guard} AND page_id IN ${rowIds}`,
-        )
-        .bind(userId, ...guardBinds, userId, databaseId),
-      db
-        .prepare(
-          `DELETE FROM search_docs
-           WHERE user_id = ? AND ${guard}
-             AND (page_id IN ${rowIds} OR doc_id IN ${rowIds})`,
-        )
-        .bind(userId, ...guardBinds, userId, databaseId, userId, databaseId),
-      db
-        .prepare(
-          `DELETE FROM blocks
-           WHERE user_id = ? AND ${guard} AND page_id IN ${rowIds}`,
-        )
-        .bind(userId, ...guardBinds, userId, databaseId),
-      db
-        .prepare(
-          `DELETE FROM files
-           WHERE user_id = ? AND ${guard} AND page_id IN ${rowIds}`,
-        )
-        .bind(userId, ...guardBinds, userId, databaseId),
-      db
-        .prepare(
-          `UPDATE pages
-           SET parent_id = NULL
-           WHERE user_id = ? AND database_id = ? AND ${guard}`,
-        )
-        .bind(userId, databaseId, ...guardBinds),
-      db
-        .prepare(
-          `INSERT OR IGNORE INTO page_deletions (user_id, id, updated_at)
-           SELECT user_id, id, ?
-           FROM pages
-           WHERE user_id = ? AND database_id = ? AND ${guard}`,
-        )
-        .bind(deletedAt, userId, databaseId, ...guardBinds),
-      db
-        .prepare(
-          `DELETE FROM pages
-           WHERE user_id = ? AND database_id = ? AND ${guard}`,
-        )
-        .bind(userId, databaseId, ...guardBinds),
-      db
-        .prepare(`DELETE FROM database_views WHERE user_id = ? AND database_id = ? AND ${guard}`)
-        .bind(userId, databaseId, ...guardBinds),
-      db
-        .prepare(
-          `DELETE FROM csv_imports
-           WHERE user_id = ? AND database_id = ? AND ${guard}`,
-        )
-        .bind(userId, databaseId, ...guardBinds),
-      db
-        .prepare(`DELETE FROM database_properties WHERE user_id = ? AND database_id = ? AND ${guard}`)
-        .bind(userId, databaseId, ...guardBinds),
-      db
-        .prepare(
-          `DELETE FROM databases
-           WHERE user_id = ? AND id = ? AND page_id = ? AND placement = 'inline'`,
-        )
-        .bind(userId, databaseId, pageId),
-    ];
-  }
-
   async function copyInlineDatabases(
     sourcePageId: string,
     targetPageId: string,
     blocks: readonly StoredBlock[],
+    duplicateAt?: number,
   ): Promise<{ blocks: StoredBlock[]; statements: D1PreparedStatement[] }> {
     const wanted: string[] = [];
     const seen = new Set<string>();
@@ -1947,10 +1867,90 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
         );
       }
     }
-    return {
-      blocks: blocks.map((block) => (block.type === "databaseBlock" ? remapBlockDatabase(block, databaseIds) : block)),
-      statements,
-    };
+    const remapped = blocks.map((block) => remapBlockDatabase(block, databaseIds));
+    if (duplicateAt === undefined) return { blocks: remapped, statements };
+
+    // Templates only copy the schema. A duplicate owns independent rows, cells and row bodies.
+    const rows: Row[] = [];
+    for (const databaseId of wanted) {
+      const found = await db.prepare(
+        `SELECT id, database_id, title, icon, sort_key FROM pages
+         WHERE user_id = ? AND database_id = ? AND deleted_at IS NULL AND is_template = 0`,
+      ).bind(userId, databaseId).all<Row>();
+      rows.push(...found.results);
+    }
+    const pageIds = new Map<string, string>([[sourcePageId, targetPageId]]);
+    for (const row of rows) pageIds.set(asText(row.id), crypto.randomUUID());
+    const redirect = (block: StoredBlock): StoredBlock => ({
+      ...block,
+      contentJson: JSON.stringify(rewriteMentions(JSON.parse(block.contentJson), pageIds)),
+    });
+    const relations = new Set(properties.filter((p) => p.type === "relation").map((p) => p.id));
+    for (const row of rows) {
+      const original = asText(row.id);
+      const id = pageIds.get(original)!;
+      const database = databaseIds.get(asText(row.database_id))!;
+      const body = await liveBlocks(db, userId, original);
+      if (body.some((block) => block.type === "databaseBlock")) {
+        throw new ConflictError("Cannot duplicate a nested database");
+      }
+      const copied = copyBlocks(body, original, id).map(redirect);
+      statements.push(
+        db.prepare(
+          `INSERT INTO pages (user_id, id, parent_id, database_id, position, title, icon, is_favorite,
+            sort_key, created_at, updated_at, version) VALUES (?, ?, ?, ?, 0, ?, ?, 0, ?, ?, ?, 1)`,
+        ).bind(userId, id, targetPageId, database, row.title, row.icon, row.sort_key, duplicateAt, duplicateAt),
+        ...indexedCopy(id, asText(row.title), copied, duplicateAt),
+      );
+      const cells = await db.prepare(
+        "SELECT property_id, value_json FROM page_properties WHERE user_id = ? AND page_id = ?",
+      ).bind(userId, original).all<Row>();
+      for (const cell of cells.results) {
+        const source = asText(cell.property_id);
+        const property = propertyIds.get(source);
+        if (!property) throw new ConflictError("Missing source property");
+        const value = relations.has(source)
+          ? JSON.stringify(parseIdList(cell.value_json).map((key) => pageIds.get(key) ?? key))
+          : asText(cell.value_json);
+        statements.push(db.prepare(
+          "INSERT INTO page_properties (user_id, page_id, property_id, value_json) VALUES (?, ?, ?, ?)",
+        ).bind(userId, id, property, value));
+      }
+    }
+    return { blocks: remapped.map(redirect), statements };
+  }
+
+  function indexedCopy(id: string, title: string, blocks: StoredBlock[], timestamp: number) {
+    return [
+      searchUpsert(db, userId, "page", id, id, title),
+      ...copiedBlockStatements(db, userId, id, blocks, timestamp),
+      ...blocks.map((block) => searchUpsert(db, userId, "block", block.id, id, blockPlainText(block.contentJson))),
+    ];
+  }
+
+  async function duplicatePage(sourceId: string): Promise<LivePage | null> {
+    const source = await getPage(sourceId);
+    if (!source) return null;
+    const unsupported = await db.prepare(
+      `SELECT 1 FROM pages WHERE user_id = ? AND id = ? AND (database_id IS NOT NULL OR is_template = 1)
+       UNION ALL SELECT 1 FROM databases WHERE user_id = ? AND page_id = ? AND placement = 'page'`,
+    ).bind(userId, sourceId, userId, sourceId).first();
+    if (unsupported) throw new ConflictError("Only ordinary pages can be duplicated");
+    const id = crypto.randomUUID();
+    const timestamp = now();
+    const key = sortKeyBetween(await siblingKey(id, source.parentId, null), null);
+    const blocks = copyBlocks(await liveBlocks(db, userId, sourceId), sourceId, id);
+    const copied = await copyInlineDatabases(sourceId, id, blocks, timestamp);
+    const result = await db.batch<Row>([
+      db.prepare(
+        `INSERT INTO pages (user_id, id, parent_id, position, title, icon, is_favorite, sort_key,
+          created_at, updated_at, version) VALUES (?, ?, ?, 0, ?, ?, 0, ?, ?, ?, 1) RETURNING ${LIVE_COLUMNS}`,
+      ).bind(userId, id, source.parentId, source.title, source.icon, key, timestamp, timestamp),
+      ...copied.statements,
+      ...indexedCopy(id, source.title, copied.blocks, timestamp),
+    ]);
+    const row = result[0]?.results[0];
+    return row ? livePage(row) : null;
   }
 
   async function replayPlainPage(
@@ -2451,6 +2451,10 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
       if (asText(row.user_id) !== userId || row.deleted_at === null || row.deleted_at === undefined || asText(row.trashed_root) !== id) {
         return false;
       }
+      const linked = await db.prepare(
+        "SELECT 1 FROM blocks WHERE user_id = ? AND trashed_root = ? AND type = 'databaseBlock'",
+      ).bind(userId, id).first();
+      if (linked) throw new ConflictError("Page has protected references");
       await db.batch([
         db
           .prepare(
@@ -2479,6 +2483,7 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
     },
 
     getPage,
+    duplicatePage,
 
     async createPage(input: PageCreate, createKey: string | null = null): Promise<LivePage | null> {
       if (createKey !== null && input.templateId !== null) {

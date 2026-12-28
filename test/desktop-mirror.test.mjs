@@ -246,3 +246,93 @@ test("04 正文已保存时单独显示镜像故障，修复后解除提示，�
     await rm(userDataDir, { recursive: true, force: true });
   }
 });
+
+test("06 快速关窗、重载和强制终止后重开，已确认的正文和待恢复的草稿分开处理", { timeout: 95000 }, async () => {
+  const { writeFile } = await import("node:fs/promises");
+  const userDataDir = await mkdtemp(path.join(os.tmpdir(), "workbench-editor-save-"));
+  const otherDir = await mkdtemp(path.join(os.tmpdir(), "workbench-editor-other-"));
+  let session;
+  let id;
+  async function open() {
+    session = await launchDesktopSession({ userDataDir });
+    const { page } = session;
+    await waitForShell(page);
+    if (!id) {
+      const created = await api(page, "/api/pages", jsonInit("POST", { title: "退出前" }));
+      assert.equal(created.status, 201, created.text);
+      id = created.body.id;
+    }
+    await page.evaluate((key) => { location.hash = "#/library/" + key; }, id);
+    return page;
+  }
+  async function type(page, text) {
+    await page.locator(".bn-editor").click();
+    await page.keyboard.press("Control+End");
+    await page.keyboard.type(text);
+  }
+  async function waitForExit() {
+    const process = session.app.process();
+    await until(() => process.exitCode !== null || process.signalCode !== null, "桌面进程应退出");
+    session = undefined;
+  }
+  try {
+    await writeFile(path.join(userDataDir, "desktop-settings.json"), JSON.stringify({ dataDir: userDataDir }));
+    let page = await open();
+    for (const delay of [100, 800]) {
+      const text = "末字" + delay;
+      await type(page, text);
+      await page.waitForTimeout(delay);
+      if (delay === 800) await page.getByLabel("页面标题").fill("未失焦的标题");
+      await session.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
+      await waitForExit();
+      page = await open();
+      await page.locator(".bn-editor").filter({ hasText: text }).waitFor();
+    }
+    assert.equal(await page.getByLabel("页面标题").inputValue(), "未失焦的标题");
+    await type(page, "快捷键末字");
+    const reloaded = page.waitForEvent("load");
+    await page.keyboard.press("F5");
+    await reloaded;
+    await page.locator(".bn-editor").filter({ hasText: "快捷键末字" }).waitFor();
+    await type(page, "刷新末字");
+    const loaded = page.waitForEvent("load");
+    await session.app.evaluate(({ Menu }) => Menu.getApplicationMenu().items.find((item) => item.label === "视图").submenu.items[0].click());
+    await loaded;
+    await page.locator(".bn-editor").filter({ hasText: "刷新末字" }).waitFor();
+    await page.evaluate(() => {
+      const original = window.fetch;
+      window.fetch = (url, init) => init?.method === "PUT" && String(url).endsWith("/blocks")
+        ? Promise.resolve(new Response("{}", { status: 503 })) : original(url, init);
+    });
+    await type(page, "异常退出末字");
+    await session.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
+    await page.getByRole("button", { name: "重试保存", exact: true }).waitFor();
+    await page.getByText(/已保留本地草稿/).waitFor();
+    assert.equal(await page.evaluate(() => document.body.inert), false);
+    await session.app.evaluate(({ dialog }, dir) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [dir] });
+    }, otherDir);
+    const attempted = await page.evaluate(() => window.workbenchDesktop.pickDataDir());
+    assert.equal(attempted.status, "rejected");
+    assert.match(attempted.message, /未保存/);
+    assert.equal(existsSync(path.join(otherDir, ".workbench.lock")), false);
+    assert.equal(await page.evaluate(() => document.body.inert), false);
+    session.app.process().kill("SIGKILL");
+    await waitForExit();
+    page = await open();
+    await page.getByText(/最近写入时间/).waitFor();
+    const persisted = await api(page, "/api/pages/" + id + "/blocks");
+    assert.match(persisted.text, /刷新末字/);
+    assert.doesNotMatch(persisted.text, /异常退出末字/);
+    await page.getByRole("button", { name: "恢复草稿" }).click();
+    await page.getByText("已保存", { exact: true }).waitFor();
+    assert.match((await api(page, "/api/pages/" + id + "/blocks")).text, /异常退出末字/);
+  } finally {
+    if (session) {
+      await session.page.getByText("保留草稿并允许离开").click({ timeout: 500 }).catch(() => undefined);
+      await session.close();
+    }
+    await rm(otherDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
+    await rm(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
+  }
+});

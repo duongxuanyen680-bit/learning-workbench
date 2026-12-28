@@ -684,6 +684,47 @@ describe("databases", { concurrency: false }, () => {
     assert.equal(afterMove.text.includes(rows[1].id), false);
   });
 
+  test("06 复制内联库、属性、行正文和单元格，复制中途失败不留下副本", async () => {
+    const host = await createPage(USER_A, { title: "整页原子复制" });
+    const db = await createDatabase(USER_A, host.id, "inline");
+    const prop = await addProperty(USER_A, db.id, { name: "摘要", type: "text" });
+    const row = await addRow(USER_A, db.id, "复制行");
+    await writeCell(USER_A, db.id, row.id, prop.id, "原值");
+    assert.equal((await putBlocks(USER_A, row.id, [block({ id: "copy-row-text", content: "行内文字" })])).status, 200);
+    assert.equal((await putBlocks(USER_A, host.id, [block({
+      id: "copy-db", type: "databaseBlock", props: { databaseId: db.id }, content: null,
+    })])).status, 200);
+    const copy = () => send(USER_A, `/api/pages/${host.id}/duplicate`, { method: "POST" });
+    assertError(await send(USER_B, `/api/pages/${host.id}/duplicate`, { method: "POST" }), 404, "NOT_FOUND");
+    const counts = () => queryLocalSql(persistDir, `SELECT
+      (SELECT count(*) FROM pages) AS pages, (SELECT count(*) FROM databases) AS db,
+      (SELECT count(*) FROM blocks) AS blocks, (SELECT count(*) FROM search_docs) AS docs`);
+    const before = counts();
+    queryLocalSql(persistDir, `CREATE TRIGGER fail_copy BEFORE INSERT ON page_properties
+      BEGIN SELECT RAISE(ABORT, 'simulated cell failure'); END`);
+    try {
+      assert.equal((await copy()).status, 500);
+      assert.deepEqual(counts(), before);
+    } finally {
+      queryLocalSql(persistDir, "DROP TRIGGER fail_copy");
+    }
+    const copied = await copy();
+    assert.equal(copied.status, 201, copied.text);
+    const blocks = body(await send(USER_A, `/api/pages/${body(copied).id}/blocks`)).blocks;
+    const nextId = blocks[0].props.databaseId;
+    assert.notEqual(nextId, db.id);
+    const next = rowByTitle(await rowsOf(USER_A, nextId), "复制行");
+    assert.notEqual(next.id, row.id);
+    const nextProp = Object.keys(next.cells)[0];
+    assert.notEqual(nextProp, prop.id);
+    assert.equal(next.cells[nextProp], "原值");
+    assert.match((await send(USER_A, `/api/pages/${next.id}/blocks`)).text, /行内文字/);
+    await writeCell(USER_A, nextId, next.id, nextProp, "改副本");
+    assert.equal(rowByTitle(await rowsOf(USER_A, db.id), "复制行").cells[prop.id], "原值");
+    await send(USER_A, `/api/pages/${host.id}`, { method: "DELETE" });
+    assertError(await send(USER_A, `/api/trash/${host.id}`, { method: "DELETE" }), 409, "CONFLICT");
+  });
+
   test("彻底删除宿主后数据库、属性和行都没了，别人的时钟清不掉", async () => {
     const origin = Date.UTC(2026, 0, 1);
     const host = await createPage(USER_A, { title: "将被清掉" }, clock(origin));
@@ -856,9 +897,9 @@ describe("databases", { concurrency: false }, () => {
     });
     assert.equal(removedAgain.status, 200, removedAgain.text);
     const purged = await send(USER_A, "/api/trash/blocks/db-block-gone", { method: "DELETE" });
-    assert.equal(purged.status, 200, purged.text);
+    assertError(purged, 409, "CONFLICT");
     const left = body(await send(USER_A, "/api/trash"));
-    assert.equal(left.blocks.some((item) => item.id === "db-block-gone"), false);
+    assert.equal(left.blocks.some((item) => item.id === "db-block-gone"), true);
     assert.equal(left.pages.some((item) => item.id === shown.id), true);
     assert.equal(left.pages.some((item) => item.id === hidden.id), true);
   });
@@ -920,7 +961,9 @@ describe("databases", { concurrency: false }, () => {
     assert.equal(rowByTitle(filled, "缺省").cells[checkbox.id], true);
     assert.deepEqual(rowByTitle(filled, "缺省").cells[file.id], { fileId, name: "待删.txt" });
     const removed = await send(USER_A, `/api/files/${fileId}`, { method: "DELETE" });
-    assert.equal(removed.status, 200, removed.text);
+    assertError(removed, 409, "CONFLICT");
+    assert.deepEqual(rowByTitle(await rowsOf(USER_A, database.id), "缺省").cells[file.id], { fileId, name: "待删.txt" });
+    queryLocalSql(persistDir, `DELETE FROM files WHERE id = ${quote(fileId)}`);
     const after = await rowsOf(USER_A, database.id);
     assert.deepEqual(rowByTitle(after, "缺省").cells[file.id], { fileId, name: null });
     assert.equal(rowByTitle(after, "缺省").cells[checkbox.id], true);

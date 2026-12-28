@@ -1,3 +1,4 @@
+import { fileReferences } from "./file-references";
 import {
   MAX_PAGE_SIZE,
   MAX_RECORD_JSON_BYTES,
@@ -1986,11 +1987,15 @@ async function removeFile(db: D1Database, userId: UserId, objects: ObjectStore, 
   if (!row) {
     return false;
   }
-  await db.batch([
-    db.prepare("DELETE FROM search_docs WHERE user_id = ? AND kind = 'file' AND doc_id = ?").bind(userId, id),
-    db.prepare("DELETE FROM file_text WHERE user_id = ? AND file_id = ?").bind(userId, id),
-    db.prepare("DELETE FROM files WHERE user_id = ? AND id = ?").bind(userId, id),
+  const result = await db.batch([
+    db.prepare(
+      `WITH ${fileReferences} DELETE FROM files WHERE user_id = ? AND id = ?
+       AND NOT EXISTS (SELECT 1 FROM file_refs WHERE user_id = ? AND file_id = ?) RETURNING id`,
+    ).bind(userId, id, userId, id),
+    db.prepare("DELETE FROM search_docs WHERE user_id = ? AND kind = 'file' AND doc_id = ? AND NOT EXISTS (SELECT 1 FROM files WHERE user_id = ? AND id = ?)").bind(userId, id, userId, id),
+    db.prepare("DELETE FROM file_text WHERE user_id = ? AND file_id = ? AND NOT EXISTS (SELECT 1 FROM files WHERE user_id = ? AND id = ?)").bind(userId, id, userId, id),
   ]);
+  if (!result[0]?.results.length) throw new ConflictError("Attachment is referenced");
   await objects.delete(asText(row.r2_key));
   return true;
 }

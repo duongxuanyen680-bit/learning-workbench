@@ -1,3 +1,4 @@
+import { queryLocalSql } from "../scripts/local-sql.mjs";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -498,7 +499,8 @@ describe("markdown import export", { concurrency: false }, () => {
       node("imageBlock", { fileId, name: "图.png", contentType: "image/png" }, null),
     ]);
     const removed = await send(USER_A, `/api/files/${fileId}`, { method: "DELETE" });
-    assert.equal(removed.status, 200, removed.text);
+    assert.equal(removed.status, 409, removed.text);
+    queryLocalSql(persistDir, `DELETE FROM files WHERE id = '${fileId}'`);
     const fallen = await importMarkdown(USER_A, exported.text, null, "md-file-gone");
     assert.equal(fallen.status, 201, fallen.text);
     assert.deepEqual(tree(await allBlocks(USER_A, body(fallen).id)), [node("paragraph", {}, paragraph("图.png"))]);

@@ -96,8 +96,8 @@ export function FilesPage({ hash }: { hash: string }) {
     setPending(null);
     try {
       await deleteStoredFile(file.id);
-    } catch {
-      setActionError("没能删除");
+    } catch (error) {
+      setActionError(error instanceof Error && error.message === "protected" ? "页面、历史版本或数据库仍在使用这个文件，已暂停删除。" : "没能删除");
       setBusyId(null);
       return;
     }
@@ -218,7 +218,7 @@ function ConfirmDelete({ name, onCancel, onConfirm }: { name: string; onCancel: 
       }}
     >
       <h2 id="delete-file-title">删除文件</h2>
-      <p>删除「{name}」后，资料库里不再显示。页面里会标成已删除。</p>
+      <p>删除「{name}」后，资料库里不再显示。正在使用的文件会保留。</p>
       <div className="dialog-actions">
         <button type="button" className="ghost hit" onClick={onCancel}>
           取消

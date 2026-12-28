@@ -467,6 +467,14 @@ export async function importPageMarkdown(markdown: string, parentId: string | nu
   return created;
 }
 
+export async function duplicatePage(id: string): Promise<LivePage> {
+  const response = await sendPage(`/api/pages/${encodeURIComponent(id)}/duplicate`, "POST");
+  if (!response.ok) throw new Error("duplicate");
+  const created = readLivePage(await response.json());
+  notifyPagesChanged();
+  return created;
+}
+
 export async function renamePage(id: string, title: string): Promise<LivePage> {
   const response = await sendPage(`/api/pages/${encodeURIComponent(id)}`, "PATCH", { title });
   if (!response.ok) {
@@ -520,6 +528,7 @@ export async function restorePage(id: string): Promise<void> {
 
 export async function purgePage(id: string): Promise<void> {
   const response = await sendPage(`/api/trash/${encodeURIComponent(id)}`, "DELETE");
+  if (response.status === 409) throw new Error("protected");
   if (!response.ok) {
     throw new Error("purge");
   }
@@ -536,6 +545,7 @@ export async function restoreTrashBlock(id: string): Promise<void> {
 
 export async function purgeTrashBlock(id: string): Promise<void> {
   const response = await sendPage(`/api/trash/blocks/${encodeURIComponent(id)}`, "DELETE");
+  if (response.status === 409) throw new Error("protected");
   if (!response.ok) {
     throw new Error("purge");
   }
@@ -685,6 +695,7 @@ export async function reserveFile(input: {
 
 export async function deleteStoredFile(id: string): Promise<void> {
   const response = await fetch(`/api/files/${encodeURIComponent(id)}`, { method: "DELETE" });
+  if (response.status === 409) throw new Error("protected");
   if (!response.ok) {
     throw new Error("delete");
   }
@@ -783,8 +794,8 @@ export async function loadPageBlocks(pageId: string): Promise<ServerBlock[]> {
   const items: ServerBlock[] = [];
   const seen = new Set<string>();
   let cursor: string | null = null;
-  // shortcut: stops after 2000 blocks, raise the hop cap when one page can be larger
-  for (let hop = 0; hop < 40; hop += 1) {
+  // A truncated baseline could be mistaken for the complete document on the next save.
+  for (;;) {
     const url = new URL(`/api/pages/${encodeURIComponent(pageId)}/blocks`, window.location.origin);
     url.searchParams.set("pageSize", "50");
     if (cursor) {
@@ -800,13 +811,11 @@ export async function loadPageBlocks(pageId: string): Promise<ServerBlock[]> {
     }
     items.push(...body.blocks.map(readServerBlock));
     const next = readCursor(body.nextCursor);
-    if (next === null || seen.has(next)) {
-      return items;
-    }
+    if (next === null) return items;
+    if (seen.has(next) || body.blocks.length === 0) throw new Error("Invalid block cursor");
     seen.add(next);
     cursor = next;
   }
-  return items;
 }
 
 export async function putBlockDiff(
@@ -817,7 +826,7 @@ export async function putBlockDiff(
   try {
     response = await fetch(`/api/pages/${encodeURIComponent(pageId)}/blocks`, {
       method: "PUT",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", "x-workbench-atomic": "1" },
       body: JSON.stringify(diff),
     });
   } catch (error) {
@@ -1516,6 +1525,7 @@ export async function loadSnapshot(pageId: string, snapshotId: string, cursor?: 
 
 export async function restoreSnapshot(pageId: string, snapshotId: string): Promise<void> {
   const response = await sendPage(`/api/pages/${encodeURIComponent(pageId)}/snapshots/${encodeURIComponent(snapshotId)}/restore`, "POST", {});
+  if (response.status === 409) throw new Error("protected");
   if (!response.ok) {
     throw new Error("restore");
   }

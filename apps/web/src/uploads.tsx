@@ -303,7 +303,7 @@ export function useUploadQueue(pageId: string | null, onReady: (file: ReadyUploa
     });
   }, []);
 
-  return { jobs, enqueue };
+  return { jobs, enqueue, settled: () => tail.current };
 }
 
 export function UploadJobList({ jobs }: { jobs: readonly UploadJob[] }) {

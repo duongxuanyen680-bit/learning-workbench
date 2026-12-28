@@ -1,3 +1,4 @@
+import { queryLocalSql } from "../scripts/local-sql.mjs";
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { launchBrowser } from "../scripts/browser.mjs";
@@ -272,7 +273,8 @@ test("编辑器拖入图片和 PDF，刷新后还在；docx 只有下载链接",
     const imageBlock = blocks.find((block) => block.type === "imageBlock");
     assert.ok(imageBlock);
     const removed = await fetch(`${server.origin}/api/files/${imageBlock.props.fileId}`, { method: "DELETE" });
-    assert.equal(removed.status, 200);
+    assert.equal(removed.status, 409);
+    queryLocalSql(server.persistDir, `DELETE FROM files WHERE id = '${imageBlock.props.fileId}'`);
     await openEditor(page, created.id);
     await page.getByRole("alert").filter({ hasText: "文件已删除" }).waitFor();
     await page.locator(".bn-editor").click();

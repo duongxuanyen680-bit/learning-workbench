@@ -1,3 +1,4 @@
+import { downloadDraft, draftPrefix, flushEditors, readDrafts, registerEditor, removeDraft, requireSaved, writeDraft, type Draft } from "./editor-save";
 import {
   DndContext,
   KeyboardSensor,
@@ -47,7 +48,7 @@ import {
   movePage,
   purgePage,
   purgeTrashBlock,
-  putBlockDiff,
+  duplicatePage as copyPage,
   renamePage,
   restorePage,
   settleIntent,
@@ -326,6 +327,7 @@ export function PageProvider({ children }: { children: ReactNode }) {
       pushUndo,
       dropUndo,
       async trash(id) {
+        await requireSaved();
         await trashPage(id);
         try {
           await refresh();
@@ -1331,6 +1333,7 @@ function PageSurface({
     setBusy(true);
     setProblem(null);
     try {
+      await requireSaved();
       const created = await createDatabase(page.id, "page");
       setLink({ role: "host", id: created.id, pageId: created.pageId, placement: "page" });
     } catch (error) {
@@ -1401,7 +1404,13 @@ function PageDetail({ id }: { id: string }) {
   const [insertStatus, setInsertStatus] = useState<{ role: "status" | "alert"; text: string } | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const pageRef = useRef(page);
-  const titleWrites = useRef<Promise<void>>(Promise.resolve());
+  const titleWrites = useRef<Promise<boolean> | null>(null);
+  const pendingTitle = useRef<string | null>(null);
+  const titleSerial = useRef(0);
+  const titleKey = useRef("");
+  const [titleDurable, setTitleDurable] = useState(false);
+  const [titleRecovery, setTitleRecovery] = useState<Draft<string> | null>(null);
+  const [titleDirty, setTitleDirty] = useState(false);
   pageRef.current = page;
   useEffect(() => {
     if (!insertStatus) {
@@ -1445,9 +1454,36 @@ function PageDetail({ id }: { id: string }) {
   }, [id, store.status, store.index]);
 
   useEffect(() => {
-    setDraft(page?.title ?? "");
-    setFailed(false);
+    if (pendingTitle.current === null) {
+      setDraft(page?.title ?? "");
+      setFailed(false);
+    }
   }, [page?.id, page?.title]);
+
+  useEffect(() => {
+    let alive = true;
+    void draftPrefix(id, "title").then(async (prefix) => {
+      if (!alive) return;
+      titleKey.current = prefix + crypto.randomUUID();
+      if (pendingTitle.current !== null) checkpointTitle(pendingTitle.current);
+      const records = await readDrafts<string>(prefix);
+      if (!alive) return;
+      for (const row of records) {
+        if (row.key === titleKey.current) continue;
+        if (row.value !== pageRef.current?.title) {
+          setTitleRecovery(row);
+          break;
+        }
+        void removeDraft(row.key, row).catch(() => undefined);
+      }
+    }).catch(() => undefined);
+    return () => { alive = false; };
+  }, [id]);
+
+  useEffect(() => registerEditor({
+    pending: () => pendingTitle.current !== null,
+    flush: enqueueTitle,
+  }), [store, listed]);
 
   useEffect(() => {
     if (store.status !== "ready" || store.index.byId.has(id)) {
@@ -1479,41 +1515,67 @@ function PageDetail({ id }: { id: string }) {
     }
   }, [page, store]);
 
-  function enqueueTitle(next: string) {
-    const run = titleWrites.current.then(
-      () => commit(next),
-      () => commit(next),
-    );
-    titleWrites.current = run.then(
-      () => undefined,
-      () => undefined,
-    );
+  function checkpointTitle(next: string) {
+    if (!titleKey.current) return;
+    const revision = titleSerial.current;
+    setTitleDurable(false);
+    void writeDraft({
+      key: titleKey.current, schema: 1, revision, persistedAt: Date.now(),
+      base: pageRef.current?.title ?? "", value: next,
+    }).then(() => {
+      if (revision === titleSerial.current) setTitleDurable(true);
+    }, () => undefined);
   }
 
-  async function commit(next: string) {
+  function editTitle(next: string) {
+    ++titleSerial.current;
+    pendingTitle.current = next;
+    setDraft(next);
+    setTitleDirty(true);
+    checkpointTitle(next);
+  }
+
+  function enqueueTitle(): Promise<boolean> {
+    if (titleWrites.current) return titleWrites.current;
+    if (pendingTitle.current === null) return Promise.resolve(true);
+    titleWrites.current = commit().finally(() => { titleWrites.current = null; });
+    return titleWrites.current;
+  }
+
+  async function commit(): Promise<boolean> {
     const current = pageRef.current;
-    if (!current || next === current.title) {
-      return;
-    }
-    const previous = current.title;
-    setFailed(false);
-    try {
-      await store.rename(current.id, next);
-      if (!listed) {
-        setLookup({ id: current.id, page: { ...current, title: next } });
-      }
-      pushUndo({
-        undo: async () => {
-          await store.rename(current.id, previous);
-        },
-        redo: async () => {
+    if (!current) return false;
+    let previous = current.title;
+    while (pendingTitle.current !== null) {
+      const next = pendingTitle.current;
+      const serial = titleSerial.current;
+      try {
+        if (next !== previous) {
           await store.rename(current.id, next);
-        },
-      });
-    } catch {
-      setFailed(true);
-      setDraft(previous);
+          if (!listed) setLookup({ id: current.id, page: { ...current, title: next } });
+          const oldTitle = previous;
+          pushUndo({
+            undo: () => store.rename(current.id, oldTitle),
+            redo: () => store.rename(current.id, next),
+          });
+          previous = next;
+        }
+        if (serial !== titleSerial.current) continue;
+        if (titleKey.current) await removeDraft(titleKey.current).catch(() => undefined);
+        if (serial !== titleSerial.current) continue;
+        pendingTitle.current = null;
+        setTitleDirty(false);
+        setFailed(false);
+      } catch {
+        setFailed(true);
+        return false;
+      }
     }
+    return true;
+  }
+
+  async function changePreview(next: string | null) {
+    if (await flushEditors()) setPreviewId(next);
   }
 
   async function changeIcon(target: LivePage, icon: string | null) {
@@ -1539,12 +1601,11 @@ function PageDetail({ id }: { id: string }) {
 
   async function duplicatePage(source: LivePage) {
     setMenuError(null);
-    let undone = false;
+    if (!(await flushEditors())) return;
     try {
-      const created = await store.create(source.parentId);
+      const created = await copyPage(source.id);
       pushUndo({
         undo: async () => {
-          undone = true;
           await trashPage(created.id);
           await store.refresh();
         },
@@ -1553,48 +1614,9 @@ function PageDetail({ id }: { id: string }) {
           await store.refresh();
         },
       });
-      if (undone) {
-        return;
-      }
-      if (source.title !== "") {
-        await store.rename(created.id, source.title);
-      }
-      if (undone) {
-        return;
-      }
-      if (source.icon) {
-        await updatePage(created.id, { icon: source.icon });
-      }
-      if (undone) {
-        return;
-      }
-      const blocks = await loadPageBlocks(source.id);
-      if (undone) {
-        return;
-      }
-      if (blocks.length > 0) {
-        const idMap = new Map(blocks.map((block) => [block.id, crypto.randomUUID()]));
-        await putBlockDiff(created.id, {
-          upserts: blocks.map((block) => ({
-            id: idMap.get(block.id),
-            parentBlockId: block.parentBlockId ? (idMap.get(block.parentBlockId) ?? null) : null,
-            sortKey: block.sortKey,
-            type: block.type,
-            props: block.props,
-            content: block.content,
-            baseVersion: null,
-          })),
-          deletes: [],
-        });
-      }
-      if (undone) {
-        return;
-      }
       await store.refresh();
     } catch {
-      if (!undone) {
-        setMenuError("没能创建副本");
-      }
+      setMenuError("没能创建副本");
     }
   }
 
@@ -1740,7 +1762,35 @@ function PageDetail({ id }: { id: string }) {
           <span aria-current="page">{pageLabel(draft)}</span>
         </span>
       </nav>
-      {failed ? <p role="alert">没能保存标题</p> : null}
+      {titleRecovery ? (
+        <div className="draft-actions">
+          <span>标题草稿（{new Date(titleRecovery.persistedAt).toLocaleString()}）{titleRecovery.value}</span>
+          {page.title === titleRecovery.base && !titleDirty ? <button className="ghost" type="button" onClick={() => {
+            titleKey.current = titleRecovery.key;
+            editTitle(titleRecovery.value);
+            setTitleRecovery(null);
+            void enqueueTitle();
+          }}>恢复标题</button> : null}
+          <button type="button" className="ghost" onClick={() => downloadDraft(id, titleRecovery.value)}>另存标题</button>
+          <button type="button" className="ghost" onClick={() => {
+            void removeDraft(titleRecovery.key, titleRecovery).then(() => setTitleRecovery(null));
+          }}>丢弃标题草稿</button>
+        </div>
+      ) : null}
+      {titleDirty ? <p className="note">标题未保存</p> : null}
+      {failed ? <p role="alert">没能保存标题
+        <button type="button" className="ghost" onClick={() => void enqueueTitle()}>重试保存标题</button>
+        <button type="button" className="ghost" onClick={() => downloadDraft(id, draft)}>另存标题</button>
+        {titleDurable ? <button type="button" className="ghost" onClick={() => {
+          if (titleWrites.current) return;
+          pendingTitle.current = null;
+          setTitleDirty(false);
+          setFailed(false);
+          setDraft(page.title);
+          titleKey.current = titleKey.current.slice(0, titleKey.current.lastIndexOf("/") + 1) + crypto.randomUUID();
+          setMenuError("标题草稿已保留，下次打开此页时可恢复。");
+        }}>保留标题草稿并允许离开</button> : null}
+      </p> : null}
       {menuError ? <p role="alert">{menuError}</p> : null}
       <div className="title-row">
         <PageMark name={page.icon} />
@@ -1765,7 +1815,7 @@ function PageDetail({ id }: { id: string }) {
             void duplicatePage(page);
           }}
           onMove={() => setMoving(page)}
-          onPreview={() => setPreviewId(page.id)}
+          onPreview={() => void changePreview(page.id)}
           onInserted={() => setEpoch((value) => value + 1)}
         />
         {slashAt !== null ? (
@@ -1793,9 +1843,9 @@ function PageDetail({ id }: { id: string }) {
           aria-label="页面标题"
           value={draft}
           placeholder={pageLabel("")}
-          onChange={(event) => setDraft(event.currentTarget.value)}
+          onChange={(event) => editTitle(event.currentTarget.value)}
           onBlur={() => {
-            enqueueTitle(draft);
+            void enqueueTitle();
           }}
           onKeyDown={(event) => {
             if (event.key === "Enter") {
@@ -1806,7 +1856,7 @@ function PageDetail({ id }: { id: string }) {
         />
         <HistoryButton
           pageId={page.id}
-          beforeRestore={() => titleWrites.current}
+          beforeRestore={requireSaved}
           onRestored={async () => {
             await store.refresh();
             setEpoch((value) => value + 1);
@@ -1821,7 +1871,7 @@ function PageDetail({ id }: { id: string }) {
         onTrash={trashOne}
         onDuplicate={duplicatePage}
         onMove={setMoving}
-        onPreview={setPreviewId}
+        onPreview={(next) => void changePreview(next)}
         onFavorite={(target) => {
           void store.rememberFavorite(target.id, !target.isFavorite).catch(() => setMenuError("没能保存收藏"));
         }}
@@ -1842,13 +1892,13 @@ function PageDetail({ id }: { id: string }) {
       <PageSurface key={`${page.id}:${epoch}`} page={page} pages={pages} onTemplate={setSlashAt} />
       {previewId ? (
         <aside className="side-preview" aria-label="侧边预览">
-          <button type="button" className="ghost db-hit" onClick={() => setPreviewId(null)}>
+          <button type="button" className="ghost db-hit" onClick={() => void changePreview(null)}>
             关闭预览
           </button>
           {previewId === page.id ? (
             <p className="note">这一页已经打开</p>
           ) : (
-            <PageEditor pageId={previewId} pages={pages} />
+            <PageEditor key={previewId} pageId={previewId} pages={pages} />
           )}
         </aside>
       ) : null}
@@ -1989,7 +2039,7 @@ function PageChildren({
 export function LibraryPage({ hash }: { hash: string }) {
   const id = libraryPageId(hash);
   if (id) {
-    return <PageDetail id={id} />;
+    return <PageDetail key={id} id={id} />;
   }
   return <LibraryList />;
 }
@@ -2074,8 +2124,8 @@ export function TrashPage() {
     try {
       await (pending?.kind === "block" ? purgeTrashBlock(id) : purgePage(id));
       await reload();
-    } catch {
-      setActionError("没能彻底删除");
+    } catch (error) {
+      setActionError(error instanceof Error && error.message === "protected" ? "仍有关联的内联库、历史版本或附件，已暂停彻底删除。" : "没能彻底删除");
     } finally {
       setBusyId(null);
     }
