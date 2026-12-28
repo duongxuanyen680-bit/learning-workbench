@@ -19,6 +19,8 @@ declare module "node:sqlite" {
     prepare(sql: string): StatementSync;
     close(): void;
   }
+
+  export function backup(source: DatabaseSync, path: string, options?: { rate?: number }): Promise<number>;
 }
 
 declare module "node:fs" {
@@ -36,12 +38,13 @@ declare module "node:fs" {
 declare module "node:fs/promises" {
   export function access(path: string, mode?: number): Promise<void>;
   export function link(existingPath: string, newPath: string): Promise<void>;
-  export function lstat(path: string): Promise<{ isFile(): boolean; isDirectory(): boolean; mtimeMs: number; mode: number }>;
+  export function lstat(path: string): Promise<{ isFile(): boolean; isDirectory(): boolean; size: number; dev: number; mtimeMs: number; mode: number }>;
   export function readFile(path: string, encoding: "utf8"): Promise<string>;
   export function readdir(path: string): Promise<string[]>;
   export function unlink(path: string): Promise<void>;
   export function rmdir(path: string): Promise<void>;
   interface FileHandle {
+    read(buffer: Uint8Array, offset: number, length: number, position: number): Promise<{ bytesRead: number }>;
     writeFile(data: Uint8Array): Promise<void>;
     sync(): Promise<void>;
     close(): Promise<void>;
@@ -51,14 +54,17 @@ declare module "node:fs/promises" {
   export function readFile(path: string): Promise<Uint8Array<ArrayBuffer>>;
   export function realpath(path: string): Promise<string>;
   export function rename(oldPath: string, newPath: string): Promise<void>;
-  export function rm(path: string, options?: { force?: boolean; recursive?: boolean }): Promise<void>;
+  export function rm(path: string, options?: { force?: boolean; recursive?: boolean; maxRetries?: number; retryDelay?: number }): Promise<void>;
+  export function statfs(path: string): Promise<{ bavail: number; bsize: number }>;
   export function stat(path: string): Promise<{ isFile(): boolean }>;
 }
 
 declare module "node:crypto" {
-  export function createHash(algorithm: "sha256"): {
-    update(data: Uint8Array | string): { digest(encoding: "hex"): string };
-  };
+  interface Hash {
+    update(data: Uint8Array | string): Hash;
+    digest(encoding: "hex"): string;
+  }
+  export function createHash(algorithm: "sha256"): Hash;
   export function randomUUID(): string;
   export function timingSafeEqual(a: ArrayBufferView, b: ArrayBufferView): boolean;
 }

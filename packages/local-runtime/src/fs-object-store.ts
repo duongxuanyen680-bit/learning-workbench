@@ -24,7 +24,7 @@ function escapes(root: string, target: string): boolean {
   return rel === "" || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel);
 }
 
-function resolveInside(root: string, key: string): string {
+export function resolveInside(root: string, key: string): string {
   if (typeof key !== "string" || key.length === 0) {
     throw invalidKey(key);
   }

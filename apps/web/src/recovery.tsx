@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { BackupPanel, type BackupDesktopBridge } from "./backup";
 
 export type RecoveryReason =
   | "missing-offline"
@@ -38,7 +39,7 @@ export type DesktopStartupState =
       recentLogLines: string[];
     };
 
-export interface RecoveryDesktopBridge {
+export interface RecoveryDesktopBridge extends BackupDesktopBridge {
   getStartupState(): Promise<DesktopStartupState | null>;
   recoveryRetry(): Promise<{ status: "ready" | "recovery"; state: DesktopStartupState }>;
   recoveryRelocate(): Promise<
@@ -285,11 +286,19 @@ export function RecoveryScreen({
         ) : null}
 
         {showBackup ? (
-          <section className="card recovery-panel" data-recovery-backup aria-label="备份恢复说明">
+          <section className="card recovery-panel" data-recovery-backup aria-label="从备份恢复">
             <h2>从备份恢复</h2>
             <p className="note">
-              先将备份副本解压或恢复到独立的新目录，不要直接覆盖原现场目录。确认新目录完整后，再点击下方按钮选择该目录打开。
+              备份会恢复到空文件夹并逐个核对，原目录不会改动。核对完成后再选择是否改用恢复后的资料库。
             </p>
+            <BackupPanel
+              bridge={bridge}
+              recovery
+              onOpened={async () => {
+                const refreshed = await bridge.getStartupState();
+                if (refreshed?.mode === "ready") onRecovered(refreshed);
+              }}
+            />
             <div className="recovery-actions">
               <button type="button" className="ghost hit" disabled={busy} onClick={() => void runRelocate()}>
                 选择已恢复的目录

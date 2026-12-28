@@ -13,7 +13,7 @@ export function recoveryLogPath(userDataDir: string): string {
 
 const phases = [
   "inspect", "lock", "open", "write-settings", "rollback", "startup", "window-state",
-  "kaoyan-config", "html-registry", "mirror", "database", "renderer", "restart", "close", "purge",
+  "kaoyan-config", "html-registry", "mirror", "database", "renderer", "restart", "close", "purge", "backup", "restore",
 ] as const;
 const statuses = ["failed", "pending", "waiting", "reloading", "recovered", "closing", "scheduled"] as const;
 const codes = new Set([
@@ -21,7 +21,7 @@ const codes = new Set([
   "EACCES", "EPERM", "EMFILE", "ENFILE", "SQLITE_FULL", "SQLITE_BUSY", "SQLITE_IOERR",
   "MISSING_OFFLINE", "PERMISSION_DENIED", "LOCKED", "CORRUPT_DB", "VERSION_TOO_NEW", "CORRUPT_SETTINGS",
   "OPEN_FAILED", "CRASH", "UNRESPONSIVE", "LOAD_FAILED", "MIRROR_CONFLICT", "MIRROR_FAILED",
-  "WRITE_FAILED", "UNKNOWN",
+  "WRITE_FAILED", "BACKUP_DAMAGED", "INVALID_TARGET", "UNKNOWN",
 ]);
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 

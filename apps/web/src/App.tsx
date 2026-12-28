@@ -2,6 +2,7 @@ import { APP_NAME } from "@workbench/domain";
 import { Component, Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { ACCENT_PRESETS, paintAccent } from "./accent";
 import { clearAccent, loadAccent, loadModules, saveAccent, setModuleEnabled, type ModuleView } from "./api";
+import { BackupPanel } from "./backup";
 import { FilesPage } from "./files";
 import { HtmlStandPage } from "./html-stand";
 import { DiagnosticPreview, RecoveryScreen, type DesktopStartupState, type RecoveryDesktopBridge } from "./recovery";
@@ -716,6 +717,12 @@ function Settings({
       ) : null}
       <GoalSettings />
       <DataDirSettings />
+      {window.workbenchDesktop?.available ? (
+        <div className="card" data-backup-settings>
+          <h2>备份与恢复</h2>
+          <BackupPanel bridge={window.workbenchDesktop} />
+        </div>
+      ) : null}
       {window.workbenchDesktop?.available ? <Diagnostics bridge={window.workbenchDesktop} /> : null}
       {desktopBridge() ? <KaoyanSettingsCard /> : null}
       </div>

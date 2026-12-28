@@ -1,7 +1,10 @@
+import {
+  assertFreeSpace, copyVerified, createStaging, removeStaleStaging, removeTree, renameSettled, type CopyIo,
+} from "@workbench/local-runtime/verified-copy";
 import { replaceFile } from "@workbench/local-runtime/workspace-files";
 import { constants } from "node:fs";
-import { access, cp, lstat, mkdir, readFile, realpath, rm, stat } from "node:fs/promises";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { access, lstat, mkdir, readdir, readFile, realpath, stat } from "node:fs/promises";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 export const DESKTOP_SETTINGS_FILE = "desktop-settings.json";
 
@@ -21,17 +24,16 @@ export type MigrateDataDirResult =
   | { ok: true; copied: string[] }
   | { ok: false; message: string };
 
+const MIGRATE_DATABASE = "workbench.sqlite";
 const MIGRATE_FILES = [
   "workbench-workspace.json",
-  "workbench.sqlite",
-  "workbench.sqlite-wal",
-  "workbench.sqlite-shm",
   "html-registry.json",
   "kaoyan-config.json",
   "kaoyan-pending.json",
-] as const;
-
-const MIGRATE_DIRS = ["blobs"] as const;
+  "workbench-restore.json",
+  "restore-report.md",
+];
+const MIGRATE_STAGING = ".workbench-migrate-";
 
 export function settingsFilePath(userDataDir: string): string {
   return resolve(userDataDir, DESKTOP_SETTINGS_FILE);
@@ -132,11 +134,24 @@ async function pathExists(target: string): Promise<boolean> {
   }
 }
 
+/** 列出附件的相对路径和大小。未写完的临时文件不属于资料，不复制。 */
+async function listAttachments(root: string, prefix: string): Promise<{ path: string; size: number }[]> {
+  const found: { path: string; size: number }[] = [];
+  for (const entry of await readdir(join(root, prefix), { withFileTypes: true })) {
+    const path = join(prefix, entry.name);
+    if (entry.isDirectory()) found.push(...await listAttachments(root, path));
+    else if (!entry.isFile()) throw new Error("附件目录包含链接或特殊文件，无法安全复制");
+    else if (!entry.name.startsWith(".tmp-")) found.push({ path, size: (await stat(join(root, path))).size });
+  }
+  return found;
+}
+
 /**
  * 将当前数据目录的持久化文件非破坏性复制到新目录（调用前应先关闭 SQLite）。
  * 若目标与源相同、互为父子目录，或目标已存在 workbench.sqlite，则直接拒绝以免覆盖或递归复制。
+ * 文件先进入登记过的暂存目录并核对摘要，全部通过后才就位，数据库最后就位。
  */
-export async function migrateDataDir(fromDir: string, toDir: string): Promise<MigrateDataDirResult> {
+export async function migrateDataDir(fromDir: string, toDir: string, io?: CopyIo): Promise<MigrateDataDirResult> {
   const fromReal = await usableDirectory(fromDir);
   const toReal = await usableDirectory(toDir);
   if (fromReal === null || toReal === null) {
@@ -155,40 +170,56 @@ export async function migrateDataDir(fromDir: string, toDir: string): Promise<Mi
     return { ok: false, message: "目标目录已存在工作台数据（workbench.sqlite），请选择空目录或仅切换目录" };
   }
 
-  const created: string[] = [];
-  const copied: string[] = [];
+  let staging: string | undefined;
+  const placed: string[] = [];
   try {
+    const log = await stat(join(fromReal, MIGRATE_DATABASE + "-wal")).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+    if (log && log.size > 0) {
+      throw new Error("数据库还有未合并的日志，请重新打开工作台后再试");
+    }
+    const files: { path: string; size: number }[] = [];
+    const tops: string[] = [];
     for (const name of MIGRATE_FILES) {
-      const src = join(fromReal, name);
-      if (!(await pathExists(src))) {
-        continue;
-      }
-      const dst = join(toReal, name);
-      if (await pathExists(dst)) {
-        throw new Error(`目标目录已存在 ${name}`);
-      }
-      await cp(src, dst, { force: false, errorOnExist: true });
-      created.push(dst);
-      copied.push(name);
+      if (!(await pathExists(join(fromReal, name)))) continue;
+      files.push({ path: name, size: (await stat(join(fromReal, name))).size });
+      tops.push(name);
     }
-    for (const name of MIGRATE_DIRS) {
-      const src = join(fromReal, name);
-      if (!(await pathExists(src))) {
-        continue;
-      }
-      const dst = join(toReal, name);
-      if (await pathExists(dst)) {
-        throw new Error(`目标目录已存在 ${name}`);
-      }
-      await cp(src, dst, { recursive: true, force: false, errorOnExist: true });
-      created.push(dst);
-      copied.push(name);
+    if (await pathExists(join(fromReal, "blobs"))) {
+      files.push(...await listAttachments(fromReal, "blobs"));
+      tops.push("blobs");
     }
-    return { ok: true, copied };
+    if (await pathExists(join(fromReal, MIGRATE_DATABASE))) {
+      files.push({ path: MIGRATE_DATABASE, size: (await stat(join(fromReal, MIGRATE_DATABASE))).size });
+      tops.push(MIGRATE_DATABASE);
+    }
+    for (const name of tops) {
+      if (await pathExists(join(toReal, name))) throw new Error(`目标目录已存在 ${name}`);
+    }
+    await removeStaleStaging(toReal, MIGRATE_STAGING, "migrate");
+    await assertFreeSpace(toReal, files.reduce((sum, file) => sum + file.size, 0), io);
+    staging = await createStaging(toReal, MIGRATE_STAGING, "migrate");
+    const data = join(staging, "data");
+    await mkdir(data);
+    if (tops.includes("blobs")) await mkdir(join(data, "blobs"));
+    for (const file of files) {
+      await mkdir(dirname(join(data, file.path)), { recursive: true });
+      await copyVerified(join(fromReal, file.path), join(data, file.path));
+      await io?.afterFile?.(file.path);
+    }
+    for (const name of tops) {
+      const target = join(toReal, name);
+      if (await pathExists(target)) throw new Error(`目标目录已存在 ${name}`);
+      await renameSettled(join(data, name), target);
+      placed.push(target);
+    }
+    await removeTree(staging).catch(() => undefined);
+    return { ok: true, copied: tops };
   } catch (error) {
-    for (const item of created.reverse()) {
-      await rm(item, { recursive: true, force: true }).catch(() => undefined);
-    }
+    for (const item of placed.reverse()) await removeTree(item).catch(() => undefined);
+    if (staging) await removeTree(staging).catch(() => undefined);
     const reason = error instanceof Error ? error.message : String(error);
     return { ok: false, message: `迁移数据失败：${reason}` };
   }
