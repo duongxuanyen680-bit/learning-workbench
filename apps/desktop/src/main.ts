@@ -20,13 +20,16 @@ import {
   canonicalDataDir,
   createAssetsFetcher,
   DatabaseCorruptError,
+  isBackupData,
   normalizeCompareKey,
   openLocalRuntime,
   SchemaVersionTooNewError,
+  UpgradeBackupError,
   WorkspaceVersionTooNewError,
   type LocalRuntime,
   type WorkspaceLockHandle,
 } from "@workbench/local-runtime";
+import { BackupService, type BackupActionResult, type BackupStatus } from "./backup-service";
 import { inspectDataDir, migrateDataDir, validateDataDir, writeDataDir, type DataDirState } from "./data-dir";
 import { createDesktopApiHandler } from "./desktop-api";
 import { HtmlRegistryStore } from "./html-registry";
@@ -60,6 +63,7 @@ import {
 if (app.isPackaged) {
   delete process.env.WORKBENCH_TEST_DATE;
   delete process.env.WORKBENCH_ALLOW_TEST_CLOCK;
+  delete process.env.WORKBENCH_TEST_BACKUP_DELAY_MS;
 }
 
 protocol.registerSchemesAsPrivileged([WORKBENCH_SCHEME_PRIVILEGE, LOCAL_HTML_SCHEME_PRIVILEGE]);
@@ -158,6 +162,18 @@ const kaoyan = new KaoyanService({
   createBridge: () => new KaoyanBridge(),
 });
 
+const backups = new BackupService({
+  userDataDir: () => userDataDir,
+  active: () => runtime && { runtime, dataDir: dataDirState.dataDir },
+  paths: () => resolveDesktopPaths(userDataDir),
+  appVersion: app.getVersion(),
+  enqueue: enqueueSwitch,
+  failure: writeFailure,
+  reloadHtml: async (dataDir) => { await htmlRegistry.load(dataDir); },
+  reloadKaoyan: async (dataDir) => { await kaoyan.reload(dataDir); },
+  hasKaoyanConfig: () => kaoyan.config.state.kind !== "unconfigured",
+}, Number(process.env.WORKBENCH_TEST_BACKUP_DELAY_MS) || undefined);
+
 function clearScheduledPurge(): void {
   if (scheduledInitTimer !== null) {
     clearTimeout(scheduledInitTimer);
@@ -201,6 +217,7 @@ async function openRuntime(dataDir: string, lock: WorkspaceLockHandle): Promise<
     migrationsDir: paths.migrationsDir,
     mode: "prod",
     sqliteFileName: "workbench.sqlite",
+    upgradeBackup: { root: await backups.upgradeRoot(), appVersion: app.getVersion() },
     onMirrorStatus(status) {
       const code = status.errorCode ?? (status.conflicts.length ? "MIRROR_CONFLICT" : undefined);
       if (code && !mirrorIssue) {
@@ -249,6 +266,7 @@ function currentRuntimeFetch(request: Request): Promise<Response> {
 
 async function closeRuntime(): Promise<void> {
   clearScheduledPurge();
+  backups.stopSchedule();
   const active = runtime;
   runtime = null;
   try {
@@ -275,6 +293,12 @@ function classifyOpenFailure(error: unknown): Failure {
     return {
       reason: "version-too-new", title: "工作区版本高于当前程序", message: "请使用更新版本的程序打开此工作区。",
       foundVersion: error.foundVersion,
+    };
+  }
+  if (error instanceof UpgradeBackupError) {
+    return {
+      reason: "open-failed", title: "升级前备份失败",
+      message: "数据库尚未升级，原资料没有改动。" + writeFailure("backup", error),
     };
   }
   if (error instanceof DatabaseCorruptError) {
@@ -308,6 +332,7 @@ function activateWorkspace(opened: LocalRuntime, lock: WorkspaceLockHandle, conf
   activeWorkspaceLock = lock;
   dataDirState = { dataDir: lock.canonicalDir, configured };
   startScheduledPurge();
+  backups.startSchedule();
   startupState = {
     mode: "ready", ...dataDirState, workspaceId: opened.workspaceId, directoryOwnership: opened.directoryOwnership,
   };
@@ -704,6 +729,8 @@ async function restorePreviousWorkspace(previous: DataDirState, oldLock: Workspa
   }
 }
 
+const BACKUP_DATA_MESSAGE = "这是备份内的数据，直接打开会改动备份。请使用“从备份恢复”";
+
 async function switchDataDir(
   nextDir: string,
   sender: BrowserWindow | null,
@@ -714,6 +741,7 @@ async function switchDataDir(
   if (!oldLock || startupState?.mode !== "ready" || runtime === null) {
     throw new Error("当前工作区不可用");
   }
+  if (await isBackupData(nextDir)) throw new Error(BACKUP_DATA_MESSAGE);
   const nextCanonical = await canonicalDataDir(nextDir);
   if (normalizeCompareKey(nextCanonical) === normalizeCompareKey(previous.dataDir)) {
     if (options?.migrate) {
@@ -800,6 +828,11 @@ async function pickRecoveryDirectory(event: IpcMainInvokeEvent, create: boolean)
       };
     }
   }
+  if (await isBackupData(valid)) return { status: "rejected", message: BACKUP_DATA_MESSAGE };
+  return openFromRecovery(valid, previous);
+}
+
+async function openFromRecovery(valid: string, previous: RecoveryState): Promise<PickDataDirResult> {
   const state = await tryOpenWorkspace(valid, true, valid);
   if (state.mode === "recovery") {
     return { status: "rejected", message: state.title + "。" + state.message };
@@ -853,7 +886,60 @@ async function pickKaoyanPath(
   return { status: "picked", path: chosen };
 }
 
+async function pickDirectory(event: IpcMainInvokeEvent, title: string, create: boolean): Promise<string | null> {
+  const sender = BrowserWindow.fromWebContents(event.sender);
+  const options: OpenDialogOptions = { title, properties: create ? ["openDirectory", "createDirectory"] : ["openDirectory"] };
+  const picked = sender === null ? await dialog.showOpenDialog(options) : await dialog.showOpenDialog(sender, options);
+  return picked.canceled || quitting ? null : picked.filePaths[0] ?? null;
+}
+
+function registerBackupIpc(): void {
+  const handle = <T>(name: string, run: (event: IpcMainInvokeEvent, ...args: unknown[]) => Promise<T>) => {
+    ipcMain.handle("workbench:backup:" + name, (event, ...args: unknown[]) => {
+      if (!isTrustedSender(event)) throw new Error("Forbidden sender");
+      return run(event, ...args);
+    });
+  };
+  handle("status", (): Promise<BackupStatus> => backups.status());
+  handle("create", () => backups.create("manual"));
+  handle("pick-dir", async (event): Promise<BackupActionResult> => {
+    const chosen = await pickDirectory(event, "选择备份位置", true);
+    return chosen === null ? { status: "cancelled" } : backups.setRoot(chosen);
+  });
+  handle("open-dir", async (): Promise<BackupActionResult> => {
+    const message = await shell.openPath(await backups.root());
+    return message ? { status: "rejected", message: "备份位置还不存在或暂时无法打开" } : { status: "done" };
+  });
+  handle("restore", async (event, id): Promise<BackupActionResult> => {
+    const source = id === null
+      ? await pickDirectory(event, "选择一份备份（包含 manifest.json 的文件夹）", false)
+      : await backups.findBackup(id);
+    if (source === null) return id === null ? { status: "cancelled" } : { status: "rejected", message: "这份备份已不存在" };
+    const target = await pickDirectory(event, "选择用于恢复的空文件夹", true);
+    return target === null ? { status: "cancelled" } : backups.restore(source, target);
+  });
+  handle("open-restored", (event): Promise<PickDataDirResult> => enqueueSwitch(async () => {
+    const target = await backups.restoredDir();
+    const valid = target === null ? null : await validateDataDir(target);
+    if (valid === null) return { status: "rejected", message: "恢复目录已不可用" };
+    if (startupState?.mode === "recovery") return openFromRecovery(valid, startupState);
+    try {
+      const state = await switchDataDir(valid, BrowserWindow.fromWebContents(event.sender));
+      return { status: "switched", dataDir: state.dataDir };
+    } catch (error) {
+      return { status: "rejected", message: error instanceof Error ? error.message : "没能打开恢复目录" };
+    }
+  }));
+  handle("external", async (_event, kind, enable): Promise<BackupActionResult> => {
+    if ((kind !== "html" && kind !== "kaoyan") || typeof enable !== "boolean") {
+      return { status: "rejected", message: "无效的外部资料设置" };
+    }
+    return backups.confirmExternal(kind, enable);
+  });
+}
+
 function registerDesktopIpc(): void {
+  registerBackupIpc();
   ipcMain.handle("workbench:diagnostics:read", async (event) => {
     if (!isTrustedSender(event)) throw new Error("Forbidden sender");
     return (await readRecentRecoveryLog(userDataDir)).lines;
@@ -1119,12 +1205,14 @@ app.on("before-quit", (event) => {
   event.preventDefault();
   if (quitting) return;
   quitting = true;
+  backups.stop();
   if (windowStateTimer) clearTimeout(windowStateTimer);
   if (mainWindow && !mainWindow.isDestroyed()) queueWindowStateSave(captureWindowState(mainWindow));
   void switching
     .then(() => windowStateSave)
     .then(() => closeRuntime())
     .catch((error) => { writeFailure("close", error); })
+    .then(() => backups.settled())
     .then(() => releaseActiveWorkspaceLock())
     .then(() => flushRecoveryLog())
     .finally(() => {

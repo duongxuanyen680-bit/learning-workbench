@@ -3033,3 +3033,30 @@ div.ky-md-formula-error { display: block; padding: 8px 12px; }
     font-size: 30px;
   }
 }
+
+.backup-panel { display: grid; gap: 16px; }
+.backup-panel p { margin: 0; }
+.backup-panel h3 { margin: 0 0 4px; font-size: 14px; }
+.backup-panel .ky-settings-actions { margin-top: 0; }
+.backup-panel section .ky-settings-actions { margin-top: 12px; }
+.backup-panel > button { justify-self: start; }
+.backup-panel summary { cursor: pointer; padding: 8px 0; }
+.backup-list,
+.backup-coverage { list-style: none; margin: 0; padding: 0; }
+.backup-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+}
+.backup-coverage li {
+  display: grid;
+  grid-template-columns: 88px minmax(0, 1fr);
+  gap: 12px;
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+}
+.backup-coverage .badge { justify-self: start; align-self: start; }
