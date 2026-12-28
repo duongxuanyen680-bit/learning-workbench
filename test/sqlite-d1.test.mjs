@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 await register(pathToFileURL(path.join(root, "scripts", "load-ts.mjs")).href, import.meta.url);
-const { openSqliteD1, applyMigrations, querySqlite } = await import("@workbench/local-runtime");
+const { openLocalRuntime, openSqliteD1, applyMigrations, querySqlite } = await import("@workbench/local-runtime");
 const migrationsDir = path.join(root, "worker", "migrations");
 
 let dir;
@@ -197,4 +197,63 @@ test("querySqlite 多语句脚本逐条执行，单语句查询仍返回行", as
   );
   assert.deepEqual(querySqlite(file, "UPDATE items SET name = name WHERE id = 1; DELETE FROM items WHERE id = 2;"), []);
   assert.deepEqual(querySqlite(file, "SELECT id FROM items ORDER BY id"), [{ id: 1 }, { id: 3 }]);
+});
+
+test("页面与搜索索引一起写入：索引写入失败时整笔回滚，恢复后可重试且能搜到", async () => {
+  const dataDir = path.join(dir, "atomic");
+  const file = path.join(dataDir, "main.sqlite");
+  const runtime = await openLocalRuntime({ dataDir, assetsDir: path.join(dataDir, "assets"), migrationsDir, mode: "prod" });
+  const call = async (method, pathname, body) => {
+    const response = await runtime.fetch(new Request("http://127.0.0.1" + pathname, {
+      method, headers: { "content-type": "application/json" }, body: body && JSON.stringify(body),
+    }));
+    return { status: response.status, body: await response.json() };
+  };
+  const made = async (method, pathname, body) => {
+    const result = await call(method, pathname, body);
+    assert.ok(result.status < 300, JSON.stringify(result));
+    return result.body;
+  };
+  const state = () => Object.fromEntries(["pages", "blocks", "databases", "search_docs"].map((table) =>
+    [table, querySqlite(file, `SELECT * FROM ${table} ORDER BY rowid`)]));
+  const addText = (id, text) => made("PUT", `/api/pages/${id}/blocks`, {
+    upserts: [{ id: "b-" + id, parentBlockId: null, sortKey: "a0", type: "paragraph", props: {}, content: text, baseVersion: null }], deletes: [],
+  });
+  try {
+    const page = await made("POST", "/api/pages", { title: "原有页面" });
+    await addText(page.id, "普通正文");
+    const table = await made("POST", "/api/databases", { pageId: (await made("POST", "/api/pages", { title: "数据库页" })).id, placement: "page" });
+    const template = await made("POST", "/api/templates", { kind: "page", title: "原有模板", databaseId: null });
+    await addText(template.id, "模板正文");
+    const rowTemplate = await made("POST", "/api/templates", { kind: "database", title: "行模板", databaseId: table.id });
+    await addText(rowTemplate.id, "行内正文");
+
+    const writes = [
+      ["POST", "/api/pages", { title: "新建页面甲" }, "新建页面甲"],
+      ["POST", "/api/pages", { title: "套用模板乙", templateId: template.id }, "套用模板乙"],
+      ["PATCH", `/api/pages/${page.id}`, { title: "改名页面丙" }, "改名页面丙"],
+      ["POST", "/api/templates", { kind: "page", title: "新建模板丁", databaseId: null }, null],
+      ["POST", "/api/templates", { kind: "database", title: "新建行模板戊", databaseId: table.id }, null],
+      ["POST", `/api/pages/${page.id}/template`, {}, null],
+      ["POST", `/api/databases/${table.id}/rows`, { title: "套用行模板己", templateId: rowTemplate.id }, null],
+    ];
+    for (const [method, pathname, body, query] of writes) {
+      const before = state();
+      querySqlite(file, "CREATE TRIGGER fail_index BEFORE INSERT ON search_docs BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+      const failed = await call(method, pathname, body);
+      querySqlite(file, "DROP TRIGGER fail_index");
+      assert.equal(failed.status, 500, pathname + JSON.stringify(failed));
+      assert.deepEqual(state(), before, `${method} ${pathname} 失败后不得留下部分内容`);
+      await made(method, pathname, body);
+      assert.ok(state().search_docs.length >= before.search_docs.length);
+      if (query) assert.match(JSON.stringify(await made("GET", "/api/search?q=" + encodeURIComponent(query))), new RegExp(query));
+    }
+
+    // 上级页面不存在时没有写入页面，也不能留下索引。
+    const before = state();
+    assert.equal((await call("POST", "/api/pages", { title: "孤立", parentId: crypto.randomUUID() })).status, 404);
+    assert.deepEqual(state(), before);
+  } finally {
+    await runtime.close();
+  }
 });

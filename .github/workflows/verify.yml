@@ -161,6 +161,10 @@ jobs:
         run: npm run pack:win
       - name: Pack tests
         run: npm run test:pack
+      - name: Candidate tests on the extracted portable zip, including a full and a detached disk
+        env:
+          WB_RUNNER_KIND: ${{ runner.environment }}
+        run: npm run test:candidate
       - name: Check clean working tree
         shell: pwsh
         run: |

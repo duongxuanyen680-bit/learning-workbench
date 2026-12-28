@@ -768,6 +768,28 @@ export function searchUpsert(
     .bind(userId, kind, docId, pageId, indexed);
 }
 
+/** 与页面写入放在同一事务中，页面和搜索索引一起成功或一起回滚。页面没有写入时不留索引。 */
+function indexWrittenPage(
+  db: D1Database, userId: UserId, pageId: string, title: string | null, blocks: readonly StoredBlock[] = [],
+): D1PreparedStatement[] {
+  const upsert = (kind: SearchKind, docId: string, text: string) => {
+    const indexed = indexText(text);
+    if (indexed === "") return searchUpsert(db, userId, kind, docId, pageId, "");
+    return db
+      .prepare(
+        `INSERT INTO search_docs (user_id, kind, doc_id, page_id, text)
+         SELECT ?, ?, ?, ?, ?
+         WHERE EXISTS (SELECT 1 FROM pages WHERE user_id = ? AND id = ? AND deleted_at IS NULL)
+         ON CONFLICT (user_id, kind, doc_id) DO UPDATE SET page_id = excluded.page_id, text = excluded.text`,
+      )
+      .bind(userId, kind, docId, pageId, indexed, userId, pageId);
+  };
+  return [
+    ...(title === null ? [] : [upsert("page", pageId, title)]),
+    ...blocks.map((block) => upsert("block", block.id, blockPlainText(block.contentJson))),
+  ];
+}
+
 export function trashRowsForBlock(
   db: D1Database,
   userId: UserId,
@@ -1191,7 +1213,7 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
       const sortKey = sortKeyBetween(upper, null);
       let row: Row | undefined;
       try {
-        const inserted = await db
+        const insertPage = db
           .prepare(
             `INSERT INTO pages (
                user_id, id, parent_id, position, title, icon, is_favorite, sort_key,
@@ -1200,9 +1222,9 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
              VALUES (?, ?, NULL, 0, ?, NULL, 0, ?, ?, ?, 1, 1, ?, NULL)
              RETURNING ${LIVE_COLUMNS}`,
           )
-          .bind(userId, id, input.title, sortKey, timestamp, timestamp, createKey)
-          .all<Row>();
-        row = inserted.results[0];
+          .bind(userId, id, input.title, sortKey, timestamp, timestamp, createKey);
+        const inserted = await db.batch<Row>([insertPage, ...indexWrittenPage(db, userId, id, input.title)]);
+        row = inserted[0]?.results[0];
       } catch (error) {
         if (createKey === null || !isCreateKeyConflict(error)) {
           throw error;
@@ -1217,7 +1239,6 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
         return null;
       }
       const page = livePage(row);
-      await searchUpsert(db, userId, "page", page.id, page.id, page.title).run();
       return { id: page.id, title: page.title, kind: "page", databaseId: null, pageId: page.id };
     }
     if (input.databaseId === null) {
@@ -1253,7 +1274,7 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
         .bind(userId, id, pageId)
         .first<Row>();
       const sortKey = sortKeyBetween(upper ? asText(upper.key) : null, null);
-      const inserted = await db
+      const insertPage = db
         .prepare(
           `INSERT INTO pages (
              user_id, id, parent_id, position, title, icon, is_favorite, sort_key,
@@ -1288,14 +1309,13 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
           userId,
           pageId,
           sortKey,
-        )
-        .all<Row>();
-      const row = inserted.results[0];
+        );
+      const inserted = await db.batch<Row>([insertPage, ...indexWrittenPage(db, userId, id, input.title)]);
+      const row = inserted[0]?.results[0];
       if (!row) {
         continue;
       }
       const page = livePage(row);
-      await searchUpsert(db, userId, "page", page.id, page.id, page.title).run();
       return { id: page.id, title: page.title, kind: "database", databaseId, pageId: page.id };
     }
     throw new ConflictError("Template was not created");
@@ -2025,6 +2045,7 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
         insertPage,
         ...copied.statements,
         ...copiedBlockStatements(db, userId, id, copied.blocks, timestamp),
+        ...indexWrittenPage(db, userId, id, page.title, copied.blocks),
       ]);
       row = inserted[0]?.results[0];
     } catch (error) {
@@ -2041,10 +2062,6 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
       return null;
     }
     const created = livePage(row);
-    await searchUpsert(db, userId, "page", created.id, created.id, created.title).run();
-    for (const block of copied.blocks) {
-      await searchUpsert(db, userId, "block", block.id, created.id, blockPlainText(block.contentJson)).run();
-    }
     return { id: created.id, title: created.title, kind: "page", databaseId: null, pageId: created.id };
   }
 
@@ -2551,13 +2568,11 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
         );
       let row: Row | undefined;
       try {
-        if (input.templateId === null) {
-          const inserted = await insertPage.all<Row>();
-          row = inserted.results[0];
-        } else {
-          const inserted = await db.batch<Row>([insertPage, ...schema, ...copiedBlockStatements(db, userId, id, copied, timestamp)]);
-          row = inserted[0]?.results[0];
-        }
+        const inserted = await db.batch<Row>([
+          insertPage, ...schema, ...copiedBlockStatements(db, userId, id, copied, timestamp),
+          ...indexWrittenPage(db, userId, id, input.title, copied),
+        ]);
+        row = inserted[0]?.results[0];
       } catch (error) {
         if (createKey !== null && input.templateId !== null && isCreateKeyConflict(error)) {
           const replay = await replayPlainPage(createKey, input.title, input.templateId, false);
@@ -2571,16 +2586,11 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
       if (!row) {
         return null;
       }
-      const page = livePage(row);
-      await searchUpsert(db, userId, "page", page.id, page.id, page.title).run();
-      for (const block of copied) {
-        await searchUpsert(db, userId, "block", block.id, page.id, blockPlainText(block.contentJson)).run();
-      }
-      return page;
+      return livePage(row);
     },
 
     async updatePage(id: string, patch: PagePatch): Promise<LivePage | null> {
-      const updated = await db
+      const update = db
         .prepare(
           `UPDATE pages
            SET title = COALESCE(?, title),
@@ -2597,15 +2607,10 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
           now(),
           userId,
           id,
-        )
-        .all<Row>();
-      const row = updated.results[0];
-      if (!row) {
-        return null;
-      }
-      const page = livePage(row);
-      await searchUpsert(db, userId, "page", page.id, page.id, page.title).run();
-      return page;
+        );
+      const updated = await db.batch<Row>([update, ...indexWrittenPage(db, userId, id, patch.title ?? null)]);
+      const row = updated[0]?.results[0];
+      return row ? livePage(row) : null;
     },
 
     async movePage(id: string, move: PageMove): Promise<LivePage | null> {
@@ -4517,13 +4522,9 @@ export function databaseMethods(db: D1Database, userId: UserId, objects: ObjectS
                 )
                 .bind(userId, id, userId, templateId, userId, id),
               ...copiedBlockStatements(db, userId, id, copied, timestamp),
+              ...indexWrittenPage(db, userId, id, null, copied),
             ]);
             row = inserted[0]?.results[0];
-            if (row) {
-              for (const block of copied) {
-                await searchUpsert(db, userId, "block", block.id, id, blockPlainText(block.contentJson)).run();
-              }
-            }
           }
           if (row) {
             return livePage(row);

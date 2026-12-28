@@ -4,7 +4,7 @@ import path from "node:path";
 import { register } from "node:module";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { electronBinary, launchDesktopSession, probeProductListeningPorts } from "../scripts/desktop-session.mjs";
+import { desktopLaunch, launchDesktopSession, probeProductListeningPorts } from "../scripts/desktop-session.mjs";
 import { TEXT_WORD, textPdf } from "../scripts/pdf-text-fixture.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -292,7 +292,6 @@ test("B1.2 单实例锁：同一 --user-data-dir 的第二实例快速退出且�
   const { mkdtemp, rm } = await import("node:fs/promises");
   const os = await import("node:os");
   const { DatabaseSync } = await import("node:sqlite");
-  const desktopDir = path.join(root, "apps", "desktop");
   const tmp = await mkdtemp(path.join(os.tmpdir(), "workbench-single-instance-"));
   const dirA = path.join(tmp, "user-a");
   const dirB = path.join(tmp, "user-b");
@@ -302,7 +301,8 @@ test("B1.2 单实例锁：同一 --user-data-dir 的第二实例快速退出且�
   delete env.ELECTRON_RUN_AS_NODE;
 
   function launchRaw(userDataDir) {
-    const child = spawn(electronBinary, [desktopDir, "--no-sandbox", "--user-data-dir=" + userDataDir], {
+    const { command, args } = desktopLaunch(userDataDir);
+    const child = spawn(command, args, {
       cwd: root,
       env,
       stdio: ["ignore", "pipe", "pipe"],

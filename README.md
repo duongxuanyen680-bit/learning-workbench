@@ -110,7 +110,7 @@ flowchart LR
 
 ### 第一步：启动学习工作台
 
-- **使用 Windows 绿色便携包（免安装）**：将 `workbench-win32-x64-portable.zip` 解压到任意文件夹，双击 `workbench.exe` 启动（如需自行从源码打包，见文末[从源码运行与打包](#从源码运行与打包)）。
+- **使用 Windows 绿色便携包（免安装）**：将 `workbench-win32-x64-portable.zip` 解压到任意文件夹，进入带版本号的目录，双击 `workbench.exe` 启动。首次使用前请读[试用说明](docs/TRIAL-GUIDE.md)（如需自行从源码打包，见文末[从源码运行与打包](#从源码运行与打包)）。
 - **选择数据目录**：首次打开时会弹出「选择数据目录」提示。点击**使用默认目录**（Windows 默认位于 `%APPDATA%\workbench`），或点击**选择其他目录**把笔记库放到你习惯的硬盘位置。之后随时可在**设置**页面更换或迁移目录。
 
 > 如果你只使用个人笔记、数据库、PDF 阅读与本地 HTML 展台，做到第一步就已经可以开始使用，不需要安装 Python 或配置第二步。
@@ -220,7 +220,7 @@ npm run pack:win
 npm run pack:linux
 ```
 
-- `npm run pack:win` 生成 `dist-pack/workbench-win32-x64/`（含 `workbench.exe`）与压缩包 `dist-pack/workbench-win32-x64-portable.zip`。打包产物自动裁剪冗余语言包（仅保留 `zh-CN.pak` 与 `en-US.pak`）与冗余字体（仅保留 KaTeX `.woff2`），不包含 `node_modules`、Python、`kaoyan-skills` 或任何用户数据。
+- `npm run pack:win` 生成 `dist-pack/workbench-win32-x64/`（含 `workbench.exe`）与压缩包 `dist-pack/workbench-win32-x64-portable.zip`，并附 `.sha256` 摘要。包内含提交号、校验清单和试用说明，同一提交重复构建的内容相同。打包产物自动裁剪冗余语言包（仅保留 `zh-CN.pak` 与 `en-US.pak`）与冗余字体（仅保留 KaTeX `.woff2`），不包含 `node_modules`、Python、`kaoyan-skills` 或任何用户数据。
 - 运行静态门禁与分层测试（Windows PowerShell 中将 `npm` 替换为 `npm.cmd`）：
 
 ```sh
@@ -235,7 +235,10 @@ npm run test:ui
 npm run test:desktop
 npm run pack:win
 npm run test:pack
+npm run test:candidate   # 仅 Windows，须先提交改动再打包
 ```
+
+各验收项的状态见[试用验收](docs/TRIAL-ACCEPTANCE.md)。
 
 涉及 `kaoyan-skills` 的测试默认读取同级目录 `../kaoyan-skills`，也可通过环境变量 `KAOYAN_SKILLS_REPO` 指定路径。测试截图与临时产物默认写入系统临时目录并在结束后自动清理；如需保留排查，可设置 `WORKBENCH_KEEP_TEST_ARTIFACTS=1`，或通过 `WORKBENCH_TEST_ARTIFACTS_DIR` 指定输出目录。
 

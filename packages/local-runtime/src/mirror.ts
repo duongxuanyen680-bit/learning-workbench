@@ -248,8 +248,10 @@ function parentOf(rel: string): string {
   return slash === -1 ? "" : rel.slice(0, slash);
 }
 
+type ManagedFiles = MirrorManifest["files"];
+
 async function previewExisting(
-  status: MirrorStatus, desired: DesiredFiles, previous: MirrorManifest | null, dirs: Set<string>,
+  status: MirrorStatus, desired: DesiredFiles, legacy: boolean, known: ManagedFiles, dirs: Set<string>,
 ): Promise<void> {
   const queue = [""];
   let remaining = 200;
@@ -264,24 +266,24 @@ async function previewExisting(
     }
     for (const name of names) {
       if ((!dir && name === MIRROR_MANIFEST_FILE) || name.startsWith(TEMP_PREFIX)) continue;
-      if (!previous) status.legacyDetected = true;
+      if (legacy) status.legacyDetected = true;
       const rel = dir ? dir + "/" + name : name;
       const file = desired.get(rel);
-      if (previous && (file || Object.hasOwn(previous.files, rel))) continue;
+      if (!legacy && (file || Object.hasOwn(known, rel))) continue;
       const path = join(status.rootPath, rel);
       const entry = await lstatIfPresent(path);
       if (!entry) continue;
       if (entry.isDirectory()) {
         if (!dirs.has(rel) && !file) conflict(status, rel, "unmanaged-existing");
-        if (dirs.has(rel) || !previous) queue.push(rel);
+        if (dirs.has(rel) || legacy) queue.push(rel);
       } else {
         if (!file) conflict(status, rel, "unmanaged-existing");
-        if (!previous) {
+        if (legacy) {
           const same = file && entry.isFile() && sha256(await readFile(path)) === file.meta.sha256;
           status.legacyPreview.push({ relativePath: rel, status: !file ? "extra" : same ? "same" : "different" });
         }
       }
-      if (!previous && --remaining === 0) return;
+      if (legacy && --remaining === 0) return;
     }
   }
 }
@@ -319,7 +321,10 @@ function reportFailure(status: MirrorStatus, error: unknown, fallback: string): 
   status.lastError = Object.hasOwn(messages, code) ? messages[code] : fallback;
 }
 
-async function exportMirror(data: MirrorDataSource, status: MirrorStatus, workspaceId: string | null): Promise<void> {
+// unrecorded 保存已写出但清单未能更新的文件，使下一轮仍能认出它们。
+async function exportMirror(
+  data: MirrorDataSource, status: MirrorStatus, workspaceId: string | null, unrecorded: ManagedFiles,
+): Promise<void> {
   const desired = await collectMirrorSnapshot(data);
   const root = status.rootPath;
   if (await directoryState(root, "", true) !== "ok") {
@@ -346,8 +351,10 @@ async function exportMirror(data: MirrorDataSource, status: MirrorStatus, worksp
     }
   }
 
-  const prevFiles = previous?.files ?? {};
-  const nextFiles: MirrorManifest["files"] = { ...prevFiles };
+  const recorded = previous?.files ?? {};
+  const prevFiles: ManagedFiles = { ...recorded, ...unrecorded };
+  const legacy = !previous && Object.keys(unrecorded).length === 0;
+  const nextFiles: ManagedFiles = { ...prevFiles };
   const paths = new Set([...desired.keys(), ...Object.keys(prevFiles)]);
   const dirs = new Set(["", "pages", "databases"]);
   for (const rel of paths) {
@@ -355,7 +362,7 @@ async function exportMirror(data: MirrorDataSource, status: MirrorStatus, worksp
     dirs.add(dir);
     dirs.add(parentOf(dir));
   }
-  await previewExisting(status, desired, previous, dirs);
+  await previewExisting(status, desired, legacy, prevFiles, dirs);
   if (status.lastError) return;
 
   const touchedRows = new Set<string>();
@@ -380,7 +387,7 @@ async function exportMirror(data: MirrorDataSource, status: MirrorStatus, worksp
         return;
       }
       if (await writeAtomic(target, file.text)) {
-        nextFiles[rel] = file.meta;
+        nextFiles[rel] = unrecorded[rel] = file.meta;
         status.writtenCount++;
       } else {
         conflict(status, rel, "unmanaged-existing");
@@ -391,21 +398,26 @@ async function exportMirror(data: MirrorDataSource, status: MirrorStatus, worksp
       conflict(status, rel, "unmanaged-existing");
       return;
     }
+    const current = sha256(await readFile(target));
+    if (file && current === file.meta.sha256) {
+      // 上次可能在写出文件后、更新清单前中断。路径已受管且内容相同，补记即可。
+      nextFiles[rel] = file.meta;
+      status.skippedCount++;
+      return;
+    }
 
     const matchesPrevious = async () => sha256(await readFile(target)) === old.sha256;
-    if (!(await matchesPrevious())) {
+    if (current !== old.sha256) {
       conflict(status, rel, "externally-modified");
     } else if (!file) {
       await rm(target, { force: true });
       delete nextFiles[rel];
       status.removedCount++;
       if (old.kind === "database-row") touchedRows.add(dir);
-    } else if (old.sha256 === file.meta.sha256) {
-      status.skippedCount++;
     } else if (await writeAtomic(target, file.text, async () =>
       await directoryState(root, dir) === "ok" && !!(await lstatIfPresent(target))?.isFile() && await matchesPrevious()
     )) {
-      nextFiles[rel] = file.meta;
+      nextFiles[rel] = unrecorded[rel] = file.meta;
       status.writtenCount++;
     } else {
       conflict(status, rel, "externally-modified");
@@ -419,9 +431,9 @@ async function exportMirror(data: MirrorDataSource, status: MirrorStatus, worksp
     reportFailure(status, error, "文件写入失败，请检查镜像目录");
   }
   const unchanged = previous && previous.workspaceId === workspaceId &&
-    Object.keys(nextFiles).length === Object.keys(prevFiles).length &&
+    Object.keys(nextFiles).length === Object.keys(recorded).length &&
     Object.entries(nextFiles).every(([rel, meta]) => {
-      const old = prevFiles[rel];
+      const old = recorded[rel];
       return old?.sha256 === meta.sha256 && old.size === meta.size && old.kind === meta.kind;
     });
   if (!unchanged) {
@@ -434,6 +446,7 @@ async function exportMirror(data: MirrorDataSource, status: MirrorStatus, worksp
       throw new Error("同步期间镜像清单已变化，已保留现有清单");
     }
   }
+  for (const rel of Object.keys(unrecorded)) delete unrecorded[rel];
   if (status.lastError) return;
   await cleanDirectories(root, dirs, touchedRows);
   status.lastSyncedAt = new Date().toISOString();
@@ -452,6 +465,7 @@ export function createMirrorWriter(options: MirrorWriterOptions): MirrorWriter {
     conflicts: [], legacyDetected: false, legacyPreview: [],
     writtenCount: 0, skippedCount: 0, removedCount: 0,
   });
+  const unrecorded: ManagedFiles = {};
   let status = emptyStatus();
   let initialLegacyDetected = false;
   let initialLegacyPreview: MirrorLegacyPreviewItem[] = [];
@@ -478,7 +492,7 @@ export function createMirrorWriter(options: MirrorWriterOptions): MirrorWriter {
     bodySaved = false;
     next.lastSyncedAt = status.lastSyncedAt;
     try {
-      await exportMirror(options.data, next, options.workspaceId ?? null);
+      await exportMirror(options.data, next, options.workspaceId ?? null, unrecorded);
     } catch (error) {
       reportFailure(next, error, "请检查镜像目录和清单是否可用");
     }

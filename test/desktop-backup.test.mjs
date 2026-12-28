@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { after, test } from "node:test";
-import { launchDesktopSession } from "../scripts/desktop-session.mjs";
+import { launchDesktopSession, packagedApp } from "../scripts/desktop-session.mjs";
 import { textPdf } from "../scripts/pdf-text-fixture.mjs";
 import { realTmpdir } from "../scripts/test-helpers.mjs";
 
@@ -157,15 +157,17 @@ test("设置页备份、恢复到新目录、改用后确认外部资料并重�
 
 test("有改动时自动生成每日备份，同一天不重复", async () => {
   const { userData } = await configured("daily");
-  const env = { WORKBENCH_TEST_BACKUP_DELAY_MS: "1500" };
+  // 便携包忽略测试变量，按真实的 60 秒延迟检查。
+  const delay = packagedApp ? 60_000 : 1500;
+  const env = { WORKBENCH_TEST_BACKUP_DELAY_MS: String(delay) };
   const daily = async () => (await readdir(path.join(userData, "backups")).catch(() => [])).filter((name) => name.includes("-daily-"));
   for (let round = 0; round < 2; round++) {
     const session = await launch(userData, env);
     await session.page.locator("nav.side").waitFor({ timeout: 15000 });
     await createPage(session.page, "第 " + round + " 次");
-    const deadline = Date.now() + 15000;
+    const deadline = Date.now() + delay + 13500;
     while ((await daily()).length === 0 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 100));
-    if (round === 1) await new Promise((resolve) => setTimeout(resolve, 2500));
+    if (round === 1) await new Promise((resolve) => setTimeout(resolve, delay + 1000));
     await session.close();
     assert.equal((await daily()).length, 1);
   }
