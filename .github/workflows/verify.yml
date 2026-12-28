@@ -142,20 +142,21 @@ jobs:
         run: npx playwright install chromium
       - name: Build
         run: npm run build
-      # Skips only the single WO04 concurrent-rename EPERM test inside
-      # `fs-object-store.test.mjs`; the other 13 storage safety tests stay blocking.
-      - name: Unit tests (blocking subset)
-        run: node --test --test-concurrency=1 --test-skip-pattern="并发覆盖同一 key 时读到的始终是某一次完整写入" test/boundaries.test.mjs test/bundle.test.mjs test/fs-object-store.test.mjs test/http-node.test.mjs test/licenses.test.mjs test/mirror.test.mjs test/repo-hygiene.test.mjs test/review-queue.test.mjs test/sqlite-d1.test.mjs
+      - name: Windows standard-user concurrent reads, long lock and read-only directory
+        shell: pwsh
+        env:
+          WB_RUNNER_KIND: ${{ runner.environment }}
+        run: ./scripts/windows-standard-user.ps1
+      - name: Unit tests
+        run: npm run test:unit
       - name: Kaoyan tests
         run: npm run test:kaoyan
       - name: API tests
         run: npm run test:api
       - name: UI tests
         run: npm run test:ui
-      # Moves into full blocking `npm run test:desktop` after Work Order 04 fixes
-      # `desktop-kaoyan-ui.test.mjs` L339 kaoyan-config.json rename EPERM on Windows.
-      - name: Desktop tests (blocking subset)
-        run: node --test --test-concurrency=1 test/desktop-acceptance.test.mjs test/desktop-data-dir.test.mjs test/desktop-fixes-regression.test.mjs test/desktop-html.test.mjs test/desktop-kaoyan.test.mjs test/desktop-kaoyan-actions.test.mjs test/desktop-kaoyan-write-ui.test.mjs test/desktop-m2-acceptance.test.mjs test/desktop-mirror.test.mjs test/desktop-shell.test.mjs
+      - name: Desktop tests
+        run: npm run test:desktop
       - name: Package Windows artifact
         run: npm run pack:win
       - name: Pack tests

@@ -22,6 +22,7 @@ declare module "node:sqlite" {
 }
 
 declare module "node:fs" {
+  export const constants: { W_OK: number };
   export function copyFileSync(src: string, dest: string): void;
   export function existsSync(path: string): boolean;
   export function mkdtempSync(prefix: string): string;
@@ -33,8 +34,9 @@ declare module "node:fs" {
 }
 
 declare module "node:fs/promises" {
+  export function access(path: string, mode?: number): Promise<void>;
   export function link(existingPath: string, newPath: string): Promise<void>;
-  export function lstat(path: string): Promise<{ isFile(): boolean; isDirectory(): boolean; mtimeMs: number }>;
+  export function lstat(path: string): Promise<{ isFile(): boolean; isDirectory(): boolean; mtimeMs: number; mode: number }>;
   export function readFile(path: string, encoding: "utf8"): Promise<string>;
   export function readdir(path: string): Promise<string[]>;
   export function unlink(path: string): Promise<void>;
@@ -44,7 +46,7 @@ declare module "node:fs/promises" {
     sync(): Promise<void>;
     close(): Promise<void>;
   }
-  export function open(path: string, flags: string): Promise<FileHandle>;
+  export function open(path: string, flags: string, mode?: number): Promise<FileHandle>;
   export function mkdir(path: string, options?: { recursive?: boolean }): Promise<string | undefined>;
   export function readFile(path: string): Promise<Uint8Array<ArrayBuffer>>;
   export function realpath(path: string): Promise<string>;

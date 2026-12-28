@@ -54,6 +54,20 @@ export interface RecoveryDesktopBridge {
   recoveryOpenLogDir(): Promise<{ ok: boolean; logPath: string }>;
 }
 
+export function DiagnosticPreview({ lines }: { lines: string[] }) {
+  if (!lines.length) return <p className="note">暂无日志记录。</p>;
+  const text = lines.join("\n") + "\n";
+  return (
+    <>
+      <p className="note">只导出下方预览的记录。分享前请先检查内容。</p>
+      <pre className="recovery-log">{text}</pre>
+      <a download="workbench-diagnostics.txt" href={"data:text/plain;charset=utf-8," + encodeURIComponent(text)}>
+        导出已预览的日志
+      </a>
+    </>
+  );
+}
+
 const REASON_LABELS: Record<RecoveryReason, string> = {
   "missing-offline": "目录离线或缺失",
   "permission-denied": "权限不足",
@@ -293,11 +307,7 @@ export function RecoveryScreen({
               </button>
             </div>
             <p className="note data-dir-path">{state.logPath}</p>
-            {state.recentLogLines.length === 0 ? (
-              <p className="note">暂无日志记录。</p>
-            ) : (
-              <pre className="recovery-log">{state.recentLogLines.join("\n")}</pre>
-            )}
+            <DiagnosticPreview lines={state.recentLogLines} />
           </section>
         ) : null}
       </div>

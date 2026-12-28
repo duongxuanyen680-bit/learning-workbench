@@ -202,3 +202,47 @@ test("桌面窗口：笔记与数据库 2 秒内镜像到 mirror/，再编辑自
     await rm(dirB, { recursive: true, force: true }).catch(() => undefined);
   }
 });
+
+test("04 正文已保存时单独显示镜像故障，修复后解除提示，日志预览不含正文和目录", async () => {
+  const { writeFile } = await import("node:fs/promises");
+  const userDataDir = await mkdtemp(path.join(os.tmpdir(), "workbench-mirror-failure-"));
+  const target = path.join(userDataDir, "mirror");
+  const privateText = "private-note-7712";
+  let session;
+  try {
+    await writeFile(target, "manual");
+    await writeFile(path.join(userDataDir, "desktop-settings.json"), JSON.stringify({ dataDir: userDataDir }));
+    session = await launchDesktopSession({ userDataDir });
+    const { page } = session;
+    await waitForShell(page);
+    const alert = page.locator("[data-mirror-pending]");
+    await alert.waitFor();
+    assert.doesNotMatch(await alert.innerText(), /正文已保存/);
+    const pageId = await createNoteInUi(page, "笔记", privateText);
+    await until(async () => (await alert.innerText()).includes("正文已保存，镜像待更新"), "镜像失败应单独报告");
+    await alert.getByRole("link").click();
+    const rebuild = page.getByRole("button", { name: "重建镜像" });
+    await rebuild.click();
+    await page.getByText(/镜像仍待更新/).waitFor();
+    assert.equal(await page.getByText(/已完成镜像检查/).count(), 0);
+    assert.equal(await readFile(target, "utf8"), "manual");
+    await rm(target);
+    await rebuild.click();
+    await alert.waitFor({ state: "detached" });
+    assert.ok((await readFile(path.join(target, "pages", pageId + ".md"), "utf8")).includes(privateText));
+    await page.getByRole("button", { name: "预览日志" }).click();
+    const panel = page.locator("[data-diagnostics]");
+    const preview = await panel.locator("pre").textContent();
+    assert.equal(preview.includes(userDataDir), false);
+    assert.equal(preview.includes(privateText), false);
+    const records = preview.trim().split("\n").map(line => JSON.parse(line)).filter(line => line.phase === "mirror");
+    assert.equal(records[0].status, "pending");
+    assert.equal(records.at(-1).status, "recovered");
+    assert.equal(records.at(-1).operationId, records[0].operationId);
+    const href = await panel.locator("a[download]").getAttribute("href");
+    assert.equal(decodeURIComponent(href.slice(href.indexOf(",") + 1)), preview);
+  } finally {
+    await session?.close();
+    await rm(userDataDir, { recursive: true, force: true });
+  }
+});

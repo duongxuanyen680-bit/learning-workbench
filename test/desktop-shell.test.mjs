@@ -385,3 +385,50 @@ test("B1.2 单实例锁：同一 --user-data-dir 的第二实例快速退出且�
     await rm(tmp, { recursive: true, force: true });
   }
 });
+
+test("04 无响应可继续等待，渲染进程崩溃可重载；关闭中重复启动只排一次重启并释放写锁", async () => {
+  const { mkdtemp, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const userDataDir = await mkdtemp(path.join(tmpdir(), "workbench-health-"));
+  let session;
+  try {
+    session = await launchDesktopSession({ userDataDir });
+    await session.page.locator("nav.side").waitFor();
+    const { app } = session;
+    const first = await app.evaluate(async ({ BrowserWindow, dialog }) => {
+      const win = BrowserWindow.getAllWindows()[0];
+      const prompts = [];
+      dialog.showMessageBox = async (_win, options) => {
+        prompts.push(options.buttons);
+        return { response: 0 };
+      };
+      win.emit("unresponsive");
+      await Promise.resolve();
+      win.emit("responsive");
+      return prompts;
+    });
+    assert.deepEqual(first, [["继续等待", "重新加载", "退出"]]);
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.forcefullyCrashRenderer());
+    const log = () => readFileSync(path.join(userDataDir, "workbench-recovery.log"), "utf8");
+    await until(() => log().includes('"status":"recovered","code":"CRASH"'), "崩溃处理后应能重新载入工作台");
+    assert.match(log(), /"status":"waiting","code":"UNRESPONSIVE"/);
+    assert.match(log(), /"status":"reloading","code":"CRASH"/);
+    assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.isCrashed()), false);
+    await app.evaluate(({ app }) => {
+      app.relaunch = () => process.stdout.write("WO04_RELAUNCH\n");
+      app.once("before-quit", () => {
+        app.emit("second-instance");
+        app.emit("second-instance");
+      });
+    });
+    await session.close();
+    assert.equal(session.stdoutLines.filter(l => l.includes("WO04_RELAUNCH")).length, 1);
+    assert.equal(existsSync(path.join(userDataDir, ".workbench.lock")), false);
+    assert.match(log(), /"phase":"restart","status":"scheduled"/);
+    session = await launchDesktopSession({ userDataDir });
+    await session.page.locator("nav.side").waitFor();
+  } finally {
+    await session?.close();
+    await rm(userDataDir, { recursive: true, force: true });
+  }
+});

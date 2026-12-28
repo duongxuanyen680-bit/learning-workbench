@@ -27,6 +27,8 @@ export interface MirrorStatus {
   rootPath: string;
   lastSyncedAt: string | null;
   lastError: string | null;
+  errorCode: string | null;
+  bodyPending: boolean;
   conflicts: MirrorConflict[];
   legacyDetected: boolean;
   legacyPreview: MirrorLegacyPreviewItem[];
@@ -36,7 +38,7 @@ export interface MirrorStatus {
 }
 
 export interface MirrorWriter {
-  schedule(): void;
+  schedule(bodySaved?: boolean): void;
   flush(): Promise<void>;
   rebuild(): Promise<MirrorStatus>;
   getStatus(): MirrorStatus;
@@ -52,6 +54,7 @@ export interface MirrorWriterOptions {
   dataDir: string;
   data: MirrorDataSource;
   debounceMs?: number;
+  onStatus?: (status: MirrorStatus) => void;
   workspaceId?: string;
   mirrorDirName?: string;
 }
@@ -305,6 +308,17 @@ async function cleanDirectories(root: string, dirs: Set<string>, touchedRows: Se
   }
 }
 
+function reportFailure(status: MirrorStatus, error: unknown, fallback: string): void {
+  const code = error instanceof Error && "code" in error ? String(error.code) : "";
+  const messages: Record<string, string> = {
+    ENOSPC: "磁盘空间不足", EDQUOT: "磁盘配额不足", EROFS: "磁盘只读",
+    EPERM: "文件被占用或无权替换", EBUSY: "文件正在使用中", EACCES: "没有写入权限或文件被占用",
+    ENODEV: "磁盘已离线", ENOENT: "目录或文件已移走", EIO: "磁盘读写失败",
+  };
+  status.errorCode = Object.hasOwn(messages, code) ? code : "MIRROR_FAILED";
+  status.lastError = Object.hasOwn(messages, code) ? messages[code] : fallback;
+}
+
 async function exportMirror(data: MirrorDataSource, status: MirrorStatus, workspaceId: string | null): Promise<void> {
   const desired = await collectMirrorSnapshot(data);
   const root = status.rootPath;
@@ -325,7 +339,7 @@ async function exportMirror(data: MirrorDataSource, status: MirrorStatus, worksp
       original = await readFile(manifestPath, "utf8");
       previous = parseManifest(original);
     } catch (error) {
-      status.lastError = "无法读取镜像清单，已停止同步：" + String(error);
+      reportFailure(status, error, "无法读取镜像清单，已停止同步");
     }
     if (previous?.workspaceId && workspaceId && previous.workspaceId !== workspaceId) {
       throw new Error("镜像清单属于其他工作区，已停止同步");
@@ -402,7 +416,7 @@ async function exportMirror(data: MirrorDataSource, status: MirrorStatus, worksp
   try {
     for (const rel of paths) await syncFile(rel);
   } catch (error) {
-    status.lastError = error instanceof Error ? error.message : String(error);
+    reportFailure(status, error, "文件写入失败，请检查镜像目录");
   }
   const unchanged = previous && previous.workspaceId === workspaceId &&
     Object.keys(nextFiles).length === Object.keys(prevFiles).length &&
@@ -434,7 +448,7 @@ export function createMirrorWriter(options: MirrorWriterOptions): MirrorWriter {
   if (!isValidMirrorDirName(mirrorDirName)) throw new Error("镜像目录名无效");
   const rootPath = join(options.dataDir, mirrorDirName);
   const emptyStatus = (): MirrorStatus => ({
-    mirrorDirName, rootPath, lastSyncedAt: null, lastError: null,
+    mirrorDirName, rootPath, lastSyncedAt: null, lastError: null, errorCode: null, bodyPending: false,
     conflicts: [], legacyDetected: false, legacyPreview: [],
     writtenCount: 0, skippedCount: 0, removedCount: 0,
   });
@@ -448,6 +462,7 @@ export function createMirrorWriter(options: MirrorWriterOptions): MirrorWriter {
   let timer: ReturnType<typeof setTimeout> | null = null;
   let running: Promise<void> | null = null;
   let dirty = true;
+  let bodySaved = false;
   let closed = false;
 
   const cancelTimer = (): void => {
@@ -459,11 +474,13 @@ export function createMirrorWriter(options: MirrorWriterOptions): MirrorWriter {
 
   const runPass = async (): Promise<void> => {
     const next = emptyStatus();
+    const includesBody = bodySaved || status.bodyPending;
+    bodySaved = false;
     next.lastSyncedAt = status.lastSyncedAt;
     try {
       await exportMirror(options.data, next, options.workspaceId ?? null);
     } catch (error) {
-      next.lastError = error instanceof Error ? error.message : String(error);
+      reportFailure(next, error, "请检查镜像目录和清单是否可用");
     }
     if (next.legacyDetected) {
       initialLegacyDetected = true;
@@ -472,7 +489,9 @@ export function createMirrorWriter(options: MirrorWriterOptions): MirrorWriter {
       next.legacyDetected = true;
       next.legacyPreview = initialLegacyPreview;
     }
+    next.bodyPending = includesBody && !!(next.lastError || next.conflicts.length);
     status = next;
+    options.onStatus?.(getStatus());
   };
 
   const start = (): Promise<void> => {
@@ -522,10 +541,11 @@ export function createMirrorWriter(options: MirrorWriterOptions): MirrorWriter {
       await settle();
       return getStatus();
     },
-    schedule() {
+    schedule(saved = false) {
       if (closed) {
         return;
       }
+      bodySaved ||= saved;
       cancelTimer();
       timer = setTimeout(() => {
         timer = null;

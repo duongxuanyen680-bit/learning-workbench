@@ -359,3 +359,53 @@ test("storeUpload：复用同一 Uint8Array 缓冲区的流不会被后续分片
     await rm(runtimeDir, { recursive: true, force: true });
   }
 });
+
+test("04 同一附件的失败上传不能删除另一笔已确认的内容，退出等已接收的写入完成", async () => {
+  const dataDir = path.join(dir, "overlap-runtime");
+  const runtime = await openLocalRuntime({
+    dataDir, assetsDir: path.join(root, "apps/web/dist"), migrationsDir: path.join(root, "worker/migrations"), mode: "test",
+  });
+  const request = (url, method, body) => runtime.fetch(new Request("http://localhost" + url, {
+    method, body, headers: { "x-workbench-test-user": "usr_test_a", "Content-Type": "application/json" }, duplex: "half",
+  }));
+  const release = Promise.withResolvers();
+  try {
+    const response = await request("/api/files", "POST", JSON.stringify({
+      name: "target.txt", byteCount: 4, contentType: "text/plain",
+    }));
+    assert.equal(response.status, 201);
+    const { uploadPath, id } = await response.json();
+    const received = Promise.withResolvers();
+    const first = request(uploadPath, "PUT", new ReadableStream({
+      async pull(controller) {
+        received.resolve();
+        await release.promise;
+        controller.enqueue(new TextEncoder().encode("safe"));
+        controller.close();
+      },
+    }, { highWaterMark: 0 }));
+    await received.promise;
+    const second = request(uploadPath, "PUT", "x");
+    const closing = runtime.close();
+    assert.equal((await request("/api/files", "GET")).status, 503);
+    release.resolve();
+    assert.equal((await first).status, 200);
+    assert.equal((await second).status, 400);
+    await closing;
+    const reopened = await openLocalRuntime({
+      dataDir, assetsDir: path.join(root, "apps/web/dist"), migrationsDir: path.join(root, "worker/migrations"), mode: "test",
+    });
+    try {
+      const saved = await reopened.fetch(new Request("http://localhost/api/files/" + id + "/content", {
+        headers: { "x-workbench-test-user": "usr_test_a" },
+      }));
+      assert.equal(saved.status, 200);
+      assert.equal(await saved.text(), "safe");
+    } finally {
+      await reopened.close();
+    }
+  } finally {
+    release.resolve();
+    await runtime.close();
+  }
+});

@@ -1,5 +1,6 @@
+import { replaceFile } from "@workbench/local-runtime/workspace-files";
 import { randomUUID } from "node:crypto";
-import { mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, relative, resolve, sep } from "node:path";
 
 export const HTML_REGISTRY_FILE = "html-registry.json";
@@ -225,17 +226,11 @@ export async function readHtmlRegistry(dataDir: string): Promise<HtmlRegistryRea
 }
 
 export async function writeHtmlRegistry(dataDir: string, entries: readonly HtmlEntry[]): Promise<void> {
-  await mkdir(dataDir, { recursive: true });
   const target = htmlRegistryPath(dataDir);
-  const temp = `${target}.${process.pid}.${randomUUID()}.tmp`;
   const payload = { version: 2 as const, entries };
-  try {
-    await writeFile(temp, `${JSON.stringify(payload, null, 2)}\n`, { encoding: "utf8", flush: true });
-    await rename(temp, target);
-  } catch (error) {
-    await rm(temp, { force: true }).catch(() => undefined);
-    throw error;
-  }
+  await replaceFile(target, JSON.stringify(payload, null, 2) + "\n", {
+    prepare: async () => { await mkdir(dataDir, { recursive: true }); },
+  });
 }
 
 async function scanDirectoryHtmlFiles(

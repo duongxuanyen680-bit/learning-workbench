@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { createAssetsFetcher } from "./assets";
 import { forUser } from "@workbench/dal";
 import { DEFAULT_USER_ID } from "@workbench/domain";
+import { keyedQueue } from "./workspace-files";
 import { createFsObjectStore } from "./fs-object-store";
 import { startHttpServer, type FetchHandler, type LocalHttpServer, type StartHttpServerOptions } from "./http-node";
 import { applyMigrations, inspectSqliteBeforeOpen } from "./migrate";
@@ -41,6 +42,7 @@ export interface LocalRuntimeOptions {
   mode: "test" | "prod";
   sqliteFileName?: string;
   lock?: WorkspaceLockHandle;
+  onMirrorStatus?: (status: MirrorStatus) => void;
 }
 
 export interface LocalRuntime {
@@ -115,14 +117,22 @@ async function openLockedRuntime(
   };
   const newMirror = () => createMirrorWriter({
     dataDir, data: forUser(db, DEFAULT_USER_ID, deps.objects), workspaceId, mirrorDirName,
+    onStatus: options.onMirrorStatus,
   });
   let mirror = options.mode === "prod" ? newMirror() : null;
   const prod = options.mode === "prod" ? createProdHandler(deps) : null;
   const handler = prod !== null ? prod.fetch : createTestHandler(deps);
-  const fetch = async (request: Request): Promise<Response> => {
+  // 关闭数据库或释放工作区锁前，等待已进入运行时的写入和定时任务。
+  const uploads = keyedQueue();
+  const pending = new Set<Promise<unknown>>();
+  function track<T>(operation: Promise<T>): Promise<T> {
+    pending.add(operation);
+    return operation.finally(() => pending.delete(operation));
+  }
+  const dispatch = async (request: Request): Promise<Response> => {
     const response = await handler(request);
     if (mirror !== null && response.ok && WRITE_METHODS.has(request.method.toUpperCase())) {
-      mirror.schedule();
+      mirror.schedule(/^\/api\/pages\/[^/]+\/blocks$/.test(new URL(request.url).pathname));
     }
     return response;
   };
@@ -131,6 +141,7 @@ async function openLockedRuntime(
   let switching = Promise.resolve();
   const close = async () => {
     await switching;
+    await Promise.allSettled(pending);
     try {
       await mirror?.close();
     } finally {
@@ -145,7 +156,17 @@ async function openLockedRuntime(
   };
 
   return {
-    fetch,
+    async fetch(request) {
+      if (closing) return new Response("Workspace closing", { status: 503 });
+      // 文件槽的检查、发布、失败清理和 ready 标记必须一起排队，避免后一请求删掉前一笔。
+      const match = request.method === "PUT" && /^\/api\/files\/([^/]+)\/content$/.exec(new URL(request.url).pathname);
+      if (match) {
+        let id: string;
+        try { id = decodeURIComponent(match[1]); } catch { return track(dispatch(request)); }
+        return track(uploads(id, () => dispatch(request)));
+      }
+      return track(dispatch(request));
+    },
     sqlitePath,
     workspaceId,
     directoryOwnership: inspection.ownership,
@@ -174,7 +195,7 @@ async function openLockedRuntime(
     },
     async runScheduled(now?: number) {
       if (closing || prod === null) return;
-      await prod.runScheduled(now);
+      await track(prod.runScheduled(now));
     },
     close: () => closing ??= close(),
   };

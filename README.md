@@ -240,6 +240,7 @@ npm run test:pack
 | `worker/src/`、`worker/migrations/` | 复用的接口路由逻辑与 17 份 SQLite 迁移脚本 |
 | `scripts/`、`test/` | 打包脚本、许可证与设计规范门禁，以及 60 个自动化测试套件 |
 | [docs/BLUEPRINT-LOCAL-DESKTOP-V2.md](docs/BLUEPRINT-LOCAL-DESKTOP-V2.md) | 本地原生工作台架构蓝图与三舱隔离设计 |
+| [安全写入与故障恢复](docs/SAFE-WRITES.md) | 处理文件占用、镜像更新失败和启动故障，预览脱敏日志 |
 | [docs/WINDOWS-PACKAGING.md](docs/WINDOWS-PACKAGING.md) | Windows 便携包与可选安装包构建说明 |
 | [DESIGN.md](DESIGN.md) | 界面视觉与交互设计规范 |
 
