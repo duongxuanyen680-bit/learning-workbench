@@ -17,6 +17,8 @@ const {
 } = await import("@workbench/local-runtime");
 const { migrateDataDir } = await import(pathToFileURL(path.join(root, "apps", "desktop", "src", "data-dir.ts")).href);
 
+const { BackupService } = await import(pathToFileURL(path.join(root, "apps", "desktop", "src", "backup-service.ts")).href);
+
 const migrationsDir = path.join(root, "worker", "migrations");
 const base = await mkdtemp(path.join(realTmpdir(), "workbench-backup-"));
 after(() => rm(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
@@ -292,6 +294,75 @@ test("关闭工作区会取消备份，磁盘写满也不留下半成品，原�
   const again = await openAt(dir);
   assert.equal((await call(again, "GET", `/api/pages/${page.id}`)).title, "第一页");
   await again.close();
+});
+
+test("恢复后未确认的外部登记会进入后续备份，并与新登记合并", async () => {
+  const { dir, runtime } = await smallLibrary();
+  const entry = (id) => ({ id, kind: "file", path: path.join(base, id + ".html"), title: id });
+  const htmlText = JSON.stringify({ version: 2, entries: [entry("old")] });
+  const config = JSON.stringify({ profilePath: path.join(base, "profile.json"), skillsRoot: base });
+  const pending = JSON.stringify({ version: 1, items: [] });
+  await writeFile(path.join(dir, "html-registry.json"), htmlText);
+  await writeFile(path.join(dir, "kaoyan-config.json"), config);
+  await writeFile(path.join(dir, "kaoyan-pending.json"), pending);
+  const backups = await makeDir("backups");
+  const first = await backupOf(runtime, backups);
+  await runtime.close();
+  const again = async (from) => {
+    const opened = await openAt(from);
+    const { backup } = await backupOf(opened, backups);
+    await opened.close();
+    const target = await makeDir("again");
+    return { backup, target, record: await restoreTo(backup.path, target) };
+  };
+
+  const once = await makeDir("once");
+  await restoreTo(first.backup.path, once);
+  const second = await again(once);
+  assert.deepEqual(second.record.pending, { html: htmlText, kaoyan: { config, pending } });
+  const labels = (backup) => backup.coverage.map((item) => item.label);
+  assert.deepEqual(labels(second.backup), labels(first.backup));
+  assert.equal(existsSync(path.join(second.target, "html-registry.json")), false);
+  assert.equal(existsSync(path.join(second.target, "kaoyan-config.json")), false);
+
+  const newer = JSON.stringify({ profilePath: path.join(base, "new.json"), skillsRoot: base });
+  await writeFile(path.join(second.target, "html-registry.json"), JSON.stringify({ version: 2, entries: [entry("new")] }));
+  await writeFile(path.join(second.target, "kaoyan-config.json"), newer);
+  const third = await again(second.target);
+  assert.deepEqual(JSON.parse(third.record.pending.html).entries.map((item) => item.id), ["new", "old"]);
+  assert.deepEqual(third.record.pending.kaoyan, { config: newer });
+  assert.ok(labels(third.backup).includes("上次恢复后未确认的考研配置"));
+});
+
+test("只改动网页登记或考研配置也会触发每日备份", async () => {
+  const { dir, runtime } = await smallLibrary();
+  const userData = await makeDir("user");
+  const failures = [];
+  const service = new BackupService({
+    userDataDir: () => userData, active: () => ({ runtime, dataDir: dir }), paths: () => ({ assetsDir: base, migrationsDir }),
+    appVersion: "1.2.3", enqueue: (task) => task(), failure: (_phase, error) => { failures.push(error); return "失败"; },
+    reloadHtml: async () => {}, reloadKaoyan: async () => {}, hasKaoyanConfig: () => false,
+  });
+  // 测试中的备份都在同一天生成，保留策略只留最新一份，因此比较编号。
+  const newest = async () => (await listBackups(path.join(userData, "backups")))[0];
+  const later = (days) => new Date(Date.now() + days * 86_400_000);
+  await service.checkDaily();
+  const first = await newest();
+  assert.equal(first.kind, "daily");
+  await service.checkDaily(later(1));
+  assert.equal((await newest()).id, first.id, "没有变化时不重复备份");
+  await writeFile(path.join(dir, "html-registry.json"), JSON.stringify({ version: 2, entries: [] }));
+  await service.checkDaily(later(1));
+  const second = await newest();
+  assert.notEqual(second.id, first.id);
+  assert.ok(existsSync(path.join(second.path, "data", "html-registry.json")));
+  await writeFile(path.join(dir, "kaoyan-config.json"), JSON.stringify({ profilePath: "p", skillsRoot: "s" }));
+  await service.checkDaily(later(2));
+  const third = await newest();
+  assert.notEqual(third.id, second.id);
+  assert.ok(existsSync(path.join(third.path, "data", "kaoyan-config.json")));
+  assert.deepEqual(failures, []);
+  await runtime.close();
 });
 
 test("原附件缺失时仍能备份，并在报告中列为失败", async () => {

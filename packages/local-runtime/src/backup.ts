@@ -30,7 +30,7 @@ const RESTORE_STAGING = ".workbench-restore-";
 const HTML_REGISTRY = "html-registry.json";
 const KAOYAN_CONFIG = "kaoyan-config.json";
 const KAOYAN_PENDING = "kaoyan-pending.json";
-const CONFIG_FILES = [WORKSPACE_META_FILE, HTML_REGISTRY, KAOYAN_CONFIG, KAOYAN_PENDING];
+const CONFIG_FILES = [WORKSPACE_META_FILE, HTML_REGISTRY, KAOYAN_CONFIG, KAOYAN_PENDING, RESTORE_RECORD_FILE];
 
 export type BackupKind = "manual" | "daily" | "upgrade";
 
@@ -160,6 +160,61 @@ async function readJson(path: string): Promise<unknown> {
   }
 }
 
+function parseJson(value: string): unknown {
+  try {
+    return JSON.parse(value);
+  } catch {
+    return null;
+  }
+}
+
+async function readTextIfPresent(path: string): Promise<string | undefined> {
+  return await lstatIfPresent(path) ? readFile(path, "utf8") : undefined;
+}
+
+/** 小配置文件的内容摘要。它们不经过数据库写入，每日备份需要单独判断是否变化。 */
+export async function configFingerprint(dataDir: string): Promise<string> {
+  const hash = createHash("sha256");
+  for (const name of CONFIG_FILES) {
+    hash.update(JSON.stringify([name, await readTextIfPresent(join(dataDir, name)) ?? null]));
+  }
+  return hash.digest("hex");
+}
+
+function mergeRegistries(current: string, unconfirmed: string): string {
+  const active = parseJson(current) as { entries?: unknown } | null;
+  const older = parseJson(unconfirmed) as { entries?: unknown } | null;
+  if (!Array.isArray(active?.entries) || !Array.isArray(older?.entries)) return current;
+  const key = (entry: { path?: unknown } | null) => normalizeCompareKey(text(entry?.path, ""));
+  const ids = new Set(active.entries.map((entry) => entry?.id));
+  const paths = new Set(active.entries.map(key));
+  return JSON.stringify({
+    ...active, entries: [...active.entries, ...older.entries.filter((entry) => !ids.has(entry?.id) && !paths.has(key(entry)))],
+  });
+}
+
+interface ExternalOriginals {
+  html?: string;
+  kaoyan?: { config?: string; pending?: string };
+  /** 当前已有考研配置，上次恢复留下的未确认配置不再生效。 */
+  superseded: boolean;
+}
+
+/** 合并当前配置和上次恢复后仍未确认的外部登记，连续备份和恢复不会丢失后者。 */
+async function readExternals(data: string): Promise<ExternalOriginals> {
+  const [html, config, pending, record] = await Promise.all([
+    readTextIfPresent(join(data, HTML_REGISTRY)), readTextIfPresent(join(data, KAOYAN_CONFIG)),
+    readTextIfPresent(join(data, KAOYAN_PENDING)), readRestoreRecord(data),
+  ]);
+  const older = record?.pending ?? {};
+  const active = config !== undefined || pending !== undefined;
+  return {
+    html: html !== undefined && older.html !== undefined ? mergeRegistries(html, older.html) : html ?? older.html,
+    kaoyan: active ? { config, pending } : older.kaoyan,
+    superseded: active && older.kaoyan !== undefined,
+  };
+}
+
 function text(value: unknown, fallback: string): string {
   return typeof value === "string" && value.trim() ? value : fallback;
 }
@@ -178,8 +233,9 @@ async function describeCoverage(data: string, ready: number, problems: Attachmen
     items.push({ status: "failed", label: "附件：" + problem.name, detail: reasons[problem.reason] });
   }
 
-  const registry = await readJson(join(data, HTML_REGISTRY));
-  if (registry !== undefined) {
+  const externals = await readExternals(data);
+  if (externals.html !== undefined) {
+    const registry = parseJson(externals.html);
     const entries = (registry as { entries?: unknown } | null)?.entries;
     if (!Array.isArray(entries)) {
       items.push({ status: "failed", label: "网页登记", detail: "登记文件损坏，仅保留原文件" });
@@ -199,8 +255,8 @@ async function describeCoverage(data: string, ready: number, problems: Attachmen
   }
   items.push({ status: "unsupported", label: "网页保存的状态", detail: "网页自身的进度和输入保存在本机浏览器存储中，不随备份恢复" });
 
-  const config = await readJson(join(data, KAOYAN_CONFIG));
-  if (config !== undefined) {
+  if (externals.kaoyan?.config !== undefined) {
+    const config = parseJson(externals.kaoyan.config);
     const path = text((config as { profilePath?: unknown } | null)?.profilePath, "");
     items.push(config === null
       ? { status: "failed", label: "考研配置", detail: "配置文件损坏，仅保留原文件" }
@@ -210,8 +266,11 @@ async function describeCoverage(data: string, ready: number, problems: Attachmen
           ...(path ? { path } : {}),
         });
   }
-  if (await lstatIfPresent(join(data, KAOYAN_PENDING))) {
+  if (externals.kaoyan?.pending !== undefined) {
     items.push({ status: "included", label: "待核对的考研写回", detail: "随考研配置一起确认后启用" });
+  }
+  if (externals.superseded) {
+    items.push({ status: "unsupported", label: "上次恢复后未确认的考研配置", detail: "当前已有考研配置，恢复时以当前配置为准" });
   }
   items.push({ status: "unsupported", label: "本机设置", detail: "数据目录位置、备份位置和窗口大小不随备份恢复" });
   return items;
@@ -600,11 +659,7 @@ export async function restoreBackup(options: RestoreOptions): Promise<RestoreRec
       checked++;
     }
 
-    const original = async (name: string) =>
-      await lstatIfPresent(join(data, name)) ? readFile(join(data, name), "utf8") : undefined;
-    const html = await original(HTML_REGISTRY);
-    const config = await original(KAOYAN_CONFIG);
-    const kaoyanPending = await original(KAOYAN_PENDING);
+    const { html, kaoyan } = await readExternals(data);
     const record: RestoreRecord = {
       version: 1,
       report: {
@@ -620,7 +675,7 @@ export async function restoreBackup(options: RestoreOptions): Promise<RestoreRec
       },
       pending: {
         ...(html === undefined ? {} : { html }),
-        ...(config === undefined && kaoyanPending === undefined ? {} : { kaoyan: { config, pending: kaoyanPending } }),
+        ...(kaoyan === undefined ? {} : { kaoyan }),
       },
     };
 

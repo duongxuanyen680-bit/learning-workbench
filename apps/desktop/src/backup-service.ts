@@ -1,5 +1,5 @@
 import {
-  BackupDamagedError, hasDailyBackupOn, isInside, listBackups, pruneDailyBackups, readRestoreRecord,
+  BackupDamagedError, configFingerprint, hasDailyBackupOn, isInside, listBackups, pruneDailyBackups, readRestoreRecord,
   restoreWorkspace, sameVolume, SchemaVersionTooNewError, writeRestoreRecord,
   type BackupKind, type BackupProgress, type BackupSummary, type ExternalKind, type LocalRuntime, type RestoreReport,
 } from "@workbench/local-runtime";
@@ -70,7 +70,7 @@ export class BackupService {
   private stopping = new AbortController();
   private lastError: string | null = null;
   private timers: ReturnType<typeof setTimeout>[] = [];
-  private checked: { runtime: LocalRuntime; writes: number } | null = null;
+  private checked: { runtime: LocalRuntime; writes: number; config: string } | null = null;
 
   constructor(private readonly host: BackupHost, private readonly checkDelayMs = CHECK_DELAY_MS) {}
 
@@ -276,16 +276,17 @@ export class BackupService {
     this.timers = [];
   }
 
-  /** 每天首次检查时与最近备份比较，之后仅在有新写入时再查。 */
+  /** 每天首次检查时与最近备份比较，之后仅在数据库或配置文件有变化时再查。 */
   async checkDaily(now = new Date()): Promise<void> {
     const active = this.host.active();
     if (!active || this.job) return;
     const writes = active.runtime.writeCount;
-    if (this.checked?.runtime === active.runtime && this.checked.writes === writes) return;
+    const config = await configFingerprint(active.dataDir);
+    if (this.checked?.runtime === active.runtime && this.checked.writes === writes && this.checked.config === config) return;
     const backups = await listBackups(await this.root()).catch(() => []);
     if (hasDailyBackupOn(backups, active.runtime.workspaceId, now)) return;
     const result = await this.create("daily");
-    if (result.status === "created" || result.status === "unchanged") this.checked = { runtime: active.runtime, writes };
+    if (result.status === "created" || result.status === "unchanged") this.checked = { runtime: active.runtime, writes, config };
   }
 
   /** 退出前取消未完成的备份或恢复，并等待它们清理自己的文件。 */

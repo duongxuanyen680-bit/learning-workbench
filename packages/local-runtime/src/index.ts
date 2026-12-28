@@ -26,7 +26,7 @@ import { createTestHandler, type LocalHandlerDeps } from "./test-handler";
 export { openSqliteD1, querySqlite, type SqliteD1 };
 export { applyMigrations, DatabaseCorruptError, SchemaVersionTooNewError, inspectSqliteBeforeOpen } from "./migrate";
 export {
-  BACKUP_MANIFEST_FILE, BackupDamagedError, DAILY_KEEP, expiredDailyBackups, hasDailyBackupOn, isBackupData, isInside,
+  BACKUP_MANIFEST_FILE, BackupDamagedError, configFingerprint, DAILY_KEEP, expiredDailyBackups, hasDailyBackupOn, isBackupData, isInside,
   listBackups, pruneDailyBackups, readRestoreRecord, RESTORE_RECORD_FILE, RESTORE_REPORT_FILE, restoreBackup, sameVolume,
   UpgradeBackupError, verifyBackup, WEEKLY_KEEP, writeRestoreRecord,
   type BackupKind, type BackupManifest, type BackupOptions, type BackupProgress, type BackupResult, type BackupSummary,
