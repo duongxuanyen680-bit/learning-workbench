@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { launchDesktopSession, listProcesses, resolveKaoyanRepo, resolvePythonBin } from "../scripts/desktop-session.mjs";
+import { desktopProcessMarker, launchDesktopSession, listProcesses, resolveKaoyanRepo, resolvePythonBin } from "../scripts/desktop-session.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const fixturesDir = path.join(root, "test", "fixtures", "html-stand");
@@ -203,9 +203,9 @@ test("桌面端舱 2 写回：主框六条 actions 可达、未配置 400 UNCONF
   const sessions = [];
   const repoBefore = await treeSha256(KAOYAN_REPO);
   const baselineBridges = new Set(processes("kaoyan-bridge.py").map((p) => p.pid));
-  const baselineElectron = new Set(processes("electron").map((p) => p.pid));
+  const baselineElectron = new Set(processes(desktopProcessMarker).map((p) => p.pid));
   const ownBridges = () => processes("kaoyan-bridge.py").filter((p) => !baselineBridges.has(p.pid));
-  const ownElectron = () => processes(path.join(root, "node_modules", "electron")).filter((p) => !baselineElectron.has(p.pid));
+  const ownElectron = () => processes(desktopProcessMarker).filter((p) => !baselineElectron.has(p.pid));
   try {
     BODIES["math-manifest"] = { manifest: mathManifest() };
     const fixture = await seedWorkspace(path.join(tmp, "ws"));

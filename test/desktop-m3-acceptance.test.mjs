@@ -20,6 +20,7 @@ import {
   stopProcessTree,
 } from "../scripts/desktop-session.mjs";
 import { startLocalWorker } from "../scripts/local-worker.mjs";
+import { packIsCurrent, readBuildInfo } from "../scripts/pack-info.mjs";
 import { createPythonAuditWrapper, realTmpdir, runNpm } from "../scripts/test-helpers.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -826,14 +827,14 @@ function readdirSyncSafe(dir) {
 
 function ensureArtifacts(t) {
   if (process.platform === "win32") {
-    if (!existsSync(path.join(winDir, "workbench.exe")) || !existsSync(winZip)) {
-      t.diagnostic("缺少 win32-x64 打包产物，运行 npm run pack:win");
+    if (!existsSync(path.join(winDir, "workbench.exe")) || !existsSync(winZip) || !packIsCurrent(winDir)) {
+      t.diagnostic("win32-x64 打包产物缺失或不是当前提交，运行 npm run pack:win");
       runNpm(["run", "pack:win"], { cwd: root, stdio: "inherit" });
     }
     return;
   }
-  if (!existsSync(path.join(linuxDir, "workbench"))) {
-    t.diagnostic("缺少 Linux 打包产物，运行 npm run pack:linux");
+  if (!existsSync(path.join(linuxDir, "workbench")) || !packIsCurrent(linuxDir)) {
+    t.diagnostic("Linux 打包产物缺失或不是当前提交，运行 npm run pack:linux");
     runNpm(["run", "pack:linux"], { cwd: root, stdio: "inherit" });
   }
 }
@@ -987,8 +988,9 @@ test("M3 硬验收 3：原生打包产物冷启动、真实笔记重启持久化
       env: cleanEnv(PY_ENV),
     }));
     assert.equal(zipInfo.bad, null, "zipfile.testzip() 发现损坏条目：" + zipInfo.bad);
+    const zipTop = "workbench-" + readBuildInfo(winDir).version + "-win32-x64/";
     for (const name of ["workbench.exe", "resources/app/package.json", "resources/app/dist/main.mjs", "resources/app/dist/kaoyan-bridge.py", "resources/app/web/index.html", "resources/app/migrations/0017_review_item_created_at.sql"]) {
-      assert.ok(zipInfo.names.includes(name), "zip 缺少 " + name);
+      assert.ok(zipInfo.names.includes(zipTop + name), "zip 缺少 " + name);
     }
     assert.ok(!zipInfo.names.some((name) => /kaoyan-skills|node_modules|\.sqlite$/i.test(name)));
   }

@@ -66,6 +66,8 @@ if (app.isPackaged) {
   delete process.env.WORKBENCH_TEST_BACKUP_DELAY_MS;
 }
 
+if (process.platform === "win32") app.setAppUserModelId("io.github.duongxuanyen680-bit.learning-workbench");
+
 protocol.registerSchemesAsPrivileged([WORKBENCH_SCHEME_PRIVILEGE, LOCAL_HTML_SCHEME_PRIVILEGE]);
 
 export type RecoveryReason =

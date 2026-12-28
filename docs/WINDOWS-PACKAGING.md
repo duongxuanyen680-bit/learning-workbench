@@ -12,11 +12,20 @@ node node_modules/electron/install.js
 npm run pack:linux   # 产出 dist-pack/workbench-linux-x64/
 npm run pack:win     # 产出 dist-pack/workbench-win32-x64/（含 workbench.exe）和 dist-pack/workbench-win32-x64-portable.zip
 npm run test:pack    # 校验原生打包产物冷启动、笔记持久化、零监听端口与便携 zip 结构
+npm run test:candidate   # 仅 Windows：解压 zip，核对清单，再对 workbench.exe 运行桌面用例
 ```
 
 `pack:linux` 与 `pack:win` 都会先执行 `npm run build`。`dist-pack/` 已被 `.gitignore` 忽略。涉及 `kaoyan-skills` 的 `test:pack` 验收会读取同级目录 `../kaoyan-skills` 或 `KAOYAN_SKILLS_REPO`。
 
-绿色便携包就是 `workbench-win32-x64-portable.zip`。在 Windows 上解压到任意目录，双击 `workbench.exe` 即可运行，不需要安装。
+绿色便携包就是 `workbench-win32-x64-portable.zip`。在 Windows 上解压到任意目录，进入 `workbench-<版本>-win32-x64`，双击 `workbench.exe` 即可运行，不需要安装。
+
+包内另有三个文件：
+
+- `BUILD-INFO.json`：版本、提交号、Electron 版本和最新数据库迁移。`dirty` 为 `true` 表示含未提交的改动，不能作为候选包。
+- `SHA256SUMS.txt`：程序目录内其余文件的 SHA-256。
+- `使用前必读.txt`：由 [TRIAL-GUIDE.md](TRIAL-GUIDE.md) 生成。
+
+zip 旁的 `.sha256` 是整个压缩包的摘要。压缩包按名称排序，时间戳取提交时间，因此同一提交在相同工具版本下重复构建得到相同摘要。验收状态见 [TRIAL-ACCEPTANCE.md](TRIAL-ACCEPTANCE.md)。
 
 ## 运行前提
 

@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { packager } from "@electron/packager";
+import { BUILD_INFO, CHECKSUMS, GUIDE, checksumsOf, sha256File, sourceInfo } from "./pack-info.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const APP_NAME = "workbench";
@@ -83,14 +84,44 @@ async function stageApp(stageDir) {
   await writeFile(path.join(stageDir, "package.json"), `${JSON.stringify(manifest, null, 2)}\n`);
 }
 
-function makePortableZip(appDir, zipBase) {
+// 顶层目录带版本，时间戳固定为提交时间，条目按名称排序。
+const ZIP_SCRIPT = `
+import os, sys, zipfile
+out, src, top, stamp = sys.argv[1:]
+date = tuple(int(part) for part in stamp.split(","))
+names = sorted(os.path.relpath(os.path.join(base, name), src).replace(os.sep, "/") for base, _, files in os.walk(src) for name in files)
+with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
+    for name in names:
+        info = zipfile.ZipInfo(top + "/" + name, date)
+        info.compress_type = zipfile.ZIP_DEFLATED
+        info.create_system = 0
+        with open(os.path.join(src, name), "rb") as handle:
+            archive.writestr(info, handle.read(), compresslevel=9)
+`;
+
+function makePortableZip(appDir, zipPath, top, commitDate) {
   const python = process.platform === "win32" ? "python" : "python3";
-  const result = spawnSync(python, ["-B", "-c", "import shutil, sys; shutil.make_archive(sys.argv[1], 'zip', sys.argv[2])", zipBase, appDir], {
+  const date = new Date(commitDate);
+  const stamp = [date.getUTCFullYear(), date.getUTCMonth() + 1, date.getUTCDate(), date.getUTCHours(), date.getUTCMinutes(), date.getUTCSeconds()].join(",");
+  const result = spawnSync(python, ["-B", "-c", ZIP_SCRIPT, zipPath, appDir, top, stamp], {
     env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1", PYTHONUTF8: "1" },
     stdio: "inherit",
   });
   if (result.status !== 0) throw new Error(`生成便携 zip 失败（${python} 退出码 ${result.status}）`);
-  return `${zipBase}.zip`;
+}
+
+/** 写入提交信息、随包说明和校验清单。说明用 .txt，双击即可打开。 */
+async function writePackDocs(appDir, options, version, electronVersion) {
+  const source = sourceInfo();
+  const migrations = (await readdir(path.join(repoRoot, "worker", "migrations"))).filter((name) => name.endsWith(".sql")).sort();
+  const info = {
+    name: "learning-workbench", version, ...source,
+    platform: options.platform, arch: options.arch, electron: electronVersion, databaseMigration: migrations.at(-1),
+  };
+  await writeFile(path.join(appDir, BUILD_INFO), `${JSON.stringify(info, null, 2)}\n`);
+  await cp(path.join(repoRoot, "docs", "TRIAL-GUIDE.md"), path.join(appDir, GUIDE));
+  await writeFile(path.join(appDir, CHECKSUMS), checksumsOf(appDir));
+  return info;
 }
 
 async function dirSize(dir) {
@@ -122,16 +153,26 @@ async function main() {
       asar: false,
       prune: false,
       overwrite: true,
+      ...(options.platform === "win32" ? {
+        icon: path.join(repoRoot, "apps", "desktop", "assets", "icon.ico"),
+        win32metadata: { CompanyName: "learning-workbench", FileDescription: "学习工作台", ProductName: "学习工作台" },
+      } : {}),
     });
     // packager 会从 package.json 删掉 private，这里按 M3 计划的最小清单补回。
     const manifestPath = path.join(appDir, "resources", "app", "package.json");
     const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
     await writeFile(manifestPath, `${JSON.stringify({ ...manifest, private: true }, null, 2)}\n`);
     await slimLocales(appDir);
+    const info = await writePackDocs(appDir, options, manifest.version, desktopManifest.devDependencies.electron);
+    console.log(`提交：${info.commit}${info.dirty ? "（工作树有未提交改动，不能作为候选包）" : ""}`);
     console.log(`应用目录：${appDir}（${mb(await dirSize(appDir))}）`);
     if (options.platform === "win32") {
-      const zipPath = makePortableZip(appDir, path.join(outDir, `${APP_NAME}-win32-${options.arch}-portable`));
+      const zipPath = path.join(outDir, `${APP_NAME}-win32-${options.arch}-portable.zip`);
+      makePortableZip(appDir, zipPath, `${APP_NAME}-${manifest.version}-win32-${options.arch}`, info.commitDate);
+      const digest = sha256File(zipPath);
+      await writeFile(zipPath + ".sha256", `${digest}  ${path.basename(zipPath)}\n`);
       console.log(`便携 zip：${zipPath}（${mb((await stat(zipPath)).size)}）`);
+      console.log(`SHA-256：${digest}`);
       if (process.platform !== "win32") {
         console.log("WINDOWS_RUNTIME_NOT_EXECUTED：win32-x64 产物只在本非 Windows 环境做结构校验，未在 Windows 上运行。");
       }

@@ -17,6 +17,16 @@ export const electronBinary = path.join(
   process.platform === "win32" ? "electron.exe" : "electron",
 );
 
+/** 设为解压后的 workbench.exe 时，桌面用例改为验证便携包，并保持沙箱开启。 */
+export const packagedApp = process.env.WORKBENCH_PACKAGED_APP || null;
+export const desktopProcessMarker = packagedApp ? path.dirname(packagedApp) : path.join(root, "node_modules", "electron");
+
+export function desktopLaunch(userDataDir) {
+  const args = [`--user-data-dir=${userDataDir}`];
+  if (packagedApp) return { command: packagedApp, args: process.platform === "win32" ? args : ["--no-sandbox", ...args] };
+  return { command: electronBinary, args: [desktopDir, "--no-sandbox", ...args] };
+}
+
 export function resolvePythonBin() {
   return process.platform === "win32" ? "python" : "python3";
 }
@@ -63,21 +73,16 @@ function attachLineCollector(stream, target) {
 }
 
 export async function launchDesktopSession(options = {}) {
-  if (!existsSync(electronBinary)) {
-    throw new Error(`Missing Electron binary at ${electronBinary}. Run: node node_modules/electron/install.js`);
-  }
   const ownedDir = !options.userDataDir;
   const userDataDir = options.userDataDir ?? await mkdtemp(path.join(realTmpdir(), "workbench-desktop-"));
-  const args = [
-    desktopDir,
-    "--no-sandbox",
-    `--user-data-dir=${userDataDir}`,
-    ...(options.extraArgs ?? []),
-  ];
+  const { command, args } = desktopLaunch(userDataDir);
+  if (!existsSync(command)) {
+    throw new Error(`Missing Electron binary at ${command}. Run: node node_modules/electron/install.js`);
+  }
 
   const app = await electron.launch({
-    executablePath: electronBinary,
-    args,
+    executablePath: command,
+    args: [...args, ...(options.extraArgs ?? [])],
     env: cleanEnv(options.env),
   });
 
@@ -262,7 +267,7 @@ export async function stopProcessTree(child, getPids) {
 }
 
 export async function probeProductListeningPorts(options = {}) {
-  const binary = options.executablePath ?? electronBinary;
+  const binary = options.executablePath ?? packagedApp ?? electronBinary;
   if (!existsSync(binary)) {
     throw new Error(`Missing Electron binary at ${binary}. Run: node node_modules/electron/install.js`);
   }
@@ -273,7 +278,7 @@ export async function probeProductListeningPorts(options = {}) {
 
   const electronArgs = options.executablePath
     ? ["--no-sandbox", `--user-data-dir=${userDataDir}`]
-    : [desktopDir, "--no-sandbox", `--user-data-dir=${userDataDir}`];
+    : desktopLaunch(userDataDir).args;
   const needsXvfb = process.platform === "linux" && !process.env.DISPLAY;
   const command = needsXvfb ? "xvfb-run" : binary;
   const args = needsXvfb ? ["-a", binary, ...electronArgs] : electronArgs;

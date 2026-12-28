@@ -6,12 +6,14 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { _electron as electron } from "playwright";
+import { Data, NtExecutable, NtExecutableResource, Resource } from "resedit";
 import {
   collectProcessTree,
   queryListeningPortsForPids,
   resolvePythonBin,
   stopProcessTree,
 } from "../scripts/desktop-session.mjs";
+import { BUILD_INFO, CHECKSUMS, GUIDE, checksumsOf, packIsCurrent, readBuildInfo, sha256File, sourceInfo } from "../scripts/pack-info.mjs";
 import { realTmpdir, runNpm } from "../scripts/test-helpers.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -43,14 +45,21 @@ function requireArtifact(target, hint) {
 
 function ensureNativeArtifact(t) {
   const binary = path.join(nativeAppDir, nativeBinary);
-  if (!existsSync(binary)) {
+  if (!existsSync(binary) || !packIsCurrent(nativeAppDir)) {
     const script = process.platform === "win32" ? "pack:win" : "pack:linux";
-    t.diagnostic(`缺少 ${path.relative(root, binary)}，运行 npm run ${script}`);
+    t.diagnostic(`${path.relative(root, binary)} 缺失或不是当前提交，运行 npm run ${script}`);
     runNpm(["run", script], { cwd: root, stdio: "inherit" });
   }
 }
 
 function assertAppLayout(appDir) {
+  assert.equal(readFileSync(path.join(appDir, CHECKSUMS), "utf8"), checksumsOf(appDir), "校验清单应与程序目录一致");
+  const info = readBuildInfo(appDir);
+  assert.equal(info.commit, sourceInfo().commit);
+  assert.equal(info.version, rootVersion);
+  assert.equal(info.databaseMigration, "0017_review_item_created_at.sql");
+  assert.deepEqual(readFileSync(path.join(appDir, GUIDE)), readFileSync(path.join(root, "docs", "TRIAL-GUIDE.md")));
+  assert.ok(!JSON.stringify(info).includes(root), BUILD_INFO + " 不应含开发机路径");
   const app = path.join(appDir, "resources", "app");
   for (const rel of [
     "package.json",
@@ -260,7 +269,13 @@ test("win32-x64 打包产物结构：workbench.exe 为 PE 文件，布局、语�
   requireArtifact(exe, "npm run pack:win");
   assert.equal(readFileSync(exe).subarray(0, 2).toString("latin1"), "MZ");
   assertAppLayout(winDir);
-  if (process.platform !== "win32") {
+  const version = NtExecutableResource.from(NtExecutable.from(readFileSync(exe), { ignoreCert: true }));
+  const [strings] = Resource.VersionInfo.fromEntries(version.entries).map((item) => item.getStringValues(item.getAllLanguagesForStringValues()[0]));
+  assert.equal(strings.ProductName, "学习工作台");
+  assert.equal(strings.FileDescription, "学习工作台");
+  assert.equal(strings.ProductVersion, rootVersion);
+  const icons = Data.IconFile.from(readFileSync(path.join(root, "apps", "desktop", "assets", "icon.ico"))).icons;
+  assert.deepEqual(Resource.IconGroupEntry.fromEntries(version.entries)[0].icons.map((item) => item.width), icons.map((item) => item.width));  if (process.platform !== "win32") {
     t.diagnostic("WINDOWS_RUNTIME_NOT_EXECUTED：win32-x64 产物仅做结构校验，未在 Windows 上运行。");
     console.log("WINDOWS_RUNTIME_NOT_EXECUTED");
   }
@@ -273,11 +288,18 @@ test("win32-x64 便携 zip 可由 zipfile 列出 workbench.exe 与 resources/app
     return;
   }
   requireArtifact(winZip, "npm run pack:win");
-  const names = JSON.parse(execFileSync(resolvePythonBin(), ["-B", "-c", "import json, sys, zipfile; print(json.dumps(zipfile.ZipFile(sys.argv[1]).namelist()))", winZip], {
+  const all = JSON.parse(execFileSync(resolvePythonBin(), ["-B", "-c", "import json, sys, zipfile; print(json.dumps(zipfile.ZipFile(sys.argv[1]).namelist()))", winZip], {
     encoding: "utf8",
     env: cleanEnv({ PYTHONDONTWRITEBYTECODE: "1" }),
   }));
+  const top = `workbench-${rootVersion}-win32-x64/`;
+  assert.ok(all.every((name) => name.startsWith(top)), "zip 应只有带版本的顶层目录");
+  const names = all.map((name) => name.slice(top.length));
+  assert.equal(readFileSync(winZip + ".sha256", "utf8"), `${sha256File(winZip)}  ${path.basename(winZip)}\n`);
   for (const name of [
+    BUILD_INFO,
+    CHECKSUMS,
+    GUIDE,
     "workbench.exe",
     "locales/zh-CN.pak",
     "locales/en-US.pak",
