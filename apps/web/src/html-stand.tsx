@@ -492,7 +492,7 @@ export function HtmlStandPage() {
           ) : null}
 
           {loading ? (
-            <p className="note" role="status">正在读取展台清单</p>
+            <p className="note loading" role="status">正在读取展台清单</p>
           ) : visibleEntries.length === 0 ? (
             <p className="note">还没有匹配的 HTML 项目</p>
           ) : (

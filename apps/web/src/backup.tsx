@@ -177,7 +177,7 @@ export function BackupPanel({ bridge, recovery = false, onOpened }: {
         <p role="alert">没能读取备份状态</p>
         <button type="button" className="ghost hit" onClick={() => void refresh()}>重试</button>
       </>
-    ) : <p role="status">正在读取备份</p>;
+    ) : <p role="status" className="loading">正在读取备份</p>;
   }
 
   const own = status.backups.filter((item) => item.state === "ok" && (recovery || item.workspaceId === status.workspaceId));

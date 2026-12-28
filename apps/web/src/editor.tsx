@@ -1958,7 +1958,7 @@ export function PageEditor({
   }, [pageId]);
 
   if (state.kind === "loading" || (state.kind === "ready" && !cssReady)) {
-    return <p role="status">正在读取</p>;
+    return <p role="status" className="loading">正在读取</p>;
   }
   if (state.kind === "error") {
     return <p role="alert">没能读取正文。刷新后再试。</p>;

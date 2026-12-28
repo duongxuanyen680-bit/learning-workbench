@@ -1,3 +1,4 @@
+import { useFlip, useSheet, useThumb } from "./motion";
 import {
   DndContext,
   PointerSensor,
@@ -402,7 +403,7 @@ function DragCard({
     </>
   );
   return (
-    <article ref={setNodeRef} className={isDragging ? `${className} is-dragging` : className} style={style} data-db-drag={handle ? "" : undefined}>
+    <article ref={setNodeRef} className={isDragging ? `${className} is-dragging` : className} style={style} data-flip={row.id} data-db-drag={handle ? "" : undefined}>
       {lead}
       {bodyClass ? <div className={bodyClass}>{inner}</div> : inner}
     </article>
@@ -444,13 +445,15 @@ export function ViewBar({
   groupDescribedBy?: string;
 }) {
   const type = detail.type;
+  const viewsRef = useRef<HTMLDivElement>(null);
+  useThumb(viewsRef, "[aria-pressed=true]");
   const grouped = type === "board" || type === "list" || type === "gallery";
   const groupChoices = detail.properties.filter((property) => property.type === "select" || property.type === "status");
   const fileChoices = detail.properties.filter((property) => property.type === "file");
   const dateChoices = detail.properties.filter((property) => property.type === "date");
   return (
     <>
-      <div className="db-views" role="group" aria-label="视图">
+      <div ref={viewsRef} className="db-views seg" role="group" aria-label="视图">
         {(Object.keys(VIEW_LABEL) as ViewType[]).map((item) => (
           <button key={item} type="button" className="ghost db-hit" aria-pressed={type === item} onClick={() => onPatch({ type: item })}>
             {VIEW_LABEL[item]}
@@ -614,6 +617,7 @@ function DateControl({
   const current = cellString(row, property.id);
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDialogElement>(null);
+  const sheet = useSheet(ref);
   const titleId = useId();
   useEffect(() => {
     if (!open) {
@@ -635,7 +639,7 @@ function DateControl({
       </button>
       {open ? (
         <dialog
-          ref={ref}
+          ref={sheet}
           className="db-dialog"
           aria-labelledby={titleId}
           onCancel={(event) => {
@@ -848,6 +852,8 @@ export function RecordViews({
     setPinScope(viewKey);
     setPinnedId(null);
   }
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const holdCards = useFlip(bodyRef, viewKey);
   const activePin = pinScope === viewKey ? pinnedId : null;
   if (detail.type === "table") {
     return null;
@@ -858,9 +864,8 @@ export function RecordViews({
   const dateOk = dateProperty?.type === "date" ? dateProperty : null;
 
   function remember(row: DatabaseQueryRow, property: DatabaseProperty, value: unknown) {
-    return onCommit(row, property, value).then(() => {
-      setPinnedId(row.id);
-    });
+    setPinnedId(row.id);
+    return onCommit(row, property, value);
   }
 
   function onDragEnd(event: DragEndEvent) {
@@ -872,6 +877,7 @@ export function RecordViews({
     const data = event.over?.data.current as Partial<DropData> | undefined;
     const aimed = aim ?? (data && "value" in data ? { value: data.value ?? null, label: typeof data.label === "string" ? data.label : "" } : null);
     if (!property || !row || !aimed) {
+      holdCards();
       setLive("已取消拖动");
       return;
     }
@@ -879,6 +885,7 @@ export function RecordViews({
     const label = aimed.label;
     const current = cellString(row, property.id);
     setLive(`已放到${label}`);
+    holdCards();
     if (current === next) {
       return;
     }
@@ -966,6 +973,7 @@ export function RecordViews({
         setLive("已拿起");
       }}
       onDragCancel={() => {
+        holdCards();
         aimRef.current = null;
         setLive("已取消拖动");
       }}
@@ -974,7 +982,7 @@ export function RecordViews({
       <p className="db-live" role="status">
         {live}
       </p>
-      {body}
+      <div ref={bodyRef}>{body}</div>
     </DndContext>
   );
 }

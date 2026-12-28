@@ -1,3 +1,4 @@
+import { useLeave, useThumb } from "./motion";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { copyKaoyanItemToNote, postKaoyanAction, type KaoyanItem, type KaoyanModel, type VocabResult } from "./kaoyan-api";
 import { renderKaoyanMarkdown } from "./kaoyan-markdown";
@@ -300,6 +301,9 @@ export function KaoyanDrawer({ entry, onClose, write }: { entry: KaoyanDrawerEnt
   const [answerShown, setAnswerShown] = useState(false);
   const [copy, setCopy] = useState<{ kind: "idle" } | { kind: "busy" } | { kind: "done"; id: string } | { kind: "failed" }>({ kind: "idle" });
   const closeRef = useRef<HTMLButtonElement>(null);
+  const panel = useLeave<HTMLElement>(undefined, "panel");
+  const toolsRef = useRef<HTMLDivElement>(null);
+  useThumb(toolsRef, "[aria-pressed=true]");
 
   useEffect(() => {
     setMode("rendered");
@@ -334,7 +338,7 @@ export function KaoyanDrawer({ entry, onClose, write }: { entry: KaoyanDrawerEnt
   }
 
   return (
-    <aside className="ky-drawer" role="dialog" aria-modal="false" aria-labelledby="ky-drawer-title" data-ky-drawer>
+    <aside ref={panel} className="ky-drawer" role="dialog" aria-modal="false" aria-labelledby="ky-drawer-title" data-ky-drawer>
       <div className="ky-drawer-head">
         <div className="ky-drawer-titles">
           <p className="note">{entry.subjectLabel}</p>
@@ -352,7 +356,7 @@ export function KaoyanDrawer({ entry, onClose, write }: { entry: KaoyanDrawerEnt
         </ul>
       ) : null}
       {write ? <DrawerWrite write={write} /> : null}
-      <div className="ky-drawer-tools" role="group" aria-label="显示方式">
+      <div ref={toolsRef} className="ky-drawer-tools seg" role="group" aria-label="显示方式">
         <button type="button" className="ghost hit" aria-pressed={mode === "rendered"} onClick={() => setMode("rendered")}>
           渲染
         </button>

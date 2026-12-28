@@ -190,6 +190,18 @@ export function planMove(
   return { ok: true, parentId, beforeId, changed };
 }
 
+/** 在本地先把页面放到新位置。同级顺序就是数组里的先后。 */
+export function placePage(pages: readonly LivePage[], id: string, parentId: string | null, beforeId: string | null): LivePage[] {
+  const moved = pages.find((page) => page.id === id);
+  if (!moved) {
+    return [...pages];
+  }
+  const rest = pages.filter((page) => page.id !== id);
+  const at = beforeId === null ? -1 : rest.findIndex((page) => page.id === beforeId);
+  rest.splice(at < 0 ? rest.length : at, 0, { ...moved, parentId });
+  return rest;
+}
+
 export function editedLabel(updatedAt: string, now: number): string {
   const then = Date.parse(updatedAt);
   if (!Number.isFinite(then)) {

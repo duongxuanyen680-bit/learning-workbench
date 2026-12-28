@@ -1277,7 +1277,7 @@ test("标题悬停把手和段落把手一样能看见", async () => {
     const titleGrip = await page.locator(".title-row .page-handle .grip").boundingBox();
     const titleColor = await page.locator(".title-row .page-handle").evaluate((element) => getComputedStyle(element).color);
     assert.ok(titleGrip && titleGrip.width >= 20 && titleGrip.height >= 20, JSON.stringify(titleGrip));
-    assert.equal(titleColor, "rgb(31, 31, 31)");
+    assert.equal(titleColor, "rgb(29, 29, 31)");
     await page.getByText("这句用来对照把手", { exact: true }).hover();
     const blockGrip = await page.locator(".bn-side-menu .grip").boundingBox();
     assert.ok(titleGrip && blockGrip, JSON.stringify({ titleGrip, blockGrip }));

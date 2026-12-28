@@ -152,10 +152,9 @@ test("560 侧栏收起后可打开，1280 仍是常驻侧栏", async () => {
     };
   });
   assert.equal(motion.property.includes("transform"), true);
-  assert.equal(motion.property.includes("opacity"), true);
   assert.equal(motion.property.includes("all"), false);
-  assert.equal(motion.duration.includes("0.2s"), true);
-  assert.equal(/ease-out|cubic-bezier\(0,\s*0,\s*0\.58,\s*1\)/.test(motion.timing), true);
+  assert.equal(motion.duration.includes("0.48s"), true);
+  assert.equal(motion.timing.includes("linear("), true, "抽屉用弹簧曲线");
 
   await page.setViewportSize({ width: 1280, height: 800 });
   await until(() => page.getByRole("link", { name: "资料", exact: true }).isVisible(), "sidebar at 1280");

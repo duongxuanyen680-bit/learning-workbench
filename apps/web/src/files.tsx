@@ -1,3 +1,4 @@
+import { useSheet } from "./motion";
 import { useEffect, useRef, useState, type ChangeEvent, type DragEvent as ReactDragEvent } from "react";
 import { deleteStoredFile, loadAllFiles, type StoredFile } from "./api";
 import { filesFileId } from "./nav";
@@ -126,7 +127,7 @@ export function FilesPage({ hash }: { hash: string }) {
         {rows !== null && rows.length > 0 ? uploadButton : null}
       </div>
       <UploadJobList jobs={queue.jobs} />
-      {rows === null && !failed ? <p role="status">正在读取</p> : null}
+      {rows === null && !failed ? <p role="status" className="loading">正在读取</p> : null}
       {failed ? (
         <p role="alert">
           没能读取资料库。
@@ -198,6 +199,7 @@ export function FilesPage({ hash }: { hash: string }) {
 
 function ConfirmDelete({ name, onCancel, onConfirm }: { name: string; onCancel: () => void; onConfirm: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const sheet = useSheet(ref);
   useEffect(() => {
     const dialog = ref.current;
     if (!dialog) {
@@ -210,7 +212,7 @@ function ConfirmDelete({ name, onCancel, onConfirm }: { name: string; onCancel: 
   }, []);
   return (
     <dialog
-      ref={ref}
+      ref={sheet}
       aria-labelledby="delete-file-title"
       onCancel={(event) => {
         event.preventDefault();
@@ -223,7 +225,7 @@ function ConfirmDelete({ name, onCancel, onConfirm }: { name: string; onCancel: 
         <button type="button" className="ghost hit" onClick={onCancel}>
           取消
         </button>
-        <button type="button" className="ghost hit" onClick={onConfirm}>
+        <button type="button" className="ghost hit danger" onClick={onConfirm}>
           删除
         </button>
       </div>

@@ -252,7 +252,7 @@ function HistoryDialog({
       </div>
       {notice ? <p role="status">{notice}</p> : null}
       {problem ? <p role="alert">{problem}</p> : null}
-      {rows === null && !failed ? <p role="status">正在读取</p> : null}
+      {rows === null && !failed ? <p role="status" className="loading">正在读取</p> : null}
       {failed ? (
         <p role="alert">
           没能读取历史。

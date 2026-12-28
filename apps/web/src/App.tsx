@@ -7,12 +7,14 @@ import { BackupPanel } from "./backup";
 import { FilesPage } from "./files";
 import { HtmlStandPage } from "./html-stand";
 import { DiagnosticPreview, RecoveryScreen, type DesktopStartupState, type RecoveryDesktopBridge } from "./recovery";
-import { LibraryPage, PageProvider, SidebarPages, TrashPage } from "./materials";
+import { LibraryPage, PageProvider, RecentPages, SidebarPages, TrashPage } from "./materials";
 import { KaoyanSettingsCard, KaoyanSkillsPage, KaoyanTodayPage, KaoyanTrendsPage, KaoyanWeaknessPage } from "./kaoyan-views";
 import { hrefFor, libraryPageId, pageFromHash, pages, reviewSubjectFilter, type ShellPage } from "./nav";
 import { GoalSettings, ReviewRows, SubjectLibrary } from "./subjects";
+import { useDrawerSwipe, useLargeTitle, usePageMotion, useSidebarFold, useTrail } from "./chrome";
+import { useSheet } from "./motion";
 import { ParticleField } from "./particles";
-import { SearchHost } from "./search";
+import { SearchHost, openSearch } from "./search";
 
 const ICONS: Record<string, string> = {
   home: "M3 11 12 3l9 8v10h-6v-7H9v7H3Z",
@@ -26,6 +28,10 @@ const ICONS: Record<string, string> = {
   subjects: "M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16M8 12h8",
   html: "M4 5h16v14H4Z M8 9l-2 3 2 3 M16 9l2 3-2 3 M13 8l-2 8",
   skills: "M5 4h14v16H5ZM9 9h6M9 13h6M9 17h3",
+  sidebar: "M5 5h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2ZM9.5 5v14",
+  back: "M14.5 5.5 8 12l6.5 6.5",
+  forward: "M9.5 5.5 16 12l-6.5 6.5",
+  search: "M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14ZM16 16l4.5 4.5",
 };
 
 const DEMO_CARDS = [
@@ -39,13 +45,13 @@ function showDemoCards(): boolean {
   return new URLSearchParams(window.location.search).get("demo") === "1";
 }
 
-function Icon({ id }: { id: string }) {
+function Icon({ id, size = 16 }: { id: string; size?: number }) {
   const d = ICONS[id];
   if (!d) {
     return null;
   }
   return (
-    <svg className="icon" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+    <svg className="icon" viewBox="0 0 24 24" width={size} height={size} aria-hidden="true">
       <path d={d} />
     </svg>
   );
@@ -204,7 +210,7 @@ function Board({ label }: { label: string }) {
               </article>
             ))
           : null}
-        {!demo && modules === null && !failed ? <p role="status">正在读取</p> : null}
+        {!demo && modules === null && !failed ? <p role="status" className="loading">正在读取</p> : null}
         {!demo && failed ? <p role="alert">没能读取模块</p> : null}
         {!demo && modules !== null && !enabled ? (
           <section className="card">
@@ -212,11 +218,7 @@ function Board({ label }: { label: string }) {
             <a className="primary" href="#/settings">去设置开启模块</a>
           </section>
         ) : null}
-        {!demo && modules !== null && enabled ? (
-          <section className="card">
-            <p>暂无记录</p>
-          </section>
-        ) : null}
+        {!demo && modules !== null && enabled ? <RecentPages empty={<section className="card"><p>暂无记录</p></section>} /> : null}
       </div>
     </div>
   );
@@ -274,6 +276,7 @@ function DataDirFirstLaunch() {
   const [pending, setPending] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
   const ref = useRef<HTMLDialogElement>(null);
+  const sheet = useSheet(ref);
 
   useEffect(() => {
     if (!bridge) {
@@ -331,7 +334,7 @@ function DataDirFirstLaunch() {
 
   return (
     <dialog
-      ref={ref}
+      ref={sheet}
       className="db-dialog data-dir-dialog"
       aria-labelledby="data-dir-first-title"
       onCancel={(event) => event.preventDefault()}
@@ -640,7 +643,9 @@ function Settings({
   const [loadFailed, setLoadFailed] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
   const [accentSaveFailed, setAccentSaveFailed] = useState(false);
-  const [busyId, setBusyId] = useState<string | null>(null);
+  const wanted = useRef(new Map<string, boolean>());
+  const stored = useRef(new Map<string, boolean>());
+  const toggleTail = useRef<Promise<void>>(Promise.resolve());
 
   useEffect(() => {
     let alive = true;
@@ -666,24 +671,45 @@ function Settings({
     }
   }
 
-  async function onToggle(mod: ModuleView, next: boolean) {
+  function paintModule(id: string, enabled: boolean) {
+    setModules((current) => current?.map((item) => (item.id === id ? { ...item, enabled } : item)) ?? current);
+  }
+
+  // 开关先动，请求排队走。连点时只存最后一次，没存上就回到服务器认可的状态。
+  function onToggle(mod: ModuleView, next: boolean) {
     setSaveFailed(false);
-    setBusyId(mod.id);
-    try {
-      const enabled = await setModuleEnabled(mod.id, next);
-      setModules((current) => current?.map((item) => (item.id === mod.id ? { ...item, enabled } : item)) ?? current);
-    } catch {
-      setSaveFailed(true);
-    } finally {
-      setBusyId(null);
+    if (!stored.current.has(mod.id)) {
+      stored.current.set(mod.id, mod.enabled);
     }
+    wanted.current.set(mod.id, next);
+    paintModule(mod.id, next);
+    toggleTail.current = toggleTail.current.then(async () => {
+      const target = wanted.current.get(mod.id);
+      if (target === undefined || target === stored.current.get(mod.id)) {
+        return;
+      }
+      try {
+        const enabled = await setModuleEnabled(mod.id, target);
+        stored.current.set(mod.id, enabled);
+        if (wanted.current.get(mod.id) === target) {
+          paintModule(mod.id, enabled);
+        }
+      } catch {
+        if (wanted.current.get(mod.id) === target) {
+          const last = stored.current.get(mod.id) ?? !target;
+          wanted.current.set(mod.id, last);
+          paintModule(mod.id, last);
+          setSaveFailed(true);
+        }
+      }
+    });
   }
 
   return (
     <div className="sheet settings-sheet">
       <h1>{label}</h1>
       <div className="stack">
-      {modules === null && !loadFailed ? <p role="status">正在读取</p> : null}
+      {modules === null && !loadFailed ? <p role="status" className="loading">正在读取</p> : null}
       {loadFailed ? <p role="alert">没能读取模块</p> : null}
       {saveFailed ? <p role="alert">没能保存开关</p> : null}
       {accentFailed ? <p role="alert">没能读取重点色</p> : null}
@@ -699,9 +725,8 @@ function Settings({
                   <input
                     type="checkbox"
                     checked={mod.enabled}
-                    disabled={busyId === mod.id}
                     onChange={(event) => {
-                      void onToggle(mod, event.currentTarget.checked);
+                      onToggle(mod, event.currentTarget.checked);
                     }}
                   />
                 </label>
@@ -898,6 +923,12 @@ function WorkbenchShell({ hash }: { hash: string }) {
   const [accentFailed, setAccentFailed] = useState(false);
   const menuRef = useRef<HTMLButtonElement>(null);
   const navRef = useRef<HTMLElement>(null);
+  const viewRef = useRef<HTMLDivElement>(null);
+  const fold = useSidebarFold(viewRef);
+  const trail = useTrail(hash);
+  const largeTitle = useLargeTitle(hash);
+  const folded = fold.folded && !narrow;
+  usePageMotion(viewRef, hash);
   const desiredAccent = useRef<string | null | undefined>(undefined);
   const acknowledgedAccent = useRef<string | null>(null);
   const accentSaveTail = useRef<Promise<void>>(Promise.resolve());
@@ -1047,6 +1078,8 @@ function WorkbenchShell({ hash }: { hash: string }) {
     return () => nav.removeEventListener("focusout", onFocusOut);
   }, [open, narrow]);
 
+  useDrawerSwipe({ navRef, enabled: narrow, open, onOpen: openSidebar, onClose: closeSidebar });
+
   const settings = pages.find((item) => item.id === "settings");
   const htmlStand = desktopBridge() ? pages.find((item) => item.id === "html") : undefined;
   const skillsBank = desktopBridge() ? pages.find((item) => item.id === "skills") : undefined;
@@ -1066,7 +1099,7 @@ function WorkbenchShell({ hash }: { hash: string }) {
       >
         跳到内容
       </a>
-      <div className="shell">
+      <div className="shell" data-folded={folded ? "" : undefined} data-scrolled={largeTitle.scrolled ? "" : undefined}>
         <header className="top">
           <span className="rule rule-x" data-rule="top" />
           <button
@@ -1075,12 +1108,30 @@ function WorkbenchShell({ hash }: { hash: string }) {
             className="nav-toggle"
             hidden={!narrow}
             aria-expanded={open}
+            aria-label={open ? "关闭侧栏" : "打开侧栏"}
             aria-controls="nav"
             onClick={() => (open ? closeSidebar() : openSidebar())}
           >
-            {open ? "关闭侧栏" : "打开侧栏"}
+            <Icon id="sidebar" size={20} />
           </button>
+          {narrow ? null : (
+            <button type="button" className="tool" aria-label={folded ? "显示边栏" : "隐藏边栏"} title={folded ? "显示边栏" : "隐藏边栏"} aria-expanded={!folded} aria-controls="nav" onClick={fold.toggle}>
+              <Icon id="sidebar" size={18} />
+            </button>
+          )}
           <p className="brand">{APP_NAME}</p>
+          <div className="top-trail">
+            <button type="button" className="tool" aria-label="后退" title="后退" disabled={!trail.canBack} onClick={trail.back}>
+              <Icon id="back" size={18} />
+            </button>
+            <button type="button" className="tool" aria-label="前进" title="前进" disabled={!trail.canForward} onClick={trail.forward}>
+              <Icon id="forward" size={18} />
+            </button>
+          </div>
+          <span className={largeTitle.shown ? "top-title is-on" : "top-title"} data-label={largeTitle.text} aria-hidden="true" />
+          <button type="button" className="tool top-search" aria-label="打开搜索" title="搜索（Ctrl K）" onClick={openSearch}>
+            <Icon id="search" size={18} />
+          </button>
         </header>
         <div className="body">
           <nav
@@ -1088,8 +1139,8 @@ function WorkbenchShell({ hash }: { hash: string }) {
             className={narrow && open ? "side is-open" : "side"}
             ref={navRef}
             aria-label="页面"
-            aria-hidden={narrow && !open ? true : undefined}
-            inert={narrow && !open ? true : undefined}
+            aria-hidden={folded || (narrow && !open) ? true : undefined}
+            inert={folded || (narrow && !open) ? true : undefined}
             onClick={(event) => {
               const target = event.target;
               if (!(target instanceof Element) || !target.closest("a, [data-nav]")) {
@@ -1099,10 +1150,11 @@ function WorkbenchShell({ hash }: { hash: string }) {
               if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
                 return;
               }
-              document.getElementById("content")?.focus();
+              document.getElementById("content")?.focus({ preventScroll: true });
             }}
           >
             <span className="rule rule-y" data-rule="side" />
+            <div className="side-scroll">
             {pages
               .filter((item) => item.nav && item.id !== "settings")
               .map((item) => (
@@ -1131,6 +1183,7 @@ function WorkbenchShell({ hash }: { hash: string }) {
                 {skillsBank.label}
               </a>
             ) : null}
+            </div>
             <div className="side-foot">
               <button
                 type="button"
@@ -1176,7 +1229,10 @@ function WorkbenchShell({ hash }: { hash: string }) {
               ) : null}
             </div>
           </nav>
+          {narrow ? <div className={open ? "scrim is-on" : "scrim"} aria-hidden="true" /> : null}
+          {narrow ? <div className="edge-grab" data-edge-grab aria-hidden="true" /> : null}
           <main id="content" tabIndex={-1}>
+            <div ref={viewRef} className="view">
             {window.workbenchDesktop?.available ? <MirrorNotice bridge={window.workbenchDesktop} /> : null}
             <PageBoundary key={page?.id ?? "missing"}>
               <PageView
@@ -1188,6 +1244,7 @@ function WorkbenchShell({ hash }: { hash: string }) {
                 onAccent={onAccent}
               />
             </PageBoundary>
+            </div>
           </main>
         </div>
       </div>
