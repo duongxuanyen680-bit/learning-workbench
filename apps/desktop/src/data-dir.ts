@@ -27,6 +27,7 @@ const MIGRATE_FILES = [
   "workbench.sqlite-shm",
   "html-registry.json",
   "kaoyan-config.json",
+  "kaoyan-pending.json",
 ] as const;
 
 const MIGRATE_DIRS = ["blobs"] as const;

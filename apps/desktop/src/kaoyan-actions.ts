@@ -1,8 +1,11 @@
+import { pythonEnv, pythonProcess, stopTree } from "./kaoyan-process";
+import type { WorkspaceInfo } from "./kaoyan-bridge";
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { access, lstat, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
-import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { delimiter, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 /**
  * 舱 2 受控写回：6 个动作各自对应一个白名单内的 skill 原生 CLI。
@@ -35,7 +38,6 @@ const ACTIONS: Record<KaoyanActionId, ActionSpec> = {
   "weekly-build": { script: join("skills", "kaoyan-weekly-review", "scripts", "weekly_review.py"), subject: null },
 };
 
-const ALL_SUBJECTS = ["math", "vocab", "reading", "writing", "politics", "major"];
 const VOCAB_FIELDS = ["word", "result", "session_id", "phase", "quiz_type", "answer", "expected", "error_type"];
 const READING_EXAMS = ["en1", "en2", "待确认"];
 const READING_MODULES = ["阅读", "完型", "新题型", "翻译"];
@@ -43,6 +45,7 @@ const READING_STATUSES = ["未重做", "重做已对", "重做仍错"];
 const CLI_TIMEOUT_MS = 120_000;
 
 export interface CliInvocation {
+  timedOut?: boolean;
   exitCode: number;
   stdout: string;
   stderr: string;
@@ -51,16 +54,6 @@ export interface CliInvocation {
 export type ParsedAction =
   | { ok: true; action: KaoyanActionId; body: Record<string, unknown> }
   | { ok: false; status: number; code: string; message: string };
-
-export interface ActionOutcome {
-  status: number;
-  body: unknown;
-}
-
-type ReadbackResult =
-  | { state: "ok"; model: unknown }
-  | { state: "python-missing"; message: string }
-  | { state: "error"; message: string };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -102,8 +95,8 @@ export function parseActionRequest(segment: string, body: unknown): ParsedAction
         return bad("records 必须是非空数组");
       }
       for (const record of records) {
-        if (!isRecord(record) || !nonEmptyString(record.word) || !nonEmptyString(record.result)) {
-          return bad("records 每项必须包含字符串 word 与 result");
+        if (!isRecord(record) || !nonEmptyString(record.word) || !nonEmptyString(record.result) || !nonEmptyString(record.session_id)) {
+          return bad("records 每项必须包含字符串 word、result 与 session_id");
         }
         for (const [key, value] of Object.entries(record)) {
           if (!VOCAB_FIELDS.includes(key) || typeof value !== "string") {
@@ -127,8 +120,9 @@ export function parseActionRequest(segment: string, body: unknown): ParsedAction
         return bad("entries 必须是非空数组");
       }
       for (const entry of body.entries) {
-        if (!isRecord(entry) || !nonEmptyString(entry.id) || !nonEmptyString(entry.rating)) {
-          return bad("entries 每项必须包含字符串 id 与 rating");
+        if (!isRecord(entry) || !nonEmptyString(entry.id) || !nonEmptyString(entry.rating) ||
+            !Number.isSafeInteger(entry.expected_version) || Number(entry.expected_version) < 1 || typeof entry.complete !== "boolean") {
+          return bad("entries 每项必须包含 id、rating、complete 与正整数 expected_version");
         }
       }
       return { ok: true, action, body };
@@ -329,13 +323,9 @@ export function probePython(
     let child;
     try {
       child = spawn(command, [...prefixArgs, "-B", "-c", PROBE_CODE], {
-        env: {
-          ...env,
-          PYTHONDONTWRITEBYTECODE: "1",
-          PYTHONUTF8: "1",
-        },
+        env: pythonEnv(env),
         stdio: ["ignore", "ignore", "pipe"],
-        windowsHide: true,
+        ...pythonProcess,
       });
     } catch {
       resolvePromise(false);
@@ -349,7 +339,7 @@ export function probePython(
       resolvePromise(ok);
     };
     const timer = setTimeout(() => {
-      child.kill("SIGKILL");
+      stopTree(child);
       finish(false);
     }, PROBE_TIMEOUT_MS);
     child.stderr.resume();
@@ -456,31 +446,6 @@ export async function resolvePythonLaunch(input: ResolvePythonOptions = {}): Pro
   return result;
 }
 
-type ProfileRead =
-  | { ok: true; profile: Record<string, unknown>; enabled: string[] }
-  | { ok: false; message: string };
-
-async function readProfile(profilePath: string): Promise<ProfileRead> {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse((await readFile(profilePath, "utf8")).replace(/^\uFEFF/, ""));
-  } catch (error) {
-    return { ok: false, message: "无法读取 profile.json：" + String(error) };
-  }
-  if (!isRecord(parsed)) {
-    return { ok: false, message: "profile.json 顶层必须是 JSON 对象" };
-  }
-  const raw = parsed.enabled_subjects;
-  if (raw === undefined || raw === null) {
-    return { ok: true, profile: parsed, enabled: [...ALL_SUBJECTS] };
-  }
-  if (!Array.isArray(raw)) {
-    return { ok: false, message: "profile.json 的 enabled_subjects 必须是列表" };
-  }
-  const enabled = [...new Set(raw.map((item) => String(item).trim()))].filter((item) => ALL_SUBJECTS.includes(item));
-  return { ok: true, profile: parsed, enabled };
-}
-
 /** 白名单脚本必须真实存在于 skillsRoot 内（解析符号链接后仍在其中）。只检查脚本，不触碰科目数据目录。 */
 async function resolveScript(skillsRoot: string, action: KaoyanActionId): Promise<string | null> {
   try {
@@ -496,35 +461,19 @@ async function resolveScript(skillsRoot: string, action: KaoyanActionId): Promis
   }
 }
 
-function weeklyOutputDir(profile: Record<string, unknown>, profilePath: string): string {
-  const base = dirname(profilePath);
-  const paths = isRecord(profile.paths) ? profile.paths : {};
-  const raw = paths.weekly_output_dir;
-  if (typeof raw !== "string" || raw.trim() === "") {
-    return resolve(base, "weekly-reviews");
-  }
-  const expanded = raw.startsWith("~") ? join(os.homedir(), raw.slice(1)) : raw;
-  return isAbsolute(expanded) ? resolve(expanded) : resolve(base, expanded);
-}
-
 function runCli(
   launch: { command: string; prefixArgs: readonly string[] },
   argv: string[],
-  options: { cwd: string; profilePath: string },
+  options: { cwd: string; workspace: WorkspaceInfo; timeout: number },
 ): Promise<CliInvocation | { missing: string }> {
   return new Promise((resolvePromise) => {
     let child;
     try {
       child = spawn(launch.command, [...launch.prefixArgs, "-B", ...argv], {
         cwd: options.cwd,
-        env: {
-          ...process.env,
-          PYTHONDONTWRITEBYTECODE: "1",
-          PYTHONUTF8: "1",
-          KAOYAN_PROFILE: options.profilePath,
-        },
+        env: pythonEnv(process.env, options.workspace.profile, options.workspace.paths),
         stdio: ["ignore", "pipe", "pipe"],
-        windowsHide: true,
+        ...pythonProcess,
       });
     } catch (error) {
       const code = isRecord(error) ? error.code : undefined;
@@ -545,9 +494,20 @@ function runCli(
     child.stderr.setEncoding("utf8");
     child.stdout.on("data", (chunk: string) => (stdout += chunk));
     child.stderr.on("data", (chunk: string) => (stderr += chunk));
-    const timer = setTimeout(() => child.kill("SIGKILL"), CLI_TIMEOUT_MS);
+    let timedOut = false;
+    let drain: NodeJS.Timeout | undefined;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      stopTree(child);
+      drain = setTimeout(() => {
+        child.stdout.destroy();
+        child.stderr.destroy();
+        resolvePromise({ exitCode: -1, timedOut, stdout, stderr });
+      }, 2_000);
+    }, options.timeout);
     child.once("error", (error: NodeJS.ErrnoException) => {
       clearTimeout(timer);
+      clearTimeout(drain);
       // spawn 失败（如 ENOENT）之后仍会触发 close，这里先摘掉 close 监听，避免重复结算。
       child.removeAllListeners("close");
       if (error.code === "ENOENT") {
@@ -558,80 +518,45 @@ function runCli(
     });
     child.once("close", (code, signal) => {
       clearTimeout(timer);
+      clearTimeout(drain);
       if (signal !== null) {
-        stderr += "\nCLI 被信号 " + signal + " 终止（可能超时 " + CLI_TIMEOUT_MS + "ms）";
+        stderr += "\nCLI 被信号 " + signal + " 终止（可能超时 " + options.timeout + "ms）";
       }
-      resolvePromise({ exitCode: code ?? -1, stdout, stderr });
+      resolvePromise({ exitCode: code ?? -1, stdout, stderr, timedOut });
     });
   });
 }
 
-function failure(status: number, code: string, message: string, cli?: CliInvocation): ActionOutcome {
-  return { status, body: cli === undefined ? { error: { code, message } } : { error: { code, message }, cli } };
-}
-
-/**
- * 执行一个已解析的写回动作：科目门闩 -> 白名单 CLI -> 回读完整模型。
- * 调用方负责把它放进与只读请求相同的串行队列。
- */
+/** 只执行一次官方 CLI。调用方持有队列，负责写前检查、操作记录与写后核对。 */
 export async function runKaoyanAction(
   parsed: { action: KaoyanActionId; body: Record<string, unknown> },
-  config: { profilePath: string; skillsRoot: string; pythonPath?: string },
-  deps: { pythonBin?: string; readback: () => Promise<ReadbackResult> },
-): Promise<ActionOutcome> {
+  config: { skillsRoot: string; pythonPath?: string },
+  workspace: WorkspaceInfo,
+  options: { pythonBin?: string; timeoutMs?: number; beforeLaunch: () => Promise<void> },
+): Promise<CliInvocation | { missing: string }> {
   const { action, body } = parsed;
-  const profile = await readProfile(config.profilePath);
-  if (!profile.ok) {
-    return failure(400, "BAD_REQUEST", profile.message);
-  }
-  const subject = subjectForAction(action);
-  if (subject !== null && !profile.enabled.includes(subject)) {
-    return failure(403, "SUBJECT_DISABLED", "科目 " + subject + " 未在 profile.json 的 enabled_subjects 中启用");
-  }
   const scriptPath = await resolveScript(config.skillsRoot, action);
-  if (scriptPath === null) {
-    return failure(400, "BAD_REQUEST", "skillsRoot 中缺少白名单脚本或脚本越出 skillsRoot：" + ACTIONS[action].script);
-  }
-  const launch = await resolvePythonLaunch({ explicit: deps.pythonBin, configuredPath: config.pythonPath });
-  if (!launch.ok) {
-    return failure(400, "PYTHON_MISSING", launch.message);
-  }
+  if (!scriptPath) throw new Error("白名单脚本缺失或路径越界");
+  const launch = await resolvePythonLaunch({ explicit: options.pythonBin, configuredPath: config.pythonPath });
+  if (!launch.ok) return { missing: launch.message };
   const tempDir = await mkdtemp(join(os.tmpdir(), "workbench-kaoyan-action-"));
-  let cli: CliInvocation;
   try {
     const inputPath = join(tempDir, action === "vocab-grade" || action === "politics-upsert" ? "input.jsonl" : "input.json");
     const built = buildCliArgv(action, body, scriptPath, {
-      inputPath,
-      profilePath: config.profilePath,
-      weeklyOutputDir: weeklyOutputDir(profile.profile, config.profilePath),
+      inputPath, profilePath: workspace.profile, weeklyOutputDir: workspace.paths.weekly,
     });
-    if (built.input !== null) {
-      await writeFile(inputPath, built.input, "utf8");
+    // major_store 可为非默认文件名，不能用 KAOYAN_MAJOR_DATA_DIR 代替。
+    if (action === "major-feedback" || (action === "weekly-build" && workspace.paths.major)) {
+      built.argv.push(action === "major-feedback" ? "--store" : "--major-store", workspace.paths.major);
     }
-    const result = await runCli(launch, built.argv, { cwd: tempDir, profilePath: config.profilePath });
-    if ("missing" in result) {
-      return failure(400, "PYTHON_MISSING", result.missing);
+    if (built.input !== null) await writeFile(inputPath, built.input, "utf8");
+    const expected = workspace.scripts[subjectForAction(action) ?? "weekly"];
+    if (createHash("sha256").update(await readFile(scriptPath)).digest("hex") !== expected) {
+      throw new Error("脚本版本已变化，请重新连接");
     }
-    cli = result;
+    await options.beforeLaunch();
+    return await runCli(launch, built.argv, { cwd: tempDir, workspace, timeout: options.timeoutMs ?? CLI_TIMEOUT_MS });
   } finally {
     await rm(tempDir, { recursive: true, force: true });
   }
-  if (cli.exitCode !== 0) {
-    const mapped = mapCliFailure(cli);
-    return failure(mapped.status, mapped.code, mapped.message, cli);
-  }
-  const readback = await deps.readback();
-  if (readback.state === "ok") {
-    return { status: 200, body: { ok: true, action, cli, model: readback.model } };
-  }
-  return {
-    status: 500,
-    body: {
-      error: {
-        code: "READBACK_FAILED",
-        message: "写回已由 CLI 执行成功，但回读模型失败，数据可能已写入，请手动刷新：" + readback.message,
-      },
-      cli,
-    },
-  };
 }

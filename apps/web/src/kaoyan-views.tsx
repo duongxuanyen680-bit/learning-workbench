@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
+  checkKaoyanWorkspace,
   fetchKaoyanModel,
   fetchKaoyanStatus,
   postKaoyanAction,
@@ -29,6 +30,7 @@ interface KaoyanDesktopBridge {
   pickKaoyanSkillsRoot(): Promise<Picked>;
   pickKaoyanPython(): Promise<Picked>;
   getKaoyanConfig(): Promise<ConfigLoad>;
+  previewKaoyanConfig(config: KaoyanConfigPayload): Promise<{ paths: Record<string, string> } | { message: string }>;
   saveKaoyanConfig(config: KaoyanConfigPayload): Promise<SaveResult>;
   clearKaoyanConfig(): Promise<{ status: "cleared" }>;
 }
@@ -38,6 +40,10 @@ function kaoyanBridge(): KaoyanDesktopBridge | null {
   if (typeof bridge !== "object" || bridge === null || !("pickKaoyanProfile" in bridge)) return null;
   return bridge as KaoyanDesktopBridge;
 }
+
+const SUBJECTS: Record<string, string> = {
+  vocab: "难词", reading: "阅读", writing: "写作", math: "数学", politics: "政治", major: "专业课", weekly: "周练",
+};
 
 const TONES = ["brown", "blue", "green", "orange", "yellow", "red"] as const;
 
@@ -89,11 +95,14 @@ function useKaoyanData(): KaoyanData {
   const [load, setLoad] = useState<KaoyanLoad | null>(null);
   const [refreshNotice, setRefreshNotice] = useState<string | null>(null);
   const loadRef = useRef<KaoyanLoad | null>(null);
+  const generation = useRef(0);
   const lastFetchedAt = useRef<number>(0);
   loadRef.current = load;
 
   const reload = useCallback(async () => {
+    const sequence = ++generation.current;
     const nextLoad = await fetchKaoyanModel(false);
+    if (sequence !== generation.current) return;
     lastFetchedAt.current = Date.now();
     setLoad(nextLoad);
     setRefreshNotice(null);
@@ -116,9 +125,11 @@ function useKaoyanData(): KaoyanData {
       if (Date.now() - lastFetchedAt.current < FOCUS_REFRESH_COOLDOWN_MS) return;
       busy = true;
       lastFetchedAt.current = Date.now();
-      refreshKaoyanModelIfChanged(current.model.input_hash).then(
+      const sequence = ++generation.current;
+      refreshKaoyanModelIfChanged(current.model).then(
         (next) => {
           busy = false;
+          if (sequence !== generation.current) return;
           if (next.kind === "unchanged") {
             setRefreshNotice(null);
           } else if (next.kind === "ready") {
@@ -130,6 +141,7 @@ function useKaoyanData(): KaoyanData {
         },
         () => {
           busy = false;
+          if (sequence !== generation.current) return;
           setRefreshNotice("刷新失败，仍显示上一次的数据");
         },
       );
@@ -139,6 +151,9 @@ function useKaoyanData(): KaoyanData {
   }, []);
 
   const applyModel = useCallback((model: KaoyanModel) => {
+    const current = loadRef.current;
+    if (current?.kind !== "ready" || current.model.binding.id !== model.binding.id) return;
+    generation.current++;
     lastFetchedAt.current = Date.now();
     setLoad({ kind: "ready", model });
     setRefreshNotice(null);
@@ -151,6 +166,8 @@ function useKaoyanData(): KaoyanData {
 
 function KaoyanConfigForm({ onSaved, primarySave }: { onSaved: () => void; primarySave: boolean }) {
   const bridge = kaoyanBridge();
+  const [candidate, setCandidate] = useState<Record<string, string> | null>(null);
+  const [changed, setChanged] = useState(false);
   const [profilePath, setProfilePath] = useState("");
   const [skillsRoot, setSkillsRoot] = useState("");
   const [pythonPath, setPythonPath] = useState("");
@@ -183,6 +200,8 @@ function KaoyanConfigForm({ onSaved, primarySave }: { onSaved: () => void; prima
           ? await bridge.pickKaoyanPython()
           : await bridge.pickKaoyanSkillsRoot();
     if (result.status !== "picked") return;
+    setCandidate(null);
+    if (kind !== "python") setChanged(true);
     if (kind === "profile") setProfilePath(result.path);
     else if (kind === "python") setPythonPath(result.path);
     else setSkillsRoot(result.path);
@@ -194,15 +213,24 @@ function KaoyanConfigForm({ onSaved, primarySave }: { onSaved: () => void; prima
     setMessage(null);
     try {
       const trimmedPython = pythonPath.trim();
-      const result = await bridge.saveKaoyanConfig({
+      const config = {
         profilePath,
         skillsRoot,
         ...(trimmedPython === "" ? {} : { pythonPath: trimmedPython }),
-      });
+      };
+      if (changed && !candidate) {
+        const preview = await bridge.previewKaoyanConfig(config);
+        if ("message" in preview) setMessage(preview.message);
+        else setCandidate(preview.paths);
+        return;
+      }
+      const result = await bridge.saveKaoyanConfig(config);
       if (result.status === "rejected") {
         setMessage(result.message);
         return;
       }
+      setChanged(false);
+      setCandidate(null);
       setPythonPath(result.config.pythonPath ?? "");
       onSaved();
     } catch {
@@ -215,24 +243,25 @@ function KaoyanConfigForm({ onSaved, primarySave }: { onSaved: () => void; prima
   return (
     <div className="ky-config" data-ky-config>
       <div className="ky-config-row">
-        <button type="button" className="ghost hit" onClick={() => void pick("profile")}>
+        <button type="button" className="ghost hit" disabled={busy} onClick={() => void pick("profile")}>
           选择 profile.json
         </button>
         <span className="ky-path">{profilePath === "" ? "尚未选择" : profilePath}</span>
       </div>
       <div className="ky-config-row">
-        <button type="button" className="ghost hit" onClick={() => void pick("root")}>
+        <button type="button" className="ghost hit" disabled={busy} onClick={() => void pick("root")}>
           选择 kaoyan-skills 目录
         </button>
         <span className="ky-path">{skillsRoot === "" ? "尚未选择" : skillsRoot}</span>
       </div>
       <div className="ky-config-row">
-        <button type="button" className="ghost hit" onClick={() => void pick("python")}>
+        <button type="button" className="ghost hit" disabled={busy} onClick={() => void pick("python")}>
           选择 Python
         </button>
         <input
           type="text"
           className="ky-config-input"
+          disabled={busy}
           aria-label="自定义 Python 路径"
           placeholder="留空自动探测 Python 3.10+"
           value={pythonPath}
@@ -247,12 +276,21 @@ function KaoyanConfigForm({ onSaved, primarySave }: { onSaved: () => void; prima
           disabled={busy || pythonPath === ""}
           onClick={() => {
             setMessage(null);
+            setCandidate(null);
             setPythonPath("");
           }}
         >
           清空
         </button>
       </div>
+      {candidate ? (
+        <div role="status">
+          <p className="note">请核对将要连接的路径。确认后先以只读方式打开。</p>
+          {Object.entries(candidate).map(([key, path]) => (
+            <p className="ky-path" key={key}>{SUBJECTS[key] ?? key}　{path || "未配置"}</p>
+          ))}
+        </div>
+      ) : null}
       {message ? <p role="alert">{message}</p> : null}
       <div>
         <button
@@ -261,7 +299,7 @@ function KaoyanConfigForm({ onSaved, primarySave }: { onSaved: () => void; prima
           disabled={busy || profilePath === "" || skillsRoot === ""}
           onClick={() => void save()}
         >
-          保存配置
+          {candidate ? "确认路径并保存" : changed ? "预览路径" : "保存配置"}
         </button>
       </div>
     </div>
@@ -294,6 +332,7 @@ export function KaoyanSettingsCard() {
   const [status, setStatus] = useState<KaoyanStatus | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
+  const [checking, setChecking] = useState(false);
 
   const read = useCallback(async () => {
     setStatus(await fetchKaoyanStatus());
@@ -326,6 +365,27 @@ export function KaoyanSettingsCard() {
     }
   }
 
+  async function check() {
+    if (!bridge || status?.state !== "ready") return;
+    const { binding } = status;
+    setChecking(true);
+    setFailed(null);
+    setNotice(null);
+    try {
+      const picked = binding.pending ? null : await bridge.pickKaoyanProfile();
+      if (picked?.status === "cancelled") return;
+      const error = await checkKaoyanWorkspace(binding, picked?.path);
+      if (error) setFailed(error);
+      else setNotice(binding.pending ? "在原台账中查到这笔操作，未重复写入" : "副本已核验，本次连接可写回");
+      await read();
+      notifyKaoyanChanged();
+    } catch {
+      setFailed("核对失败，请检查原台账与独立副本");
+    } finally {
+      setChecking(false);
+    }
+  }
+
   const summary =
     status === null
       ? "正在读取"
@@ -341,11 +401,34 @@ export function KaoyanSettingsCard() {
       <p className="note" role={status === null ? "status" : undefined} data-ky-settings-status>
         {summary}
       </p>
+      {status?.state === "ready" ? (
+        <div data-ky-binding>
+          <p className="ky-path">Python {status.binding.pythonVersion}　{status.binding.python}</p>
+          <p className="note">看板版本 {status.binding.builderVersion}，考试日期 {status.binding.examDate || "未设置"}</p>
+          {Object.entries(status.binding.paths).map(([subject, path]) => (
+            <p className="ky-path" key={subject}>
+              {SUBJECTS[subject] ?? subject}　{path || "未配置"}
+              {status.binding.scripts[subject] ? " （脚本 " + status.binding.scripts[subject].slice(0, 8) + "）" : ""}
+            </p>
+          ))}
+          {status.binding.writable ? <p className="note">已核验独立副本，本次连接可写回</p> : (
+            <>
+              <p className="ky-path">{status.binding.pending
+                ? "结果待核对，已暂停写回。操作编号 " + status.binding.pending
+                : "当前只读。请核对以上路径，选择独立副本中的 profile.json。重新连接后需再次核验。"}</p>
+              <button type="button" className="ghost hit" disabled={checking} data-ky-verify onClick={() => void check()}>
+                {checking ? "正在核对" : status.binding.pending ? "核对原台账" : "选择并核验独立副本"}
+              </button>
+            </>
+          )}
+        </div>
+      ) : null}
       {failed ? <p role="alert">{failed}</p> : null}
       {notice ? <p role="status">{notice}</p> : null}
       <KaoyanConfigForm
         primarySave={false}
         onSaved={() => {
+          setFailed(null);
           setNotice("已保存配置");
           void read();
           notifyKaoyanChanged();
@@ -701,6 +784,15 @@ function majorPlanIdFor(model: KaoyanModel, item: KaoyanItem): string | undefine
   return undefined;
 }
 
+// 看板行号会随着外部排序变化，打开的抽屉只跟随原题及版本。
+function targetKey(item: KaoyanItem): string {
+  const f = item.fields;
+  if (item.subject === "major") return JSON.stringify(["major", f.qid, f.version]);
+  if (item.subject === "reading") return JSON.stringify(["reading", f.exam, f.year, f.module, f.unit, f.variant, f.item_no]);
+  if (item.subject === "vocab") return JSON.stringify(["vocab", item.title]);
+  return item.id;
+}
+
 function SkillsView({ model, hash, onModel }: { model: KaoyanModel; hash: string; onModel: (model: KaoyanModel) => void }) {
   const subjects = model.enabled_subjects;
   const memberFilter = membersFromHash(hash);
@@ -750,17 +842,22 @@ function SkillsView({ model, hash, onModel }: { model: KaoyanModel; hash: string
 
   const openItem =
     open?.kind === "item"
-      ? subjects.flatMap((subject) => model.tables[subject] ?? []).find((item) => item.id === open.id) ?? null
+      ? subjects.flatMap((subject) => model.tables[subject] ?? []).find((item) => targetKey(item) === open.id) ?? null
       : null;
   const entry = open?.kind === "entry" ? open.entry : openItem ? entryFromItem(openItem, labelOf(model, openItem.subject)) : null;
   const write: KaoyanWriteContext | undefined =
     openItem && ["vocab", "major", "reading"].includes(openItem.subject) && model.enabled_subjects.includes(openItem.subject)
-      ? { item: openItem, asOf: model.as_of, planId: majorPlanIdFor(model, openItem), onWritten: onModel }
+      ? { item: openItem, model, planId: majorPlanIdFor(model, openItem), onWritten: onModel }
       : undefined;
 
   return (
     <div className={"ky-skills" + (entry ? " has-drawer" : "")}>
       <div className="ky-skills-main">
+        {!model.binding.writable ? (
+          <p className="note" role="status" data-ky-read-only>
+            考研台账只读。请到<a href="#/settings">设置</a>{model.binding.pending ? "核对上一次写回" : "核对路径和独立副本"}。
+          </p>
+        ) : null}
         {subjects.length === 0 ? <p className="card">没有启用的科目</p> : null}
         <div className="ky-tabs" role="tablist" aria-label="科目" data-ky-tabs>
           {subjects.map((subject) => (
@@ -829,7 +926,7 @@ function SkillsView({ model, hash, onModel }: { model: KaoyanModel; hash: string
                     <button
                       type="button"
                       className="ky-row-button"
-                      onClick={() => setOpen({ kind: "item", id: row.id })}
+                      onClick={() => setOpen({ kind: "item", id: targetKey(row) })}
                     >
                       {row.title}
                     </button>
@@ -843,11 +940,11 @@ function SkillsView({ model, hash, onModel }: { model: KaoyanModel; hash: string
           </table>
           {visible.length === 0 ? <p className="note ky-empty">没有符合条件的条目</p> : null}
         </div>
-        {activeTab === "politics" ? <PoliticsUpsertForm onModel={onModel} /> : null}
-        {activeTab === "math" ? <MathManifestForm onModel={onModel} /> : null}
+        {activeTab === "politics" ? <PoliticsUpsertForm model={model} onModel={onModel} /> : null}
+        {activeTab === "math" ? <MathManifestForm model={model} onModel={onModel} /> : null}
         <WeeklySection model={model} onOpen={openWeekly} onModel={onModel} />
       </div>
-      {entry ? <KaoyanDrawer entry={entry} onClose={closeDrawer} write={write} /> : null}
+      {entry ? <KaoyanDrawer key={openItem ? targetKey(openItem) : entry.key} entry={entry} onClose={closeDrawer} write={write} /> : null}
     </div>
   );
 }
@@ -887,11 +984,12 @@ function WeeklySection({
 
   async function build() {
     setState({ kind: "busy" });
-    const result = await postKaoyanAction("weekly-build", {});
+    const result = await postKaoyanAction(model, "weekly-build", {});
     if (result.ok) {
       onModel(result.model);
-      setState({ kind: "done", text: "已生成本周练习" });
+      setState({ kind: "done", text: result.already ? "此前已处理" : "已生成本周练习" });
     } else {
+      if (result.code === "UNCERTAIN") onModel({ ...model, binding: { ...model.binding, writable: false } });
       setState({ kind: "failed", text: result.message });
     }
   }
@@ -900,7 +998,7 @@ function WeeklySection({
     <section className="card ky-weekly" data-ky-weekly>
       <h2>周复盘</h2>
       <div className="ky-write-actions">
-        <button type="button" className="ghost hit" disabled={state.kind === "busy"} data-ky-weekly-build onClick={() => void build()}>
+        <button type="button" className="ghost hit" disabled={state.kind === "busy" || !model.binding.writable} data-ky-weekly-build onClick={() => void build()}>
           生成本周练习
         </button>
         <WriteFeedback state={state} />
@@ -963,7 +1061,7 @@ export function KaoyanSkillsPage({ hash }: { hash: string }) {
   const data = useKaoyanData();
   return (
     <KaoyanShell title="技能题库" data={data}>
-      {(model) => <SkillsView model={model} hash={hash} onModel={data.applyModel} />}
+      {(model) => <SkillsView key={model.binding.id + model.as_of} model={model} hash={hash} onModel={data.applyModel} />}
     </KaoyanShell>
   );
 }
@@ -972,7 +1070,7 @@ export function KaoyanSkillsPage({ hash }: { hash: string }) {
 // ---------- 技能题库内的受控写回表单 ----------
 
 const POLITICS_FIELDS: { key: string; label: string; options?: string[]; type?: "date" | "number" }[] = [
-  { key: "batch_id", label: "批次 batch_id" },
+  { key: "batch_id", label: "批次（留空自动生成）" },
   { key: "source_version", label: "资料版本 source_version" },
   { key: "source", label: "来源 source" },
   { key: "source_chapter", label: "章节 source_chapter" },
@@ -996,7 +1094,7 @@ const POLITICS_FIELDS: { key: string; label: string; options?: string[]; type?: 
   { key: "evidence_paths", label: "证据路径 evidence_paths" },
 ];
 
-function PoliticsUpsertForm({ onModel }: { onModel: (model: KaoyanModel) => void }) {
+function PoliticsUpsertForm({ model, onModel }: { model: KaoyanModel; onModel: (model: KaoyanModel) => void }) {
   // 下拉框显示的默认值就是提交值。
   const [values, setValues] = useState<Record<string, string>>(() =>
     Object.fromEntries(POLITICS_FIELDS.filter((field) => field.options).map((field) => [field.key, field.options?.[0] ?? ""])),
@@ -1010,24 +1108,27 @@ function PoliticsUpsertForm({ onModel }: { onModel: (model: KaoyanModel) => void
       setState({ kind: "failed", text: "未确认的诊断不能写入" });
       return;
     }
-    const record: Record<string, unknown> = { confirmed: true };
+    const record: Record<string, unknown> = { confirmed: true, batch_id: crypto.randomUUID() };
     for (const field of POLITICS_FIELDS) {
       const value = (values[field.key] ?? "").trim();
       if (value === "") continue;
       record[field.key] = field.type === "number" && /^\d+$/.test(value) ? Number(value) : value;
     }
     setState({ kind: "busy" });
-    const result = await postKaoyanAction("politics-upsert", { records: [record] });
+    const result = await postKaoyanAction(model, "politics-upsert", { records: [record] });
     if (result.ok) {
       onModel(result.model);
-      setState({ kind: "done", text: "已写入政治记录" });
+      setValues((prev) => ({ ...prev, batch_id: "", question_no: "" }));
+      setConfirmed(false);
+      setState({ kind: "done", text: result.already ? "此前已处理" : "已写入政治记录" });
     } else {
       // 失败保留用户输入。
+      if (result.code === "UNCERTAIN") onModel({ ...model, binding: { ...model.binding, writable: false } });
       setState({ kind: "failed", text: result.message });
     }
   }
 
-  const busy = state.kind === "busy";
+  const busy = state.kind === "busy" || !model.binding.writable;
   return (
     <form className="card ky-write" aria-label="政治诊断入库" data-ky-politics-form onSubmit={(event) => void submit(event)}>
       <h2>政治诊断入库</h2>
@@ -1080,7 +1181,7 @@ function PoliticsUpsertForm({ onModel }: { onModel: (model: KaoyanModel) => void
   );
 }
 
-function MathManifestForm({ onModel }: { onModel: (model: KaoyanModel) => void }) {
+function MathManifestForm({ model, onModel }: { model: KaoyanModel; onModel: (model: KaoyanModel) => void }) {
   const [manifest, setManifest] = useState<{ name: string; value: unknown } | null>(null);
   const [state, setState] = useState<FormWriteState>({ kind: "idle" });
 
@@ -1100,16 +1201,17 @@ function MathManifestForm({ onModel }: { onModel: (model: KaoyanModel) => void }
     if (!manifest) return;
     setState({ kind: "busy" });
     // 只发送解析后的 JSON 内容，不发送本地路径。
-    const result = await postKaoyanAction("math-manifest", { manifest: manifest.value });
+    const result = await postKaoyanAction(model, "math-manifest", { manifest: manifest.value });
     if (result.ok) {
       onModel(result.model);
-      setState({ kind: "done", text: "已写回数学清单" });
+      setState({ kind: "done", text: result.already ? "此前已处理" : "已写回数学清单" });
     } else {
+      if (result.code === "UNCERTAIN") onModel({ ...model, binding: { ...model.binding, writable: false } });
       setState({ kind: "failed", text: result.message });
     }
   }
 
-  const busy = state.kind === "busy";
+  const busy = state.kind === "busy" || !model.binding.writable;
   return (
     <section className="card ky-write" aria-label="数学清单写回" data-ky-math-form>
       <h2>数学清单写回</h2>

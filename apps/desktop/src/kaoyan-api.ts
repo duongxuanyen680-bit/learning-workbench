@@ -1,6 +1,7 @@
-import type { KaoyanConfigStore, KaoyanStatus } from "./kaoyan-config";
+import { KaoyanWriteback } from "./kaoyan-writeback";
+import type { KaoyanConfig, KaoyanConfigStore, KaoyanStatus } from "./kaoyan-config";
 import type { KaoyanBridge, KaoyanBridgeMethod, KaoyanBridgeResult } from "./kaoyan-bridge";
-import { invalidatePythonLaunchCache, parseActionRequest, runKaoyanAction } from "./kaoyan-actions";
+import { invalidatePythonLaunchCache, parseActionRequest } from "./kaoyan-actions";
 
 function jsonError(status: number, code: string, message: string): Response {
   return Response.json({ error: { code, message } }, { status });
@@ -32,6 +33,7 @@ async function readOptionalKnownHash(request: Request, url: URL): Promise<string
 export interface KaoyanServiceDeps {
   config: KaoyanConfigStore;
   createBridge: () => KaoyanBridge;
+  cliTimeoutMs?: number;
 }
 
 const ACTIONS_PREFIX = "/api/kaoyan/actions/";
@@ -45,7 +47,11 @@ export class KaoyanService {
   private bridge: KaoyanBridge | null = null;
   private queue: Promise<unknown> = Promise.resolve();
 
-  constructor(private readonly deps: KaoyanServiceDeps) {}
+  private writes: KaoyanWriteback;
+
+  constructor(private readonly deps: KaoyanServiceDeps) {
+    this.writes = new KaoyanWriteback(deps.config.currentDataDir);
+  }
 
   get config(): KaoyanConfigStore {
     return this.deps.config;
@@ -65,6 +71,22 @@ export class KaoyanService {
     await this.enqueue(async () => {
       await this.closeBridge();
       await this.deps.config.load(dataDir);
+      this.writes = new KaoyanWriteback(this.config.currentDataDir);
+    });
+  }
+
+  saveConfig(input: unknown) {
+    return this.enqueue(async () => {
+      const saved = await this.config.save(input);
+      if (saved.ok) await this.closeBridge();
+      return saved;
+    });
+  }
+
+  clearConfig() {
+    return this.enqueue(async () => {
+      await this.config.clear();
+      await this.closeBridge();
     });
   }
 
@@ -73,6 +95,7 @@ export class KaoyanService {
   }
 
   private async closeBridge(): Promise<void> {
+    this.writes = new KaoyanWriteback(this.config.currentDataDir);
     invalidatePythonLaunchCache();
     const active = this.bridge;
     this.bridge = null;
@@ -99,7 +122,7 @@ export class KaoyanService {
   async status(): Promise<KaoyanStatus> {
     return this.enqueue(async () => {
       const result = await this.call("inspect");
-      return result.state === "ok" ? { state: "ready", inspect: result.inspect } : result;
+      return result.state === "ok" ? { state: "ready", inspect: result.inspect, binding: await this.writes.binding(result) } : result;
     });
   }
 
@@ -118,38 +141,45 @@ export class KaoyanService {
     const result = await this.call(method, options);
     if (result.state === "ok") {
       if (result.unchanged) {
-        return { status: 200, body: { unchanged: true, inspect: result.inspect } };
+        return { status: 200, body: { unchanged: true, inspect: result.inspect, binding: await this.writes.binding(result) } };
       }
-      return { status: 200, body: result.model };
+      return { status: 200, body: await this.writes.model(result) };
     }
     return { status: 200, body: result };
   }
 
-  /** 受控写回。segment 是 /api/kaoyan/actions/ 之后的路径段，body 是已解析的 JSON。 */
+  private withWorkspace(task: (bridge: KaoyanBridge, config: KaoyanConfig) =>
+    Promise<{ status: number; body: unknown }>) {
+    return this.enqueue(async () => {
+      const loaded = this.config.state;
+      if (loaded.kind !== "configured") {
+        const error = loaded.kind === "invalid" ? { code: "BAD_REQUEST", message: loaded.message } :
+          { code: "UNCONFIGURED", message: "尚未配置 kaoyan-skills 的 profile.json" };
+        return { status: 400, body: { error } };
+      }
+      this.bridge ??= this.deps.createBridge();
+      try {
+        return await task(this.bridge, loaded.config);
+      } catch {
+        return { status: 500, body: { error: { code: "UNCERTAIN", message: "无法核对操作记录，已暂停写回，请检查工作台数据目录" } } };
+      }
+    });
+  }
+
+  verifyBackup(id: string, path: string) {
+    return this.withWorkspace((bridge, config) => this.writes.verify(bridge, config, id, path));
+  }
+
+  reconcile(id: string, requestId: string) {
+    return this.withWorkspace((bridge, config) => this.writes.reconcile(bridge, config, id, requestId));
+  }
+
   async action(segment: string, body: unknown): Promise<{ status: number; body: unknown }> {
     const parsed = parseActionRequest(segment, body);
     if (!parsed.ok) {
       return { status: parsed.status, body: { error: { code: parsed.code, message: parsed.message } } };
     }
-    return this.enqueue(async () => {
-      const loaded = this.deps.config.state;
-      if (loaded.kind === "unconfigured") {
-        return { status: 400, body: { error: { code: "UNCONFIGURED", message: "尚未配置 kaoyan-skills 的 profile.json" } } };
-      }
-      if (loaded.kind === "invalid") {
-        return { status: 400, body: { error: { code: "BAD_REQUEST", message: loaded.message } } };
-      }
-      this.bridge ??= this.deps.createBridge();
-      return runKaoyanAction(parsed, loaded.config, {
-        pythonBin: this.bridge.pythonOverride,
-        readback: async () => {
-          const result = await this.call("refresh");
-          if (result.state === "ok") return { state: "ok", model: result.model };
-          if (result.state === "python-missing") return { state: "python-missing", message: result.message };
-          return { state: "error", message: result.state === "error" ? result.message : "考研数据未配置" };
-        },
-      });
-    });
+    return this.withWorkspace((bridge, config) => this.writes.execute(bridge, config, parsed, this.deps.cliTimeoutMs));
   }
 }
 
@@ -180,6 +210,18 @@ export function createKaoyanApiHandler(service: KaoyanService): (request: Reques
       }
       const knownHash = await readOptionalKnownHash(request, url);
       const result = await service.model("refresh", knownHash ? { knownHash } : undefined);
+      return Response.json(result.body, { status: result.status });
+    }
+
+    if (pathname === "/api/kaoyan/verify-backup" || pathname === "/api/kaoyan/reconcile") {
+      if (request.method !== "POST") return jsonError(405, "METHOD_NOT_ALLOWED", "Method not allowed");
+      const input = await request.json().catch(() => null) as Record<string, unknown> | null;
+      const verify = pathname.endsWith("/verify-backup");
+      const value = verify ? input?.backup : input?.requestId;
+      if (typeof input?.workspaceId !== "string" || typeof value !== "string") {
+        return jsonError(400, "BAD_REQUEST", "缺少工作区或核对信息");
+      }
+      const result = await (verify ? service.verifyBackup(input.workspaceId, value) : service.reconcile(input.workspaceId, value));
       return Response.json(result.body, { status: result.status });
     }
 

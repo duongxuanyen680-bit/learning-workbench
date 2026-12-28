@@ -29,12 +29,35 @@ function strings(value: unknown): string[] {
   return list(value).filter((item): item is string => typeof item === "string");
 }
 
+export type KaoyanBinding = {
+  id: string;
+  writable: boolean;
+  pending: string;
+  paths: Record<string, string>;
+  python: string;
+  pythonVersion: string;
+  builderVersion: string;
+  scripts: Record<string, string>;
+  examDate: string;
+};
+
+function readBinding(value: unknown): KaoyanBinding {
+  const b = rec(value);
+  const map = (input: unknown) => Object.fromEntries(Object.entries(rec(input)).map(([k, v]) => [k, str(v)]));
+  return {
+    id: str(b.id), writable: b.writable === true && !!str(b.id), pending: str(b.pending),
+    paths: map(b.paths), scripts: map(b.scripts), python: str(b.python),
+    pythonVersion: str(b.pythonVersion), builderVersion: str(b.builderVersion), examDate: str(b.examDate),
+  };
+}
+
 export type KaoyanStatus =
   | { state: "unconfigured" }
   | { state: "python-missing"; message: string }
   | { state: "error"; message: string }
   | {
       state: "ready";
+      binding: KaoyanBinding;
       inspect: {
         workspace: string;
         as_of: string;
@@ -120,6 +143,7 @@ export type KaoyanWeeklySheet = {
 };
 
 export type KaoyanModel = {
+  binding: KaoyanBinding;
   as_of: string;
   built_at: string;
   days_left: number | null;
@@ -166,6 +190,7 @@ function readStatus(value: unknown): KaoyanStatus {
     for (const [key, count] of Object.entries(rec(inspect.counts))) counts[key] = num(count);
     return {
       state: "ready",
+      binding: readBinding(body.binding),
       inspect: {
         workspace: str(inspect.workspace),
         as_of: str(inspect.as_of),
@@ -252,6 +277,7 @@ export function readKaoyanModel(value: unknown): KaoyanModel {
   const weaknesses = rec(body.weaknesses);
   const weekly = rec(body.weekly);
   return {
+    binding: readBinding(body.binding),
     as_of: str(body.as_of),
     built_at: str(body.built_at),
     days_left: typeof body.days_left === "number" && Number.isFinite(body.days_left) ? body.days_left : null,
@@ -414,15 +440,18 @@ export async function fetchKaoyanModel(refresh = false): Promise<KaoyanLoad> {
   }
 }
 
-export async function refreshKaoyanModelIfChanged(knownHash: string): Promise<KaoyanRefreshLoad> {
+export async function refreshKaoyanModelIfChanged(model: KaoyanModel): Promise<KaoyanRefreshLoad> {
   try {
     const response = await fetch("/api/kaoyan/refresh", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ knownHash }),
+      body: JSON.stringify({ knownHash: model.input_hash }),
     });
     const body = await readJson(response);
     if (response.status === 200 && rec(body).unchanged === true) {
+      const binding = readBinding(rec(body).binding);
+      if (binding.id !== model.binding.id || binding.writable !== model.binding.writable ||
+          binding.pending !== model.binding.pending) return fetchKaoyanModel();
       return { kind: "unchanged" };
     }
     return loadFromBody(response.status, body);
@@ -689,7 +718,7 @@ export type KaoyanActionBody = {
 export type KaoyanCli = { exitCode: number; stdout: string; stderr: string };
 
 export type KaoyanActionResult =
-  | { ok: true; model: KaoyanModel }
+  | { ok: true; model: KaoyanModel; already: boolean }
   | { ok: false; status: number; code: string; message: string; cli: KaoyanCli | null };
 
 function readCli(value: unknown): KaoyanCli | null {
@@ -698,32 +727,45 @@ function readCli(value: unknown): KaoyanCli | null {
   return { exitCode: num(cli.exitCode), stdout: str(cli.stdout), stderr: str(cli.stderr) };
 }
 
-/**
- * POST /api/kaoyan/actions/<action>。失败时原样带回后端 error.code 与 error.message（CLI 原文），
- * 调用方直接展示 message，不改写成笼统的失败文案。
- */
-export async function postKaoyanAction<A extends KaoyanActionId>(action: A, body: KaoyanActionBody[A]): Promise<KaoyanActionResult> {
+export async function checkKaoyanWorkspace(binding: KaoyanBinding, backup?: string): Promise<string | null> {
+  const response = await fetch(backup ? "/api/kaoyan/verify-backup" : "/api/kaoyan/reconcile", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ workspaceId: binding.id, backup, requestId: binding.pending }),
+  });
+  const data = rec(await readJson(response));
+  return response.ok && data.ok === true ? null : str(rec(data.error).message) || "核对失败，请检查配置";
+}
+
+export async function postKaoyanAction<A extends KaoyanActionId>(
+  model: KaoyanModel, action: A, body: KaoyanActionBody[A],
+): Promise<KaoyanActionResult> {
+  const requestId = crypto.randomUUID();
+  const operation = { workspaceId: model.binding.id, asOf: model.as_of, inputHash: model.input_hash, requestId };
+  const unknown = {
+    ok: false as const, status: 0, code: "UNCERTAIN", cli: null,
+    message: "结果待核对，请勿重复提交。请到设置核对原台账，操作编号 " + requestId,
+  };
   let response: Response;
   try {
     response = await fetch("/api/kaoyan/actions/" + action, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify(body),
+      body: JSON.stringify({ ...body, operation }),
     });
   } catch {
-    return { ok: false, status: 0, code: "NETWORK", message: "无法连接考研写回接口", cli: null };
+    return unknown;
   }
   const payload = rec(await readJson(response));
-  if (response.status === 200 && payload.ok === true && typeof payload.model === "object" && payload.model !== null) {
-    return { ok: true, model: readKaoyanModel(payload.model) };
+  if (response.status === 200 && payload.ok === true && payload.action === action &&
+      payload.requestId === requestId && rec(rec(payload.model).binding).id === model.binding.id &&
+      (payload.outcome === "written" || payload.outcome === "already_processed")) {
+    return { ok: true, model: readKaoyanModel(payload.model), already: payload.outcome === "already_processed" };
   }
   const error = rec(payload.error);
-  const message = str(error.message);
+  if (!str(error.message)) return unknown;
   return {
-    ok: false,
-    status: response.status,
-    code: str(error.code) || "HTTP_" + String(response.status),
-    message: message !== "" ? message : "写回请求失败（HTTP " + String(response.status) + "）",
-    cli: readCli(payload.cli),
+    ok: false, status: response.status, code: str(error.code),
+    message: str(error.message), cli: readCli(payload.cli),
   };
 }

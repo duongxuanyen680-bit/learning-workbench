@@ -57,6 +57,7 @@ function assertAppLayout(appDir) {
     "dist/main.mjs",
     "dist/preload.cjs",
     "dist/kaoyan-bridge.py",
+    "dist/kaoyan_verify.py",
     "web/index.html",
     "migrations/0001_init.sql",
     "migrations/0017_review_item_created_at.sql",

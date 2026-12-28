@@ -22,7 +22,7 @@ type Mode = "rendered" | "source";
 /** 抽屉受控写回：成功时把后端回读的完整 model 交回上层替换视图状态。 */
 export type KaoyanWriteContext = {
   item: KaoyanItem;
-  asOf: string;
+  model: KaoyanModel;
   planId?: string;
   onWritten: (model: KaoyanModel) => void;
 };
@@ -64,6 +64,7 @@ function DrawerWrite({ write }: { write: KaoyanWriteContext }) {
   const [vocabErrorType, setVocabErrorType] = useState("");
   const [majorIssue, setMajorIssue] = useState("");
   const sessionRef = useRef("");
+  const batchRef = useRef("");
 
   // 同一轮次内 session_id 保持稳定以支持首轮错后立刻回炉；换条目时重置。
   useEffect(() => {
@@ -73,7 +74,7 @@ function DrawerWrite({ write }: { write: KaoyanWriteContext }) {
     setVocabPhase("first");
     setVocabErrorType("");
     setMajorIssue("");
-  }, [item.id]);
+  }, []);
 
   async function run(
     label: string,
@@ -85,13 +86,15 @@ function DrawerWrite({ write }: { write: KaoyanWriteContext }) {
     if (result.ok) {
       write.onWritten(result.model);
       const customText = onSuccess?.();
-      setState({ kind: "done", text: customText ?? "已写回：" + label });
+      batchRef.current = "";
+      setState({ kind: "done", text: result.already ? "此前已处理" : customText ?? "已写回：" + label });
     } else {
+      if (result.code === "UNCERTAIN") write.onWritten({ ...write.model, binding: { ...write.model.binding, writable: false } });
       setState({ kind: "failed", text: result.message });
     }
   }
 
-  const busy = state.kind === "busy";
+  const busy = state.kind === "busy" || !write.model.binding.writable;
   let controls = null;
   let extras = null;
   if (item.subject === "vocab") {
@@ -109,7 +112,7 @@ function DrawerWrite({ write }: { write: KaoyanWriteContext }) {
           void run(
             grade.label,
             () =>
-              postKaoyanAction("vocab-grade", {
+              postKaoyanAction(write.model, "vocab-grade", {
                 records: [
                   {
                     word: item.title,
@@ -179,9 +182,9 @@ function DrawerWrite({ write }: { write: KaoyanWriteContext }) {
               void run(
                 rating,
                 () =>
-                  postKaoyanAction("major-feedback", {
-                    date: /^\d{4}-\d{2}-\d{2}$/.test(write.asOf) ? write.asOf : todayIso(),
-                    batch_id: newId("ui-major"),
+                  postKaoyanAction(write.model, "major-feedback", {
+                    date: /^\d{4}-\d{2}-\d{2}$/.test(write.model.as_of) ? write.model.as_of : todayIso(),
+                    batch_id: batchRef.current ||= newId("ui-major"),
                     ...(write.planId ? { plan_id: write.planId } : {}),
                     entries: [
                       {
@@ -242,7 +245,7 @@ function DrawerWrite({ write }: { write: KaoyanWriteContext }) {
           data-ky-write-reading={status}
           onClick={() =>
             void run(status, () =>
-              postKaoyanAction("reading-redo", {
+              postKaoyanAction(write.model, "reading-redo", {
                 ...(item.fields.exam ? { exam: item.fields.exam } : {}),
                 year: item.fields.year ?? "",
                 module: item.fields.module ?? "",
@@ -276,7 +279,7 @@ function DrawerWrite({ write }: { write: KaoyanWriteContext }) {
         </div>
       ) : null}
       {extras}
-      {busy ? <p role="status">正在写回</p> : null}
+      {state.kind === "busy" ? <p role="status">正在写回</p> : null}
       {state.kind === "done" ? (
         <p role="status" data-ky-write-done>
           {state.text}

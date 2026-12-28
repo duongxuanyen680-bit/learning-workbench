@@ -31,3 +31,4 @@ await Promise.all([
 ]);
 
 await copyFile(path.join(desktopRoot, "src", "kaoyan-bridge.py"), path.join(distDir, "kaoyan-bridge.py"));
+await copyFile(path.join(desktopRoot, "src", "kaoyan_verify.py"), path.join(distDir, "kaoyan_verify.py"));

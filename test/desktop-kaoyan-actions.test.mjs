@@ -1,3 +1,4 @@
+import { verifyFixture, boundBody } from "../scripts/kaoyan-test.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -241,18 +242,19 @@ test("桌面端舱 2 写回：主框六条 actions 可达、未配置 400 UNCONF
     await waitForShell(page);
     assert.equal((await api(page, "/api/kaoyan/status")).body.state, "ready");
 
+    await verifyFixture(page, fixture.workspace);
     for (const action of ACTIONS) {
       const before = (await api(page, "/api/kaoyan/model")).body.input_hash;
-      const res = await api(page, "/api/kaoyan/actions/" + action, postJson(BODIES[action]));
+      const res = await api(page, "/api/kaoyan/actions/" + action, postJson(await boundBody(page, BODIES[action])));
       assert.equal(res.status, 200, action + " 桌面写回应成功：" + res.text.slice(0, 600));
       assert.equal(res.body.ok, true);
       assert.equal(res.body.action, action);
       assert.equal(res.body.cli.exitCode, 0);
       assert.notEqual(res.body.model.input_hash, before, action + " 回读 input_hash 未变化");
     }
-    const conflict = await api(page, "/api/kaoyan/actions/major-feedback", postJson({
+    const conflict = await api(page, "/api/kaoyan/actions/major-feedback", postJson(await boundBody(page, {
       date: "2026-12-25", batch_id: "ui-major-d2", entries: [{ id: "Q1", rating: "忘记", complete: true, expected_version: 99 }],
-    }));
+    })));
     assert.equal(conflict.status, 409, conflict.text);
     assert.equal(conflict.body.error.code, "VERSION_CONFLICT");
     assert.match(conflict.body.error.message, /答案版本已变化/);

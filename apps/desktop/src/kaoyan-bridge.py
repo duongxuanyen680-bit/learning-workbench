@@ -44,8 +44,9 @@ def handle(request: Any) -> dict[str, Any]:
     known_hash = request.get("knownHash")
     known = known_hash if isinstance(known_hash, str) and known_hash != "" else None
 
-    from dashboard_core.builder import BuildError, collect_data
-    from dashboard_core.config import ConfigError, resolve_config
+    from dashboard_core.builder import collect_data
+    from kaoyan_verify import describe, evidence, verify_backup
+    from dashboard_core.config import resolve_config
 
     try:
         now_arg = None
@@ -53,16 +54,27 @@ def handle(request: Any) -> dict[str, Any]:
             test_date = os.environ.get("WORKBENCH_TEST_DATE", "")
             if re.fullmatch(r"\d{4}-\d{2}-\d{2}", test_date):
                 now_arg = test_date
+        original = Path(profile_path).read_bytes()
         cfg = resolve_config(config_path=profile_path, now_arg=now_arg)
         model, input_hash = collect_data(cfg)
-    except (ConfigError, BuildError, OSError, ValueError, KeyError, TypeError) as exc:
+        info = describe(cfg)
+        if original != Path(profile_path).read_bytes():
+            raise ValueError("配置已变化，请刷新")
+        if request.get("backup"):
+            verify_backup(cfg, model, request["backup"])
+        proof = None
+        if request.get("check"):
+            check = request["check"]
+            proof = evidence(cfg, check["action"], check["body"])
+    except Exception as exc:
         return {"ok": False, "error": str(exc)}
     summary = summarize(model, input_hash)
+    result = {"ok": True, "inspect": summary, "workspace": info, "evidence": proof}
     if method == "inspect":
-        return {"ok": True, "inspect": summary}
+        return result
     if known is not None and known == input_hash:
-        return {"ok": True, "unchanged": True, "inspect": summary}
-    return {"ok": True, "unchanged": False, "inspect": summary, "model": model}
+        return {**result, "unchanged": True}
+    return {**result, "unchanged": False, "model": model}
 
 
 def main() -> int:
