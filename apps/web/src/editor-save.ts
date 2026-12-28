@@ -72,10 +72,40 @@ export async function draftPrefix(page: string, field: "body" | "title") {
   return JSON.stringify([state?.workspaceId, state?.dataDir, page, field]) + "/";
 }
 
+// Reload can abort an outstanding IndexedDB delete after undo has already
+// restored the saved document. Keep just the cancelled revision in this tab.
+function undoneThrough(key: string): number {
+  try {
+    return Number(sessionStorage.getItem("undo:" + key)) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+function forgetUndo(key: string, revision: number) {
+  if (undoneThrough(key) === revision) sessionStorage.removeItem("undo:" + key);
+}
+
+export async function undoDraft(key: string, revision: number) {
+  try {
+    sessionStorage.setItem("undo:" + key, String(revision));
+  } catch {
+    // A restricted browser may allow IndexedDB but disable session storage.
+  }
+  await removeDraft(key);
+  forgetUndo(key, revision);
+}
+
 export async function readDrafts<T>(prefix: string): Promise<Draft<T>[]> {
   const range = IDBKeyRange.bound(prefix, prefix + "\uffff");
   const rows: Draft<T>[] = await transaction("readonly", (store) => store.getAll(range));
-  return rows.filter((row) => row.schema === 1).sort((a, b) => b.persistedAt - a.persistedAt);
+  return rows.filter((row) => {
+    if (row.schema !== 1) return false;
+    const undone = undoneThrough(row.key);
+    if (!undone || row.revision > undone) return true;
+    void removeDraft(row.key, row).then(() => forgetUndo(row.key, undone)).catch(() => undefined);
+    return false;
+  }).sort((a, b) => b.persistedAt - a.persistedAt);
 }
 
 // Each editing session owns a unique key. A late acknowledgement cannot erase a different tab's draft.

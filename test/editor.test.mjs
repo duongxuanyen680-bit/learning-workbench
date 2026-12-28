@@ -1516,3 +1516,36 @@ test("06 重开时忽略仅补全默认样式的重复草稿，保留真正的�
     await page.close();
   }
 });
+
+test("06 撤销后即使草稿清理事务中断，重载也不会把旧删除当成未保存修改", async () => {
+  const created = await createPage("撤销清理");
+  await putBlocks(created.id, [paragraph("undo-abort", "a0", "撤销保留")]);
+  const page = await browser.newPage();
+  try {
+    await openPage(page, created.id);
+    await openHandle(page, "撤销保留");
+    await page.getByRole("menuitem", { name: "移至垃圾箱", exact: true }).click();
+    await page.getByText(/已保留本地草稿/).waitFor();
+    await page.evaluate(() => {
+      const original = IDBObjectStore.prototype.delete;
+      IDBObjectStore.prototype.delete = function (key) {
+        const request = original.call(this, key);
+        if (this.name === "drafts") {
+          this.transaction.abort();
+          window.cleanupInterrupted = true;
+        }
+        return request;
+      };
+    });
+    await page.locator(".bn-editor").click();
+    await page.keyboard.press("Control+z");
+    await page.getByText("撤销保留", { exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => window.cleanupInterrupted), true);
+    await page.reload();
+    await page.locator(".bn-editor, [aria-label=恢复草稿]").first().waitFor();
+    assert.equal(await page.getByRole("region", { name: "恢复草稿" }).count(), 0);
+    await page.locator(".bn-editor").getByText("撤销保留", { exact: true }).waitFor();
+  } finally {
+    await page.close();
+  }
+});

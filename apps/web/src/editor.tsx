@@ -41,7 +41,7 @@ import { redoDepth, undoDepth } from "prosemirror-history";
 import { Plugin, PluginKey, TextSelection } from "prosemirror-state";
 import { Component, createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type ReactNode } from "react";
 import { BlockSaveError, createDatabase, createSnapshot, loadPageBlocks, putBlockDiff, type ServerBlock } from "./api";
-import { downloadDraft, draftPrefix, readDrafts, registerEditor, removeDraft, requireSaved, writeDraft, type Draft } from "./editor-save";
+import { downloadDraft, draftPrefix, readDrafts, registerEditor, removeDraft, requireSaved, undoDraft, writeDraft, type Draft } from "./editor-save";
 import { Backlinks } from "./backlinks";
 import { bindEditorSession, BlockDragHandle, duplicateBlock, EditorPageContext, moveBlockTo, PagePicker, sessionOf } from "./block-menu";
 import { DatabaseTable } from "./database-table";
@@ -1795,8 +1795,8 @@ function EditorSession({
       if (!change.upserts.length && !change.deletes.length) {
         // Undo can return to the exact normalized baseline before the debounce fires.
         if (committed.current !== revision.current) {
+          draftWrite.current = undoDraft(draftKey, revision.current).then(() => true, () => false);
           committed.current = ++revision.current;
-          draftWrite.current = removeDraft(draftKey).then(() => true, () => false);
           setDirty(false);
           setSaved(true);
           setAlert(null);
