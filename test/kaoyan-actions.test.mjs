@@ -549,3 +549,59 @@ test("P0-1：受控写回共用 resolvePythonLaunch（坏自定义路径返 400 
     await rm(tmp, { recursive: true, force: true });
   }
 });
+
+function operation(model, requestId = crypto.randomUUID()) {
+  return { workspaceId: model.binding.id, requestId, asOf: model.as_of, inputHash: model.input_hash };
+}
+
+async function enableWrites(service, workspace, backup) {
+  const model = (await service.model("model")).body;
+  assert.equal(model.binding.writable, false);
+  await cp(workspace, backup, { recursive: true });
+  const result = await service.verifyBackup(model.binding.id, path.join(backup, "profile.json"));
+  assert.equal(result.status, 200, JSON.stringify(result.body).slice(0, 500));
+}
+
+const grade = { records: [{ word: "obscure", result: "uncertain", session_id: "wo07", phase: "first" }] };
+
+test("07：宿主指向 B，绑定 A 后读取、写回、重复点击、重启和切换均隔离", async (t) => {
+  const tmp = await mkdtemp(path.join(realTmpdir(), "wo07-"));
+  const a = await seedWorkspace(path.join(tmp, "A"), ["vocab"]);
+  const b = await seedWorkspace(path.join(tmp, "B"), ["vocab"]);
+  for (const ws of [a, b]) await rm(path.join(ws.workspace, "data/vocab/.grade-pending"), { recursive: true });
+  const bVocab = path.join(b.workspace, "data/vocab");
+  await writeFile(path.join(bVocab, "vocab.csv"), (await readFile(path.join(bVocab, "vocab.csv"), "utf8")).replace("obscure", "other"));
+  const beforeB = await treeSha256(b.workspace);
+  const dir = path.join(tmp, "desktop");
+  const svc = await makeService(dir, a.profilePath, KAOYAN_REPO);
+  const api = createKaoyanApiHandler(svc);
+  const env = { KAOYAN_VOCAB_DATA_DIR: bVocab, KAOYAN_PROFILE: b.profilePath, WRITING_DATA_DIR: bVocab };
+  for (const [key, value] of Object.entries(env)) {
+    const old = process.env[key];
+    t.after(() => { if (old === undefined) delete process.env[key]; else process.env[key] = old; });
+    process.env[key] = value;
+  }
+  t.after(async () => { await svc.close(); await rm(tmp, { recursive: true, force: true }); });
+
+  const model = await getModel(api);
+  assert.equal(model.tables.vocab[0].title, "obscure");
+  assert.equal((await post(api, "vocab-grade", { ...grade, operation: operation(model) })).body.error.code, "READ_ONLY");
+  assert.notEqual((await svc.verifyBackup(model.binding.id, a.profilePath)).status, 200);
+  await enableWrites(svc, a.workspace, path.join(tmp, "backup"));
+  assert.equal((await post(api, "vocab-grade", grade)).body.error.code, "STALE_WORKSPACE");
+  const request = { ...grade, operation: operation(await getModel(api)) };
+  const [first, second] = await Promise.all([post(api, "vocab-grade", request), post(api, "vocab-grade", request)]);
+  assert.equal(first.body.outcome, "written", JSON.stringify(first.body.error));
+  assert.equal(second.body.outcome, "already_processed");
+  assert.equal((await post(api, "vocab-grade", { ...grade, operation: operation(await getModel(api)) })).body.outcome, "already_processed");
+  const log = path.join(a.workspace, "data/vocab/review_log.csv");
+  assert.equal((await readFile(log, "utf8")).split("wo07").length, 2);
+  const old = await getModel(api);
+  assert.equal((await post(api, "vocab-grade", { ...grade, operation: { ...operation(old), asOf: "2000-01-01" } })).body.error.code, "DATE_CHANGED");
+  await svc.close();
+  await svc.reload(dir);
+  assert.equal((await getModel(api)).input_hash, old.input_hash);
+  await svc.saveConfig({ profilePath: b.profilePath, skillsRoot: KAOYAN_REPO });
+  assert.equal((await post(api, "vocab-grade", request)).body.error.code, "STALE_WORKSPACE");
+  assert.deepEqual(await treeSha256(b.workspace), beforeB);
+});

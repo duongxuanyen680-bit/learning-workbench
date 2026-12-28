@@ -545,3 +545,27 @@ test("P0-1：Python 真实探活、Windows 候选顺序与 py -3、自定义路�
     await rm(tmp, { recursive: true, force: true });
   }
 });
+
+test("07：错位响应与混杂输出立即隔离，不交给下一次请求", async (t) => {
+  const tmp = await mkdtemp(path.join(realTmpdir(), "bridge-07-"));
+  t.after(() => rm(tmp, { recursive: true, force: true }));
+  const scriptPath = path.join(tmp, "wrong.py");
+  const { profilePath } = await createKaoyanFixture(tmp);
+  for (const output of ["r['id']='old'", "print('noise')", "suffix='extra'"]) {
+    await writeFile(scriptPath, [
+      "import json, sys",
+      "for line in sys.stdin:",
+      "    r=json.loads(line); suffix=''",
+      "    " + output,
+      "    print(json.dumps(dict(r,ok=True,inspect={}))+'\\n'+suffix,flush=True)",
+    ].join("\n"));
+    const bridge = new KaoyanBridge({ scriptPath });
+    try {
+      const result = await bridge.request("inspect", { profilePath, skillsRoot: KAOYAN_REPO });
+      assert.equal(result.state, "error");
+      assert.equal(bridge.pid, null);
+    } finally {
+      await bridge.close();
+    }
+  }
+});
