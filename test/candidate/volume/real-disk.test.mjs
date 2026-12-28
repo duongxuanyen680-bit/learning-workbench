@@ -2,28 +2,34 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, open, readdir, rm, statfs, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readdir, rm, statfs, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { test } from "node:test";
 import {
   call, candidateSandbox, createPage, pageTitles, pointerOf, pointTo, recovery, retryOpen, shell,
 } from "../../../scripts/candidate-helpers.mjs";
 import { packagedApp } from "../../../scripts/desktop-session.mjs";
+import { realTmpdir } from "../../../scripts/test-helpers.mjs";
 
 assert.ok(process.env.GITHUB_ACTIONS === "true" && process.env.WB_RUNNER_KIND === "github-hosted" && process.platform === "win32",
   "本用例会挂载虚拟磁盘，只能在 GitHub 托管的 Windows 机器上运行");
 assert.ok(packagedApp, "请通过 npm run test:candidate 运行");
 
-// 虚拟磁盘文件在临时目录内，必须先卸载才能删除。
-const box = await candidateSandbox("disk", async () => { if (existsSync(drive)) await detach(); });
-const vhd = path.join(box.base, "disk.vhdx");
+// diskpart 脚本只用 ASCII，因此虚拟磁盘文件不放在含中文的临时目录里。删除前必须先卸载。
+const vhdDir = await mkdtemp(path.join(realTmpdir(), "workbench-vhd-"));
+const vhd = path.join(vhdDir, "disk.vhdx");
+const box = await candidateSandbox("disk", async () => {
+  if (existsSync(drive)) await detach();
+  await rm(vhdDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+});
 const letter = [..."ZYXWVUTSRQP"].find((item) => !existsSync(item + ":\\"));
 const drive = letter + ":\\";
 
 async function diskpart(...lines) {
-  const script = path.join(box.base, "diskpart.txt");
-  // diskpart 在 UTF-16 脚本中才能正确读取中文路径。
-  await writeFile(script, "\ufeff" + lines.join("\r\n") + "\r\n", "utf16le");
+  const script = path.join(vhdDir, "diskpart.txt");
+  const text = lines.join("\r\n") + "\r\n";
+  assert.match(text, /^[\x00-\x7f]+$/, "diskpart 脚本只能含 ASCII");
+  await writeFile(script, text, "ascii");
   execFileSync("diskpart.exe", ["/s", script], { stdio: "inherit" });
 }
 
