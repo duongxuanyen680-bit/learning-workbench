@@ -5,7 +5,8 @@
   "license": "UNLICENSED",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./workspace-files": "./src/workspace-files.ts"
   },
   "dependencies": {
     "@cloudflare/workers-types": "4.20250718.0",

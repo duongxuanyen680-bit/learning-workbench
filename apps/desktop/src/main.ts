@@ -12,6 +12,7 @@ import {
   type MenuItemConstructorOptions,
   type OpenDialogOptions,
 } from "electron";
+import { randomUUID } from "node:crypto";
 import { access, lstat, mkdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import {
@@ -40,7 +41,8 @@ import {
   isAllowedSubframeNavigationUrl,
 } from "./local-html-protocol";
 import { resolveDesktopPaths } from "./paths";
-import { appendRecoveryLog, readRecentRecoveryLog, recoveryLogPath } from "./recovery-log";
+import { watchWindow } from "./window-health";
+import { appendRecoveryLog, flushRecoveryLog, readRecentRecoveryLog, recoveryLogPath } from "./recovery-log";
 import {
   readWindowState,
   sanitizeWindowBounds,
@@ -124,6 +126,27 @@ let scheduledLoopTimer: ReturnType<typeof setInterval> | null = null;
 let switching: Promise<unknown> = Promise.resolve();
 let quitting = false;
 let quitReady = false;
+let restartRequested = false;
+
+type Diagnosis = Parameters<typeof appendRecoveryLog>[1];
+
+function diagnose(phase: Diagnosis["phase"], status: Diagnosis["status"], code?: string, operationId?: string) {
+  return appendRecoveryLog(userDataDir || app.getPath("userData"), {
+    version: app.getVersion(), phase, status, code, operationId,
+  });
+}
+
+function writeFailure(phase: Diagnosis["phase"], error: unknown): string {
+  const code = (error as NodeJS.ErrnoException | null)?.code ?? "WRITE_FAILED";
+  void diagnose(phase, "failed", code);
+  switch (code) {
+    case "ENOSPC": case "EDQUOT": return "磁盘空间不足，请释放空间后重试。";
+    case "ENOENT": case "ENODEV": case "EIO": return "请检查磁盘连接和目录是否可用。";
+    case "EBUSY": return "文件持续被占用，请关闭使用它的程序后重试。";
+    case "EPERM": case "EACCES": case "EROFS": return "请检查写入权限、只读属性或文件占用。";
+    default: return "请检查磁盘和目录后重试。";
+  }
+}
 
 const SCHEDULED_INITIAL_DELAY_MS = 10_000;
 const SCHEDULED_INTERVAL_MS = 24 * 60 * 60 * 1000;
@@ -152,7 +175,7 @@ function runScheduledPurge(): void {
     return;
   }
   void active.runScheduled().catch((error) => {
-    console.error("[scheduled] 清理过期废纸篓失败", error);
+    writeFailure("purge", error);
   });
 }
 
@@ -171,12 +194,27 @@ function startScheduledPurge(): void {
 
 async function openRuntime(dataDir: string, lock: WorkspaceLockHandle): Promise<LocalRuntime> {
   const paths = resolveDesktopPaths(userDataDir, dataDir);
+  let mirrorIssue: string | undefined;
   const opened = await openLocalRuntime({
     dataDir: paths.dataDir,
     assetsDir: paths.assetsDir,
     migrationsDir: paths.migrationsDir,
     mode: "prod",
     sqliteFileName: "workbench.sqlite",
+    onMirrorStatus(status) {
+      const code = status.errorCode ?? (status.conflicts.length ? "MIRROR_CONFLICT" : undefined);
+      if (code && !mirrorIssue) {
+        mirrorIssue = randomUUID();
+        void diagnose("mirror", "pending", code, mirrorIssue);
+      } else if (!code && mirrorIssue) {
+        void diagnose("mirror", "recovered", undefined, mirrorIssue);
+        mirrorIssue = undefined;
+      }
+      if (activeWorkspaceLock === lock && mainWindow && !mainWindow.isDestroyed() &&
+          !mainWindow.webContents.isDestroyed() && !mainWindow.webContents.isCrashed()) {
+        mainWindow.webContents.send("workbench:mirror:changed");
+      }
+    },
     lock,
   });
   // 配套服务也必须能加载，之后才能提交新指针并对外提供工作区。
@@ -200,7 +238,13 @@ function currentRuntimeFetch(request: Request): Promise<Response> {
     }
     return staticAssetsFetch.fetch(request);
   }
-  return active.fetch(request);
+  return active.fetch(request).then((response) => {
+    if (response.status >= 500) void diagnose("database", "failed", "WRITE_FAILED");
+    return response;
+  }, (error) => {
+    writeFailure("database", error);
+    return new Response("Workspace unavailable", { status: 500 });
+  });
 }
 
 async function closeRuntime(): Promise<void> {
@@ -217,7 +261,7 @@ async function closeRuntime(): Promise<void> {
 async function releaseActiveWorkspaceLock(): Promise<void> {
   const lock = activeWorkspaceLock;
   activeWorkspaceLock = null;
-  await lock?.release().catch(() => undefined);
+  await lock?.release().catch((error) => { writeFailure("lock", error); });
 }
 
 function classifyOpenFailure(error: unknown): Failure {
@@ -237,7 +281,11 @@ function classifyOpenFailure(error: unknown): Failure {
     return { reason: "corrupt-db", title: "数据库文件损坏", message: "数据库未通过完整性检查，请选择可用的备份目录。" };
   }
   switch ((error as NodeJS.ErrnoException | null)?.code) {
-    case "ENOENT": case "ENOTDIR": case "ENODEV":
+    case "ENOSPC": case "EDQUOT":
+      return { reason: "open-failed", title: "磁盘空间不足", message: "请释放空间后重试打开原库。" };
+    case "EBUSY":
+      return { reason: "locked", title: "工作区文件正在使用中", message: "请关闭占用文件的程序后重试。" };
+    case "ENOENT": case "ENOTDIR": case "ENODEV": case "EIO":
       return { reason: "missing-offline", title: "工作区目录离线或缺失", message: "数据目录不存在或所在磁盘离线" };
     case "EACCES": case "EPERM": case "EROFS":
       return { reason: "permission-denied", title: "没有目录读写权限", message: "没有该数据目录的读写权限" };
@@ -246,10 +294,11 @@ function classifyOpenFailure(error: unknown): Failure {
   }
 }
 
-async function recordRecovery(phase: string, configuredPath: string | null, failure: Failure): Promise<RecoveryState> {
-  await appendRecoveryLog(userDataDir, {
-    phase, status: failure.reason, code: failure.reason.toUpperCase().replaceAll("-", "_"), message: failure.message,
-  });
+let recoveryId: string | undefined;
+
+async function recordRecovery(phase: Diagnosis["phase"], configuredPath: string | null, failure: Failure): Promise<RecoveryState> {
+  recoveryId ??= randomUUID();
+  await diagnose(phase, "failed", failure.reason.toUpperCase().replaceAll("-", "_"), recoveryId);
   const { logPath, lines } = await readRecentRecoveryLog(userDataDir);
   return { mode: "recovery", ...failure, configuredPath, pointerPreserved: true, logPath, recentLogLines: lines };
 }
@@ -367,7 +416,7 @@ function queueWindowStateSave(state: WindowState): void {
   const targetDir = userDataDir;
   windowStateSave = windowStateSave
     .then(() => writeWindowState(targetDir, state))
-    .catch(() => undefined);
+    .catch((error) => { writeFailure("window-state", error); });
 }
 
 function scheduleWindowStateSave(win: BrowserWindow): void {
@@ -401,6 +450,10 @@ function findLocalHtmlOwnerUrl(frame: NavigationFrame): string | undefined {
 }
 
 function applyWindowGuards(win: BrowserWindow): void {
+  watchWindow(win, {
+    quitting: () => quitting, quit: () => app.quit(),
+    report: (action, id, code) => { void diagnose("renderer", action, code, id); },
+  });
   win.webContents.setWindowOpenHandler((details) => {
     if (
       process.env.WORKBENCH_DISABLE_EXTERNAL_OPEN !== "1" &&
@@ -483,11 +536,17 @@ function createRecoveryWindow(preloadPath: string): BrowserWindow {
   win.on("closed", () => {
     if (recoveryWindow === win) recoveryWindow = null;
   });
-  void win.loadURL(`${WORKBENCH_ENTRY_URL}#/recovery`);
+  void win.loadURL(`${WORKBENCH_ENTRY_URL}#/recovery`).catch(() => undefined);
   return win;
 }
 
+function markRecovered(): void {
+  if (recoveryId) void diagnose("open", "recovered", undefined, recoveryId);
+  recoveryId = undefined;
+}
+
 function enterMainWindowFromRecovery(): void {
+  markRecovered();
   if (quitting) return;
   createMainWindow(mainPreloadPath);
   if (recoveryWindow !== null && !recoveryWindow.isDestroyed()) {
@@ -526,6 +585,7 @@ function createMainWindow(preloadPath: string): BrowserWindow {
   win.on("maximize", () => scheduleWindowStateSave(win));
   win.on("unmaximize", () => scheduleWindowStateSave(win));
   win.on("close", () => {
+    if (quitting) return;
     if (windowStateTimer !== null) {
       clearTimeout(windowStateTimer);
       windowStateTimer = null;
@@ -541,7 +601,7 @@ function createMainWindow(preloadPath: string): BrowserWindow {
     }
   });
 
-  void win.loadURL(WORKBENCH_ENTRY_URL);
+  void win.loadURL(WORKBENCH_ENTRY_URL).catch(() => undefined);
   mainWindow = win;
   return win;
 }
@@ -659,7 +719,11 @@ async function switchDataDir(
     if (options?.migrate) {
       throw new Error("目标目录与当前数据目录相同");
     }
-    await writeDataDir(userDataDir, nextCanonical);
+    try {
+      await writeDataDir(userDataDir, nextCanonical);
+    } catch (error) {
+      throw new Error("无法保存数据目录设置。" + writeFailure("write-settings", error));
+    }
     dataDirState = { dataDir: nextCanonical, configured: true };
     startupState = { ...startupState, ...dataDirState };
     return dataDirState;
@@ -689,14 +753,16 @@ async function switchDataDir(
     await nextLock.handle.release().catch(() => undefined);
     await restorePreviousWorkspace(previous, oldLock);
     if (migrationError) throw migrationError;
-    const message = nextRuntime ? "无法保存数据目录设置" : classifyOpenFailure(error).title;
+    const message = nextRuntime
+      ? "无法保存数据目录设置。" + writeFailure("write-settings", error)
+      : classifyOpenFailure(error).title;
     throw new Error(message, { cause: error });
   }
 
   activateWorkspace(nextRuntime, nextLock.handle, true);
   await oldLock.release().catch(() => undefined);
   if (sender !== null && !sender.isDestroyed()) {
-    void sender.loadURL(WORKBENCH_ENTRY_URL);
+    void sender.loadURL(WORKBENCH_ENTRY_URL).catch(() => undefined);
   }
   return dataDirState;
 }
@@ -740,14 +806,14 @@ async function pickRecoveryDirectory(event: IpcMainInvokeEvent, create: boolean)
   }
   try {
     await writeDataDir(userDataDir, valid);
-  } catch {
+  } catch (error) {
     await closeRuntime().catch(() => undefined);
     await releaseActiveWorkspaceLock();
     dataDirState = { dataDir: "", configured: false };
     startupState = await recordRecovery("write-settings", previous.configuredPath, {
-      reason: "open-failed", title: "无法保存数据目录设置", message: "请检查设置文件的写入权限后重试。",
+      reason: "open-failed", title: "无法保存数据目录设置", message: writeFailure("write-settings", error),
     });
-    return { status: "rejected", message: startupState.title };
+    return { status: "rejected", message: startupState.title + "。" + startupState.message };
   }
   enterMainWindowFromRecovery();
   return { status: "switched", dataDir: valid };
@@ -788,6 +854,11 @@ async function pickKaoyanPath(
 }
 
 function registerDesktopIpc(): void {
+  ipcMain.handle("workbench:diagnostics:read", async (event) => {
+    if (!isTrustedSender(event)) throw new Error("Forbidden sender");
+    return (await readRecentRecoveryLog(userDataDir)).lines;
+  });
+
   ipcMain.handle("workbench:startup:get", async (event): Promise<StartupState | null> => {
     if (!isTrustedSender(event)) {
       throw new Error("Forbidden sender");
@@ -893,7 +964,9 @@ function registerDesktopIpc(): void {
     const active = runtime;
     return enqueueSwitch(async () => {
       if (!runtime || active !== runtime) return { status: "rejected", message: "当前工作区不可用" };
-      const saved = await kaoyan.saveConfig(input);
+      const saved = await kaoyan.saveConfig(input).catch((error) => ({
+        ok: false as const, message: "考研配置未保存。" + writeFailure("kaoyan-config", error),
+      }));
       if (!saved.ok) {
         return { status: "rejected", message: saved.message };
       }
@@ -908,7 +981,9 @@ function registerDesktopIpc(): void {
     const active = runtime;
     return enqueueSwitch(async () => {
       if (!runtime || active !== runtime) throw new Error("当前工作区不可用");
-      await kaoyan.clearConfig();
+      await kaoyan.clearConfig().catch((error) => {
+        throw new Error("未清除考研配置。" + writeFailure("kaoyan-config", error));
+      });
       return { status: "cleared" };
     });
   });
@@ -1044,11 +1119,14 @@ app.on("before-quit", (event) => {
   event.preventDefault();
   if (quitting) return;
   quitting = true;
+  if (windowStateTimer) clearTimeout(windowStateTimer);
+  if (mainWindow && !mainWindow.isDestroyed()) queueWindowStateSave(captureWindowState(mainWindow));
   void switching
     .then(() => windowStateSave)
     .then(() => closeRuntime())
-    .catch(() => undefined)
+    .catch((error) => { writeFailure("close", error); })
     .then(() => releaseActiveWorkspaceLock())
+    .then(() => flushRecoveryLog())
     .finally(() => {
       quitReady = true;
       app.quit();
@@ -1062,6 +1140,15 @@ if (!gotSingleInstanceLock) {
   app.quit();
 } else {
   app.on("second-instance", () => {
+    if (quitting) {
+      // Electron 会在旧进程退出后启动一个新实例。合并关闭期间的重复双击。
+      if (!restartRequested) {
+        restartRequested = true;
+        app.relaunch();
+        void diagnose("restart", "scheduled");
+      }
+      return;
+    }
     revealMainWindow();
   });
 }
@@ -1094,9 +1181,15 @@ async function initializeDesktop(): Promise<void> {
     }
     if (request.method === "GET") return desktopApiFetch(request);
     // 在解析请求体前排队，避免旧窗口的写操作落在切换后的新库。
-    return enqueueSwitch(async () => active === runtime
-      ? desktopApiFetch(request)
-      : new Response("Workspace changed", { status: 409 }));
+    return enqueueSwitch(async () => {
+      if (active !== runtime) return new Response("Workspace changed", { status: 409 });
+      try {
+        return await desktopApiFetch(request);
+      } catch (error) {
+        const message = "网页登记未保存。" + writeFailure("html-registry", error);
+        return Response.json({ error: { code: "WRITE_FAILED", message } }, { status: 500 });
+      }
+    });
   }
   const kaoyanApiFetch = createKaoyanApiHandler(kaoyan);
   installWorkbenchProtocol(
@@ -1125,7 +1218,9 @@ async function initializeDesktop(): Promise<void> {
 
 void app.whenReady().then(() => {
   if (gotSingleInstanceLock && !quitting) return enqueueSwitch(initializeDesktop);
-}).catch(() => {
-  // 若 Electron 自身初始化失败，不能在没有窗口的情况下继续持锁运行。
-  if (!quitting) app.quit();
+}).catch((error) => {
+  if (quitting) return;
+  const message = writeFailure("startup", error);
+  dialog.showErrorBox("工作台启动失败", message + "程序将关闭并释放工作区锁。");
+  app.quit();
 });

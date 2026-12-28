@@ -4,6 +4,12 @@ contextBridge.exposeInMainWorld(
   "workbenchDesktop",
   Object.freeze({
     available: true,
+    readDiagnostics: () => ipcRenderer.invoke("workbench:diagnostics:read"),
+    onMirrorChange: (callback: () => void) => {
+      const listener = () => callback();
+      ipcRenderer.on("workbench:mirror:changed", listener);
+      return () => { ipcRenderer.removeListener("workbench:mirror:changed", listener); };
+    },
     getStartupState: () => ipcRenderer.invoke("workbench:startup:get"),
     recoveryRetry: () => ipcRenderer.invoke("workbench:recovery:retry"),
     recoveryRelocate: () => ipcRenderer.invoke("workbench:recovery:relocate"),

@@ -1,5 +1,5 @@
-import { randomUUID } from "node:crypto";
-import { readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { replaceFile, serializeFile } from "@workbench/local-runtime/workspace-files";
+import { readFile, rm, stat } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import { isExecutableCandidate } from "./kaoyan-actions";
 
@@ -133,18 +133,12 @@ export async function readKaoyanConfig(dataDir: string): Promise<KaoyanConfigLoa
 /** 原子写入：同目录临时文件写完并落盘后 rename 覆盖。 */
 export async function writeKaoyanConfig(dataDir: string, config: KaoyanConfig): Promise<void> {
   const target = kaoyanConfigPath(dataDir);
-  const temp = `${target}.${process.pid}.${randomUUID()}.tmp`;
-  try {
-    await writeFile(temp, `${JSON.stringify(config, null, 2)}\n`, { encoding: "utf8", flush: true });
-    await rename(temp, target);
-  } catch (error) {
-    await rm(temp, { force: true }).catch(() => undefined);
-    throw error;
-  }
+  await replaceFile(target, JSON.stringify(config, null, 2) + "\n");
 }
 
 export async function clearKaoyanConfig(dataDir: string): Promise<void> {
-  await rm(kaoyanConfigPath(dataDir), { force: true });
+  const target = kaoyanConfigPath(dataDir);
+  await serializeFile(target, () => rm(target, { force: true }));
 }
 
 /** 当前数据目录的考研配置。切换数据目录时调用 load 换成新目录的文件。 */

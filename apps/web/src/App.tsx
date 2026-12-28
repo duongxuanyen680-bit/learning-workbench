@@ -4,7 +4,7 @@ import { ACCENT_PRESETS, paintAccent } from "./accent";
 import { clearAccent, loadAccent, loadModules, saveAccent, setModuleEnabled, type ModuleView } from "./api";
 import { FilesPage } from "./files";
 import { HtmlStandPage } from "./html-stand";
-import { RecoveryScreen, type DesktopStartupState, type RecoveryDesktopBridge } from "./recovery";
+import { DiagnosticPreview, RecoveryScreen, type DesktopStartupState, type RecoveryDesktopBridge } from "./recovery";
 import { LibraryPage, PageProvider, SidebarPages, TrashPage } from "./materials";
 import { KaoyanSettingsCard, KaoyanSkillsPage, KaoyanTodayPage, KaoyanTrendsPage, KaoyanWeaknessPage } from "./kaoyan-views";
 import { hrefFor, libraryPageId, pageFromHash, pages, reviewSubjectFilter, type ShellPage } from "./nav";
@@ -206,6 +206,8 @@ type DesktopRevealHtmlResult =
 
 interface DesktopBridge extends RecoveryDesktopBridge {
   available: true;
+  readDiagnostics(): Promise<string[]>;
+  onMirrorChange(callback: () => void): () => void;
   getDataDir(): Promise<DesktopDataDirState>;
   confirmDefaultDataDir(): Promise<DesktopDataDirState>;
   pickDataDir(options?: { migrate?: boolean }): Promise<DesktopPickResult>;
@@ -320,6 +322,7 @@ interface WorkspaceMirrorStatus {
   rootPath: string;
   lastSyncedAt: string | null;
   lastError: string | null;
+  bodyPending: boolean;
   conflicts: WorkspaceMirrorConflict[];
   legacyDetected: boolean;
   legacyPreview: { relativePath: string; status: "same" | "different" | "extra" }[];
@@ -334,6 +337,66 @@ interface WorkspaceStatusResponse {
   workspaceId: string;
   directoryOwnership: string;
   mirror: WorkspaceMirrorStatus | null;
+}
+
+function MirrorNotice({ bridge }: { bridge: DesktopBridge }) {
+  const [message, setMessage] = useState("");
+  useEffect(() => {
+    let sequence = 0;
+    async function refresh() {
+      const ticket = ++sequence;
+      try {
+        const response = await fetch("/api/desktop/workspace/status");
+        if (!response.ok) return;
+        const { mirror } = await response.json() as WorkspaceStatusResponse;
+        if (ticket !== sequence) return;
+        setMessage(mirror?.bodyPending ? "正文已保存，镜像待更新。" :
+          mirror?.lastError || mirror?.conflicts.length ? "镜像待更新。" : "");
+      } catch {
+        // 无法读取状态时保留上一条提醒。
+      }
+    }
+    const unsubscribe = bridge.onMirrorChange(refresh);
+    void refresh();
+    return () => { sequence++; unsubscribe(); };
+  }, [bridge]);
+  return message ? (
+    <p role="alert" data-mirror-pending>
+      {message}<a href="#/settings">在设置中检查镜像</a>
+    </p>
+  ) : null;
+}
+
+function Diagnostics({ bridge }: { bridge: DesktopBridge }) {
+  const [lines, setLines] = useState<string[] | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [failed, setFailed] = useState(false);
+  async function preview() {
+    setFailed(false);
+    setLoading(true);
+    try {
+      setLines(await bridge.readDiagnostics());
+    } catch {
+      setFailed(true);
+      setLines(null);
+    } finally {
+      setLoading(false);
+    }
+  }
+  return (
+    <div className="card stack" data-diagnostics>
+      <h2>诊断日志</h2>
+      <p className="note">最近 40 条本地记录，仅包含时间、版本、操作编号、处理阶段、状态和错误码。</p>
+      <div className="ky-settings-actions">
+        <button className="ghost hit" type="button" disabled={loading} onClick={() => void preview()}>
+          {loading ? "正在读取" : lines ? "刷新日志" : "预览日志"}
+        </button>
+        {lines ? <button className="ghost hit" type="button" onClick={() => setLines(null)}>收起</button> : null}
+      </div>
+      {failed ? <p role="alert">无法读取日志，请检查磁盘后重试。</p> : null}
+      {lines ? <DiagnosticPreview lines={lines} /> : null}
+    </div>
+  );
 }
 
 function DataDirSettings() {
@@ -370,8 +433,10 @@ function DataDirSettings() {
         if (aliveRef.current) setFailed("没能读取数据目录");
       },
     );
+    const unsubscribe = bridge.onMirrorChange(() => { void loadWorkspaceStatus(aliveRef); });
     void loadWorkspaceStatus(aliveRef);
     return () => {
+      unsubscribe();
       aliveRef.current = false;
     };
   }, [bridge]);
@@ -413,7 +478,11 @@ function DataDirSettings() {
       }
       const body = (await response.json()) as { mirror: WorkspaceMirrorStatus | null };
       setWorkspaceStatus((current) => current ? { ...current, mirror: body.mirror } : current);
-      setNotice("已完成镜像检查与更新，未托管或手工修改的文件已保留。");
+      if (!body.mirror || body.mirror.lastError || body.mirror.conflicts.length) {
+        setFailed("镜像仍待更新。请检查目录或被保留的文件后重试。");
+      } else {
+        setNotice("已完成镜像检查与更新。");
+      }
     } catch {
       setFailed("没能重建镜像");
     } finally {
@@ -438,7 +507,11 @@ function DataDirSettings() {
       }
       const body = (await response.json()) as { mirror: WorkspaceMirrorStatus | null };
       setWorkspaceStatus((current) => current ? { ...current, mirror: body.mirror } : current);
-      setNotice("已切换到新的镜像目录 mirror-workbench，原有目录内容已保留。");
+      if (!body.mirror || body.mirror.lastError || body.mirror.conflicts.length) {
+        setFailed("已切换目录，镜像仍待更新。请检查新目录后重试。");
+      } else {
+        setNotice("已切换到新的镜像目录 mirror-workbench，原有目录内容已保留。");
+      }
     } catch {
       setFailed("没能另建镜像目录");
     } finally {
@@ -643,6 +716,7 @@ function Settings({
       ) : null}
       <GoalSettings />
       <DataDirSettings />
+      {window.workbenchDesktop?.available ? <Diagnostics bridge={window.workbenchDesktop} /> : null}
       {desktopBridge() ? <KaoyanSettingsCard /> : null}
       </div>
     </div>
@@ -1056,6 +1130,7 @@ function WorkbenchShell({ hash }: { hash: string }) {
             </div>
           </nav>
           <main id="content" tabIndex={-1}>
+            {window.workbenchDesktop?.available ? <MirrorNotice bridge={window.workbenchDesktop} /> : null}
             <PageBoundary key={page?.id ?? "missing"}>
               <PageView
                 page={page}

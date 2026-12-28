@@ -1,5 +1,6 @@
+import { replaceFile } from "@workbench/local-runtime/workspace-files";
 import { constants } from "node:fs";
-import { access, cp, lstat, mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { access, cp, lstat, mkdir, readFile, realpath, rm, stat } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
 
 export const DESKTOP_SETTINGS_FILE = "desktop-settings.json";
@@ -107,16 +108,10 @@ export async function readDataDir(userDataDir: string): Promise<DataDirState> {
 
 /** 原子写入指针：同目录临时文件写完并 fsync 后 rename 覆盖。 */
 export async function writeDataDir(userDataDir: string, dataDir: string): Promise<void> {
-  await mkdir(userDataDir, { recursive: true });
   const target = settingsFilePath(userDataDir);
-  const temp = `${target}.${process.pid}.tmp`;
-  try {
-    await writeFile(temp, `${JSON.stringify({ dataDir }, null, 2)}\n`, { encoding: "utf8", flush: true });
-    await rename(temp, target);
-  } catch (error) {
-    await rm(temp, { force: true }).catch(() => undefined);
-    throw error;
-  }
+  await replaceFile(target, JSON.stringify({ dataDir }, null, 2) + "\n", {
+    prepare: async () => { await mkdir(userDataDir, { recursive: true }); },
+  });
 }
 
 function normalizeForCompare(target: string): string {

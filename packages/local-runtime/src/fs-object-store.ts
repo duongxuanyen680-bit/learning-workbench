@@ -1,7 +1,7 @@
-import { randomUUID } from "node:crypto";
-import { mkdir, open, readFile, realpath, rename, rm, stat } from "node:fs/promises";
+import { replaceFile, serializeFile } from "./workspace-files";
+import { mkdir, readFile, realpath, rm, stat } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
-import type { ObjectBody, ObjectStore, StoredObject } from "@workbench/domain";
+import type { ObjectStore, StoredObject } from "@workbench/domain";
 
 function invalidKey(key: string): Error {
   return new Error(`Invalid object key: ${JSON.stringify(key)}`);
@@ -88,35 +88,6 @@ async function locate(root: string, key: string): Promise<string> {
   return target;
 }
 
-async function writeAll(path: string, body: ObjectBody): Promise<void> {
-  const handle = await open(path, "wx");
-  try {
-    if (body instanceof Uint8Array) {
-      await handle.writeFile(body);
-    } else if (body instanceof ArrayBuffer) {
-      await handle.writeFile(new Uint8Array(body));
-    } else {
-      const reader = body.getReader();
-      try {
-        for (;;) {
-          const next = await reader.read();
-          if (next.done) {
-            break;
-          }
-          if (next.value && next.value.byteLength > 0) {
-            await handle.writeFile(next.value);
-          }
-        }
-      } finally {
-        await reader.cancel().catch(() => undefined);
-      }
-    }
-    await handle.sync();
-  } finally {
-    await handle.close();
-  }
-}
-
 function streamOf(bytes: Uint8Array): StoredObject["body"] {
   return new Blob([bytes]).stream();
 }
@@ -125,16 +96,14 @@ export function createFsObjectStore(blobsDir: string): ObjectStore {
   const root = resolve(blobsDir);
   return {
     async put(key, body) {
-      const target = await locate(root, key);
-      await mkdir(dirname(target), { recursive: true });
-      const temp = resolve(dirname(target), `.tmp-${randomUUID()}`);
-      try {
-        await writeAll(temp, body);
-        await rename(temp, target);
-      } catch (error) {
-        await rm(temp, { force: true });
-        throw error;
-      }
+      const target = resolveInside(root, key);
+      await replaceFile(target, body, {
+        prepare: async () => {
+          await assertNoSymlinkEscape(root, target, key);
+          await mkdir(dirname(target), { recursive: true });
+        },
+        check: () => assertNoSymlinkEscape(root, target, key),
+      });
     },
     async get(key) {
       const target = await locate(root, key);
@@ -154,8 +123,11 @@ export function createFsObjectStore(blobsDir: string): ObjectStore {
       return { body: streamOf(bytes), byteCount: bytes.byteLength };
     },
     async delete(key) {
-      const target = await locate(root, key);
-      await rm(target, { force: true });
+      const target = resolveInside(root, key);
+      await serializeFile(target, async () => {
+        await assertNoSymlinkEscape(root, target, key);
+        await rm(target, { force: true });
+      });
     },
   };
 }

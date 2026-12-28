@@ -1,4 +1,5 @@
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { replaceFile } from "@workbench/local-runtime/workspace-files";
+import { mkdir, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
 export const WINDOW_STATE_FILE = "window-state.json";
@@ -129,9 +130,7 @@ export async function readWindowState(userDataDir: string): Promise<WindowState 
 }
 
 export async function writeWindowState(userDataDir: string, state: WindowState): Promise<void> {
-  await mkdir(userDataDir, { recursive: true });
   const target = windowStateFilePath(userDataDir);
-  const temp = `${target}.${process.pid}.tmp`;
   const payload: WindowState = {
     width: Math.max(MIN_WINDOW_WIDTH, Math.round(state.width)),
     height: Math.max(MIN_WINDOW_HEIGHT, Math.round(state.height)),
@@ -141,11 +140,7 @@ export async function writeWindowState(userDataDir: string, state: WindowState):
     payload.x = Math.round(state.x);
     payload.y = Math.round(state.y);
   }
-  try {
-    await writeFile(temp, `${JSON.stringify(payload, null, 2)}\n`, { encoding: "utf8", flush: true });
-    await rename(temp, target);
-  } catch (error) {
-    await rm(temp, { force: true }).catch(() => undefined);
-    throw error;
-  }
+  await replaceFile(target, JSON.stringify(payload, null, 2) + "\n", {
+    prepare: async () => { await mkdir(userDataDir, { recursive: true }); },
+  });
 }
