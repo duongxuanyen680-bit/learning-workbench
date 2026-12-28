@@ -35,9 +35,11 @@ const temp = await mkdtemp(path.join(realTmpdir(), "workbench-candidate-"));
 let status = 1;
 try {
   const target = path.join(temp, "学习 工作台 试用");
+  // 从 PowerShell 7 启动时会继承其模块路径，使 Windows PowerShell 加载不兼容的解压模块。
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toLowerCase() !== "psmodulepath"));
   execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
-    "$ProgressPreference='SilentlyContinue'; Expand-Archive -LiteralPath $env:WB_ZIP -DestinationPath $env:WB_OUT"],
-  { env: { ...process.env, WB_ZIP: zip, WB_OUT: target }, stdio: "inherit" });
+    "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; Expand-Archive -LiteralPath $env:WB_ZIP -DestinationPath $env:WB_OUT"],
+  { env: { ...env, WB_ZIP: zip, WB_OUT: target }, stdio: "inherit" });
   const tops = readdirSync(target);
   assert.equal(tops.length, 1, "zip 应只有一个顶层目录");
   const app = path.join(target, tops[0]);
