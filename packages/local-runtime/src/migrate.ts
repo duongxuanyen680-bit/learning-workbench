@@ -188,6 +188,8 @@ export function inspectSnapshot(path: string): { facts: DatabaseFacts; attachmen
       samples[name] = hash.digest("hex");
     }
     const has = (name: string) => name in counts;
+    // 升级前的旧库可能还没有附件名列，已有的列也允许为空。
+    const named = db.prepare("SELECT 1 FROM pragma_table_info('files') WHERE name = 'name'").get() !== undefined;
     return {
       facts: {
         migrations: has("schema_migrations")
@@ -198,7 +200,7 @@ export function inspectSnapshot(path: string): { facts: DatabaseFacts; attachmen
         samples,
       },
       attachments: has("files")
-        ? db.prepare("SELECT id, name, r2_key, byte_count FROM files WHERE status = 'ready' ORDER BY id").all().map((row) => ({
+        ? db.prepare("SELECT id, " + (named ? "COALESCE(name, id)" : "id") + " AS name, r2_key, byte_count FROM files WHERE status = 'ready' ORDER BY id").all().map((row) => ({
             id: String(row.id), name: String(row.name), key: String(row.r2_key), size: Number(row.byte_count),
           }))
         : [],
@@ -206,6 +208,11 @@ export function inspectSnapshot(path: string): { facts: DatabaseFacts; attachmen
   } finally {
     db.close();
   }
+}
+
+/** 本次连接累计改动的行数，包含请求、定时清理等所有写入。 */
+export function databaseChanges(db: SqliteD1): number {
+  return Number(sqliteHandle(db).prepare("SELECT total_changes() AS c").get()?.c ?? 0);
 }
 
 /** 备份前估算所需空间。 */

@@ -334,8 +334,7 @@ test("恢复后未确认的外部登记会进入后续备份，并与新登记�
   assert.ok(labels(third.backup).includes("上次恢复后未确认的考研配置"));
 });
 
-test("只改动网页登记或考研配置也会触发每日备份", async () => {
-  const { dir, runtime } = await smallLibrary();
+async function dailyService(dir, runtime) {
   const userData = await makeDir("user");
   const failures = [];
   const service = new BackupService({
@@ -343,9 +342,16 @@ test("只改动网页登记或考研配置也会触发每日备份", async () =>
     appVersion: "1.2.3", enqueue: (task) => task(), failure: (_phase, error) => { failures.push(error); return "失败"; },
     reloadHtml: async () => {}, reloadKaoyan: async () => {}, hasKaoyanConfig: () => false,
   });
-  // 测试中的备份都在同一天生成，保留策略只留最新一份，因此比较编号。
-  const newest = async () => (await listBackups(path.join(userData, "backups")))[0];
-  const later = (days) => new Date(Date.now() + days * 86_400_000);
+  return {
+    service, failures,
+    // 测试中的备份都在同一天生成，保留策略只留最新一份，因此比较编号。
+    newest: async () => (await listBackups(path.join(userData, "backups")))[0],
+    later: (days) => new Date(Date.now() + days * 86_400_000),
+  };
+}
+test("只改动网页登记或考研配置也会触发每日备份", async () => {
+  const { dir, runtime } = await smallLibrary();
+  const { service, newest, later, failures } = await dailyService(dir, runtime);
   await service.checkDaily();
   const first = await newest();
   assert.equal(first.kind, "daily");
@@ -459,6 +465,56 @@ test("升级前先备份，备份失败不升级，升级中断后可回到旧�
   await runtime.close();
 });
 
+test("任一历史结构的旧库都能先备份再升级，也能从该备份恢复", async () => {
+  const names = (await readdir(migrationsDir)).filter((name) => name.endsWith(".sql")).sort();
+  const bytes = new TextEncoder().encode("旧附件");
+  for (let count = 1; count < names.length; count++) {
+    const dir = await makeDir("legacy");
+    const db = new DatabaseSync(path.join(dir, "workbench.sqlite"));
+    db.exec("CREATE TABLE schema_migrations (name TEXT PRIMARY KEY)");
+    for (const name of names.slice(0, count)) {
+      db.exec(await readFile(path.join(migrationsDir, name), "utf8"));
+      db.prepare("INSERT INTO schema_migrations (name) VALUES (?)").run(name);
+    }
+    const insert = db.prepare("INSERT INTO files (user_id, id, byte_count, content_type, r2_key, status) VALUES ('usr_default', ?, ?, 'text/plain', ?, 'ready')");
+    insert.run("kept", bytes.byteLength, "kept");
+    insert.run("lost", 1, "lost");
+    db.close();
+    await mkdir(path.join(dir, "blobs"));
+    await writeFile(path.join(dir, "blobs", "kept"), bytes);
+    const before = dump(dir);
+
+    const backups = await makeDir("backups");
+    const runtime = await openAt(dir, { upgradeBackup: { root: backups, appVersion: "2.0.0" } });
+    await runtime.close();
+    const [upgrade] = await listBackups(backups);
+    assert.equal(upgrade.kind, "upgrade", names[count - 1]);
+    assert.deepEqual(dump(path.join(upgrade.path, "data")), before);
+    const manifest = await verifyBackup(upgrade.path);
+    assert.deepEqual(manifest.attachments, { ready: 2, problems: [{ id: "lost", name: "lost", reason: "missing" }] });
+    const target = await makeDir("legacy-restored");
+    assert.equal((await restoreTo(upgrade.path, target)).report.opened, true);
+    assert.deepEqual(new Uint8Array(await readFile(path.join(target, "blobs", "kept"))), bytes);
+  }
+});
+
+test("定时清理改动数据库后会触发下一次每日备份", async () => {
+  const { dir, runtime, page } = await smallLibrary();
+  await call(runtime, "DELETE", "/api/pages/" + page.id);
+  const { service, newest, later, failures } = await dailyService(dir, runtime);
+  await service.checkDaily();
+  const first = await newest();
+  await runtime.runScheduled(Date.now());
+  await service.checkDaily(later(1));
+  assert.equal((await newest()).id, first.id, "清理没有改动数据时不重复备份");
+  await runtime.runScheduled(later(90).getTime());
+  await service.checkDaily(later(91));
+  const second = await newest();
+  assert.notEqual(second.id, first.id);
+  assert.equal(dump(path.join(second.path, "data")).pages.some((row) => row.includes(page.id)), false);
+  assert.deepEqual(failures, []);
+  await runtime.close();
+});
 test("新建的空库不生成升级备份", async () => {
   const backups = await makeDir("backups");
   const runtime = await openAt(await makeDir("fresh"), { upgradeBackup: { root: backups, appVersion: "1.0.0" } });

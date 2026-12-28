@@ -8,7 +8,7 @@ import { keyedQueue } from "./workspace-files";
 import { createFsObjectStore } from "./fs-object-store";
 import { startHttpServer, type FetchHandler, type LocalHttpServer, type StartHttpServerOptions } from "./http-node";
 import { codedError } from "./verified-copy";
-import { applyMigrations, inspectSqliteBeforeOpen, pendingUpgradeCount } from "./migrate";
+import { applyMigrations, databaseChanges, inspectSqliteBeforeOpen, pendingUpgradeCount } from "./migrate";
 import {
   createBackup, discardRestored, holdableObjects, readRestoreRecord, restoreBackup, UpgradeBackupError, writeRestoreRecord,
   type BackupOptions, type BackupResult, type BackupSource, type RestoreOptions, type RestoreRecord,
@@ -70,7 +70,7 @@ export interface LocalRuntime {
   getMirrorStatus(): MirrorStatus | null;
   rebuildMirror(): Promise<MirrorStatus | null>;
   switchMirrorDir(mirrorDirName: string): Promise<MirrorStatus | null>;
-  /** 本次打开后成功的写入次数，用于判断是否需要再做每日备份。 */
+  /** 本次打开后数据库累计改动的行数，用于判断是否需要再做每日备份。 */
   readonly writeCount: number;
   /** snapshot 在停写窗口结束时完成，之后可以继续写入。关闭运行时会取消未完成的备份。 */
   createBackup(options: Omit<BackupOptions, "signal">): { snapshot: Promise<void>; done: Promise<BackupResult> };
@@ -156,7 +156,6 @@ async function openLockedRuntime(
   // 备份取快照时，新写入在此等候，已进入的写入先完成。
   const writes = new Set<Promise<unknown>>();
   let paused: Promise<void> | undefined;
-  let writeCount = 0;
   async function admitWrite<T>(operation: () => Promise<T>): Promise<T> {
     while (paused) await paused;
     const running = operation();
@@ -183,7 +182,6 @@ async function openLockedRuntime(
   const dispatch = async (request: Request): Promise<Response> => {
     const isWrite = WRITE_METHODS.has(request.method.toUpperCase());
     const response = isWrite ? await admitWrite(() => handler(request)) : await handler(request);
-    if (isWrite && response.ok) writeCount++;
     if (mirror !== null && response.ok && isWrite) {
       mirror.schedule(/^\/api\/pages\/[^/]+\/blocks$/.test(new URL(request.url).pathname));
     }
@@ -251,7 +249,7 @@ async function openLockedRuntime(
       if (closing || prod === null) return;
       await track(admitWrite(() => prod.runScheduled(now)));
     },
-    get writeCount() { return writeCount; },
+    get writeCount() { return databaseChanges(db); },
     createBackup(backupOptions) {
       if (closing) throw new Error("工作区已关闭");
       let snapshotted!: () => void;
