@@ -215,6 +215,8 @@ test("键盘建立双向关联后两边都看得到标题，清空后两边都�
     await mirror.focus();
     assert.equal(await mirror.isChecked(), true);
     await until(async () => (await dialog.getByText("勾上后，对方那一行也会连回来。", { exact: true }).count()) === 1, "双向说明");
+    // 弹窗滑入途中位置带小数，40px 会量成 39.99997。停下来再量。
+    await page.evaluate(() => Promise.all(document.getAnimations().map((item) => item.finished.catch(() => undefined))));
     const hit = await dialog.locator(".db-choice").first().boundingBox();
     assert.ok(hit && hit.height >= 40, `关联热区 ${hit?.height}`);
     await page.keyboard.press("Tab");
