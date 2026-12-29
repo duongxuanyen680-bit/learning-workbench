@@ -1,6 +1,6 @@
 import { Icon } from "./icon";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { copyKaoyanItemToNote, postKaoyanAction, type KaoyanItem, type KaoyanModel, type VocabResult } from "./kaoyan-api";
+import { copyKaoyanItemToNote, lockKaoyanModel, postKaoyanAction, type KaoyanItem, type KaoyanModel, type VocabResult } from "./kaoyan-api";
 import { renderKaoyanMarkdown } from "./kaoyan-markdown";
 import { useLeave, useThumb } from "./motion";
 
@@ -69,10 +69,11 @@ function DrawerWrite({ write, guided, hidden, onBusy, onRepair, next }: {
   const { item } = write;
   const [state, setState] = useState<WriteState>({ kind: "idle" });
   const [complete, setComplete] = useState(true);
-  const [vocabPhase, setVocabPhase] = useState<"first" | "repair">("first");
+  // 是否回炉由评分日志决定，切换词条或重启后接着原来那一轮。
+  const repair = write.model.repairs[item.id];
   const [vocabErrorType, setVocabErrorType] = useState("");
   const [majorIssue, setMajorIssue] = useState("");
-  // 抽屉按条目挂载。收起答案、切换源码和同词回炉都保留本轮 session。
+  // 首轮编号。没写成功前重试沿用同一个，后端据此去重。
   const sessionRef = useRef("");
   // 结果没有确认前重试沿用同一个批次号，后端据此去重。
   const batchRef = useRef("");
@@ -97,7 +98,7 @@ function DrawerWrite({ write, guided, hidden, onBusy, onRepair, next }: {
       batchRef.current = "";
       setState({ kind: "done", text: result.already ? "此前已处理" : customText ?? "已写回：" + label });
     } else {
-      if (result.code === "UNCERTAIN") write.onWritten({ ...write.model, binding: { ...write.model.binding, writable: false } });
+      if (result.code === "UNCERTAIN") write.onWritten(lockKaoyanModel(write.model));
       setState({ kind: "failed", text: result.message });
     }
   }
@@ -115,9 +116,8 @@ function DrawerWrite({ write, guided, hidden, onBusy, onRepair, next }: {
         disabled={busy}
         data-ky-write-vocab={grade.result}
         onClick={() => {
-          const currentPhase = vocabPhase;
-          if (!sessionRef.current) sessionRef.current = newId("ui-vocab");
-          const currentSession = sessionRef.current;
+          if (!repair && !sessionRef.current) sessionRef.current = newId("ui-vocab");
+          const currentSession = repair ? repair.session : sessionRef.current;
           const currentErrorType = vocabErrorType;
           void run(
             grade.label,
@@ -128,7 +128,7 @@ function DrawerWrite({ write, guided, hidden, onBusy, onRepair, next }: {
                     word: item.title,
                     result: grade.result,
                     session_id: currentSession,
-                    phase: currentPhase,
+                    phase: repair ? "repair" : "first",
                     quiz_type: "meaning",
                     answer: "",
                     expected: "",
@@ -137,27 +137,23 @@ function DrawerWrite({ write, guided, hidden, onBusy, onRepair, next }: {
                 ],
               }),
             () => {
-              if (currentPhase === "first" && (grade.result === "uncertain" || grade.result === "missed")) {
-                setVocabPhase("repair");
-                return "已写回：" + grade.label + "（可继续回炉重测）";
-              }
-              sessionRef.current = newId("ui-vocab");
-              setVocabPhase("first");
+              sessionRef.current = "";
+              if (!repair && grade.result !== "mastered") return "已写回：" + grade.label + "（可继续回炉重测）";
               setVocabErrorType("");
-              return currentPhase === "repair" ? "已写回：回炉" + grade.label : "已写回：" + grade.label;
+              return "已写回：" + (repair ? "回炉" : "") + grade.label;
             },
           );
         }}
       >
         <Icon id={grade.result === "mastered" ? "tick" : grade.result === "uncertain" ? "uncertain" : "miss"} />
-        {vocabPhase === "repair" ? "回炉" + grade.label : grade.label}
+        {repair ? "回炉" + grade.label : grade.label}
       </button>
     ));
     extras = (
       <>
-        {vocabPhase === "repair" ? (
+        {repair ? (
           <p className="note" data-ky-vocab-phase="repair">
-            当前阶段：回炉重测（同一轮次）
+            接着 {repair.date} 那一轮回炉，不重复计首轮次数，也不改复习日期
           </p>
         ) : null}
         <label className="ky-write-field">
@@ -286,7 +282,7 @@ function DrawerWrite({ write, guided, hidden, onBusy, onRepair, next }: {
     <section hidden={hidden} className="ky-write" aria-label="受控写回" data-ky-write={item.subject}>
       {!finished ? (
         <div className="ky-rating-head">
-          <h3>{item.subject === "reading" ? "重做结果" : vocabPhase === "repair" ? "回炉评分" : "自我评分"}</h3>
+          <h3>{item.subject === "reading" ? "重做结果" : repair ? "回炉评分" : "自我评分"}</h3>
           {extras}
         </div>
       ) : null}
@@ -295,7 +291,7 @@ function DrawerWrite({ write, guided, hidden, onBusy, onRepair, next }: {
           {controls}
         </div>
       ) : null}
-      {finished && vocabPhase === "repair" ? (
+      {finished && repair ? (
         <button type="button" className="primary hit" onClick={() => {
           setState({ kind: "idle" });
           onRepair();

@@ -54,6 +54,23 @@
 .study-kicker span::after { content: ""; width: 1px; height: 12px; margin-left: 8px; background: var(--line); }
 .study-actions { flex-wrap: wrap; }
 
+.study-overview {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
+  gap: 16px 24px;
+  margin: 16px 0 0;
+  padding: 16px 32px;
+  border-radius: 14px;
+  background: var(--card);
+}
+.study-overview dt { color: var(--muted); font-size: 14px; }
+.study-overview dd { margin: 4px 0 0; font: 600 20px/1.3 var(--sans); }
+.study-overview small { display: block; color: var(--muted); font: 12px/1.5 var(--sans); }
+
+.exam-scope { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-top: 16px; }
+.ky-stack > .exam-scope { margin-top: 0; }
+.exam-scope .note { margin: 0; }
+
 .study-columns {
   display: grid;
   grid-template-columns: minmax(0, 1.6fr) minmax(288px, 1fr);
@@ -144,6 +161,7 @@ a.study-row:hover { border-color: transparent; }
 @media (max-width: 760px) {
   .study-hero { padding-inline: 16px; }
   .study-hero::after { display: none; }
+  .study-overview { grid-template-columns: repeat(2, minmax(0, 1fr)); padding-inline: 16px; }
 }
 @media (max-width: 560px) {
   .study-hero { min-height: 0; }

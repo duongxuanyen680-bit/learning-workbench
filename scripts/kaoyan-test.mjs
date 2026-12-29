@@ -1,6 +1,21 @@
 import assert from "node:assert/strict";
-import { cp, mkdtemp } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { cp, mkdir, mkdtemp, rm } from "node:fs/promises";
 import path from "node:path";
+import { resolveKaoyanRepo, resolvePythonBin } from "./desktop-session.mjs";
+
+/** 用看板自带的种子数据建一个完整的考研工作区。 */
+export async function seedKaoyanWorkspace(workspace) {
+  await mkdir(workspace, { recursive: true });
+  execFileSync(resolvePythonBin(), [
+    "-B", "-c",
+    "import sys; sys.path.insert(0, sys.argv[1]); import test_dashboard as t; from pathlib import Path; t.seed_full_workspace(Path(sys.argv[2]))",
+    path.join(resolveKaoyanRepo(), "skills", "kaoyan-dashboard", "scripts"), workspace,
+  ], { env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1", PYTHONUTF8: "1" } });
+  // 种子留了一次中断的评分，写回会先拒绝，这里从正常状态开始。
+  await rm(path.join(workspace, "data", "vocab", ".grade-pending"), { recursive: true, force: true });
+  return { workspace, profilePath: path.join(workspace, "profile.json") };
+}
 
 export async function verifyFixture(page, workspace) {
   const backup = await mkdtemp(path.join(path.dirname(workspace), "recovered-"));

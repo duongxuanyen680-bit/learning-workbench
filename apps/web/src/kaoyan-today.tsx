@@ -1,8 +1,9 @@
 import { useState } from "react";
 import { Activity, Sparkline } from "./activity";
 import { Icon } from "./icon";
-import type { KaoyanModel, KaoyanTask } from "./kaoyan-api";
-import { labelOf, skillsHref, toneOf } from "./kaoyan-navigation";
+import type { KaoyanCard, KaoyanModel, KaoyanTask } from "./kaoyan-api";
+import { examOf, labelOf, skillsHref, toneOf } from "./kaoyan-navigation";
+import { ExamScopeSwitch } from "./kaoyan-scope";
 
 export function StudyDate({ model }: { model: KaoyanModel }) {
   const date = new Date(model.as_of + "T00:00:00");
@@ -21,7 +22,46 @@ export function StudyDate({ model }: { model: KaoyanModel }) {
   );
 }
 
+/** 混有其他卷种时写明这组题各属哪张卷。 */
+function examMix(model: KaoyanModel, task: KaoyanTask): string {
+  if (!model.examScope?.excluded[task.subject]) return "";
+  const members = new Set(task.members);
+  const counts = new Map<string, number>();
+  for (const item of model.tables[task.subject] ?? []) {
+    if (members.has(item.id)) counts.set(examOf(item), (counts.get(examOf(item)) ?? 0) + 1);
+  }
+  return [...counts].map(([exam, count]) => exam + " " + count).join("、");
+}
+
+// 数学库只有题目的更新日期，没有逐次作答记录，不计入当天作答。
+const ANSWERED = ["vocab", "major", "reading", "politics"];
+
+function Overview({ model, due, repairs, plan, complete }: {
+  model: KaoyanModel; due: number; repairs: number; plan: number; complete: number;
+}) {
+  const answered = model.trends.subjects.filter((trend) => ANSWERED.includes(trend.subject)).map((trend) => ({
+    label: labelOf(model, trend.subject),
+    count: trend.series.find((day) => day.date === model.as_of)?.count ?? 0,
+  })).filter((row) => row.count > 0);
+  return (
+    <dl className="study-overview" aria-label="今日进度">
+      <div data-ky-overview="due"><dt>今日到期</dt><dd>{due}</dd></div>
+      {model.enabled_subjects.includes("vocab") ? (
+        <div data-ky-overview="repair"><dt>待回炉</dt><dd>{repairs}</dd></div>
+      ) : null}
+      <div data-ky-overview="answered">
+        <dt>今天已作答</dt>
+        <dd>{answered.reduce((sum, row) => sum + row.count, 0)}
+          {answered.length ? <small>{answered.map((row) => row.label + " " + row.count).join("、")}</small> : null}
+        </dd>
+      </div>
+      <div data-ky-overview="plan"><dt>计划完成</dt><dd>{plan ? complete + " / " + plan : "未安排"}</dd></div>
+    </dl>
+  );
+}
+
 function TaskRow({ task, plan, model }: { task: KaoyanTask; plan?: boolean; model: KaoyanModel }) {
+  const exams = plan ? "" : examMix(model, task);
   const text = (
     <>
       {plan ? <Icon id={task.done ? "tick" : "circle"} /> : (
@@ -30,6 +70,7 @@ function TaskRow({ task, plan, model }: { task: KaoyanTask; plan?: boolean; mode
       <span className="task-name">
         {task.label}
         {!plan && task.reason ? <small>{task.reason}</small> : null}
+        {exams ? <small data-ky-exam-mix>卷种：{exams}</small> : null}
       </span>
       {plan ? <small>{task.done ? "已完成" : task.reason.replace(/^已排计划(?:\s*[·•]\s*|\s*)/, "").replace(" · ", "，")}</small> : null}
       {task.members.length ? <Icon id="right" /> : <small>暂无关联条目</small>}
@@ -40,6 +81,12 @@ function TaskRow({ task, plan, model }: { task: KaoyanTask; plan?: boolean; mode
       {text}
     </a>
   ) : <div className="study-row" data-done={task.done}>{text}</div>;
+}
+
+/** 全库里混着别的卷种时，不能只写当前卷种的名字。 */
+function cardLabel(model: KaoyanModel, card: KaoyanCard): string {
+  if (!model.full && model.examScope?.excluded[card.subject]) return labelOf(model, card.subject) + " / 全部卷种";
+  return card.label.replaceAll(" · ", " / ");
 }
 
 function subjectTotal(subject: string, count: number) {
@@ -66,7 +113,7 @@ function SubjectSummary({ model }: { model: KaoyanModel }) {
       {cards.map((card) => (
         <div key={card.subject} data-ky-card={card.subject}>
           <div className="study-row">
-            <span><span className={"ky-dot " + toneOf(model, card.subject)} />{card.label.replaceAll(" · ", " / ")}</span>
+            <span><span className={"ky-dot " + toneOf(model, card.subject)} />{cardLabel(model, card)}</span>
             {card.status === "ok" ? (
               <Sparkline trend={model.trends.subjects.find((trend) => trend.subject === card.subject)} tone={toneOf(model, card.subject)} />
             ) : null}
@@ -113,12 +160,18 @@ export function TodayView({ model }: { model: KaoyanModel }) {
   const due = prepare(model.today.due);
   const suggested = prepare(model.today.suggested);
   const complete = plan.filter((task) => task.done === true).length;
-  const focus = [...due, ...plan].find((task) => task.done !== true && task.members.length > 0);
+  const waiting = (model.tables.vocab ?? []).filter((item) => model.repairs[item.id]).map((item) => item.id);
+  const repair: KaoyanTask[] = waiting.length ? [{
+    id: "repair-vocab", subject: "vocab", label: labelOf(model, "vocab") + "待回炉 " + waiting.length + " 个",
+    reason: "首轮没掌握，接着原来那一轮重测", members: waiting, done: null,
+  }] : [];
+  const focus = [...due, ...repair, ...plan].find((task) => task.done !== true && task.members.length > 0);
   const isPlan = !!focus && plan.includes(focus);
   const words = focus?.subject === "vocab";
-  const otherDue = due.filter((task) => task !== focus);
+  const kind = !focus ? "" : isPlan ? "今日计划" : repair.includes(focus) ? "回炉重测" : "今日到期";
+  const otherDue = [...due, ...repair].filter((task) => task !== focus);
   const plans = allPlans ? plan : plan.slice(0, 3);
-  const remaining = plan.length - complete + due.length;
+  const remaining = plan.length - complete + due.length + repair.length;
   return (
     <>
       <section className="study-hero" data-ky-priority>
@@ -127,9 +180,9 @@ export function TodayView({ model }: { model: KaoyanModel }) {
             <span className={focus ? toneOf(model, focus.subject) : ""}>
               <Icon id="card" />{focus ? labelOf(model, focus.subject) : "今日复习"}
             </span>
-            {focus ? (isPlan ? "今日计划" : "今日到期") : null}
+            {focus ? "下一项，" + kind : null}
           </div>
-          <h2>{focus ? (words ? focus.members.length + " 个词待复习" : focus.label)
+          <h2>{focus ? (words ? focus.members.length + (repair.includes(focus) ? " 个词待回炉" : " 个词待复习") : focus.label)
             : remaining ? "暂无可打开的任务" : plan.length ? "今日计划已完成" : "今天没有到期内容"}</h2>
           {focus ? (
             <div className="study-actions">
@@ -139,11 +192,14 @@ export function TodayView({ model }: { model: KaoyanModel }) {
           ) : <a className="ghost hit" href="#/skills">浏览技能题库 <Icon id="right" /></a>}
         </div>
       </section>
+      <Overview model={model} due={due.reduce((sum, task) => sum + task.members.length, 0)} repairs={waiting.length}
+        plan={plan.length} complete={complete} />
+      <ExamScopeSwitch model={model} />
       <div className="study-columns">
         <section className="study-plans">
           {otherDue.length ? (
             <>
-              <div className="study-heading"><h2>其他到期任务</h2></div>
+              <div className="study-heading"><h2>其他待办</h2></div>
               {otherDue.map((task) => <TaskRow key={task.id} model={model} task={task} />)}
             </>
           ) : null}

@@ -1,4 +1,4 @@
-import type { KaoyanModel } from "./kaoyan-api";
+import type { KaoyanItem, KaoyanModel } from "./kaoyan-api";
 
 const TONES = ["brown", "blue", "green", "orange", "yellow", "red"] as const;
 
@@ -9,6 +9,12 @@ export function toneOf(model: KaoyanModel, subject: string): string {
 
 export function labelOf(model: KaoyanModel, subject: string): string {
   return model.subjectLabels[subject] ?? subject;
+}
+
+/** 题目的卷种。数学库没填卷种时，看板给的是科目名。 */
+export function examOf(item: KaoyanItem): string {
+  const exam = item.fields.exam_label ?? item.fields.exam ?? "";
+  return exam === "数学" ? "未标卷种" : exam;
 }
 
 type Source = "today" | "weak";

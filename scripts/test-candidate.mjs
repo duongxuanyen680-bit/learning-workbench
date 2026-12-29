@@ -14,7 +14,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 // 便携包会忽略测试时钟，它们只能对开发构建运行。
 const SUITES = [
   "desktop-acceptance", "desktop-backup", "desktop-data-dir", "desktop-fixes-regression", "desktop-html",
-  "desktop-kaoyan-actions", "desktop-kaoyan-ui", "desktop-mirror", "desktop-shell",
+  "desktop-kaoyan-actions", "desktop-kaoyan-study-flow", "desktop-kaoyan-ui", "desktop-mirror", "desktop-shell",
 ].map((name) => `test/${name}.test.mjs`).concat("test/candidate/trial.test.mjs");
 
 if (process.platform !== "win32") {

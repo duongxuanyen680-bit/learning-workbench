@@ -142,8 +142,26 @@ export type KaoyanWeeklySheet = {
   practice_items: { uid: string; section: string; title: string; prompt: string; answer_note: string }[];
 };
 
+/** 首轮没掌握、还没回炉的词。session 是那一轮的编号，续做时沿用。 */
+export type KaoyanRepair = { session: string; date: string };
+
+/** 当前卷种的统计。只有题库混有其他卷种时才有。 */
+export type KaoyanExamScope = {
+  exams: Record<string, string>;
+  excluded: Record<string, number>;
+  members: Record<string, string[]>;
+  cards: KaoyanCard[];
+  weaknesses: KaoyanWeakness[];
+  suggested: KaoyanTask[];
+  radar: KaoyanRadar[];
+};
+
 export type KaoyanModel = {
   binding: KaoyanBinding;
+  /** 按卷种收窄后的 model 用它找回全库数据。 */
+  full?: KaoyanModel;
+  repairs: Record<string, KaoyanRepair>;
+  examScope: KaoyanExamScope | null;
   as_of: string;
   built_at: string;
   days_left: number | null;
@@ -261,6 +279,91 @@ function readScore(value: unknown): { date: string; text: string } {
   };
 }
 
+function readRadar(value: unknown): KaoyanRadar[] {
+  return list(value).map((row) => {
+    const radar = rec(row);
+    return {
+      subject: str(radar.subject),
+      label: str(radar.label),
+      count: num(radar.count),
+      unit: str(radar.unit),
+      members: strings(radar.members),
+    };
+  });
+}
+
+function readCards(value: unknown, enabled: string[]): KaoyanCard[] {
+  return list(value)
+    .map((row) => {
+      const card = rec(row);
+      return {
+        subject: str(card.subject),
+        label: str(card.label),
+        status: str(card.status),
+        headline: typeof card.headline === "number" ? card.headline : str(card.headline),
+        unit: str(card.unit),
+        sub: str(card.sub),
+        lines: list(card.lines).map((line) => ({ k: str(rec(line).k), v: str(rec(line).v), members: strings(rec(line).members) })),
+        members: strings(card.members),
+        onboard: str(card.onboard),
+      };
+    })
+    .filter((card) => enabled.includes(card.subject));
+}
+
+function readWeaknesses(value: unknown, enabled: string[], labels: Record<string, string>): KaoyanWeakness[] {
+  const weaknesses = rec(value);
+  return enabled
+    .filter((subject) => subject in weaknesses)
+    .map((subject) => {
+      const weakness = rec(weaknesses[subject]);
+      return {
+        subject,
+        label: str(weakness.label) || labels[subject] || subject,
+        groups: list(weakness.groups).map((groupValue) => {
+          const group = rec(groupValue);
+          return {
+            title: str(group.title),
+            note: str(group.note),
+            bars: list(group.bars).map((barValue) => {
+              const bar = rec(barValue);
+              return {
+                label: str(bar.label),
+                count: num(bar.count),
+                denominator: num(bar.denominator),
+                ratio: num(bar.ratio),
+                unit: str(bar.unit),
+                members: strings(bar.members),
+              };
+            }),
+          };
+        }),
+      };
+    });
+}
+
+function readRepairs(value: unknown): Record<string, KaoyanRepair> {
+  return Object.fromEntries(list(value).map((row) => {
+    const repair = rec(row);
+    return [str(repair.id), { session: str(repair.session_id), date: str(repair.date) }];
+  }));
+}
+
+function readExamScope(value: unknown, enabled: string[], labels: Record<string, string>): KaoyanExamScope | null {
+  const scope = rec(value);
+  const exams = Object.entries(rec(scope.exams));
+  if (!exams.length) return null;
+  return {
+    exams: Object.fromEntries(exams.map(([subject, exam]) => [subject, str(exam)])),
+    excluded: Object.fromEntries(Object.entries(rec(scope.excluded)).map(([subject, count]) => [subject, num(count)])),
+    members: Object.fromEntries(Object.entries(rec(scope.members)).map(([subject, ids]) => [subject, strings(ids)])),
+    cards: readCards(scope.cards, enabled),
+    weaknesses: readWeaknesses(scope.weaknesses, enabled, labels),
+    suggested: list(scope.suggested).map(readTask),
+    radar: readRadar(scope.radar),
+  };
+}
+
 /** 边界解析：把 /api/kaoyan/model 的 JSON 收窄为视图使用的类型。 */
 export function readKaoyanModel(value: unknown): KaoyanModel {
   const body = rec(value);
@@ -274,10 +377,11 @@ export function readKaoyanModel(value: unknown): KaoyanModel {
   const tables: Record<string, KaoyanItem[]> = {};
   for (const subject of enabled) tables[subject] = list(rec(body.tables)[subject]).map((row) => readItem(row, subject));
   const activity = rec(rec(body.trends).activity);
-  const weaknesses = rec(body.weaknesses);
   const weekly = rec(body.weekly);
   return {
     binding: readBinding(body.binding),
+    repairs: readRepairs(body.vocab_repairs),
+    examScope: readExamScope(body.exam_scope, enabled, subjectLabels),
     as_of: str(body.as_of),
     built_at: str(body.built_at),
     days_left: typeof body.days_left === "number" && Number.isFinite(body.days_left) ? body.days_left : null,
@@ -288,33 +392,9 @@ export function readKaoyanModel(value: unknown): KaoyanModel {
       plan: list(today.plan).map(readTask),
       due: list(today.due).map(readTask),
       suggested: list(today.suggested).map(readTask),
-      radar: list(today.radar).map((value) => {
-        const radar = rec(value);
-        return {
-          subject: str(radar.subject),
-          label: str(radar.label),
-          count: num(radar.count),
-          unit: str(radar.unit),
-          members: strings(radar.members),
-        };
-      }),
+      radar: readRadar(today.radar),
     },
-    cards: list(body.cards)
-      .map((value) => {
-        const card = rec(value);
-        return {
-          subject: str(card.subject),
-          label: str(card.label),
-          status: str(card.status),
-          headline: typeof card.headline === "number" ? card.headline : str(card.headline),
-          unit: str(card.unit),
-          sub: str(card.sub),
-          lines: list(card.lines).map((line) => ({ k: str(rec(line).k), v: str(rec(line).v), members: strings(rec(line).members) })),
-          members: strings(card.members),
-          onboard: str(card.onboard),
-        };
-      })
-      .filter((card) => enabled.includes(card.subject)),
+    cards: readCards(body.cards, enabled),
     tables,
     trends: {
       activity: {
@@ -341,33 +421,7 @@ export function readKaoyanModel(value: unknown): KaoyanModel {
         })
         .filter((trend) => enabled.includes(trend.subject)),
     },
-    weaknesses: enabled
-      .filter((subject) => subject in weaknesses)
-      .map((subject) => {
-        const weakness = rec(weaknesses[subject]);
-        return {
-          subject,
-          label: str(weakness.label) || subjectLabels[subject] || subject,
-          groups: list(weakness.groups).map((value) => {
-            const group = rec(value);
-            return {
-              title: str(group.title),
-              note: str(group.note),
-              bars: list(group.bars).map((barValue) => {
-                const bar = rec(barValue);
-                return {
-                  label: str(bar.label),
-                  count: num(bar.count),
-                  denominator: num(bar.denominator),
-                  ratio: num(bar.ratio),
-                  unit: str(bar.unit),
-                  members: strings(bar.members),
-                };
-              }),
-            };
-          }),
-        };
-      }),
+    weaknesses: readWeaknesses(body.weaknesses, enabled, subjectLabels),
     weekly: {
       status: str(weekly.status),
       cooldown_days: num(weekly.cooldown_days),
@@ -713,6 +767,12 @@ function readCli(value: unknown): KaoyanCli | null {
   if (typeof value !== "object" || value === null) return null;
   const cli = rec(value);
   return { exitCode: num(cli.exitCode), stdout: str(cli.stdout), stderr: str(cli.stderr) };
+}
+
+/** 结果待核对时先停掉写回，看板其余数据不变。 */
+export function lockKaoyanModel(model: KaoyanModel): KaoyanModel {
+  const full = model.full ?? model;
+  return { ...full, binding: { ...full.binding, writable: false } };
 }
 
 export async function checkKaoyanWorkspace(binding: KaoyanBinding, backup?: string): Promise<string | null> {

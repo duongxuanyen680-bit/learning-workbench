@@ -45,7 +45,7 @@ def handle(request: Any) -> dict[str, Any]:
     known = known_hash if isinstance(known_hash, str) and known_hash != "" else None
 
     from dashboard_core.builder import collect_data
-    from kaoyan_verify import describe, evidence, verify_backup
+    from kaoyan_verify import describe, evidence, exam_scope, pending_repairs, verify_backup
     from dashboard_core.config import resolve_config
 
     try:
@@ -66,13 +66,18 @@ def handle(request: Any) -> dict[str, Any]:
         if request.get("check"):
             check = request["check"]
             proof = evidence(cfg, check["action"], check["body"])
+        unchanged = known is not None and known == input_hash
+        if method != "inspect" and not unchanged:
+            # 官方看板没有这两项，由工作台在同一次读取里补上。
+            model["vocab_repairs"] = pending_repairs(cfg, model)
+            model["exam_scope"] = exam_scope(cfg, model)
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
     summary = summarize(model, input_hash)
     result = {"ok": True, "inspect": summary, "workspace": info, "evidence": proof}
     if method == "inspect":
         return result
-    if known is not None and known == input_hash:
+    if unchanged:
         return {**result, "unchanged": True}
     return {**result, "unchanged": False, "model": model}
 
