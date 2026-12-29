@@ -65,10 +65,11 @@ test("关掉的弹窗立刻不再可用，影子播完就移除", async () => {
       inert: ghost?.inert,
       hidden: ghost?.getAttribute("aria-hidden"),
       ids: ghost?.querySelectorAll("[id]").length,
+      names: ghost?.querySelectorAll("[aria-label], [name], [for]").length,
       focus: document.activeElement?.getAttribute("aria-label"),
     };
   });
-  assert.deepEqual(during, { dialogs: 0, inert: true, hidden: "true", ids: 0, focus: "打开搜索" });
+  assert.deepEqual(during, { dialogs: 0, inert: true, hidden: "true", ids: 0, names: 0, focus: "打开搜索" });
   await until(async () => (await page.locator(".is-leaving").count()) === 0, "ghost removed");
   await context.close();
 });
@@ -200,8 +201,11 @@ test("触屏从左边缘拖出抽屉，往左甩关上", async () => {
   };
   const nav = page.locator("#nav");
   await swipe(6, 206);
-  const mid = await nav.boundingBox();
-  assert.ok(mid.x < 0 && mid.x > -120, `跟手 ${mid.x}`);
+  // 触摸事件按帧处理，慢机器上最后一次移动会晚几帧到。
+  await until(async () => {
+    const { x } = await nav.boundingBox();
+    return x < 0 && x > -120;
+  }, "跟手");
   await touch("touchEnd");
   await page.getByRole("button", { name: "关闭侧栏", exact: true }).waitFor();
   await until(async () => Math.abs((await nav.boundingBox()).x) < 1, "打开");

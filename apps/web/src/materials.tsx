@@ -66,6 +66,7 @@ import { DatabaseTable } from "./database-table";
 import { PageEditor } from "./editor";
 import { HistoryButton } from "./history";
 import { libraryPageId } from "./nav";
+import { dropId } from "./prompt-keyboard-sensor";
 import {
   INDENT,
   ancestorPages,
@@ -625,7 +626,7 @@ export function SidebarPages({ hash, showTree = true, renderGroup }: {
     const offset = event.activatorEvent instanceof KeyboardEvent ? depthOffset.current : Math.round(event.delta.x / INDENT);
     depthOffset.current = 0;
     const activeId = String(event.active.id);
-    const overId = event.over ? String(event.over.id) : activeId;
+    const overId = dropId(event);
     const plan = planMove(index, rows, activeId, overId, offset);
     holdTree();
     if (!plan.ok) {

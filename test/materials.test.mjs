@@ -158,6 +158,36 @@ test("键盘拖动调整顺序后刷新不变", async () => {
   await page.close();
 });
 
+test("方向键之后马上按空格，页面落在眼前的位置", async () => {
+  await createPage("急放甲");
+  await createPage("急放乙");
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  await openLibrary(page);
+  const handle = page.getByRole("button", { name: "拖动急放乙", exact: true });
+  await handle.waitFor();
+  await handle.focus();
+  await page.keyboard.press("Space");
+  await until(() => handle.getAttribute("aria-pressed").then((value) => value === "true"), "picked up");
+  // 行一挪动就按空格，不给落点留更新的时间。
+  await handle.evaluate((element) => {
+    const row = element.closest("[role=treeitem]");
+    const was = row.style.transform;
+    const watch = new MutationObserver(() => {
+      if (row.style.transform !== was) {
+        watch.disconnect();
+        element.dispatchEvent(new KeyboardEvent("keydown", { code: "Space", key: " ", bubbles: true, cancelable: true }));
+      }
+    });
+    watch.observe(row, { attributes: true });
+  });
+  await page.keyboard.press("ArrowUp");
+  await until(async () => {
+    const labels = await treeLabels(page);
+    return labels.indexOf("急放乙") >= 0 && labels.indexOf("急放乙") < labels.indexOf("急放甲");
+  }, "dropped in place");
+  await page.close();
+});
+
 test("键盘把页面拖成子页后刷新仍在父页下", async () => {
   await createPage("嵌套甲");
   await createPage("嵌套乙");

@@ -6,7 +6,7 @@ import { Dialog, DialogCancel } from "./dialog";
 import { Icon } from "./icon";
 import { useThumb } from "./motion";
 import { desktopLabel, pages, personalPages, studyPages } from "./nav";
-import { PromptKeyboardSensor } from "./prompt-keyboard-sensor";
+import { PromptKeyboardSensor, dropId } from "./prompt-keyboard-sensor";
 
 const storageKey = "workbench.sidebar.v1";
 // 网页版没有自定义，只记住收没收起，展开后不留记录。
@@ -215,10 +215,10 @@ function SortableGroup({ group, items, hidden, onChange, onSort }: {
             onDragCancel: () => "已取消移动",
           },
         }}
-        onDragEnd={({ active, over }) => {
-          if (over && active.id !== over.id) {
-            onSort(arrayMove(items, items.indexOf(active.id as Link), items.indexOf(over.id as Link)));
-          }
+        onDragEnd={(event) => {
+          const from = items.indexOf(event.active.id as Link);
+          const to = items.indexOf(dropId(event) as Link);
+          if (to >= 0 && from !== to) onSort(arrayMove(items, from, to));
         }}>
         <SortableContext items={items} strategy={verticalListSortingStrategy}>
           {items.map((id) => (

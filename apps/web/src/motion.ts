@@ -113,10 +113,10 @@ function leave(node: HTMLElement, kind: LeaveKind) {
   }
   const copy = node.cloneNode(true) as HTMLElement;
   copyLiveValues(node, copy);
-  // 影子只是画面，不带业务标记，按标记找元素时不会找到它。
+  // 影子只是画面，不带业务标记和名称。马上重开同一个菜单时，不会同时有两个同名的控件或单选组。
   copy.querySelectorAll("*").forEach((item) => {
     for (const name of item.getAttributeNames()) {
-      if (name === "id" || /^data-(ky|db|page|flip)/.test(name)) {
+      if (/^(id|name|for|aria-label|aria-labelledby)$/.test(name) || /^data-(ky|db|page|flip)/.test(name)) {
         item.removeAttribute(name);
       }
     }
