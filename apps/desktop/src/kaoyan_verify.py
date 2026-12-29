@@ -9,7 +9,8 @@ import sys
 from pathlib import Path
 
 from dashboard_core.builder import BUILDER_VERSION, SKILL_ROOT, collect_data
-from dashboard_core.config import resolve_config
+from dashboard_core.config import EN_EXAM_ALIASES, MATH_EXAM_ALIASES, resolve_config
+from dashboard_core.metrics import build_view_model
 
 SCRIPTS = {
     "major": "kaoyan-major-recite/scripts/review.py",
@@ -114,6 +115,14 @@ def rows(path):
         return list(csv.DictReader(stream))
 
 
+def readable_rows(path):
+    """只用于展示。读不出的文件由看板给出质量提示，不让整个看板打不开。"""
+    try:
+        return rows(path)
+    except (OSError, UnicodeDecodeError):
+        return []
+
+
 def one(records, **identity):
     found = [r for r in records if all(r.get(k) == v for k, v in identity.items())]
     return found[0] if len(found) == 1 else None
@@ -125,6 +134,82 @@ def helpers(subject):
     if script.resolve() != script:
         raise ValueError("技能脚本路径异常")
     return runpy.run_path(str(script))
+
+
+def pending_repairs(cfg, model):
+    """首轮模糊或不会、同一会话还没回炉的词。以评分日志为准，切词和重启都不会丢。
+
+    只看每个词最后一次首轮。到了下次复习日就该重新首轮，不再补上一轮的回炉。
+    """
+    words = [w for w in model["tables"].get("vocab", []) if not w["is_due"]]
+    script = SKILL_ROOT.parent / SCRIPTS["vocab"]
+    if not words or not script.is_file() or script.resolve() != script:
+        return []
+    official = helpers("vocab")
+    normalize = official["normalize_word"]
+    latest, repaired = {}, set()
+    for raw in readable_rows(cfg["stores"]["vocab"] / "review_log.csv"):
+        log = official["normalize_log_row"](raw)
+        word = normalize(log["word"])
+        if log["phase"] == "first":
+            latest[word] = log
+        else:
+            repaired.add((log["session_id"], word))
+    found = []
+    for item in words:
+        word = normalize(item["title"])
+        log = latest.get(word)
+        if log and log["result"] in ("uncertain", "missed") and (log["session_id"], word) not in repaired:
+            found.append({"id": item["id"], "session_id": log["session_id"], "date": log["timestamp"][:10]})
+    return found
+
+
+def exam_scope(cfg, model):
+    """当前卷种的卡片、薄弱点和建议。沿用官方看板的统计，只换传入的题目。
+
+    与周练的 filter_current_exam 一致，未标卷种的题不计入。库里没有其他卷种时返回 None。
+    """
+    profile = cfg["exam_profile"]
+    targets = {"math": (profile.get("math"), MATH_EXAM_ALIASES), "reading": (profile.get("english"), EN_EXAM_ALIASES)}
+    loaded, members, excluded = {}, {}, {}
+    for subject, (target, aliases) in targets.items():
+        items = model["tables"].get(subject)
+        if not target or not items:
+            continue
+        def current(row):
+            value = (row.get("exam") or "").strip()
+            return aliases.get(value, value) == target
+        kept = [row for row in items if current(row)]
+        members[subject] = [row["id"] for row in kept]
+        if len(kept) < len(items):
+            excluded[subject] = len(items) - len(kept)
+        if subject == "math":
+            trend = next((t for t in model["trends"]["subjects"] if t["subject"] == "math"), {})
+            meta = {"scores": [score for score in trend.get("scores", []) if current(score)]}
+        else:
+            meta = {
+                "attempts_count": sum(current(row) for row in readable_rows(cfg["stores"]["reading"] / "attempts.csv")),
+                # 新题型一处错位会带错几空，按 error_group 合成一个事件，与看板一致。
+                "pending_events_count": len({
+                    (r["year"], r["module"], r["unit"], r["variant"],
+                     r["error_group"] if r["module"] == "新题型" and r["error_group"] else "item:" + r["item_no"])
+                    for r in kept if r["needs_review"]}),
+            }
+        loaded[subject] = {"items": kept, "status": "ok", "warnings": [], "events": [], "meta": meta}
+    if not excluded:
+        return None
+    view = build_view_model({**cfg, "enabled_subjects": list(loaded), "weekly_conflicts": []}, loaded,
+                            {"status": "empty", "sheets": [], "cooldown": []})
+    names = {"en1": "英语一", "en2": "英语二"}
+    return {
+        "exams": {s: names.get(targets[s][0], targets[s][0]) for s in loaded},
+        "excluded": excluded,
+        "members": members,
+        "cards": view["cards"],
+        "weaknesses": view["weaknesses"],
+        "suggested": view["today"]["suggested"],
+        "radar": view["today"]["radar"],
+    }
 
 
 def vocab_matches(root, records, counts):

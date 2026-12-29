@@ -5,6 +5,7 @@ import {
   checkKaoyanWorkspace,
   fetchKaoyanModel,
   fetchKaoyanStatus,
+  lockKaoyanModel,
   postKaoyanAction,
   refreshKaoyanModelIfChanged,
   type KaoyanItem,
@@ -13,7 +14,8 @@ import {
   type KaoyanStatus,
 } from "./kaoyan-api";
 import { entryFromItem, KaoyanDrawer, type KaoyanDrawerEntry, type KaoyanWriteContext } from "./kaoyan-drawer";
-import { labelOf, membersFromHash, skillsHref, toneOf } from "./kaoyan-navigation";
+import { examOf, labelOf, membersFromHash, skillsHref, toneOf } from "./kaoyan-navigation";
+import { currentExamModel, ExamScopeSwitch, useExamScope } from "./kaoyan-scope";
 import { StudyDate, TodayView } from "./kaoyan-today";
 import { useThumb } from "./motion";
 
@@ -442,6 +444,11 @@ function KaoyanShell({
   children: (model: KaoyanModel) => ReactNode;
 }) {
   const { load } = data;
+  const scope = useExamScope();
+  const model = useMemo(
+    () => load?.kind !== "ready" ? null : scope === "current" ? currentExamModel(load.model) : load.model,
+    [load, scope],
+  );
   return (
     <div className="sheet ky-sheet" data-ky-view={title}>
       <div className="study-title">
@@ -463,16 +470,16 @@ function KaoyanShell({
       ) : null}
       {load === null ? <p role="status" className="study-loading loading">正在读取考研数据</p> : null}
       {load !== null && load.kind !== "ready" ? <SetupGuide load={load} onSaved={() => void data.reload()} /> : null}
-      {load !== null && load.kind === "ready" ? (
+      {model ? (
         <>
-          {load.model.quality_warnings.length > 0 ? (
+          {model.quality_warnings.length > 0 ? (
             <ul className="ky-warnings" aria-label="数据质量提示">
-              {load.model.quality_warnings.map((warning, index) => (
+              {model.quality_warnings.map((warning, index) => (
                 <li key={index} className="note">{warning}</li>
               ))}
             </ul>
           ) : null}
-          {children(load.model)}
+          {children(model)}
         </>
       ) : null}
     </div>
@@ -626,6 +633,7 @@ function WeaknessView({ model, hash }: { model: KaoyanModel; hash: string }) {
   if (!model.weaknesses.length) return <p className="card">还没有可统计的薄弱点</p>;
   return (
     <div className="ky-stack ky-weakness">
+      <ExamScopeSwitch model={model} />
       <SubjectTabs model={model} subjects={subjects} active={active} allowAll
         onSelect={(id) => { window.location.hash = id ? "#/weak?subject=" + encodeURIComponent(id) : "#/weak"; }} />
       <div className="ky-stack" role="tabpanel" id="subject-panel" aria-labelledby={"subject-tab-" + active}>
@@ -739,6 +747,12 @@ function targetKey(item: KaoyanItem): string {
   if (item.subject === "reading") return JSON.stringify(["reading", f.exam, f.year, f.module, f.unit, f.variant, f.item_no]);
   if (item.subject === "vocab") return JSON.stringify(["vocab", item.title]);
   return item.id;
+}
+
+/** 混有其他卷种时每题标出卷种，待回炉的词也在列表里看得到。 */
+function rowNotes(model: KaoyanModel, row: KaoyanItem): string[] {
+  const exam = model.examScope?.excluded[row.subject] ? examOf(row) : "";
+  return [exam, model.repairs[row.id] ? "待回炉" : "", ...row.flags].filter((text) => text !== "");
 }
 
 function SkillsView({ model, hash, onModel }: { model: KaoyanModel; hash: string; onModel: (model: KaoyanModel) => void }) {
@@ -873,6 +887,11 @@ function SkillsView({ model, hash, onModel }: { model: KaoyanModel; hash: string
             setStatusFilter("");
             setKeyword("");
           }} />
+        <ExamScopeSwitch model={model} subject={activeTab} disabled={writing} onSwitch={() => {
+          setQueue(null);
+          setOpen(null);
+          setStatusFilter("");
+        }} />
       </div>
       <div className="ky-skills-main" tabIndex={-1} ref={listRef} inert={writing}
         id="subject-panel" role={activeTab ? "tabpanel" : undefined}
@@ -934,7 +953,7 @@ function SkillsView({ model, hash, onModel }: { model: KaoyanModel; hash: string
                     >
                       {row.title}
                     </button>
-                    {row.flags.length > 0 ? <span className="note"> {row.flags.join("、")}</span> : null}
+                    {rowNotes(model, row).length > 0 ? <span className="note"> {rowNotes(model, row).join("、")}</span> : null}
                   </td>
                   <td>{row.status}</td>
                   <td className="ky-num">{row.date}</td>
@@ -1017,7 +1036,7 @@ function WeeklySection({
       onModel(result.model);
       setState({ kind: "done", text: result.already ? "此前已处理" : "已生成本周练习" });
     } else {
-      if (result.code === "UNCERTAIN") onModel({ ...model, binding: { ...model.binding, writable: false } });
+      if (result.code === "UNCERTAIN") onModel(lockKaoyanModel(model));
       setState({ kind: "failed", text: result.message });
     }
   }
@@ -1149,7 +1168,7 @@ function PoliticsUpsertForm({ model, onModel }: { model: KaoyanModel; onModel: (
       setState({ kind: "done", text: result.already ? "此前已处理" : "已写入政治记录" });
     } else {
       // 失败保留用户输入。
-      if (result.code === "UNCERTAIN") onModel({ ...model, binding: { ...model.binding, writable: false } });
+      if (result.code === "UNCERTAIN") onModel(lockKaoyanModel(model));
       setState({ kind: "failed", text: result.message });
     }
   }
@@ -1232,7 +1251,7 @@ function MathManifestForm({ model, onModel }: { model: KaoyanModel; onModel: (mo
       onModel(result.model);
       setState({ kind: "done", text: result.already ? "此前已处理" : "已写回数学清单" });
     } else {
-      if (result.code === "UNCERTAIN") onModel({ ...model, binding: { ...model.binding, writable: false } });
+      if (result.code === "UNCERTAIN") onModel(lockKaoyanModel(model));
       setState({ kind: "failed", text: result.message });
     }
   }

@@ -25,6 +25,8 @@
 | B1 查看、写回、刷新、重启只影响选定台账 | 通过 | `kaoyan-actions.test`、`candidate/trial` |
 | B1 写入中换库、超时、重复点击、重新排序、版本冲突 | 通过 | `kaoyan-actions.test` |
 | B1 跨零点 | 通过 | `kaoyan-actions.test` 用不同日期的请求触发 `DATE_CHANGED`，没有等待真实零点 |
+| B1 首轮没掌握后切换词条并重启，仍可回炉，首轮次数和排期不变 | 通过 | `desktop-kaoyan-study-flow`、`kaoyan-study-state.test` |
+| B1 全库与当前卷种的总数、薄弱点和建议题目一致 | 通过 | `desktop-kaoyan-study-flow`、`kaoyan-study-state.test` |
 | B2 单文件登记不能读取旁边文件，断网资源可用 | 通过 | `desktop-html`、`desktop-acceptance` |
 | B2 外部依赖给出原因，失联后可重新定位，错误不泄露内容 | 通过 | `desktop-html` |
 | 真实个人资料的恢复演练 | 未验证 | 须由使用者在副本上完成 |
@@ -36,7 +38,7 @@ A1 至 A5 全部通过后才可试用。启用考研写回还需 B1，启用网�
 
 ## 便携包如何验证
 
-`npm run test:candidate` 把 zip 解压到含中文和空格的路径，核对校验清单和提交号，再对解压出的 `workbench.exe` 运行 9 个桌面套件和 `test/candidate/`。包来自旧提交或未提交的改动时直接失败。结束后再次核对程序目录。
+`npm run test:candidate` 把 zip 解压到含中文和空格的路径，核对校验清单和提交号，再对解压出的 `workbench.exe` 运行 10 个桌面套件和 `test/candidate/`。包来自旧提交或未提交的改动时直接失败。结束后再次核对程序目录。
 
 - 四个套件需要固定测试日期：`desktop-kaoyan`、`desktop-kaoyan-write-ui`、`desktop-m2-acceptance`、`desktop-m3-acceptance`。便携包会忽略测试时钟，因此它们用开发构建运行，其中 M3 另含便携包的冷启动检查。
 - 每日备份用例在便携包上等待真实的 60 秒检查间隔。

@@ -82,6 +82,7 @@ test("今天按到期顺序开题，核对后评分，同轮回炉，下一词�
     assert.equal(operation.inputHash, "hash-a");
     records.push(record);
     data.today.due = [];
+    data.vocab_repairs = record.phase === "first" ? [{ id: "vocab-1", session_id: record.session_id, date: data.as_of }] : [];
     await route.fulfill({ json: { ok: true, action: "vocab-grade", outcome: "written", requestId: operation.requestId, model: data } });
   });
   await page.locator("[data-ky-priority]").waitFor();
