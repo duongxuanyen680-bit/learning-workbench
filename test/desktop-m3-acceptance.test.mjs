@@ -36,9 +36,10 @@ const DASHBOARD_SCRIPTS = path.join(KAOYAN_REPO, "skills", "kaoyan-dashboard", "
 const DASHBOARD_PY = path.join(DASHBOARD_SCRIPTS, "dashboard.py");
 const PY_ENV = { PYTHONDONTWRITEBYTECODE: "1", PYTHONUTF8: "1" };
 const ALL = ["math", "vocab", "reading", "writing", "politics", "major"];
-const ACTIONS = ["vocab-grade", "major-feedback", "reading-redo", "politics-upsert", "math-manifest", "weekly-build"];
+const ACTIONS = ["vocab-grade", "vocab-upsert", "major-feedback", "reading-redo", "politics-upsert", "math-manifest", "weekly-build"];
 const ALLOWLIST = {
   "vocab-grade": "skills/kaoyan-vocab/scripts/review.py",
+  "vocab-upsert": "skills/kaoyan-vocab/scripts/review.py",
   "major-feedback": "skills/kaoyan-major-recite/scripts/review.py",
   "reading-redo": "skills/kaoyan-reading/scripts/stats.py",
   "politics-upsert": "skills/kaoyan-politics/scripts/politics.py",
@@ -263,6 +264,7 @@ const POLITICS_RECORD = {
 
 const BODIES = {
   "vocab-grade": { records: [{ word: "obscure", result: "uncertain", session_id: "m3a-1", phase: "first", quiz_type: "meaning", answer: "", expected: "", error_type: "" }] },
+  "vocab-upsert": { records: [{ word: "tentative", meaning: "试探性的", pos: "adj.", source: "2024-T4" }] },
   "major-feedback": { date: "2026-12-25", batch_id: "m3a-major-1", entries: [{ id: "Q1", rating: "模糊", complete: true, expected_version: 2, issue: "", raw: "" }] },
   "reading-redo": { exam: "en2", year: "2024", module: "新题型", unit: "新题型", variant: "多项对应", item: 41, status: "重做已对" },
   "politics-upsert": { records: [POLITICS_RECORD] },
@@ -413,7 +415,7 @@ function createSessionProcessTracker() {
   return { registerSession, snapshot, ownBridges, ownElectron };
 }
 
-test("M3 硬验收 1：六类写回只经白名单原生 CLI、写后界面回读刷新、冲突拒绝且哈希不变、local-html 403、停用科目零访问", async (t) => {
+test("M3 硬验收 1：七类写回只经白名单原生 CLI、写后界面回读刷新、冲突拒绝且哈希不变、local-html 403、停用科目零访问", async (t) => {
   const tmp = await mkdtemp(path.join(realTmpdir(), "workbench-m3-accept-write-"));
   const sessions = [];
   const tracker = createSessionProcessTracker();
@@ -515,7 +517,7 @@ test("M3 硬验收 1：六类写回只经白名单原生 CLI、写后界面回�
     assert.equal((await modelOf(page)).tables.reading.find((row) => row.id === "reading-0").status, "重做仍错");
     await until(async () => (await page.locator('[data-ky-row="reading-0"] td').nth(1).innerText()).trim() === "重做仍错", "reading 行状态未随回读写回刷新为 重做仍错");
     await drawer.getByRole("button", { name: "关闭", exact: true }).click();
-    await assertUiMatchesCli(page, fixture.profilePath, "六类写回后");
+    await assertUiMatchesCli(page, fixture.profilePath, "七类写回后");
 
     // 3. major 版本冲突经界面：alert 显示 CLI 原文，store 哈希不变
     drawer = await openRow(page, "major", "major-0");
@@ -598,7 +600,7 @@ test("M3 硬验收 1：六类写回只经白名单原生 CLI、写后界面回�
     }
     assert.deepEqual(conflicts, ["VERSION_CONFLICT(ui)", "LOCK_CONFLICT", "RECORD_COUNT", "NOT_CONFIRMED", "MANIFEST_CONFLICT", "LOCK_CONFLICT(math)"]);
 
-    // 5. 舱 3 iframe 从 local-html:// 调六条写回接口 -> 403，夹具不变
+    // 5. 舱 3 iframe 从 local-html:// 调七条写回接口 -> 403，夹具不变
     const fixtureAfterConflicts = await treeSha256(ws);
     const standDir = path.join(tmp, "stand");
     await mkdir(standDir, { recursive: true });
@@ -661,7 +663,7 @@ test("M3 硬验收 1：六类写回只经白名单原生 CLI、写后界面回�
     for (const action of ACTIONS) {
       assert.ok(cliCalls.includes(ALLOWLIST[action]), action + " 的白名单脚本未被审计到：" + JSON.stringify(cliCalls));
     }
-    assert.deepEqual([...new Set(cliCalls)].sort(), Object.values(ALLOWLIST).sort(), "写回 CLI 调用集合应恰为 6 个白名单脚本");
+    assert.deepEqual([...new Set(cliCalls)].sort(), [...new Set(Object.values(ALLOWLIST))].sort(), "写回 CLI 调用集合应恰为 6 个白名单脚本");
     t.diagnostic("硬验收 1：审计到 " + log.length + " 次 Python 调用，其中写回 CLI " + cliCalls.length + " 次，脚本集合 " + JSON.stringify([...new Set(cliCalls)].sort()) + "；冲突 " + JSON.stringify(conflicts));
 
     // 7. 停用科目：politics 停用时写回 403 SUBJECT_DISABLED，且停用目录零访问

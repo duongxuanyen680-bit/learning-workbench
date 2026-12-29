@@ -14,7 +14,7 @@ const fixturesDir = path.join(root, "test", "fixtures", "html-stand");
 const KAOYAN_REPO = resolveKaoyanRepo();
 const PYTHON_BIN = resolvePythonBin();
 const PY_ENV = { PYTHONDONTWRITEBYTECODE: "1", PYTHONUTF8: "1" };
-const ACTIONS = ["vocab-grade", "major-feedback", "reading-redo", "politics-upsert", "math-manifest", "weekly-build"];
+const ACTIONS = ["vocab-grade", "vocab-upsert", "major-feedback", "reading-redo", "politics-upsert", "math-manifest", "weekly-build"];
 
 async function until(check, message, ms = 15000) {
   const deadline = performance.now() + ms;
@@ -185,6 +185,7 @@ function mathManifest() {
 
 const BODIES = {
   "vocab-grade": { records: [{ word: "obscure", result: "uncertain", session_id: "ui-d1", phase: "first", quiz_type: "meaning", answer: "", expected: "", error_type: "" }] },
+  "vocab-upsert": { records: [{ word: "tentative", meaning: "试探性的", pos: "adj.", source: "2024-T4" }] },
   "major-feedback": { date: "2026-12-25", batch_id: "ui-major-d1", entries: [{ id: "Q1", rating: "模糊", complete: true, expected_version: 2, issue: "", raw: "" }] },
   "reading-redo": { exam: "en2", year: "2024", module: "新题型", unit: "新题型", variant: "多项对应", item: 41, status: "重做已对" },
   "politics-upsert": {
@@ -198,7 +199,7 @@ const BODIES = {
   "weekly-build": { now: "2026-12-25" },
 };
 
-test("桌面端舱 2 写回：主框六条 actions 可达、未配置 400 UNCONFIGURED、local-html 六条均 403、真实写回后回读", async () => {
+test("桌面端舱 2 写回：主框七条 actions 可达、未配置 400 UNCONFIGURED、local-html 七条均 403、真实写回后回读", async () => {
   const tmp = await mkdtemp(path.join(os.tmpdir(), "workbench-kaoyan-actions-e2e-"));
   const sessions = [];
   const repoBefore = await treeSha256(KAOYAN_REPO);
@@ -214,7 +215,7 @@ test("桌面端舱 2 写回：主框六条 actions 可达、未配置 400 UNCONF
     for (const hit of await findPycache(skillsRoot)) await rm(hit, { recursive: true, force: true });
     assert.deepEqual(await findPycache(skillsRoot), []);
 
-    // 1. 未配置：六条 actions 在合法 Origin 下到达处理器并返回 400 UNCONFIGURED
+    // 1. 未配置：七条 actions 在合法 Origin 下到达处理器并返回 400 UNCONFIGURED
     const userU = path.join(tmp, "user-unconfigured");
     await prepareUserData(userU, userU);
     let session = await launchDesktopSession({ userDataDir: userU });
@@ -228,7 +229,7 @@ test("桌面端舱 2 写回：主框六条 actions 可达、未配置 400 UNCONF
     assert.equal((await api(session.page, "/api/kaoyan/actions/weekly-build", { method: "GET" })).status, 405);
     await session.close();
 
-    // 2. 已配置：主框真实写回六类，并核对 local-html 403
+    // 2. 已配置：主框真实写回七类，并核对 local-html 403
     const userA = path.join(tmp, "user-a");
     await prepareUserData(userA, userA);
     await writeFile(
@@ -260,7 +261,7 @@ test("桌面端舱 2 写回：主框六条 actions 可达、未配置 400 UNCONF
     assert.match(conflict.body.error.message, /答案版本已变化/);
     const fixtureAfterWrites = await treeSha256(fixture.workspace);
 
-    // 3. 舱 3 iframe 从 local-html:// 对六条 actions 分别 fetch -> 403
+    // 3. 舱 3 iframe 从 local-html:// 对七条 actions 分别 fetch -> 403
     const standDir = path.join(tmp, "stand");
     await mkdir(standDir, { recursive: true });
     const standFile = path.join(standDir, "dashboard.html");

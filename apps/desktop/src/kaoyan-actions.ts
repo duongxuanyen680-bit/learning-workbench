@@ -8,12 +8,13 @@ import os from "node:os";
 import { delimiter, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 /**
- * 舱 2 受控写回：6 个动作各自对应一个白名单内的 skill 原生 CLI。
+ * 舱 2 受控写回：7 个动作各自对应一个白名单内的 skill 原生 CLI。
  * Node 只在 os.tmpdir() 下写临时输入文件，用户工作区的 CSV/JSON/MD 只由这些 CLI 修改。
  */
 
 export type KaoyanActionId =
   | "vocab-grade"
+  | "vocab-upsert"
   | "major-feedback"
   | "reading-redo"
   | "politics-upsert"
@@ -31,6 +32,7 @@ interface ActionSpec {
 
 const ACTIONS: Record<KaoyanActionId, ActionSpec> = {
   "vocab-grade": { script: join("skills", "kaoyan-vocab", "scripts", "review.py"), subject: "vocab" },
+  "vocab-upsert": { script: join("skills", "kaoyan-vocab", "scripts", "review.py"), subject: "vocab" },
   "major-feedback": { script: join("skills", "kaoyan-major-recite", "scripts", "review.py"), subject: "major" },
   "reading-redo": { script: join("skills", "kaoyan-reading", "scripts", "stats.py"), subject: "reading" },
   "politics-upsert": { script: join("skills", "kaoyan-politics", "scripts", "politics.py"), subject: "politics" },
@@ -39,6 +41,9 @@ const ACTIONS: Record<KaoyanActionId, ActionSpec> = {
 };
 
 const VOCAB_FIELDS = ["word", "result", "session_id", "phase", "quiz_type", "answer", "expected", "error_type"];
+// 只录词条本身。掌握等级、次数和复习日期由官方脚本决定。
+const VOCAB_ENTRY_FIELDS = ["word", "meaning", "pos", "source"];
+const VOCAB_ENTRY_LIMIT = 500;
 const READING_EXAMS = ["en1", "en2", "待确认"];
 const READING_MODULES = ["阅读", "完型", "新题型", "翻译"];
 const READING_STATUSES = ["未重做", "重做已对", "重做仍错"];
@@ -101,6 +106,23 @@ export function parseActionRequest(segment: string, body: unknown): ParsedAction
         for (const [key, value] of Object.entries(record)) {
           if (!VOCAB_FIELDS.includes(key) || typeof value !== "string") {
             return bad("评分记录只允许字段 " + VOCAB_FIELDS.join(", ") + "，且值必须是字符串");
+          }
+        }
+      }
+      return { ok: true, action, body };
+    }
+    case "vocab-upsert": {
+      const records = body.records;
+      if (!Array.isArray(records) || records.length === 0 || records.length > VOCAB_ENTRY_LIMIT) {
+        return bad("records 必须是 1 到 " + VOCAB_ENTRY_LIMIT + " 项的数组");
+      }
+      for (const record of records) {
+        if (!isRecord(record) || !nonEmptyString(record.word) || !nonEmptyString(record.meaning)) {
+          return bad("records 每项必须包含字符串 word 与 meaning");
+        }
+        for (const [key, value] of Object.entries(record)) {
+          if (!VOCAB_ENTRY_FIELDS.includes(key) || typeof value !== "string") {
+            return bad("难词录入只允许字段 " + VOCAB_ENTRY_FIELDS.join(", ") + "，且值必须是字符串");
           }
         }
       }
@@ -204,6 +226,11 @@ export function buildCliArgv(
     case "vocab-grade":
       return {
         argv: [scriptPath, "grade-batch", "--input", context.inputPath],
+        input: jsonLines(body.records as unknown[]),
+      };
+    case "vocab-upsert":
+      return {
+        argv: [scriptPath, "upsert", "--input", context.inputPath],
         input: jsonLines(body.records as unknown[]),
       };
     case "major-feedback": {
@@ -541,7 +568,7 @@ export async function runKaoyanAction(
   if (!launch.ok) return { missing: launch.message };
   const tempDir = await mkdtemp(join(os.tmpdir(), "workbench-kaoyan-action-"));
   try {
-    const inputPath = join(tempDir, action === "vocab-grade" || action === "politics-upsert" ? "input.jsonl" : "input.json");
+    const inputPath = join(tempDir, Array.isArray(body.records) ? "input.jsonl" : "input.json");
     const built = buildCliArgv(action, body, scriptPath, {
       inputPath, profilePath: workspace.profile, weeklyOutputDir: workspace.paths.weekly,
     });
