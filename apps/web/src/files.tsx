@@ -3,6 +3,7 @@ import { deleteStoredFile, loadAllFiles, type StoredFile } from "./api";
 import { filesFileId } from "./nav";
 import { editedLabel } from "./page-tree";
 import { UploadJobList, fileContentPath, fileKindLabel, filesFromTransfer, formatBytes, useUploadQueue } from "./uploads";
+import { Dialog, DialogCancel } from "./dialog";
 
 export function FilesPage({ hash }: { hash: string }) {
   const currentId = filesFileId(hash);
@@ -197,36 +198,16 @@ export function FilesPage({ hash }: { hash: string }) {
 }
 
 function ConfirmDelete({ name, onCancel, onConfirm }: { name: string; onCancel: () => void; onConfirm: () => void }) {
-  const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    const dialog = ref.current;
-    if (!dialog) {
-      return;
-    }
-    dialog.showModal();
-    return () => {
-      dialog.close();
-    };
-  }, []);
   return (
-    <dialog
-      ref={ref}
-      aria-labelledby="delete-file-title"
-      onCancel={(event) => {
-        event.preventDefault();
-        onCancel();
-      }}
-    >
+    <Dialog aria-labelledby="delete-file-title" onDismiss={onCancel}>
       <h2 id="delete-file-title">删除文件</h2>
       <p>删除「{name}」后，资料库里不再显示。页面里会标成已删除。</p>
       <div className="dialog-actions">
-        <button type="button" className="ghost hit" onClick={onCancel}>
-          取消
-        </button>
+        <DialogCancel className="ghost hit" />
         <button type="button" className="ghost hit" onClick={onConfirm}>
           删除
         </button>
       </div>
-    </dialog>
+    </Dialog>
   );
 }

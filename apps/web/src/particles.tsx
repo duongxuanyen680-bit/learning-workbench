@@ -18,6 +18,7 @@ export function ParticleField() {
     const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
     const scheme = window.matchMedia("(prefers-color-scheme: dark)");
     let frame = 0;
+    let lastTime = 0;
     let alive = true;
     let width = 0;
     let height = 0;
@@ -33,12 +34,12 @@ export function ParticleField() {
       speckAlpha = scheme.matches ? 0.06 : 0.09;
     };
 
-    const paint = (move: boolean) => {
+    const paint = (seconds: number) => {
       context.clearRect(0, 0, width, height);
-      if (move) {
+      if (seconds > 0) {
         for (const dot of dots) {
-          dot.x = (dot.x + dot.vx + width) % width;
-          dot.y = (dot.y + dot.vy + height) % height;
+          dot.x = (dot.x + dot.vx * seconds + width) % width;
+          dot.y = (dot.y + dot.vy * seconds + height) % height;
         }
       }
       context.fillStyle = ink;
@@ -60,25 +61,26 @@ export function ParticleField() {
       dots = Array.from({ length: Math.max(count, 8) }, () => ({
         x: Math.random() * width,
         y: Math.random() * height,
-        vx: (Math.random() - 0.5) * 0.25 * dpr,
-        vy: (Math.random() - 0.5) * 0.25 * dpr,
+        vx: (Math.random() - 0.5) * 15 * dpr,
+        vy: (Math.random() - 0.5) * 15 * dpr,
       }));
     };
 
-    const tick = () => {
-      if (!alive) {
-        return;
-      }
-      paint(moving());
-      if (moving()) {
-        frame = window.requestAnimationFrame(tick);
-      }
+    const tick = (time: number) => {
+      if (!moving()) return;
+      // 以秒计速，保持原来 60Hz 的速度，长帧后不追赶积压的位移。
+      const elapsed = Math.min(50, time - lastTime);
+      lastTime = time;
+      paint(elapsed / 1000);
+      frame = window.requestAnimationFrame(tick);
     };
 
     const start = () => {
       readInk();
       window.cancelAnimationFrame(frame);
-      tick();
+      paint(0);
+      lastTime = performance.now();
+      if (moving()) frame = window.requestAnimationFrame(tick);
     };
 
     const onResize = () => {

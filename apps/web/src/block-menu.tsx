@@ -19,6 +19,7 @@ import {
   type TemplateSummary,
 } from "./api";
 import { deletedClock, pageLabel } from "./page-tree";
+import { Dialog, DialogCancel } from "./dialog";
 
 export const EditorPageContext = createContext<{ pageId: string; times: ReadonlyMap<string, string> }>({
   pageId: "",
@@ -893,31 +894,12 @@ export function PagePicker({
   onPick: (id: string) => void;
   onClose: () => void;
 }) {
-  const ref = useRef<HTMLDialogElement>(null);
   const [query, setQuery] = useState("");
   const titleId = "move-target-title";
-  useEffect(() => {
-    const dialog = ref.current;
-    if (!dialog) {
-      return;
-    }
-    dialog.showModal();
-    return () => {
-      dialog.close();
-    };
-  }, []);
   const needle = query.trim().toLowerCase();
   const shown = pages.filter((page) => needle === "" || page.label.toLowerCase().includes(needle));
   return (
-    <dialog
-      ref={ref}
-      className="db-dialog"
-      aria-labelledby={titleId}
-      onCancel={(event) => {
-        event.preventDefault();
-        onClose();
-      }}
-    >
+    <Dialog className="db-dialog" aria-labelledby={titleId} onDismiss={onClose}>
       <h2 id={titleId}>{title}</h2>
       <label className="db-field">
         搜索页面
@@ -932,11 +914,9 @@ export function PagePicker({
         ))}
       </div>
       <div className="dialog-actions">
-        <button type="button" className="ghost db-hit" onClick={onClose}>
-          取消
-        </button>
+        <DialogCancel className="ghost db-hit" />
       </div>
-    </dialog>
+    </Dialog>
   );
 }
 

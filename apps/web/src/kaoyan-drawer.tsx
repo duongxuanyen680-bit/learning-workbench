@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useExitTransition } from "./dialog";
 import { copyKaoyanItemToNote, postKaoyanAction, type KaoyanItem, type KaoyanModel, type VocabResult } from "./kaoyan-api";
 import { renderKaoyanMarkdown } from "./kaoyan-markdown";
 
@@ -292,26 +293,36 @@ function DrawerWrite({ write }: { write: KaoyanWriteContext }) {
 }
 
 /** 详情抽屉：渲染/源码切换、默认隐藏答案、单向复制到我的笔记；桌面端传入 write 时附带 vocab/major/reading 受控写回控件。 */
-export function KaoyanDrawer({ entry, onClose, write }: { entry: KaoyanDrawerEntry; onClose: () => void; write?: KaoyanWriteContext }) {
+export function KaoyanDrawer({ entry, closing, onClose, onExited, write }: {
+  entry: KaoyanDrawerEntry;
+  closing: boolean;
+  onClose: () => void;
+  onExited: () => void;
+  write?: KaoyanWriteContext;
+}) {
   const [mode, setMode] = useState<Mode>("rendered");
   const [answerShown, setAnswerShown] = useState(false);
   const [copy, setCopy] = useState<{ kind: "idle" } | { kind: "busy" } | { kind: "done"; id: string } | { kind: "failed" }>({ kind: "idle" });
   const closeRef = useRef<HTMLButtonElement>(null);
+  const drawerRef = useExitTransition<HTMLElement>(closing, onExited);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (closing) return;
     setMode("rendered");
     setAnswerShown(false);
     setCopy({ kind: "idle" });
     closeRef.current?.focus();
-  }, [entry.key]);
+  }, [entry.key, closing]);
 
   useEffect(() => {
+    if (closing) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || document.querySelector("dialog[open]")) return;
+      onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [closing, onClose]);
 
   useEffect(() => {
     void import("katex/dist/katex.min.css");
@@ -331,7 +342,7 @@ export function KaoyanDrawer({ entry, onClose, write }: { entry: KaoyanDrawerEnt
   }
 
   return (
-    <aside className="ky-drawer" role="dialog" aria-modal="false" aria-labelledby="ky-drawer-title" data-ky-drawer>
+    <aside ref={drawerRef} inert={closing} className="ky-drawer" role="dialog" aria-modal="false" aria-labelledby="ky-drawer-title" data-ky-drawer>
       <div className="ky-drawer-head">
         <div className="ky-drawer-titles">
           <p className="note">{entry.subjectLabel}</p>
@@ -348,7 +359,7 @@ export function KaoyanDrawer({ entry, onClose, write }: { entry: KaoyanDrawerEnt
           ))}
         </ul>
       ) : null}
-      {write ? <DrawerWrite write={write} /> : null}
+      {write ? <DrawerWrite key={entry.key} write={write} /> : null}
       <div className="ky-drawer-tools" role="group" aria-label="显示方式">
         <button type="button" className="ghost hit" aria-pressed={mode === "rendered"} onClick={() => setMode("rendered")}>
           渲染

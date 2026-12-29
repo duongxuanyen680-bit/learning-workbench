@@ -173,7 +173,13 @@ components:
 - **提示** `role="alert"`：`card` 底 + 圆角，文案直说发生了什么和怎么办。`role="status"` 用 muted 文字。
 - **浮层**（菜单、对话框）：`page` 底、12px 圆角、上文的浅阴影，Esc 关闭，焦点困在内部、关闭后回到触发处。
 
-**动效**：只动画 `transform` 和 `opacity`；`ease-out`，150–250ms；入场可约 100ms 交错，退场 150ms；按下缩放 0.96（不低于 0.95）；高频操作（打字、切换侧栏项）不加动画；禁止 `transition: all`；必须包在 `prefers-reduced-motion: no-preference` 里，`reduce` 时关掉。（现有开关 160ms `linear`，下次改成 ease-out。）
+**动效**
+
+- 只过渡 `transform` 和 `opacity`，禁止 `transition: all`。用 `--ease-out`（`cubic-bezier(0.23, 1, 0.32, 1)`）快速响应、平缓收尾。所有过渡放进 `prefers-reduced-motion: no-preference`，`reduce` 时直接显示终态。
+- `--motion-fast` 150ms 用于开关、进度、按压、答案展开和写回反馈。按下缩放至 0.96（不低于 0.95），禁用控件和拖动手柄不缩放。成功和错误沿用原位的 `role="status"` 和 `role="alert"`。
+- `--motion-surface` 200ms 用于菜单、浮层和遮罩。窄屏侧栏保留双向 200ms `ease-out`，收起时立即禁止交互，结束后隐藏。
+- `--motion-panel` 250ms 用于普通对话框和抽屉入场。对话框从中心展开，题解抽屉从右侧移入 16px，≤1000px 时从下方移入 8px。点击取消对话框、关闭题解抽屉时用 `--motion-fast` 退场，期间禁止交互。Esc 和键盘取消对话框立即释放焦点，提交、跳转不等待动效。
+- 输入、快捷搜索、切换侧栏项和连续切题保持即时。列表按组显示，避免逐行延迟和刷新时反复播放。
 
 ## Do's and Don'ts
 

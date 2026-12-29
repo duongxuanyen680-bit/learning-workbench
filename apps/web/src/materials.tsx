@@ -57,7 +57,7 @@ import {
   type TemplateSummary,
 } from "./api";
 import { PageBlockMenu, PageMark, PagePicker, TemplateInsertMenu } from "./block-menu";
-import { DatabaseTable, Modal } from "./database-table";
+import { DatabaseTable } from "./database-table";
 import { PageEditor } from "./editor";
 import { HistoryButton } from "./history";
 import { libraryPageId } from "./nav";
@@ -74,6 +74,7 @@ import {
   visibleRows,
   type PageIndex,
 } from "./page-tree";
+import { Dialog, DialogCancel, Modal } from "./dialog";
 
 const CYCLE = "不能把页面移到它自己或子页面下面";
 
@@ -2147,36 +2148,16 @@ function ConfirmPurge({
   onCancel: () => void;
   onConfirm: () => void;
 }) {
-  const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    const dialog = ref.current;
-    if (!dialog) {
-      return;
-    }
-    dialog.showModal();
-    return () => {
-      dialog.close();
-    };
-  }, []);
   return (
-    <dialog
-      ref={ref}
-      aria-labelledby="purge-title"
-      onCancel={(event) => {
-        event.preventDefault();
-        onCancel();
-      }}
-    >
+    <Dialog aria-labelledby="purge-title" onDismiss={onCancel}>
       <h2 id="purge-title">彻底删除</h2>
       <p>彻底删除「{label}」后不能恢复。{withPages ? "下面的页面会一起删掉。" : null}</p>
       <div className="dialog-actions">
-        <button type="button" className="ghost" onClick={onCancel}>
-          取消
-        </button>
+        <DialogCancel />
         <button type="button" className="ghost" onClick={onConfirm}>
           彻底删除
         </button>
       </div>
-    </dialog>
+    </Dialog>
   );
 }

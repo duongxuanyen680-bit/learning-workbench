@@ -685,6 +685,7 @@ export function KaoyanWeaknessPage() {
 // ---------- 技能题库 ----------
 
 type SortKey = "default" | "date-desc" | "date-asc" | "title";
+type DrawerSelection = { kind: "item"; id: string } | { kind: "entry"; entry: KaoyanDrawerEntry };
 
 function majorPlanIdFor(model: KaoyanModel, item: KaoyanItem): string | undefined {
   if (item.subject !== "major") return undefined;
@@ -710,7 +711,8 @@ function SkillsView({ model, hash, onModel }: { model: KaoyanModel; hash: string
   const [statusFilter, setStatusFilter] = useState("");
   const [sort, setSort] = useState<SortKey>("default");
   // 抽屉记住条目 id，写回后 model 更新时抽屉里的状态、版本随之更新。
-  const [open, setOpen] = useState<{ kind: "item"; id: string } | { kind: "entry"; entry: KaoyanDrawerEntry } | null>(null);
+  const [open, setOpen] = useState<(DrawerSelection & { closing?: boolean }) | null>(null);
+  const drawerTrigger = useRef<HTMLButtonElement | null>(null);
 
   const subjectOf = useMemo(() => {
     const map = new Map<string, string>();
@@ -745,8 +747,19 @@ function SkillsView({ model, hash, onModel }: { model: KaoyanModel; hash: string
     return filtered;
   }, [rows, keyword, statusFilter, sort, memberKey]);
 
-  const closeDrawer = useCallback(() => setOpen(null), []);
-  const openWeekly = useCallback((entry: KaoyanDrawerEntry) => setOpen({ kind: "entry", entry }), []);
+  const closeDrawer = useCallback(() => {
+    setOpen((current) => current && { ...current, closing: true });
+  }, []);
+  const afterClose = useCallback(() => {
+    setOpen(null);
+    // 减少动态时焦点可能仍在抽屉里。退场中用户已移到别处则保留其选择。
+    const active = document.activeElement;
+    if (active === document.body || active?.closest("[data-ky-drawer]")) drawerTrigger.current?.focus();
+  }, []);
+  function openDrawer(selection: DrawerSelection, trigger: HTMLButtonElement) {
+    drawerTrigger.current = trigger;
+    setOpen(selection);
+  }
 
   const openItem =
     open?.kind === "item"
@@ -829,7 +842,7 @@ function SkillsView({ model, hash, onModel }: { model: KaoyanModel; hash: string
                     <button
                       type="button"
                       className="ky-row-button"
-                      onClick={() => setOpen({ kind: "item", id: row.id })}
+                      onClick={(event) => openDrawer({ kind: "item", id: row.id }, event.currentTarget)}
                     >
                       {row.title}
                     </button>
@@ -845,9 +858,15 @@ function SkillsView({ model, hash, onModel }: { model: KaoyanModel; hash: string
         </div>
         {activeTab === "politics" ? <PoliticsUpsertForm onModel={onModel} /> : null}
         {activeTab === "math" ? <MathManifestForm onModel={onModel} /> : null}
-        <WeeklySection model={model} onOpen={openWeekly} onModel={onModel} />
+        <WeeklySection
+          model={model}
+          onOpen={(entry, trigger) => openDrawer({ kind: "entry", entry }, trigger)}
+          onModel={onModel}
+        />
       </div>
-      {entry ? <KaoyanDrawer entry={entry} onClose={closeDrawer} write={write} /> : null}
+      {entry ? (
+        <KaoyanDrawer entry={entry} closing={open?.closing === true} onClose={closeDrawer} onExited={afterClose} write={write} />
+      ) : null}
     </div>
   );
 }
@@ -855,7 +874,8 @@ function SkillsView({ model, hash, onModel }: { model: KaoyanModel; hash: string
 type FormWriteState = { kind: "idle" } | { kind: "busy" } | { kind: "done"; text: string } | { kind: "failed"; text: string };
 
 function WriteFeedback({ state }: { state: FormWriteState }) {
-  if (state.kind === "busy") return <p role="status">正在写回</p>;
+  // 结果单独挂载，避免沿用“正在写回”的节点而跳过入场过渡。
+  if (state.kind === "busy") return <p key="busy" role="status">正在写回</p>;
   if (state.kind === "done") {
     return (
       <p role="status" data-ky-write-done>
@@ -879,7 +899,7 @@ function WeeklySection({
   onModel,
 }: {
   model: KaoyanModel;
-  onOpen: (entry: KaoyanDrawerEntry) => void;
+  onOpen: (entry: KaoyanDrawerEntry, trigger: HTMLButtonElement) => void;
   onModel: (model: KaoyanModel) => void;
 }) {
   const weekly = model.weekly;
@@ -921,7 +941,7 @@ function WeeklySection({
                 <button
                   type="button"
                   className="ky-row-button"
-                  onClick={() =>
+                  onClick={(event) =>
                     onOpen({
                       key: sheet.id + ":" + (item.uid || String(index)),
                       title: item.title || "周复盘题",
@@ -930,7 +950,7 @@ function WeeklySection({
                       stem: item.prompt,
                       body: item.answer_note,
                       bodyLabel: "答案",
-                    })
+                    }, event.currentTarget)
                   }
                 >
                   {item.title || item.uid}
