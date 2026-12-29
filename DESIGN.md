@@ -83,6 +83,7 @@ spacing:
   main-x: 56px
   bar: 44px
   side: 220px
+  side-rail: 64px
   sheet: 880px
 components:
   sidebar-item:
@@ -128,7 +129,7 @@ components:
 - **line `#e6e5e1`**：仅用于 1px 分隔线（侧栏右缘、顶栏下缘、表格行）。能用留白分开的就不画线。
 - **text `#1f1f1f` / muted `#5f5e5a`**：正文深灰、次要信息灰。`ink #000000` 只是重点色的默认值，文字不用纯黑。
 - **accent / on-accent**：CSS 变量 `--accent`、`--on-accent`（另有派生的 `--accent-ink` 用于描边，由 `accent.ts` 按页面底色算出）。值只接受 `#rrggbb`，按用户存在服务器。`--on-accent` 自动取黑或白。**重点色只能用在：主按钮、focus 环、链接、选中态（如开关打开）。** 其它地方一律中性色。
-- **深色模式**：`prefers-color-scheme: dark` 时换成 `dark-*` 这组值；新组件必须两套都看过。
+- **深色模式**默认跟随系统。桌面顶栏可以切换配色，选回系统当前配色时恢复跟随。根节点的 `data-theme` 让正文、编辑器和重点色一起切换。两套配色都要检查。
 - **科目色**：棕红橙黄绿蓝各有浅色和深色一对（`subject-*` / `dark-subject-*`）。同一枚色块兼作文字色，两套都要过 4.5:1。灰色复用 `muted` / `dark-muted`。默认色块不填色，只用 `line` 描边。不复用编辑器高亮黄，那枚黄在白底上不到 4.5:1。逾期红 `overdue` 先入库，倒计时界面留到下一步。
 - `--tone-1..4` 是仪表盘旧的装饰色，新界面不要再用。
 
@@ -143,28 +144,43 @@ components:
 
 - 外壳：顶栏高 `bar 44px`，侧栏宽 `side 220px`（≤1000px 时 188，≤760px 时 152，≤560px 时侧栏变为下拉覆盖层）。
 - 正文 `main` 内边距 48/56/80，内容最大宽 `sheet 880px`（设置页 720px）。
-- 仪表盘：`grid-template-columns: repeat(auto-fill, minmax(240px, 1fr))`，间距 16px，宽屏下即三列 12px 圆角卡片。
+- 网页版仪表盘：`grid-template-columns: repeat(auto-fill, minmax(240px, 1fr))`，间距 16px，宽屏下即三列 12px 圆角卡片。
 - 间距刻度：2 / 8 / 12 / 16 / 48 为主，不用随手写的奇数值。
 - 点击区域：桌面 ≥ 40px，触屏 ≥ 44px（视觉可以小，热区用 padding 或伪元素补足）。
+
+### 桌面学习工作区
+
+- 桌面端默认展开侧栏。收起时保留 `side-rail 64px` 图标栏，也可选择完全隐藏。图标按钮保留名称、悬停提示和 44px 点击区域。窄窗沿用下拉菜单，切换窗口大小时保留宽窗偏好。
+- 分组标题可单独折叠。长目录在搜索和底部工具之间滚动。设置与自定义始终保留，其他常用入口可按组排序或隐藏。自定义面板中点击保存后应用更改，取消或按 Esc 放弃本次修改。
+- 首页根据连接状态进入「今天」或「开始使用」。首屏用一块通栏任务区给出第一步。书本山景线描随文字颜色变化，只在起始区域出现，宽度不超过 760px 时隐藏。
+- 「今天」下方按任务和统计分两栏，宽度不超过 940px 时收为一栏，复盘建议排在足迹前面。「今天」默认展示近 7 天的记录，「学习趋势」默认展示多周热力图。前者按科目排列，周复盘单列记录。后者用正文色和页面底色混合后的灰阶表示每天有记录的科目数。两者都显示当前日期及科目，支持鼠标、触屏与方向键选择。
+- 题库详情与列表并排。宽度不超过 1000px 时优先显示详情，保留来源与前后切题。关闭后回到列表中的对应条目。
+- 专注复习隐藏侧栏和题目列表，正文最大宽度 720px，与设置页相同。横条指示当前题号，圆环只用于显示已完成的计划占比。各科概况的小折线按单科近 14 天的最大值缩放，只比较本科的变化。
+- 宽度不超过 560px 时，已连接的四个复习视图使用独立底栏，点击区域高 52px。输入和查看详情时收起。底栏允许使用半透明卡片底色，减少透明度或强制颜色时保持实色。
+- 搜索面板用分组与图标区分工作台入口和笔记、文件。输入行作为一个整体显示 2px 内描边，避免在对话框外缘裁切。科目标签共用一个 Tab 停靠点，按方向键浏览，确认后才切换。
+
+### 本轮组件参考
+
+- 参照 [shadcn/ui Command](https://github.com/shadcn-ui/ui/blob/main/apps/v4/registry/new-york-v4/ui/command.tsx) 的分组、当前项和快捷键提示，以及 [Empty](https://github.com/shadcn-ui/ui/blob/main/apps/v4/registry/new-york-v4/ui/empty.tsx) 的空态结构。共用图标、标题、说明与可选操作。
+- 参照 [Radix Tabs](https://github.com/radix-ui/primitives/blob/main/packages/react/tabs/src/tabs.tsx) 的手动激活模式和 [Recharts Tooltip](https://github.com/recharts/recharts/blob/main/src/component/Tooltip.tsx) 的当前数据点反馈。足迹的明细放在图下，避免悬浮提示遮住相邻日期。
+- 采用 [Impeccable 的布局检查方法](https://github.com/pbakaus/impeccable/blob/main/.agents/skills/impeccable/reference/layout.md)，按任务优先级复核阅读顺序和密度。交互统一用本项目的 React、CSS、内联 SVG 实现。
 
 ## Elevation & Depth
 
 - 默认是平的：面与面靠底色差区分，不靠阴影。
 - 阴影只给浮层：弹出菜单、下拉、对话框、拖拽中的项。用柔和、向下偏移的浅阴影（参照现有 `0 18px 40px rgba(31, 31, 31, 0.05)`，深色模式 `rgba(0, 0, 0, 0.18)`），不加大模糊冒充层级。
-- 已知偏差：当前 `.card` 带这道阴影和 1px 边框，下次动仪表盘时去掉阴影、边框淡化或去掉。
 
 ## Shapes
 
-- 圆角刻度 **4 / 6 / 8 / 12**：4 小标记（`rounded.xs`，CSS 里尚未使用）、6 小块（品牌标）、8 侧栏项/输入框/按钮类控件、12 卡片和列表容器；`999px` 胶囊只给主按钮、徽标、开关。
+- 圆角刻度 **4 / 6 / 8 / 12**：4 小标记（例如学习足迹的色块）、6 小块（品牌标）、8 侧栏项/输入框/按钮类控件、12 卡片和列表容器；`999px` 胶囊只给主按钮、徽标、开关。
 - 同心圆角：外层圆角 = 内层圆角 + 内边距。
 - 图标：线性细图标，`stroke-width: 1.6`、`stroke: currentColor`、圆角端点，不填充。小图标不硬放大，要强调就套一块浅灰圆角底。不用 emoji 当图标。
-- 已知偏差：`.card` 现为 14px、提示框 10px，下次改动时收敛到 12px。
 
 ## Components
 
 每个组件都要写清并实现五种状态：**hover、focus（`:focus-visible` 2px 重点色描边，偏移 3px）、empty、loading、error**。
 
-- **侧栏项** `sidebar-item`：32px 高、8px 圆角、muted 文字；hover/选中 → `hover` 底 + text 色，选中再加粗 600。空：显示一行 muted 引导文字和“新建”入口。
+- **侧栏项** `sidebar-item`：网页版高 32px，桌面应用的导航项至少 40px，触屏至少 44px。使用 8px 圆角和 muted 文字，悬停与选中时改用 `hover` 底和 text 色，选中再加粗 600。空列表显示一行 muted 引导文字和“新建”入口。
 - **卡片** `card`：`card` 底、12px 圆角、16px 内边距，不带阴影。加载：骨架块用 `hover` 色，不转圈。错误：卡片内一行说明 + 重试文字链接。
 - **主按钮** `button-primary`：唯一填色的按钮，`accent` 底 + `on-accent` 字，36px 高、胶囊形。**每个视图最多一个。** 次要操作用无填充的文字按钮或浅灰底按钮，再次要用链接。
 - **列表 / 表格**（资料库、垃圾箱）：行间用 `line` 1px 分隔，行 hover 用 `hover` 底；表头 12–14px muted，与列内容同一对齐方式；数字和时间列 tabular-nums 右对齐。空：居中一句说明 + 一个动作。

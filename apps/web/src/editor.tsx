@@ -1,3 +1,4 @@
+import { SchemeContext } from "./appearance";
 import {
   BLOCK_TYPES,
   MAX_BLOCK_OPS,
@@ -32,7 +33,6 @@ import {
   createReactInlineContentSpec,
   SourceBlockWithPreview,
   useCreateBlockNote,
-  usePrefersColorScheme,
   type SideMenuProps,
 } from "@blocknote/react";
 import { BlockNoteView } from "@blocknote/ariakit";
@@ -1315,7 +1315,7 @@ function EditorSession({
     },
     [],
   );
-  const scheme = usePrefersColorScheme();
+  const scheme = useContext(SchemeContext);
   const [alert, setAlert] = useState<string | null>(null);
   const [attach, setAttach] = useState<{ databaseId: string } | null>(null);
   const [saved, setSaved] = useState(false);

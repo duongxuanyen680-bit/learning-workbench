@@ -1,3 +1,4 @@
+import { EmptyState } from "./empty-state";
 import { useEffect, useRef, useState, type ChangeEvent, type DragEvent as ReactDragEvent } from "react";
 import { deleteStoredFile, loadAllFiles, type StoredFile } from "./api";
 import { filesFileId } from "./nav";
@@ -123,7 +124,7 @@ export function FilesPage({ hash }: { hash: string }) {
   return (
     <div className="sheet library-sheet" onDragOver={onDragOver} onDrop={onDrop}>
       <div className="library-head">
-        <h1>资料库</h1>
+        <h1>{window.workbenchDesktop?.available ? "文件库" : "资料库"}</h1>
         {rows !== null && rows.length > 0 ? uploadButton : null}
       </div>
       <UploadJobList jobs={queue.jobs} />
@@ -146,10 +147,9 @@ export function FilesPage({ hash }: { hash: string }) {
       ) : null}
       {actionError ? <p role="alert">{actionError}</p> : null}
       {rows !== null && rows.length === 0 ? (
-        <div className="files-empty">
-          <p className="note">还没有文件</p>
+        <EmptyState icon="files" title="还没有文件" detail="把文件拖到这里，或上传 PDF、图片和文档。">
           {uploadButton}
-        </div>
+        </EmptyState>
       ) : null}
       {failed && rows === null ? <div className="files-empty">{uploadButton}</div> : null}
       {rows !== null && rows.length > 0 ? (

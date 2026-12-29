@@ -476,8 +476,11 @@ test("硬验收 3+4：点击打开三份本地 HTML 且相对资源生效，展�
       assert.equal(res.ok, false, `${key} 必须失败: ${JSON.stringify(res)}`);
       assert.ok(res.status === 403 || res.status === "FETCH_THREW", `${key} 状态异常: ${res.status}`);
     }
-    for (const key of ["dotdot", "encodedDotdot", "encodedDotdotSlash"]) {
-      assert.equal(report[key].status, 404, `${key} 应为 404: ${JSON.stringify(report[key])}`);
+    // 浏览器归一化后的 .txt 路径由后缀白名单拒绝。编码斜杠保留到路径校验阶段。
+    const expectedStatus = { dotdot: 403, encodedDotdot: 403, encodedDotdotSlash: 404 };
+    for (const [key, status] of Object.entries(expectedStatus)) {
+      assert.equal(report[key].ok, false, `${key} 必须失败: ${JSON.stringify(report[key])}`);
+      assert.equal(report[key].status, status, `${key} 应为 ${status}: ${JSON.stringify(report[key])}`);
       assert.equal(report[key].leaked, false, `${key} 泄露了根外内容`);
     }
     assert.equal(report.symlinkEscape.status, 403, `symlinkEscape（.txt）应为 403: ${JSON.stringify(report.symlinkEscape)}`);

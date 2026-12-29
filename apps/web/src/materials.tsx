@@ -1,3 +1,4 @@
+import { EmptyState } from "./empty-state";
 import {
   DndContext,
   KeyboardSensor,
@@ -132,7 +133,7 @@ type PageStore = {
 
 const PageContext = createContext<PageStore | null>(null);
 
-function usePages(): PageStore {
+export function usePages(): PageStore {
   const store = useContext(PageContext);
   if (!store) {
     throw new Error("pages");
@@ -406,7 +407,11 @@ function pageHref(id: string): string {
   return `#/library/${encodeURIComponent(id)}`;
 }
 
-export function SidebarPages({ hash }: { hash: string }) {
+export function SidebarPages({ hash, showTree = true, renderGroup }: {
+  hash: string;
+  showTree?: boolean;
+  renderGroup?: (id: "tree" | "favorites", children: ReactNode, count: number) => ReactNode;
+}) {
   const store = usePages();
   const { index, favorites, status, problem } = store;
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
@@ -616,70 +621,74 @@ export function SidebarPages({ hash }: { hash: string }) {
 
   const firstId = rows[0]?.id ?? null;
 
+  const tree = showTree && status === "ready" && rows.length > 0 ? (
+    <DndContext
+      sensors={sensors}
+      collisionDetection={closestCenter}
+      accessibility={{ announcements: dragAnnouncements, screenReaderInstructions: dragInstructions }}
+      onDragStart={() => {
+        depthOffset.current = 0;
+        setNotice(null);
+      }}
+      onDragEnd={onDragEnd}
+      onDragCancel={() => {
+        depthOffset.current = 0;
+      }}
+    >
+      <SortableContext items={rows.map((row) => row.id)} strategy={verticalListSortingStrategy}>
+        <div role="tree" aria-label="页面树" onKeyDown={onTreeKeyDown}>
+          {index.roots.map((id) => (
+            <TreeBranch
+              key={id}
+              id={id}
+              depth={0}
+              index={index}
+              collapsed={collapsed}
+              toggle={toggle}
+              menuId={menuId}
+              setMenuId={setMenuId}
+              menuRef={menuRef}
+              renamingId={renamingId}
+              setRenamingId={setRenamingId}
+              activeItem={activeItem ?? firstId}
+              currentId={currentId}
+              skipBlur={skipBlur}
+              onCreateChild={onCreateChild}
+              commitRename={commitRename}
+              onTrash={onTrash}
+              onFavorite={onFavorite}
+              onDepthKey={(code) => {
+                if (code === "ArrowRight") {
+                  depthOffset.current += 1;
+                } else if (code === "ArrowLeft") {
+                  depthOffset.current -= 1;
+                }
+              }}
+            />
+          ))}
+        </div>
+      </SortableContext>
+    </DndContext>
+  ) : null;
+  const favoriteLinks = favorites.map((page) => (
+    <a key={page.id} href={pageHref(page.id)} aria-label={pageLabel(page.title)} aria-current={page.id === currentId ? "page" : undefined}>
+      <PageGlyph />
+      <span className="side-title" data-label={pageLabel(page.title)} />
+    </a>
+  ));
   return (
     <>
       {status === "loading" ? <p className="side-note" role="status">正在读取</p> : null}
       {problem ? <p className="side-note" role="alert">{problem}</p> : null}
       {notice ? <p className="side-note" role="alert">{notice}</p> : null}
-      {status === "ready" && rows.length > 0 ? (
-        <DndContext
-          sensors={sensors}
-          collisionDetection={closestCenter}
-          accessibility={{ announcements: dragAnnouncements, screenReaderInstructions: dragInstructions }}
-          onDragStart={() => {
-            depthOffset.current = 0;
-            setNotice(null);
-          }}
-          onDragEnd={onDragEnd}
-          onDragCancel={() => {
-            depthOffset.current = 0;
-          }}
-        >
-          <SortableContext items={rows.map((row) => row.id)} strategy={verticalListSortingStrategy}>
-            <div role="tree" aria-label="页面树" onKeyDown={onTreeKeyDown}>
-              {index.roots.map((id) => (
-                <TreeBranch
-                  key={id}
-                  id={id}
-                  depth={0}
-                  index={index}
-                  collapsed={collapsed}
-                  toggle={toggle}
-                  menuId={menuId}
-                  setMenuId={setMenuId}
-                  menuRef={menuRef}
-                  renamingId={renamingId}
-                  setRenamingId={setRenamingId}
-                  activeItem={activeItem ?? firstId}
-                  currentId={currentId}
-                  skipBlur={skipBlur}
-                  onCreateChild={onCreateChild}
-                  commitRename={commitRename}
-                  onTrash={onTrash}
-                  onFavorite={onFavorite}
-                  onDepthKey={(code) => {
-                    if (code === "ArrowRight") {
-                      depthOffset.current += 1;
-                    } else if (code === "ArrowLeft") {
-                      depthOffset.current -= 1;
-                    }
-                  }}
-                />
-              ))}
-            </div>
-          </SortableContext>
-        </DndContext>
-      ) : null}
-      <section aria-label="收藏">
-        <p className="side-label">收藏</p>
-        {favorites.length === 0 ? <p className="side-note">还没有收藏</p> : null}
-        {favorites.map((page) => (
-          <a key={page.id} href={pageHref(page.id)} aria-label={pageLabel(page.title)} aria-current={page.id === currentId ? "page" : undefined}>
-            <PageGlyph />
-            <span className="side-title" data-label={pageLabel(page.title)} />
-          </a>
-        ))}
-      </section>
+      {tree && renderGroup ? renderGroup("tree", tree, rows.length) : tree}
+      {renderGroup ? renderGroup("favorites", favoriteLinks, favorites.length) : (
+        <section aria-label="收藏">
+          <p className="side-label">收藏</p>
+          {favorites.length === 0 ? <p className="side-note">还没有收藏</p> : null}
+          {favoriteLinks}
+        </section>
+      )}
     </>
   );
 }
@@ -1129,7 +1138,7 @@ function LibraryList() {
   return (
     <div className="sheet library-sheet">
       <div className="library-head">
-        <h1>资料</h1>
+        <h1>{window.workbenchDesktop?.available ? "我的笔记" : "资料"}</h1>
         <div className="library-create" ref={templateRef}>
           <button type="button" className="primary" disabled={busy} onClick={() => void onCreate()}>
             新建页面
@@ -1199,7 +1208,11 @@ function LibraryList() {
       {store.problem ? <p role="alert">{store.problem}</p> : null}
       {failed ? <p role="alert">没能新建页面</p> : null}
       {store.status === "ready" && tableRows.length === 0 ? (
-        <p className="note">{filter === "favorites" ? "还没有收藏" : "还没有页面"}</p>
+        filter === "favorites" ? (
+          <EmptyState icon="library" title="还没有收藏" detail="收藏常用笔记后，可以从这里快速打开。">
+            <button className="ghost hit" type="button" onClick={() => setFilter("all")}>查看全部笔记</button>
+          </EmptyState>
+        ) : <EmptyState icon="library" title="还没有页面" detail="新建一页笔记，或导入已有的 Markdown 文件。" />
       ) : null}
       {store.status === "ready" && tableRows.length > 0 ? (
         <table className="pages">
@@ -1729,7 +1742,10 @@ function PageDetail({ id }: { id: string }) {
   return (
     <div className="sheet library-sheet">
       <nav className="crumb" aria-label="面包屑">
-        <a href="#/library">资料</a>
+        {window.workbenchDesktop?.available && window.history.state?.fromSkills ? (
+          <button type="button" className="ghost hit" onClick={() => window.history.back()}>返回题库</button>
+        ) : null}
+        <a href="#/library">{window.workbenchDesktop?.available ? "我的笔记" : "资料"}</a>
         {ancestors.map((item) => (
           <span key={item.id}>
             <span aria-hidden="true">/</span>
