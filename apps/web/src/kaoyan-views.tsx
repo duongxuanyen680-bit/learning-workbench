@@ -713,7 +713,9 @@ export function KaoyanWeaknessPage({ data, hash }: { data: KaoyanData; hash: str
 
 type SortKey = "default" | "date-desc" | "date-asc" | "title";
 type DrawerSelection = { kind: "item"; id: string } | { kind: "entry"; entry: KaoyanDrawerEntry };
-type ResumeItem = { id: string; keyword: string; statusFilter: string; sort: SortKey };
+/** 行号会在写回后变化，题目标识可能有几行相同，两个都记。 */
+type QueueEntry = { id: string; key: string };
+type ResumeItem = { id: string; keyword: string; statusFilter: string; sort: SortKey; queue: QueueEntry[] | null };
 
 function majorPlanIdFor(model: KaoyanModel, item: KaoyanItem): string | undefined {
   if (item.subject !== "major") return undefined;
@@ -757,6 +759,8 @@ function SkillsView({ model, hash, onModel }: { model: KaoyanModel; hash: string
     // 抽屉记住题目本身而不是行号，写回后 model 更新时抽屉里的状态、版本随之更新。
     () => initial ? { kind: "item", id: targetKey(initial) } : null,
   );
+  // 评分可能让当前题不再符合筛选或换了排序位置。写回后固定原来的题目顺序，关闭题目或改筛选时再恢复。
+  const [queue, setQueue] = useState<QueueEntry[] | null>(resume?.queue ?? null);
   const [focused, setFocused] = useState(false);
   const [writing, setWriting] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
@@ -777,7 +781,7 @@ function SkillsView({ model, hash, onModel }: { model: KaoyanModel; hash: string
   function openNote(href: string) {
     // 只在当前历史记录中记住筛选和题号，笔记副本不存题库状态。
     if (open?.kind === "item") {
-      const reviewItem: ResumeItem = { id: open.id, keyword, statusFilter, sort };
+      const reviewItem: ResumeItem = { id: open.id, keyword, statusFilter, sort, queue };
       window.history.replaceState({ ...window.history.state, reviewItem }, "");
     }
     window.location.hash = href;
@@ -789,6 +793,14 @@ function SkillsView({ model, hash, onModel }: { model: KaoyanModel; hash: string
   const statuses = useMemo(() => [...new Set(rows.map((row) => row.status).filter((status) => status !== ""))], [rows]);
 
   const visible = useMemo(() => {
+    if (queue) {
+      const byKey = new Map([...items.values()].map((item) => [targetKey(item), item] as const));
+      const kept = queue.map(({ id, key }) => {
+        const same = items.get(id);
+        return same && targetKey(same) === key ? same : byKey.get(key);
+      });
+      return [...new Set(kept)].filter((item) => item !== undefined);
+    }
     const q = keyword.trim().toLowerCase();
     const candidates = memberFilter
       ? [...new Set(memberFilter.members)].map((id) => items.get(id)).filter((item): item is KaoyanItem => item?.subject === activeTab)
@@ -802,12 +814,13 @@ function SkillsView({ model, hash, onModel }: { model: KaoyanModel; hash: string
     if (sort === "date-asc") return [...filtered].sort((a, b) => a.date.localeCompare(b.date));
     if (sort === "title") return [...filtered].sort((a, b) => a.title.localeCompare(b.title, "zh-Hans-CN"));
     return filtered;
-  }, [rows, keyword, statusFilter, sort, memberFilter, items, activeTab]);
+  }, [rows, keyword, statusFilter, sort, memberFilter, items, activeTab, queue]);
 
   const closeDrawer = useCallback(() => {
     if (writing) return;
     restoreFocus.current = (open?.kind === "entry" ? weeklyTrigger.current : currentRow.current) ?? listRef.current;
     setFocused(false);
+    setQueue(null);
     setOpen(null);
   }, [writing, open?.kind]);
 
@@ -826,7 +839,10 @@ function SkillsView({ model, hash, onModel }: { model: KaoyanModel; hash: string
   const entry = open?.kind === "entry" ? open.entry : openItem ? entryFromItem(openItem, labelOf(model, openItem.subject)) : null;
   const write: KaoyanWriteContext | undefined =
     openItem && ["vocab", "major", "reading"].includes(openItem.subject) && model.enabled_subjects.includes(openItem.subject)
-      ? { item: openItem, model, planId: majorPlanIdFor(model, openItem), onWritten: onModel }
+      ? { item: openItem, model, planId: majorPlanIdFor(model, openItem), onWritten: (next) => {
+          setQueue(visible.map((item) => ({ id: item.id, key: targetKey(item) })));
+          onModel(next);
+        } }
       : undefined;
 
   const position = openItem ? visible.findIndex((item) => item.id === openItem.id) : -1;
@@ -851,6 +867,7 @@ function SkillsView({ model, hash, onModel }: { model: KaoyanModel; hash: string
               window.location.hash = allOf(subject);
               return;
             }
+            setQueue(null);
             setOpen(null);
             setTab(subject);
             setStatusFilter("");
@@ -878,10 +895,10 @@ function SkillsView({ model, hash, onModel }: { model: KaoyanModel; hash: string
               aria-label="搜索题库"
               placeholder={memberFilter ? "搜索当前清单" : "搜索标题、章节或内容"}
               value={keyword}
-              onChange={(event) => setKeyword(event.currentTarget.value)}
+              onChange={(event) => { setQueue(null); setKeyword(event.currentTarget.value); }}
             />
           </label>
-          <select aria-label="按状态筛选" value={statusFilter} onChange={(event) => setStatusFilter(event.currentTarget.value)}>
+          <select aria-label="按状态筛选" value={statusFilter} onChange={(event) => { setQueue(null); setStatusFilter(event.currentTarget.value); }}>
             <option value="">全部状态</option>
             {statuses.map((status) => (
               <option key={status} value={status}>
@@ -889,7 +906,7 @@ function SkillsView({ model, hash, onModel }: { model: KaoyanModel; hash: string
               </option>
             ))}
           </select>
-          <select aria-label="排序" value={sort} onChange={(event) => setSort(event.currentTarget.value as SortKey)}>
+          <select aria-label="排序" value={sort} onChange={(event) => { setQueue(null); setSort(event.currentTarget.value as SortKey); }}>
             <option value="default">默认顺序</option>
             <option value="date-desc">日期从新到旧</option>
             <option value="date-asc">日期从旧到新</option>
@@ -929,7 +946,7 @@ function SkillsView({ model, hash, onModel }: { model: KaoyanModel; hash: string
             <div className="ky-empty" role="status">
               <p className="note">没有符合条件的条目</p>
               {keyword || statusFilter ? (
-                <button type="button" className="ghost hit" onClick={() => { setStatusFilter(""); setKeyword(""); }}>
+                <button type="button" className="ghost hit" onClick={() => { setQueue(null); setStatusFilter(""); setKeyword(""); }}>
                   清空搜索和状态
                 </button>
               ) : null}

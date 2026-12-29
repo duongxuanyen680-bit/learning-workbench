@@ -245,6 +245,57 @@ test("专注复习保留错因输入，空格核对和左右切题不评分，Es
   assert.equal(writes, 0);
 });
 
+test("按状态筛选时评分，当前题留在原来的顺序里，可以继续下一题，关闭后列表重新筛选", async (t) => {
+  const data = model();
+  data.enabled_subjects = ["reading"];
+  data.subject_meta = { reading: { label: "阅读" } };
+  data.today = { plan: [], due: [], suggested: [] };
+  data.weaknesses = {};
+  data.tables = {
+    reading: ["1", "2", "3"].map((no) => ({
+      id: "reading-" + no, title: "阅读 " + no, stem_md: "题干", body_md: "答案", status: "未重做",
+      date: "2026-10-0" + no, exam: "en1", year: "2020", module: "阅读", unit: "Text 1", variant: "", item_no: no,
+    })),
+  };
+  const page = await workbench(t, data);
+  const graded = [];
+  await page.route("**/api/kaoyan/actions/reading-redo", async (route) => {
+    const { item, status, operation } = route.request().postDataJSON();
+    graded.push(item);
+    const row = data.tables.reading.find((entry) => entry.item_no === String(item));
+    // 状态不再符合筛选，日期也会让它换到排序的另一头。
+    Object.assign(row, { status, date: "2026-10-18" });
+    await route.fulfill({ json: { ok: true, action: "reading-redo", outcome: "written", requestId: operation.requestId, model: data } });
+  });
+  await page.goto(page.url().split("#")[0] + "#/skills");
+  await page.getByLabel("按状态筛选").selectOption("未重做");
+  await page.getByLabel("排序").selectOption("date-asc");
+  await page.locator(".ky-row-button").first().click();
+  await page.getByRole("button", { name: "专注复习" }).click();
+  const drawer = page.locator("[data-ky-drawer]");
+  const title = page.locator("#ky-drawer-title");
+  const grade = async () => {
+    await drawer.locator("[data-ky-answer-toggle]").click();
+    await drawer.locator('[data-ky-write-reading="重做已对"]').click();
+    await drawer.locator("[data-ky-write-done]").waitFor();
+  };
+  await grade();
+  assert.match(await drawer.locator(".ky-drawer-head").innerText(), /1 \/ 3/);
+  await drawer.getByText("下一题", { exact: true }).click();
+  assert.equal(await title.innerText(), "阅读 2");
+  await grade();
+  await page.locator("#ky-drawer-title").click();
+  await page.keyboard.press("ArrowRight");
+  assert.equal(await title.innerText(), "阅读 3");
+  await page.keyboard.press("ArrowLeft");
+  assert.equal(await title.innerText(), "阅读 2");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  await drawer.waitFor({ state: "detached" });
+  assert.deepEqual(graded, [1, 2]);
+  assert.deepEqual(await page.locator(".ky-row-button").allInnerTexts(), ["阅读 3"]);
+});
+
 test("窄窗导航不挡住正文末尾，答题时收起，关闭详情后可切换视图", async (t) => {
   const page = await workbench(t, model());
   await page.setViewportSize({ width: 360, height: 650 });
