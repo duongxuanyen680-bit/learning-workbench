@@ -365,6 +365,7 @@ export function useFlip(ref: RefObject<HTMLElement | null>, scope = ""): () => v
   const held = useRef<Map<string, Spot> | null>(null);
   const running = useRef(new Map<string, Animation>());
   const lastScope = useRef(scope);
+  const lastWidth = useRef(0);
   const [, redraw] = useReducer((count: number) => count + 1, 0);
 
   const read = useCallback((visual: boolean) => {
@@ -394,7 +395,14 @@ export function useFlip(ref: RefObject<HTMLElement | null>, scope = ""): () => v
     const now = read(false);
     const before = held.current;
     held.current = null;
-    const fresh = lastScope.current !== scope || seen.current.size === 0;
+    // 窗口或边栏变宽变窄时整个列表重新排版，直接到位，不当成换位置。滚动条出现的那点宽度不算。
+    const width = ref.current?.offsetWidth ?? 0;
+    const resized = Math.abs(width - lastWidth.current) > 20;
+    lastWidth.current = width;
+    if (resized) {
+      running.current.forEach((item) => item.cancel());
+    }
+    const fresh = resized || lastScope.current !== scope || seen.current.size === 0;
     lastScope.current = scope;
     if (!fresh && !calm()) {
       for (const [id, { node, spot }] of now) {

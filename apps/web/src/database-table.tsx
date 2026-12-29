@@ -36,6 +36,7 @@ import { RecordViews, ViewBar, applyView, mergeConfig, viewPayload } from "./dat
 import { deletedClock, pageLabel } from "./page-tree";
 import { FilterControls } from "./view-filters";
 import { DialogCancel, Modal } from "./dialog";
+import { claimRowCreateKey, releaseRowCreateKey } from "./row-claim";
 
 // shortcut: 客户端最多累积 2000 行，再多就要改成只保留窗口附近的游标页。
 const CLIENT_ROW_CAP = 2000;
@@ -51,47 +52,6 @@ function boardGroupHint(detail: DatabaseDetail): string | undefined {
   return "board-group-note";
 }
 
-function rowCreateStorageKey(databaseId: string): string {
-  return `wb:row-create:${databaseId}`;
-}
-
-async function withRowCreateLock<T>(databaseId: string, run: () => T): Promise<T> {
-  const name = rowCreateStorageKey(databaseId);
-  if (navigator.locks) {
-    return navigator.locks.request(name, run);
-  }
-  return run();
-}
-
-async function claimRowCreateKey(databaseId: string): Promise<string> {
-  return withRowCreateLock(databaseId, () => {
-    const storageKey = rowCreateStorageKey(databaseId);
-    try {
-      const existing = localStorage.getItem(storageKey);
-      if (existing) {
-        return existing;
-      }
-      const created = crypto.randomUUID();
-      localStorage.setItem(storageKey, created);
-      return created;
-    } catch {
-      // shortcut: localStorage 不可用时这次点击用一次性键，两个窗口不再共用，存储恢复后改回读写同一个键。
-      return crypto.randomUUID();
-    }
-  });
-}
-
-async function releaseRowCreateKey(databaseId: string, key: string): Promise<void> {
-  await withRowCreateLock(databaseId, () => {
-    try {
-      if (localStorage.getItem(rowCreateStorageKey(databaseId)) === key) {
-        localStorage.removeItem(rowCreateStorageKey(databaseId));
-      }
-    } catch {
-      // 删不掉就留着这个键。下一次点击会重放已写上的行。
-    }
-  });
-}
 const WINDOW_ROWS = 30;
 const OVERSCAN = 4;
 

@@ -1026,6 +1026,7 @@ test("两个窗口同时新建，在途只有一行，结束后再点变成两�
   const left = await context.newPage({ viewport: { width: 1100, height: 800 } });
   const right = await context.newPage({ viewport: { width: 1100, height: 800 } });
   let pending = 0;
+  const keys = [];
   let release = () => {};
   const gate = new Promise((resolve) => {
     release = resolve;
@@ -1036,6 +1037,7 @@ test("两个窗口同时新建，在途只有一行，结束后再点变成两�
       return;
     }
     pending += 1;
+    keys.push(route.request().headers()["idempotency-key"]);
     await gate;
     await route.continue();
   });
@@ -1047,6 +1049,7 @@ test("两个窗口同时新建，在途只有一行，结束后再点变成两�
     await left.getByRole("button", { name: "新建", exact: true }).click();
     await right.getByRole("button", { name: "新建", exact: true }).click();
     await until(() => pending >= 2, "两次新建都发出去了");
+    assert.equal(keys[0], keys[1], "两个窗口共用一个标识");
     release();
     await until(async () => (await rowsOf(database.id)).length === 1, "在途只有一行");
     await until(async () => (await left.locator(".db-block").getByRole("link", { name: "无标题", exact: true }).count()) === 1, "左窗口只有一行");
