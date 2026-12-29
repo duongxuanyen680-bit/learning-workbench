@@ -529,7 +529,13 @@ test("桌面端舱 3 展台：登记、相对脚本/CSS、跨源隔离、分组�
         globalThis.__revealedPaths.push(targetPath);
       };
     });
-    await page.getByRole("button", { name: "在文件管理器中定位", exact: true }).click();
+    // 退出全屏后的几十毫秒里，浏览器可能还按全屏布局把指针事件分给内嵌页。等指针真正落在按钮上再点。
+    const locate = page.getByRole("button", { name: "在文件管理器中定位", exact: true });
+    await until(async () => {
+      await locate.hover();
+      return locate.evaluate((node) => node.matches(":hover"));
+    }, "退出全屏后指针没有回到工具栏按钮上");
+    await locate.click();
     await until(async () => {
       const list = await app.evaluate(() => globalThis.__revealedPaths);
       return list.length === 1;
