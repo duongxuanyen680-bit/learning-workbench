@@ -136,30 +136,53 @@ def helpers(subject):
     return runpy.run_path(str(script))
 
 
-def pending_repairs(cfg, model):
+def vocab_history(cfg, model):
+    """评分日志，单词和字段都按官方脚本归一。没有难词或没装难词技能时为空。"""
+    script = SKILL_ROOT.parent / SCRIPTS["vocab"]
+    logs = readable_rows(cfg["stores"]["vocab"] / "review_log.csv") if model["tables"].get("vocab") else []
+    if not logs or not script.is_file() or script.resolve() != script:
+        return []
+    official = helpers("vocab")
+    ids = {official["normalize_word"](item["title"]): item["id"] for item in model["tables"]["vocab"]}
+    return [{**official["normalize_log_row"](raw), "id": ids[word]}
+            for raw in logs if (word := official["normalize_word"](raw.get("word"))) in ids]
+
+
+def first_pass_causes(history):
+    """首轮没掌握时选的错因，每个词同一错因只算一次。官方看板只统计词卡自带的标签，不含这一项。"""
+    causes = {}
+    for log in history:
+        if log["phase"] == "first" and log["result"] in ("uncertain", "missed"):
+            for cause in filter(None, log["error_type"].split("|")):
+                causes.setdefault(cause, {})[log["id"]] = True
+    total = len({word for words in causes.values() for word in words})
+    if not total:
+        return None
+    return {
+        "title": "首轮错因",
+        "note": f"共 {total} 个词首轮没掌握时选过错因（可多选）",
+        "bars": [{"label": cause, "count": len(words), "denominator": total, "ratio": round(len(words) / total, 4),
+                  "unit": "词", "members": list(words)}
+                 for cause, words in sorted(causes.items(), key=lambda kv: (-len(kv[1]), kv[0]))],
+    }
+
+
+def pending_repairs(model, history):
     """首轮模糊或不会、同一会话还没回炉的词。以评分日志为准，切词和重启都不会丢。
 
     只看每个词最后一次首轮。到了下次复习日就该重新首轮，不再补上一轮的回炉。
     """
-    words = [w for w in model["tables"].get("vocab", []) if not w["is_due"]]
-    script = SKILL_ROOT.parent / SCRIPTS["vocab"]
-    if not words or not script.is_file() or script.resolve() != script:
-        return []
-    official = helpers("vocab")
-    normalize = official["normalize_word"]
     latest, repaired = {}, set()
-    for raw in readable_rows(cfg["stores"]["vocab"] / "review_log.csv"):
-        log = official["normalize_log_row"](raw)
-        word = normalize(log["word"])
+    for log in history:
         if log["phase"] == "first":
-            latest[word] = log
+            latest[log["id"]] = log
         else:
-            repaired.add((log["session_id"], word))
+            repaired.add((log["session_id"], log["id"]))
     found = []
-    for item in words:
-        word = normalize(item["title"])
-        log = latest.get(word)
-        if log and log["result"] in ("uncertain", "missed") and (log["session_id"], word) not in repaired:
+    for item in model["tables"].get("vocab", []):
+        log = latest.get(item["id"])
+        if (not item["is_due"] and log and log["result"] in ("uncertain", "missed")
+                and (log["session_id"], item["id"]) not in repaired):
             found.append({"id": item["id"], "session_id": log["session_id"], "date": log["timestamp"][:10]})
     return found
 
@@ -229,6 +252,19 @@ def vocab_matches(root, records, counts):
                    and log["user_answer"] == r.get("answer", "")
                    and log["expected"] == (r.get("expected") or entry["meaning"])
                    and not (root / ".grade-pending").exists())
+
+
+def vocab_entry_matches(root, records):
+    """录入会与已有词条合并，只核对这次的内容都在，不要求原样相同。"""
+    vocab = rows(root / "vocab.csv")
+    official = helpers("vocab")
+    normalize, split = official["normalize_word"], official["split_values"]
+    for r in records:
+        entry = one(x for x in vocab if normalize(x["word"]) == normalize(r["word"]))
+        yield bool(entry and (root / "review_log.csv").is_file() and all(
+            {v.lower() for v in split(r.get(field, ""), separators)}
+            <= {v.lower() for v in split(entry[field], separators)}
+            for field, separators in (("meaning", ";"), ("pos", "/;"), ("source", "|,;"))))
 
 
 def major_matches(path, body):
@@ -313,6 +349,8 @@ def evidence(cfg, action, body):
         counts = []
         matched = list(vocab_matches(stores["vocab"], body["records"], counts))
         return {"matched": bool(matched) and all(matched), "counts": counts}
+    elif action == "vocab-upsert":
+        matched = list(vocab_entry_matches(stores["vocab"], body["records"]))
     elif action == "politics-upsert":
         matched = list(politics_matches(stores["politics"], body["records"]))
     elif action == "math-manifest":

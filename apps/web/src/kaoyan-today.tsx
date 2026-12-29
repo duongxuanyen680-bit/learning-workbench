@@ -170,6 +170,7 @@ export function TodayView({ model }: { model: KaoyanModel }) {
   const words = focus?.subject === "vocab";
   const kind = !focus ? "" : isPlan ? "今日计划" : repair.includes(focus) ? "回炉重测" : "今日到期";
   const otherDue = [...due, ...repair].filter((task) => task !== focus);
+  const emptyVocab = model.enabled_subjects.includes("vocab") && !model.tables.vocab?.length;
   const plans = allPlans ? plan : plan.slice(0, 3);
   const remaining = plan.length - complete + due.length + repair.length;
   return (
@@ -189,6 +190,8 @@ export function TodayView({ model }: { model: KaoyanModel }) {
               <a className="primary hit" href={skillsHref(focus.members, focus.label, "today", true)}>开始复习 <Icon id="arrow" /></a>
               <a className="ghost hit" href={skillsHref(focus.members, focus.label, "today")}><Icon id="list" />{words ? "查看词表" : "查看清单"}</a>
             </div>
+          ) : emptyVocab ? (
+            <a className="primary hit" href="#/skills?subject=vocab">录入第一批难词 <Icon id="arrow" /></a>
           ) : <a className="ghost hit" href="#/skills">浏览技能题库 <Icon id="right" /></a>}
         </div>
       </section>

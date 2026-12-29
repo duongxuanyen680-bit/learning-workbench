@@ -17,6 +17,7 @@ import { entryFromItem, KaoyanDrawer, type KaoyanDrawerEntry, type KaoyanWriteCo
 import { examOf, labelOf, membersFromHash, skillsHref, toneOf } from "./kaoyan-navigation";
 import { currentExamModel, ExamScopeSwitch, useExamScope } from "./kaoyan-scope";
 import { StudyDate, TodayView } from "./kaoyan-today";
+import { normalizeWord, parseVocabLines } from "./kaoyan-vocab-entry";
 import { useThumb } from "./motion";
 
 type Picked = { status: "picked"; path: string } | { status: "cancelled" };
@@ -980,6 +981,7 @@ function SkillsView({ model, hash, onModel }: { model: KaoyanModel; hash: string
           position={position} count={visible.length} onStep={navigate} back={memberFilter?.back} />
       ) : null}
       <div className="ky-skills-extras" hidden={!!entry} inert={writing}>
+        {activeTab === "vocab" ? <VocabEntryForm model={model} onModel={onModel} /> : null}
         {activeTab === "politics" ? <PoliticsUpsertForm model={model} onModel={onModel} /> : null}
         {activeTab === "math" ? <MathManifestForm model={model} onModel={onModel} /> : null}
         <WeeklySection
@@ -1138,6 +1140,78 @@ const POLITICS_FIELDS: { key: string; label: string; options?: string[]; type?: 
   { key: "redo_status", label: "重做结果 redo_status（仅 redo）", options: ["", "重做已对", "重做仍错"] },
   { key: "evidence_paths", label: "证据路径 evidence_paths" },
 ];
+
+const VOCAB_ENTRY_LIMIT = 500;
+
+function VocabEntryForm({ model, onModel }: { model: KaoyanModel; onModel: (model: KaoyanModel) => void }) {
+  const [text, setText] = useState("");
+  const [source, setSource] = useState("");
+  const [state, setState] = useState<FormWriteState>({ kind: "idle" });
+  const { entries, invalid } = useMemo(() => parseVocabLines(text), [text]);
+  const known = new Set((model.tables.vocab ?? []).map((item) => normalizeWord(item.title)));
+  const locked = state.kind === "busy" || !model.binding.writable;
+  const tooMany = entries.length > VOCAB_ENTRY_LIMIT;
+
+  async function submit(event: { preventDefault: () => void }) {
+    event.preventDefault();
+    setState({ kind: "busy" });
+    const result = await postKaoyanAction(model, "vocab-upsert", {
+      records: entries.map((entry) => ({ ...entry, source: source.trim() })),
+    });
+    if (result.ok) {
+      onModel(result.model);
+      setText("");
+      setState({ kind: "done", text: result.already ? "这些词和释义已在词表中" : "已录入 " + entries.length + " 行，可以到「今天」开始复习" });
+    } else {
+      // 失败保留用户输入。
+      if (result.code === "UNCERTAIN") onModel(lockKaoyanModel(model));
+      setState({ kind: "failed", text: result.message });
+    }
+  }
+
+  return (
+    <form className="card ky-write" aria-label="批量录入难词" data-ky-vocab-form onSubmit={(event) => void submit(event)}>
+      <h2>批量录入难词</h2>
+      <label className="ky-write-field">
+        <span>每行一个词，例如 yield v. 让步；产生</span>
+        <textarea rows={6} value={text} disabled={locked} data-ky-vocab-lines
+          onChange={(event) => { setText(event.currentTarget.value); setState({ kind: "idle" }); }} />
+      </label>
+      <label className="ky-write-field">
+        <span>来源（可选）</span>
+        <input type="text" value={source} disabled={locked} placeholder="例如 2024 Text 1" data-ky-vocab-source
+          onChange={(event) => setSource(event.currentTarget.value)} />
+      </label>
+      {invalid.length ? (
+        <p role="alert" data-ky-vocab-invalid>第 {invalid.slice(0, 10).join("、")} 行{invalid.length > 10 ? "等 " + invalid.length + " 行" : ""}没认出词和释义，改好后才能录入</p>
+      ) : null}
+      {tooMany ? <p role="alert">一次最多录入 {VOCAB_ENTRY_LIMIT} 个词，请分批</p> : null}
+      {entries.length ? (
+        <div className="ky-table-wrap ky-entry-preview">
+          <table className="ky-table" data-ky-vocab-preview>
+            <thead><tr><th scope="col">词</th><th scope="col">词性</th><th scope="col">释义</th></tr></thead>
+            <tbody>
+              {entries.map((entry, index) => (
+                <tr key={index}>
+                  <td>{entry.word}{known.has(entry.word) ? <span className="note"> 已有，只补充</span> : null}</td>
+                  <td>{entry.pos}</td>
+                  <td>{entry.meaning}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : null}
+      <p className="note">新词当天就会进入复习。已有的词只补充释义、词性和来源，掌握等级、次数和复习日期不变。</p>
+      <div className="ky-write-actions">
+        <button type="submit" className="ghost hit" disabled={locked || !entries.length || invalid.length > 0 || tooMany} data-ky-vocab-submit>
+          {entries.length ? "录入 " + entries.length + " 行" : "录入"}
+        </button>
+        <WriteFeedback state={state} />
+      </div>
+    </form>
+  );
+}
 
 function PoliticsUpsertForm({ model, onModel }: { model: KaoyanModel; onModel: (model: KaoyanModel) => void }) {
   // 下拉框显示的默认值就是提交值。

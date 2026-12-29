@@ -215,6 +215,8 @@ a.study-row:hover { border-color: transparent; }
 .ky-chip a { color: var(--text); overflow-wrap: anywhere; text-decoration: none; }
 .ky-chip a:hover { background: var(--hover); }
 .ky-table-wrap { border-radius: 0; }
+.ky-entry-preview { max-height: 320px; overflow: auto; }
+.ky-entry-preview .ky-table th:last-child { text-align: left; }
 .ky-table tr[aria-current="true"] { background: var(--hover); }
 .ky-table td { padding-block: 2px; vertical-align: middle; }
 .ky-row-button { width: 100%; min-height: 40px; }

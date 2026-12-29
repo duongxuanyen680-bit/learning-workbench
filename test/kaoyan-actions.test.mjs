@@ -31,7 +31,7 @@ const { KaoyanService, createKaoyanApiHandler } = await import(
   pathToFileURL(path.join(root, "apps", "desktop", "src", "kaoyan-api.ts")).href
 );
 
-const ACTIONS = ["vocab-grade", "major-feedback", "reading-redo", "politics-upsert", "math-manifest", "weekly-build"];
+const ACTIONS = ["vocab-grade", "vocab-upsert", "major-feedback", "reading-redo", "politics-upsert", "math-manifest", "weekly-build"];
 
 async function treeSha256(dir) {
   const out = {};
@@ -224,7 +224,7 @@ test("weekly-build：未显式启用测试时钟时 WORKBENCH_TEST_DATE 不会�
   }
 });
 
-test("舱 2 受控写回：六类成功、五类冲突拒绝且哈希不变、停用科目零访问、-B 与零 __pycache__", async () => {
+test("舱 2 受控写回：七类成功、五类冲突拒绝且哈希不变、停用科目零访问、-B 与零 __pycache__", async () => {
   const tmp = await mkdtemp(path.join(realTmpdir(), "workbench-kaoyan-actions-"));
   const services = [];
   const repoBefore = await treeSha256(KAOYAN_REPO);
@@ -268,6 +268,7 @@ test("舱 2 受控写回：六类成功、五类冲突拒绝且哈希不变、�
     const ws = all.workspace;
     const targets = {
       "vocab-grade": [path.join(ws, "data", "vocab", "vocab.csv"), path.join(ws, "data", "vocab", "review_log.csv")],
+      "vocab-upsert": [path.join(ws, "data", "vocab", "vocab.csv")],
       "major-feedback": [path.join(ws, "data", "major", "recite-store.json")],
       "reading-redo": [path.join(ws, "data", "reading", "errors.csv")],
       "politics-upsert": [path.join(ws, "data", "politics", "data", "questions.csv")],
@@ -276,6 +277,7 @@ test("舱 2 受控写回：六类成功、五类冲突拒绝且哈希不变、�
     };
     const bodies = {
       "vocab-grade": { records: [{ word: "obscure", result: "uncertain", session_id: "ui-1", phase: "first", quiz_type: "meaning", answer: "", expected: "", error_type: "" }] },
+      "vocab-upsert": { records: [{ word: "tentative", meaning: "试探性的", pos: "adj.", source: "2024-T4" }] },
       "major-feedback": { date: "2026-12-25", batch_id: "ui-major-1", entries: [{ id: "Q1", rating: "模糊", complete: true, expected_version: 2, issue: "", raw: "" }] },
       "reading-redo": { exam: "en2", year: "2024", module: "新题型", unit: "新题型", variant: "多项对应", item: 41, status: "重做已对" },
       "politics-upsert": { records: [POLITICS_RECORD] },

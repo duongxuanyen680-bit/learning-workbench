@@ -139,7 +139,7 @@ export class KaoyanWriteback {
     if (seen && (seen !== hash(check) || !before.evidence.matched)) {
       return failure(409, "REQUEST_CONFLICT", "该操作编号已使用，请核对原记录");
     }
-    if (seen || (before.evidence.matched && ["weekly-build", "reading-redo", "vocab-grade"].includes(action))) {
+    if (seen || (before.evidence.matched && ["weekly-build", "reading-redo", "vocab-grade", "vocab-upsert"].includes(action))) {
       return { status: 200, body: { ok: true, action, requestId, outcome: "already_processed", model: await this.model(before) } };
     }
     if (op.inputHash !== before.inspect.input_hash) {

@@ -716,6 +716,7 @@ export async function copyKaoyanItemToNote(source: KaoyanNoteSource): Promise<{ 
 
 export type KaoyanActionId =
   | "vocab-grade"
+  | "vocab-upsert"
   | "major-feedback"
   | "reading-redo"
   | "politics-upsert"
@@ -737,6 +738,7 @@ export type KaoyanActionBody = {
       error_type: string;
     }[];
   };
+  "vocab-upsert": { records: { word: string; meaning: string; pos: string; source: string }[] };
   "major-feedback": {
     date: string;
     batch_id: string;

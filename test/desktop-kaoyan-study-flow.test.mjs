@@ -11,7 +11,7 @@ async function csv(file) {
   return lines.map((line) => Object.fromEntries(head.map((key, index) => [key, line[index]])));
 }
 
-async function setup(t) {
+async function setup(t, prepare) {
   const tmp = await mkdtemp(path.join(realTmpdir(), "workbench-study-flow-"));
   const sessions = [];
   t.after(async () => {
@@ -19,6 +19,7 @@ async function setup(t) {
     await rm(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
   const { workspace, profilePath } = await seedKaoyanWorkspace(path.join(tmp, "ws"));
+  await prepare?.(workspace);
   const skillsRoot = path.join(tmp, "skills");
   await cp(resolveKaoyanRepo(), skillsRoot, { recursive: true });
   const user = path.join(tmp, "user");
@@ -116,4 +117,50 @@ test("切换卷种后总数、薄弱点、建议和题库一起变，重启后�
   await again.locator('[data-ky-row="math-0"]').waitFor();
   assert.equal(await again.locator("[data-ky-row]").count(), 3);
   assert.match(await again.locator('[data-ky-row="math-0"]').innerText(), /数学二/);
+});
+
+test("空词库从批量录入开始，能作答、回炉并看到复盘；再次录入只补充释义", async (t) => {
+  const { workspace, open } = await setup(t, (ws) => rm(path.join(ws, "data", "vocab"), { recursive: true }));
+  const vocab = path.join(workspace, "data", "vocab", "vocab.csv");
+  const { page } = await open();
+  await verifyFixture(page, workspace);
+  await page.reload();
+  await page.locator('[data-ky-overview="due"]').waitFor();
+  await go(page, "#/skills?subject=vocab");
+  const form = page.locator("[data-ky-vocab-form]");
+  await form.locator("[data-ky-vocab-lines]").fill("yield v. 让步\n看不懂的一行");
+  assert.match(await form.locator("[data-ky-vocab-invalid]").innerText(), /第 2 行/);
+  assert.equal(await form.locator("[data-ky-vocab-submit]").isDisabled(), true);
+  await form.locator("[data-ky-vocab-lines]").fill("yield v. 让步\nobscure adj. 晦涩的");
+  await form.locator("[data-ky-vocab-source]").fill("2024 Text 1");
+  await form.locator("[data-ky-vocab-submit]").click();
+  await form.locator("[data-ky-write-done]").waitFor();
+  const added = await csv(vocab);
+  assert.deepEqual(added.map((row) => [row.word, row.pos, row.meaning, row.source, row.level, row.review_count]), [
+    ["yield", "v.", "让步", "2024 Text 1", "新词", "0"], ["obscure", "adj.", "晦涩的", "2024 Text 1", "新词", "0"],
+  ]);
+
+  await go(page, "#/today");
+  await page.getByText("2 个词待复习", { exact: true }).waitFor();
+  await page.locator("[data-ky-priority] .primary").click();
+  const drawer = page.locator("[data-ky-drawer]");
+  await drawer.locator("[data-ky-answer-toggle]").click();
+  await drawer.locator("[data-ky-vocab-error-type]").selectOption("一词多义");
+  await drawer.locator('[data-ky-write-vocab="missed"]').click();
+  await drawer.getByText("回炉重测", { exact: true }).click();
+  await drawer.locator("[data-ky-answer-toggle]").click();
+  await drawer.locator('[data-ky-write-vocab="mastered"]').click();
+  await drawer.getByText("下一个词", { exact: true }).waitFor();
+  const graded = (await csv(vocab)).find((row) => row.word === "yield");
+  assert.equal(graded.review_count, "1");
+  await go(page, "#/weak");
+  await page.locator("[data-ky-weak-bar]").filter({ hasText: "一词多义" }).waitFor();
+
+  await go(page, "#/skills?subject=vocab");
+  await form.locator("[data-ky-vocab-lines]").fill("yield 让步；产生");
+  assert.match(await form.locator("[data-ky-vocab-preview]").innerText(), /已有，只补充/);
+  await form.locator("[data-ky-vocab-submit]").click();
+  await form.locator("[data-ky-write-done]").waitFor();
+  const merged = (await csv(vocab)).find((row) => row.word === "yield");
+  assert.deepEqual(merged, { ...graded, meaning: "让步;产生" });
 });

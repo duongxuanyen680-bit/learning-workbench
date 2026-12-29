@@ -27,6 +27,7 @@
 | B1 跨零点 | 通过 | `kaoyan-actions.test` 用不同日期的请求触发 `DATE_CHANGED`，没有等待真实零点 |
 | B1 首轮没掌握后切换词条并重启，仍可回炉，首轮次数和排期不变 | 通过 | `desktop-kaoyan-study-flow`、`kaoyan-study-state.test` |
 | B1 全库与当前卷种的总数、薄弱点和建议题目一致 | 通过 | `desktop-kaoyan-study-flow`、`kaoyan-study-state.test` |
+| B1 空词库可完成首次录入、作答、回炉，薄弱点出现所选错因，重复录入不改等级、次数和日期 | 通过 | `desktop-kaoyan-study-flow`、`kaoyan-study-state.test` |
 | B2 单文件登记不能读取旁边文件，断网资源可用 | 通过 | `desktop-html`、`desktop-acceptance` |
 | B2 外部依赖给出原因，失联后可重新定位，错误不泄露内容 | 通过 | `desktop-html` |
 | 真实个人资料的恢复演练 | 未验证 | 须由使用者在副本上完成 |
