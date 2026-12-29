@@ -1,5 +1,5 @@
 // 窗口外壳的手感：切页方向、滚动位置、大标题收拢、边栏折叠和窄屏抽屉的跟手拖动。
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { SMOOTH, SNAPPY, calm, project, rubber, speedOf, springTiming, springTo } from "./motion";
 
 interface Trail {
@@ -40,6 +40,10 @@ export function useTrail(hash: string): { canBack: boolean; canForward: boolean;
 
 function depthOf(hash: string): number {
   return hash.replace(/^#?\/?/, "").split("?")[0]!.split("/").filter((part) => part !== "").length;
+}
+
+function pathOf(hash: string): string {
+  return hash.split("?")[0]!;
 }
 
 function sectionOf(hash: string): string {
@@ -89,6 +93,10 @@ export function usePageMotion(ref: RefObject<HTMLElement | null>, hash: string):
     const returning = index >= 0 && index < hereIndex.current;
     hereIndex.current = index;
     here.current = entryKey();
+    // 只换了筛选条件时还在同一页，展开的内容和滚动位置都留在原处。
+    if (pathOf(from) === pathOf(hash)) {
+      return;
+    }
     const target = places.current.get(here.current) ?? 0;
 
     let stop = false;
@@ -173,67 +181,49 @@ export function useLargeTitle(hash: string): { shown: boolean; scrolled: boolean
   return state;
 }
 
-const FOLD_KEY = "workbench.sidebar";
+export type FoldPlace = { left: number; side: number };
 
-function readFold(): boolean {
-  try {
-    return window.localStorage.getItem(FOLD_KEY) === "folded";
-  } catch {
-    return false;
-  }
+/** 收起或展开之前量一下：正文左缘和边栏宽度。动画没播完时量到的就是眼前的位置。 */
+export function foldPlace(view: HTMLElement | null, side: HTMLElement | null): FoldPlace | null {
+  const target = view?.firstElementChild;
+  return target && side ? { left: target.getBoundingClientRect().left, side: side.offsetWidth } : null;
 }
 
-/** 收起边栏时正文只重排一次，之后靠位移滑到新位置，编辑器和长表格也不会每帧重排。 */
-export function useSidebarFold(ref: RefObject<HTMLElement | null>): { folded: boolean; toggle: () => void } {
-  const [folded, setFolded] = useState(readFold);
-  const before = useRef<number | null>(null);
-
-  const toggle = useCallback(() => {
-    const target = ref.current?.firstElementChild;
-    before.current = target ? target.getBoundingClientRect().left : null;
-    setFolded((current) => {
-      const next = !current;
-      try {
-        if (next) {
-          window.localStorage.setItem(FOLD_KEY, "folded");
-        } else {
-          window.localStorage.removeItem(FOLD_KEY);
-        }
-      } catch {
-        // 存不了就只在这次打开时有效。
-      }
-      return next;
-    });
-  }, [ref]);
-
+/**
+ * 收起或展开边栏时正文只重排一次，之后靠位移滑到新位置，编辑器和长表格也不会每帧重排。
+ * 边栏是固定定位，变宽只重排它自己。拖动窗口跨过断点时不播。
+ */
+export function useFoldGlide(
+  viewRef: RefObject<HTMLElement | null>,
+  sideRef: RefObject<HTMLElement | null>,
+  layout: string,
+  before: RefObject<FoldPlace | null>,
+): void {
   useLayoutEffect(() => {
-    const node = ref.current;
-    const target = node?.firstElementChild;
+    const view = viewRef.current;
+    const side = sideRef.current;
     const from = before.current;
     before.current = null;
-    if (!node || !target || from === null || calm()) {
+    if (!view || !side || from === null || calm()) {
       return;
     }
-    node.getAnimations().forEach((item) => item.cancel());
-    const shift = from - target.getBoundingClientRect().left;
-    if (Math.abs(shift) > 1) {
-      node.animate([{ transform: `translateX(${shift}px)` }, { transform: "none" }], springTiming(SMOOTH));
-    }
-  }, [ref, folded]);
-
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.isComposing || event.altKey || event.shiftKey || !(event.metaKey || event.ctrlKey) || event.key !== "\\") {
-        return;
+    view.getAnimations().forEach((item) => item.cancel());
+    side.getAnimations().forEach((item) => {
+      if (item.id === "fold") {
+        item.cancel();
       }
-      event.preventDefault();
-      toggle();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [toggle]);
-
-  return { folded, toggle };
+    });
+    const now = foldPlace(view, side);
+    if (!now) {
+      return;
+    }
+    if (Math.abs(from.left - now.left) > 1) {
+      view.animate([{ transform: `translateX(${from.left - now.left}px)` }, { transform: "none" }], springTiming(SMOOTH));
+    }
+    if (Math.abs(from.side - now.side) > 1) {
+      side.animate([{ width: from.side + "px" }, { width: now.side + "px" }], { ...springTiming(SMOOTH), id: "fold" });
+    }
+  }, [viewRef, sideRef, layout, before]);
 }
 
 /** 触屏窄窗：从左边缘拖出抽屉，往左甩关上。全程跟手，松手时接着手指的速度走。 */

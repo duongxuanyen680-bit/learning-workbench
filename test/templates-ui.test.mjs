@@ -153,6 +153,8 @@ async function sideSettled(page) {
     async () => page.locator("nav.side").evaluate((node) => getComputedStyle(node).visibility === "hidden"),
     "窄屏侧栏收起",
   );
+  // 切页的滑入还没停时，量到的宽度会带浮点误差。
+  await page.evaluate(() => Promise.all(document.getAnimations().map((item) => item.finished.catch(() => undefined))));
 }
 
 async function noHorizontalScroll(page) {

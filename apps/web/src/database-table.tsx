@@ -1,4 +1,4 @@
-import { useLeave, useSheet } from "./motion";
+import { useLeave } from "./motion";
 import {
   compileFormula,
   evaluateFormula,
@@ -11,7 +11,7 @@ import {
   type RollupFn,
   type ViewConfig,
 } from "@workbench/domain";
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type UIEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type UIEvent } from "react";
 import {
   claimIntent,
   createDatabaseProperty,
@@ -35,6 +35,7 @@ import {
 import { RecordViews, ViewBar, applyView, mergeConfig, viewPayload } from "./database-views";
 import { deletedClock, pageLabel } from "./page-tree";
 import { FilterControls } from "./view-filters";
+import { DialogCancel, Modal } from "./dialog";
 
 // shortcut: 客户端最多累积 2000 行，再多就要改成只保留窗口附近的游标页。
 const CLIENT_ROW_CAP = 2000;
@@ -370,36 +371,6 @@ function capRows(rows: DatabaseQueryRow[], nextCursor: string | null): { rows: D
     return { rows, nextCursor, capped: false };
   }
   return { rows: rows.slice(0, CLIENT_ROW_CAP), nextCursor: null, capped: nextCursor !== null || rows.length > CLIENT_ROW_CAP };
-}
-
-export function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
-  const ref = useRef<HTMLDialogElement>(null);
-  const sheet = useSheet(ref);
-  const titleId = useId();
-  useEffect(() => {
-    const dialog = ref.current;
-    if (!dialog) {
-      return;
-    }
-    dialog.showModal();
-    return () => {
-      dialog.close();
-    };
-  }, []);
-  return (
-    <dialog
-      ref={sheet}
-      className="db-dialog"
-      aria-labelledby={titleId}
-      onCancel={(event) => {
-        event.preventDefault();
-        onClose();
-      }}
-    >
-      <h2 id={titleId}>{title}</h2>
-      {children}
-    </dialog>
-  );
 }
 
 function FormulaFields({
@@ -844,9 +815,7 @@ function ColumnDialog({
         />
       ) : null}
       <div className="dialog-actions">
-        <button type="button" className="ghost" onClick={onClose}>
-          取消
-        </button>
+        <DialogCancel />
         <button type="button" className="ghost" disabled={busy} onClick={() => void create()}>
           添加
         </button>
@@ -998,9 +967,7 @@ function PropertyEditDialog({
         />
       ) : null}
       <div className="dialog-actions">
-        <button type="button" className="ghost" onClick={onClose}>
-          取消
-        </button>
+        <DialogCancel />
         <button type="button" className="ghost" disabled={busy} onClick={() => void save()}>
           保存
         </button>
@@ -1126,9 +1093,7 @@ function RelationDialog({
       </div>
       {more ? <p className="note">还有更多，这里先显示 200 行</p> : null}
       <div className="dialog-actions">
-        <button type="button" className="ghost" onClick={onClose}>
-          取消
-        </button>
+        <DialogCancel />
         <button type="button" className="ghost" disabled={busy || items === null} onClick={() => void save()}>
           保存
         </button>
@@ -1194,9 +1159,7 @@ function ChoiceDialog({
         ))}
       </div>
       <div className="dialog-actions">
-        <button type="button" className="ghost" onClick={onClose}>
-          取消
-        </button>
+        <DialogCancel />
         <button type="button" className="ghost" disabled={busy} onClick={() => void save(null)}>
           清空
         </button>
@@ -1255,9 +1218,7 @@ function FileDialog({ onClose, onSave }: { onClose: () => void; onSave: (fileId:
         ))}
       </div>
       <div className="dialog-actions">
-        <button type="button" className="ghost" onClick={onClose}>
-          取消
-        </button>
+        <DialogCancel />
         <button type="button" className="ghost" disabled={busy} onClick={() => void save(null)}>
           清空
         </button>
@@ -2384,9 +2345,7 @@ export function DatabaseTable({ databaseId, variant }: { databaseId: string; var
         <Modal title="删除行" onClose={() => { setDialog(null); focusBack(); }}>
           <p>把「{pageLabel(dialog.row.title)}」放进垃圾箱。</p>
           <div className="dialog-actions">
-            <button type="button" className="ghost" onClick={() => { setDialog(null); focusBack(); }}>
-              取消
-            </button>
+            <DialogCancel />
             <button
               type="button"
               className="ghost"
@@ -2415,9 +2374,7 @@ export function DatabaseTable({ databaseId, variant }: { databaseId: string; var
         <Modal title="删除列" onClose={() => { setDialog(null); focusBack(); }}>
           <p>删除列「{dialog.property.name}」。这一列的格子会一起去掉。</p>
           <div className="dialog-actions">
-            <button type="button" className="ghost" onClick={() => { setDialog(null); focusBack(); }}>
-              取消
-            </button>
+            <DialogCancel />
             <button
               type="button"
               className="ghost"

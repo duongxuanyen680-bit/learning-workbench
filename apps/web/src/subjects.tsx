@@ -1,5 +1,6 @@
-import { useLeave, useSheet } from "./motion";
+import { useLeave } from "./motion";
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { Dialog, DialogCancel } from "./dialog";
 
 type Paint = { mode: "auto"; swatch: string } | { mode: "manual"; swatch: string } | { mode: "default" };
 
@@ -219,23 +220,7 @@ function DeleteDialog({
   onClose: () => void;
   onFinished: (notice: string | null) => void;
 }) {
-  const ref = useRef<HTMLDialogElement>(null);
-  const sheet = useSheet(ref);
   const filled = subject.itemCount > 0;
-
-  useEffect(() => {
-    const dialog = ref.current;
-    if (!dialog) {
-      return;
-    }
-    dialog.showModal();
-    dialog.querySelector<HTMLButtonElement>(".primary")?.focus();
-    return () => {
-      if (dialog.open) {
-        dialog.close();
-      }
-    };
-  }, []);
 
   async function confirm() {
     const path = filled
@@ -259,15 +244,7 @@ function DeleteDialog({
   }
 
   return (
-    <dialog
-      ref={sheet}
-      className="db-dialog"
-      aria-label="删除科目"
-      onCancel={(event) => {
-        event.preventDefault();
-        onClose();
-      }}
-    >
+    <Dialog className="db-dialog" aria-label="删除科目" focusPrimary onDismiss={onClose}>
       {filled ? (
         <>
           <p>将 {subject.itemCount} 条复习行移到不归类</p>
@@ -277,9 +254,7 @@ function DeleteDialog({
         <p>这个科目下没有复习行，删除后不可恢复</p>
       )}
       <div className="dialog-actions">
-        <button type="button" className="ghost" onClick={onClose}>
-          取消
-        </button>
+        <DialogCancel />
         <button
           type="button"
           className="primary"
@@ -290,7 +265,7 @@ function DeleteDialog({
           {filled ? "移到不归类后删除" : "删除"}
         </button>
       </div>
-    </dialog>
+    </Dialog>
   );
 }
 

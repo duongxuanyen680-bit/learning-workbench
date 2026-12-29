@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { EmptyState } from "./empty-state";
 
 export type HtmlBlockReason =
   | "external-network"
@@ -198,7 +199,7 @@ export function HtmlStandPage() {
       return;
     }
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !document.querySelector("dialog[open]")) {
         setFullscreen(false);
       }
     };
@@ -439,6 +440,31 @@ export function HtmlStandPage() {
     ? "allow-scripts allow-same-origin allow-downloads allow-forms"
     : "allow-scripts allow-same-origin allow-downloads";
 
+  const registration = (
+    <div className="html-stand-actions">
+      <button type="button" className="primary hit" onClick={() => void registerPath("file")}>
+        登记文件
+      </button>
+      <button type="button" className="ghost hit" onClick={() => void registerPath("directory")}>
+        登记目录
+      </button>
+    </div>
+  );
+
+  if (!entries.length) {
+    return (
+      <div className="page html-stand" data-html-stand>
+        <h1>展台</h1>
+        {error ? <p role="alert">{error} <button type="button" className="ghost hit" onClick={() => void refreshList(null)}>重新读取</button></p> : null}
+        {loading ? <p className="note" role="status">正在读取展台清单</p> : (
+          <EmptyState icon="html" title="添加本地网页" detail="选择 HTML 文件或目录，在工作台内离线阅读。">
+            {registration}
+          </EmptyState>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div className={fullscreen ? "page html-stand is-fullscreen" : "page html-stand"} data-html-stand>
       <div className="html-stand-head">
@@ -446,14 +472,7 @@ export function HtmlStandPage() {
           <h1>展台</h1>
           <p className="note">在本地隔离视图里打开已登记的 HTML 文件和目录，单文件默认仅授权该文件本身。</p>
         </div>
-        <div className="html-stand-actions">
-          <button type="button" className="primary hit" onClick={() => void registerPath("file")}>
-            登记文件
-          </button>
-          <button type="button" className="ghost hit" onClick={() => void registerPath("directory")}>
-            登记目录
-          </button>
-        </div>
+        {registration}
       </div>
 
       {error ? <p role="alert" className="html-stand-alert">{error}</p> : null}

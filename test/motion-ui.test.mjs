@@ -182,7 +182,7 @@ test("边栏可以收起，刷新后还记得，展开后不留记录", async ()
   await page.reload();
   await page.getByRole("heading", { level: 1, name: "资料", exact: true }).waitFor();
   assert.equal(await nav.isVisible(), false);
-  await page.getByRole("button", { name: "显示边栏", exact: true }).click();
+  await page.getByRole("button", { name: "展开侧栏", exact: true }).click();
   await until(() => nav.isVisible(), "shown");
   assert.equal(await page.evaluate(() => window.localStorage.length), 0);
   await context.close();

@@ -1,4 +1,4 @@
-import { useFlip, useSheet, useThumb } from "./motion";
+import { useFlip, useThumb } from "./motion";
 import {
   DndContext,
   PointerSensor,
@@ -12,10 +12,11 @@ import {
 } from "@dnd-kit/core";
 import { CSS } from "@dnd-kit/utilities";
 import type { DatabaseDetail, DatabaseProperty, DatabaseQueryRow, PublicCell, ViewConfig, ViewType } from "@workbench/domain";
-import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useCallback, useRef, useState, type ReactNode } from "react";
 import { fileContentPath } from "./api";
 import { pageLabel } from "./page-tree";
 import { PromptKeyboardSensor } from "./prompt-keyboard-sensor";
+import { DialogCancel, Modal } from "./dialog";
 
 // 单列或单月先画 200 张。刚放下的那张如果落在窗口外，多画这一张，避免拖进去却看不见。
 const DRAW_CAP = 200;
@@ -616,38 +617,13 @@ function DateControl({
   const label = pageLabel(row.title);
   const current = cellString(row, property.id);
   const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLDialogElement>(null);
-  const sheet = useSheet(ref);
-  const titleId = useId();
-  useEffect(() => {
-    if (!open) {
-      return;
-    }
-    const dialog = ref.current;
-    if (!dialog) {
-      return;
-    }
-    dialog.showModal();
-    return () => {
-      dialog.close();
-    };
-  }, [open]);
   return (
     <>
       <button type="button" className="ghost db-hit db-date-button" aria-label={`改${label}的日期`} onClick={() => setOpen(true)}>
         {shortDateLabel(current)}
       </button>
       {open ? (
-        <dialog
-          ref={sheet}
-          className="db-dialog"
-          aria-labelledby={titleId}
-          onCancel={(event) => {
-            event.preventDefault();
-            setOpen(false);
-          }}
-        >
-          <h2 id={titleId}>改日期</h2>
+        <Modal title="改日期" onClose={() => setOpen(false)}>
           <label className="db-date-field">
             日期
             <input
@@ -661,11 +637,9 @@ function DateControl({
             />
           </label>
           <div className="dialog-actions">
-            <button type="button" className="ghost" onClick={() => setOpen(false)}>
-              完成
-            </button>
+            <DialogCancel>完成</DialogCancel>
           </div>
-        </dialog>
+        </Modal>
       ) : null}
     </>
   );
