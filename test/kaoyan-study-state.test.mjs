@@ -128,4 +128,25 @@ test("录入文本按行拆出词、词性和释义，读不懂的行报行号�
     ],
     invalid: [7, 8, 9],
   });
+  const one = (line) => {
+    const { entries: [entry] } = parseVocabLines(line);
+    return entry ? [entry.word, entry.pos, entry.meaning] : null;
+  };
+  for (const [line, expected] of [
+    ["record n 记录", ["record", "n", "记录"]],
+    ["such a 这样的", ["such a", "", "这样的"]],
+    ["record n./v. 记录", ["record", "n./v.", "记录"]],
+    ["yield,v.,让步", ["yield", "v.", "让步"]],
+    ["yield - 让步", ["yield", "", "让步"]],
+    ["2. yield v. to give way", ["yield", "v.", "to give way"]],
+    ["mother-in-law 岳母", ["mother-in-law", "", "岳母"]],
+    ["don’t ‘不要’", ["don't", "", "‘不要’"]],
+    ["vis à vis 面对", ["vis à vis", "", "面对"]],
+    ["in, on 在", null],
+    ["yield v.", null],
+    ["yield n./v.", null],
+    ["yield v", null],
+    ["yield ；", null],
+    ["yield /jiːld/ v. 让步", null],
+  ]) assert.deepEqual(one(line), expected, line);
 });
