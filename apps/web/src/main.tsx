@@ -3,6 +3,8 @@ import { createRoot } from "react-dom/client";
 import { APP_NAME } from "@workbench/domain";
 import { App } from "./App";
 import "./shell.css";
+import "./study.css";
+import "./motion.css";
 
 document.title = APP_NAME;
 

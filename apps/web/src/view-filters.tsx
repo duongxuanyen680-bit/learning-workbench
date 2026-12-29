@@ -1,3 +1,4 @@
+import { useLeave } from "./motion";
 import {
   appendViewFilter,
   filterOperators,
@@ -11,7 +12,8 @@ import {
   type ViewFilter,
   type ViewSort,
 } from "@workbench/domain";
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { DialogCancel, Modal } from "./dialog";
 
 const OPERATOR_LABEL: Record<string, string> = {
   equals: "等于",
@@ -217,35 +219,6 @@ function sortLabel(detail: DatabaseDetail, sort: ViewSort): string {
   return `${property?.name ?? "属性"} ${sort.direction === "desc" ? "降序" : "升序"}`;
 }
 
-function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
-  const ref = useRef<HTMLDialogElement>(null);
-  const titleId = useId();
-  useEffect(() => {
-    const dialog = ref.current;
-    if (!dialog) {
-      return;
-    }
-    dialog.showModal();
-    return () => {
-      dialog.close();
-    };
-  }, []);
-  return (
-    <dialog
-      ref={ref}
-      className="db-dialog"
-      aria-labelledby={titleId}
-      onCancel={(event) => {
-        event.preventDefault();
-        onClose();
-      }}
-    >
-      <h2 id={titleId}>{title}</h2>
-      {children}
-    </dialog>
-  );
-}
-
 function RuleFields({
   detail,
   filter,
@@ -435,6 +408,7 @@ function Popover({
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const menu = useLeave(ref, "menu");
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
   const spot = placeBox(anchor);
@@ -469,7 +443,7 @@ function Popover({
   }, []);
   return (
     <div
-      ref={ref}
+      ref={menu}
       className="db-pop"
       role={role}
       aria-label={label}
@@ -1083,9 +1057,7 @@ function AdvancedDialog({ detail, onClose, onSave }: { detail: DatabaseDetail; o
         </button>
       )}
       <div className="dialog-actions">
-        <button type="button" className="ghost db-hit" onClick={onClose}>
-          取消
-        </button>
+        <DialogCancel className="ghost db-hit" />
         <button type="button" className="primary db-hit" disabled={busy} onClick={() => void save()}>
           保存
         </button>

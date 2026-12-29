@@ -7,12 +7,12 @@ let server;
 let browser;
 
 const HAIRLINE = {
-  light: "230,229,225",
-  dark: "50,58,70",
+  light: "229,229,234",
+  dark: "56,56,58",
 };
 const SIDE = {
-  light: "247,247,245",
-  dark: "23,28,36",
+  light: "245,245,247",
+  dark: "31,31,33",
 };
 
 function channels(color) {

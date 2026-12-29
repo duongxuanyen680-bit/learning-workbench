@@ -1,3 +1,4 @@
+import { useLeave } from "./motion";
 import { afterSaved } from "./editor-save";
 import type { BlockNoteEditor } from "@blocknote/core";
 import { SideMenuExtension } from "@blocknote/core/extensions";
@@ -20,6 +21,7 @@ import {
   type TemplateSummary,
 } from "./api";
 import { deletedClock, pageLabel } from "./page-tree";
+import { Dialog, DialogCancel } from "./dialog";
 
 export const EditorPageContext = createContext<{ pageId: string; times: ReadonlyMap<string, string> }>({
   pageId: "",
@@ -552,6 +554,7 @@ function BlockMenuPanel({
   trapTab?: boolean;
 }) {
   const panelRef = useRef<HTMLDivElement>(null);
+  const panel = useLeave(panelRef, "menu");
   const [query, setQuery] = useState("");
   const [sub, setSub] = useState<string | null>(null);
   const [spot, setSpot] = useState({ top: VIEW_MARGIN, left: VIEW_MARGIN, maxHeight: 320, ready: false });
@@ -638,7 +641,7 @@ function BlockMenuPanel({
 
   return createPortal(
     <div
-      ref={panelRef}
+      ref={panel}
       className="block-ops bn-root"
       role="menu"
       aria-label="块操作"
@@ -894,31 +897,12 @@ export function PagePicker({
   onPick: (id: string) => void;
   onClose: () => void;
 }) {
-  const ref = useRef<HTMLDialogElement>(null);
   const [query, setQuery] = useState("");
   const titleId = "move-target-title";
-  useEffect(() => {
-    const dialog = ref.current;
-    if (!dialog) {
-      return;
-    }
-    dialog.showModal();
-    return () => {
-      dialog.close();
-    };
-  }, []);
   const needle = query.trim().toLowerCase();
   const shown = pages.filter((page) => needle === "" || page.label.toLowerCase().includes(needle));
   return (
-    <dialog
-      ref={ref}
-      className="db-dialog"
-      aria-labelledby={titleId}
-      onCancel={(event) => {
-        event.preventDefault();
-        onClose();
-      }}
-    >
+    <Dialog className="db-dialog" aria-labelledby={titleId} onDismiss={onClose}>
       <h2 id={titleId}>{title}</h2>
       <label className="db-field">
         搜索页面
@@ -933,11 +917,9 @@ export function PagePicker({
         ))}
       </div>
       <div className="dialog-actions">
-        <button type="button" className="ghost db-hit" onClick={onClose}>
-          取消
-        </button>
+        <DialogCancel className="ghost db-hit" />
       </div>
-    </dialog>
+    </Dialog>
   );
 }
 
@@ -957,6 +939,7 @@ export function TemplateInsertMenu({
   const [busy, setBusy] = useState(false);
   const gate = useRef(false);
   const menuRef = useRef<HTMLDivElement>(null);
+  const menu = useLeave(menuRef, "menu");
   useEffect(() => {
     let alive = true;
     listTemplates({ kind: "page" }).then(
@@ -1042,9 +1025,9 @@ export function TemplateInsertMenu({
     );
   }
   return (
-    <div ref={menuRef} className="template-menu" role="menu" aria-label="插入模板" onKeyDown={onMenuKey}>
+    <div ref={menu} className="template-menu" role="menu" aria-label="插入模板" onKeyDown={onMenuKey}>
       <p className="menu-caption">插入模板</p>
-      {templates === null && !failed ? <p className="note" role="status">正在读取</p> : null}
+      {templates === null && !failed ? <p className="note loading" role="status">正在读取</p> : null}
       {failed ? <p role="alert">没能读取模板</p> : null}
       {templates !== null && templates.length === 0 ? <p className="note">还没有模板</p> : null}
       {templates?.map((item) => (

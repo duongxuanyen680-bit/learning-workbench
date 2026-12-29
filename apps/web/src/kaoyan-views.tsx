@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Activity } from "./activity";
+import { Icon } from "./icon";
 import {
   checkKaoyanWorkspace,
   fetchKaoyanModel,
@@ -9,9 +11,11 @@ import {
   type KaoyanLoad,
   type KaoyanModel,
   type KaoyanStatus,
-  type KaoyanTask,
 } from "./kaoyan-api";
 import { entryFromItem, KaoyanDrawer, type KaoyanDrawerEntry, type KaoyanWriteContext } from "./kaoyan-drawer";
+import { labelOf, membersFromHash, skillsHref, toneOf } from "./kaoyan-navigation";
+import { StudyDate, TodayView } from "./kaoyan-today";
+import { useThumb } from "./motion";
 
 type Picked = { status: "picked"; path: string } | { status: "cancelled" };
 interface KaoyanConfigPayload {
@@ -45,77 +49,58 @@ const SUBJECTS: Record<string, string> = {
   vocab: "难词", reading: "阅读", writing: "写作", math: "数学", politics: "政治", major: "专业课", weekly: "周练",
 };
 
-const TONES = ["brown", "blue", "green", "orange", "yellow", "red"] as const;
-
-function toneOf(model: KaoyanModel, subject: string): string {
-  const index = model.enabled_subjects.indexOf(subject);
-  return "ky-tone-" + TONES[(index < 0 ? 0 : index) % TONES.length];
-}
-
-function labelOf(model: KaoyanModel, subject: string): string {
-  return model.subjectLabels[subject] ?? subject;
-}
-
-function skillsHref(members: string[] | null, label?: string): string {
-  if (members === null) return "#/skills";
-  const params = new URLSearchParams();
-  params.set("members", members.join(","));
-  if (label) params.set("label", label);
-  return "#/skills?" + params.toString();
-}
-
-function membersFromHash(hash: string): { members: string[]; label: string } | null {
-  const query = hash.indexOf("?");
-  if (query === -1) return null;
-  const params = new URLSearchParams(hash.slice(query + 1));
-  const raw = params.get("members");
-  if (raw === null) return null;
-  return { members: raw.split(",").filter((id) => id !== ""), label: params.get("label") ?? "" };
-}
-
 // ---------- 数据加载与窗口聚焦时的静默刷新 ----------
 
-type KaoyanData = {
+export type KaoyanData = {
   load: KaoyanLoad | null;
   refreshNotice: string | null;
-  reload: () => Promise<void>;
+  refreshing: boolean;
+  /** force 会让后端重新构建看板，失败时保留眼前的数据。 */
+  reload: (force?: boolean) => Promise<void>;
   /** 写回成功后直接用响应里的完整 model 替换当前视图数据。 */
   applyModel: (model: KaoyanModel) => void;
 };
 
-let changeListeners = new Set<() => void>();
-
-function notifyKaoyanChanged(): void {
-  for (const listener of changeListeners) listener();
-}
-
 const FOCUS_REFRESH_COOLDOWN_MS = 3_000;
 
-function useKaoyanData(): KaoyanData {
+/** view 是当前考研页面的标识，离开考研页面时为 null。数据放在外壳里，切换几个考研页面时不闪空白。 */
+export function useKaoyanData(view: string | null): KaoyanData {
   const [load, setLoad] = useState<KaoyanLoad | null>(null);
   const [refreshNotice, setRefreshNotice] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
   const loadRef = useRef<KaoyanLoad | null>(null);
   const generation = useRef(0);
   const lastFetchedAt = useRef<number>(0);
   loadRef.current = load;
 
-  const reload = useCallback(async () => {
+  const reload = useCallback(async (force = false) => {
     const sequence = ++generation.current;
-    const nextLoad = await fetchKaoyanModel(false);
+    setRefreshing(true);
+    const nextLoad = await fetchKaoyanModel(force);
     if (sequence !== generation.current) return;
     lastFetchedAt.current = Date.now();
+    setRefreshing(false);
+    if (force && loadRef.current?.kind === "ready" && (nextLoad.kind === "error" || nextLoad.kind === "python-missing")) {
+      setRefreshNotice("刷新失败，仍显示上一次的数据：" + nextLoad.message);
+      return;
+    }
     setLoad(nextLoad);
     setRefreshNotice(null);
   }, []);
 
   useEffect(() => {
+    if (view === null) {
+      // 设置页可能改掉配置或核验状态，回来时重新读。
+      setLoad(null);
+      setRefreshNotice(null);
+      setRefreshing(false);
+      return;
+    }
     void reload();
-    const onChanged = () => void reload();
-    changeListeners.add(onChanged);
     return () => {
-      changeListeners.delete(onChanged);
+      generation.current++;
     };
-  }, [reload]);
+  }, [reload, view]);
 
   useEffect(() => {
     let busy = false;
@@ -126,6 +111,7 @@ function useKaoyanData(): KaoyanData {
       busy = true;
       lastFetchedAt.current = Date.now();
       const sequence = ++generation.current;
+      setRefreshing(false);
       refreshKaoyanModelIfChanged(current.model).then(
         (next) => {
           busy = false;
@@ -153,13 +139,15 @@ function useKaoyanData(): KaoyanData {
   const applyModel = useCallback((model: KaoyanModel) => {
     const current = loadRef.current;
     if (current?.kind !== "ready" || current.model.binding.id !== model.binding.id) return;
+    // 写回响应包含最新完整数据，较早启动的刷新不能覆盖它。
     generation.current++;
     lastFetchedAt.current = Date.now();
+    setRefreshing(false);
     setLoad({ kind: "ready", model });
     setRefreshNotice(null);
   }, []);
 
-  return { load, refreshNotice, reload, applyModel };
+  return { load, refreshNotice, refreshing, reload, applyModel };
 }
 
 // ---------- 配置引导与设置卡片 ----------
@@ -311,7 +299,7 @@ function SetupGuide({ load, onSaved }: { load: Exclude<KaoyanLoad, { kind: "read
     load.kind === "unconfigured" ? "还没有连接考研数据" : load.kind === "python-missing" ? "没有找到 Python" : "没能读取考研数据";
   const detail =
     load.kind === "unconfigured"
-      ? "选择考研工作区的 profile.json 和 kaoyan-skills 目录后，这里会显示只读的学习数据。笔记和展台不受影响。"
+      ? "选择考研工作区的 profile.json 和 kaoyan-skills 目录后，这里会显示今天的计划和复习任务，先以只读方式打开。笔记和展台不受影响。"
       : load.message;
   return (
     <section className="card ky-setup" data-ky-state={load.kind}>
@@ -349,7 +337,6 @@ export function KaoyanSettingsCard() {
     const next = await fetchKaoyanModel(true);
     setNotice(next.kind === "ready" ? "已刷新" : "刷新失败");
     await read();
-    notifyKaoyanChanged();
   }
 
   async function clear() {
@@ -359,7 +346,6 @@ export function KaoyanSettingsCard() {
       await bridge.clearKaoyanConfig();
       setNotice("已清除配置");
       await read();
-      notifyKaoyanChanged();
     } catch {
       setFailed("没能清除考研配置");
     }
@@ -378,7 +364,6 @@ export function KaoyanSettingsCard() {
       if (error) setFailed(error);
       else setNotice(binding.pending ? "在原台账中查到这笔操作，未重复写入" : "副本已核验，本次连接可写回");
       await read();
-      notifyKaoyanChanged();
     } catch {
       setFailed("核对失败，请检查原台账与独立副本");
     } finally {
@@ -431,8 +416,7 @@ export function KaoyanSettingsCard() {
           setFailed(null);
           setNotice("已保存配置");
           void read();
-          notifyKaoyanChanged();
-        }}
+            }}
       />
       <div className="ky-settings-actions">
         <button type="button" className="ghost hit" onClick={() => void refresh()}>
@@ -460,13 +444,24 @@ function KaoyanShell({
   const { load } = data;
   return (
     <div className="sheet ky-sheet" data-ky-view={title}>
-      <h1>{title}</h1>
+      <div className="study-title">
+        <h1>{title === "趋势" ? "学习趋势" : title}</h1>
+        {title === "今天" && load?.kind === "ready" ? <StudyDate model={load.model} /> : null}
+        {title === "技能题库" && load?.kind === "ready" ? (
+          <button className="study-link weekly-jump" type="button" onClick={() => {
+            document.getElementById("weekly-practice")?.focus();
+          }}>
+            <Icon id="today" />本周练习
+          </button>
+        ) : null}
+      </div>
       {data.refreshNotice ? (
         <p role="alert" className="ky-refresh-note" data-ky-refresh-note>
           {data.refreshNotice}
+          <button type="button" className="ghost hit" disabled={data.refreshing} onClick={() => void data.reload(true)}>重试</button>
         </p>
       ) : null}
-      {load === null ? <p role="status">正在读取考研数据</p> : null}
+      {load === null ? <p role="status" className="study-loading loading">正在读取考研数据</p> : null}
       {load !== null && load.kind !== "ready" ? <SetupGuide load={load} onSaved={() => void data.reload()} /> : null}
       {load !== null && load.kind === "ready" ? (
         <>
@@ -484,119 +479,13 @@ function KaoyanShell({
   );
 }
 
-function MemberLink({ members, label, children }: { members: string[]; label: string; children: ReactNode }) {
-  if (members.length === 0) return <span>{children}</span>;
-  return (
-    <a className="ky-member-link" href={skillsHref(members, label)} data-ky-members={members.join(",")}>
-      {children}
-    </a>
-  );
-}
-
 function SubjectDot({ model, subject }: { model: KaoyanModel; subject: string }) {
   return <span className={"ky-dot " + toneOf(model, subject)} aria-hidden="true" />;
 }
 
 // ---------- 今日 ----------
 
-function TaskList({ model, tasks, empty }: { model: KaoyanModel; tasks: KaoyanTask[]; empty: string }) {
-  if (tasks.length === 0) return <p className="note">{empty}</p>;
-  return (
-    <ul className="ky-list">
-      {tasks.map((task) => (
-        <li key={task.id}>
-          <SubjectDot model={model} subject={task.subject} />
-          <MemberLink members={task.members} label={task.label}>
-            {task.label}
-          </MemberLink>
-          {task.done === true ? <span className="badge">已完成</span> : null}
-          {task.reason ? <span className="note">{task.reason}</span> : null}
-        </li>
-      ))}
-    </ul>
-  );
-}
-
-function TodayView({ model }: { model: KaoyanModel }) {
-  return (
-    <div className="ky-stack">
-      <p className="note ky-asof">
-        基准日 {model.as_of}
-        {model.days_left !== null ? (
-          <span className="ky-days" data-ky-days-left>
-            {model.days_left >= 0 ? "距考试 " + String(model.days_left) + " 天" : "考试日期已过 " + String(-model.days_left) + " 天"}
-          </span>
-        ) : null}
-      </p>
-      <div className="board ky-board">
-        <section className="card">
-          <h2>今日计划</h2>
-          <TaskList model={model} tasks={model.today.plan} empty="今天没有已保存的计划" />
-        </section>
-        <section className="card">
-          <h2>今日到期</h2>
-          <TaskList model={model} tasks={model.today.due} empty="今天没有到期内容" />
-        </section>
-        <section className="card">
-          <h2>建议</h2>
-          <TaskList model={model} tasks={model.today.suggested} empty="暂无建议" />
-        </section>
-        <section className="card">
-          <h2>待办概览</h2>
-          {model.today.radar.length === 0 ? (
-            <p className="note">暂无待办</p>
-          ) : (
-            <ul className="ky-list">
-              {model.today.radar.map((radar) => (
-                <li key={radar.subject + radar.label}>
-                  <SubjectDot model={model} subject={radar.subject} />
-                  <MemberLink members={radar.members} label={radar.label}>
-                    {radar.label}
-                  </MemberLink>
-                  <span className="ky-num">
-                    {radar.count} {radar.unit}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-      </div>
-      <h2 className="ky-section-title">各科概况</h2>
-      <div className="board ky-board">
-        {model.cards.map((card) => (
-          <section className="card" key={card.subject} data-ky-card={card.subject}>
-            <h2>
-              <SubjectDot model={model} subject={card.subject} />
-              {card.label}
-            </h2>
-            {card.status !== "ok" ? <p className="note">状态：{card.status}</p> : null}
-            <p className="ky-headline">
-              <span className="ky-num">{card.headline}</span> <span className="note">{card.unit}</span>
-            </p>
-            <p className="note">{card.sub}</p>
-            {card.lines.length === 0 ? <p className="note">{card.onboard}</p> : null}
-            <dl className="ky-lines">
-              {card.lines.map((line) => (
-                <div key={line.k}>
-                  <dt>{line.k}</dt>
-                  <dd>
-                    <MemberLink members={line.members} label={card.label + " " + line.k}>
-                      {line.v}
-                    </MemberLink>
-                  </dd>
-                </div>
-              ))}
-            </dl>
-          </section>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-export function KaoyanTodayPage() {
-  const data = useKaoyanData();
+export function KaoyanTodayPage({ data }: { data: KaoyanData }) {
   return (
     <KaoyanShell title="今天" data={data}>
       {(model) => <TodayView model={model} />}
@@ -606,100 +495,109 @@ export function KaoyanTodayPage() {
 
 // ---------- 趋势 ----------
 
-function heatLevel(count: number): number {
-  if (count <= 0) return 0;
-  if (count === 1) return 1;
-  if (count <= 3) return 2;
-  return 3;
-}
-
-function TrendsView({ model }: { model: KaoyanModel }) {
-  const activity = model.trends.activity;
+function SubjectTabs({ model, subjects, active, onSelect, allowAll, disabled }: {
+  model: KaoyanModel;
+  subjects: string[];
+  active: string;
+  onSelect: (subject: string) => void;
+  allowAll?: boolean;
+  disabled?: boolean;
+}) {
+  const options = allowAll ? ["", ...subjects] : subjects;
+  const [cursor, setCursor] = useState<string | null>(null);
+  const stop = cursor !== null && options.includes(cursor) ? cursor : active;
+  const strip = useRef<HTMLDivElement>(null);
+  useThumb(strip, "[aria-selected=true]");
   return (
-    <div className="ky-stack">
-      <section className="card">
-        <h2>学习足迹</h2>
-        <dl className="ky-stats">
-          <div>
-            <dt>当前连续</dt>
-            <dd className="ky-num">{activity.streak} 天</dd>
-          </div>
-          <div>
-            <dt>最长连续</dt>
-            <dd className="ky-num">{activity.longest_streak} 天</dd>
-          </div>
-          <div>
-            <dt>近 7 天</dt>
-            <dd className="ky-num">{activity.days_last7} 天</dd>
-          </div>
-          <div>
-            <dt>近 30 天</dt>
-            <dd className="ky-num">{activity.days_last30} 天</dd>
-          </div>
-        </dl>
-        {activity.heatmap.length === 0 ? (
-          <p className="note">还没有学习记录</p>
-        ) : (
-          <div className="ky-heat" role="img" aria-label="每日学习足迹" data-ky-heat>
-            {activity.heatmap.map((cell) => (
-              <span
-                key={cell.date}
-                className={"ky-heat-cell ky-heat-" + String(heatLevel(cell.count))}
-                title={cell.date + "：" + String(cell.count)}
-              />
-            ))}
-          </div>
-        )}
-      </section>
-      <div className="board ky-board">
-        {model.trends.subjects.map((trend) => {
-          const max = Math.max(1, ...trend.series.map((point) => point.count));
-          return (
-            <section className="card" key={trend.subject} data-ky-trend={trend.subject}>
-              <h2>
-                <SubjectDot model={model} subject={trend.subject} />
-                {trend.label}
-              </h2>
-              <p className="note">{trend.note}</p>
-              {trend.series.length === 0 ? (
-                <p className="note">暂无记录</p>
-              ) : (
-                <div className="ky-series" role="img" aria-label={trend.label}>
-                  {trend.series.map((point) => (
-                    <span
-                      key={point.date}
-                      className={"ky-series-bar " + toneOf(model, trend.subject)}
-                      style={{ height: String(Math.round((point.count / max) * 100)) + "%" }}
-                      title={point.date + "：" + String(point.count) + " " + trend.unit}
-                    />
-                  ))}
-                </div>
-              )}
-              {trend.series.length > 0 ? (
-                <p className="note ky-num">
-                  {trend.series[0]?.date} 至 {trend.series[trend.series.length - 1]?.date}
-                </p>
-              ) : null}
-              {trend.scores.length > 0 ? (
-                <ul className="ky-list">
-                  {trend.scores.map((score, index) => (
-                    <li key={index}>
-                      <span className="ky-num">{score.date}</span>
-                      <span>{score.text}</span>
-                    </li>
-                  ))}
-                </ul>
-              ) : null}
-            </section>
-          );
-        })}
-      </div>
+    <div ref={strip} className="ky-tabs segments seg" role="tablist" aria-label="科目" data-ky-tabs
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setCursor(null);
+      }}
+      onKeyDown={(event) => {
+        if (disabled || event.altKey || event.ctrlKey || event.metaKey) return;
+        const tabs = event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+        const current = Array.from(tabs).indexOf(event.target as HTMLButtonElement);
+        if (current < 0) return;
+        // 手动激活，浏览标签时不会关掉正在看的题目或重置筛选。
+        const positions: Record<string, number> = {
+          ArrowLeft: (current + tabs.length - 1) % tabs.length,
+          ArrowRight: (current + 1) % tabs.length,
+          Home: 0, End: tabs.length - 1,
+        };
+        const target = tabs[positions[event.key]];
+        if (target) {
+          event.preventDefault();
+          target.focus();
+        }
+      }}>
+      {options.map((id) => (
+        <button key={id} type="button" role="tab" className="ky-tab"
+          id={"subject-tab-" + id} aria-controls="subject-panel" aria-selected={id === active}
+          data-ky-subject={id} disabled={disabled} tabIndex={id === stop ? 0 : -1}
+          onFocus={() => setCursor(id)} onClick={() => onSelect(id)}>
+          {id ? <SubjectDot model={model} subject={id} /> : null}
+          {id ? labelOf(model, id) : "全部"}
+        </button>
+      ))}
     </div>
   );
 }
 
-export function KaoyanTrendsPage() {
-  const data = useKaoyanData();
+function TrendsView({ model }: { model: KaoyanModel }) {
+  const { activity, subjects } = model.trends;
+  const [tab, setTab] = useState("");
+  const selected = subjects.find((row) => row.subject === tab) ?? subjects[0];
+  const stats = [
+    ["当前连续", activity.streak], ["最长连续", activity.longest_streak],
+    ["近 7 天", activity.days_last7], ["近 30 天", activity.days_last30],
+  ];
+  return (
+    <div className="ky-stack ky-trends">
+      <dl className="card ky-stats">
+        {stats.map(([label, value]) => (
+          <div key={label}><dt>{label}</dt><dd><strong>{value}</strong> 天</dd></div>
+        ))}
+      </dl>
+      <Activity model={model} />
+      {selected ? <SubjectTabs model={model} subjects={subjects.map((row) => row.subject)} active={selected.subject} onSelect={setTab} /> : null}
+      {subjects.map((trend) => {
+        const max = Math.max(1, ...trend.series.map((point) => point.count));
+        return (
+          <section key={trend.subject} data-ky-trend={trend.subject} hidden={trend !== selected}
+            id={trend === selected ? "subject-panel" : undefined} role="tabpanel" tabIndex={0}
+            aria-labelledby={"subject-tab-" + trend.subject}>
+            <div className="study-heading">
+              <h2>{trend.label}</h2>
+              {trend.series.length ? <small>{trend.series[0]?.date} 至 {trend.series.at(-1)?.date}</small> : null}
+            </div>
+            {!trend.series.length ? <p className="note">暂无记录</p> : (
+              <div className="ky-series" aria-label={trend.label}>
+                {trend.series.map((point) => (
+                  <div key={point.date} title={point.date + " " + point.count + " " + trend.unit}>
+                    <span>{point.count}</span>
+                    <span className={"ky-series-bar " + toneOf(model, trend.subject)}
+                      style={{ height: Math.round(point.count / max * 72) + "px" }} />
+                    <span>{Number(point.date.slice(-2))}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+            <p className="note">{trend.note}</p>
+            {trend.scores.length ? (
+              <ul className="ky-list">
+                {trend.scores.map((score, index) => (
+                  <li key={index}><span className="ky-num">{score.date}</span><span>{score.text}</span></li>
+                ))}
+              </ul>
+            ) : null}
+          </section>
+        );
+      })}
+    </div>
+  );
+}
+
+export function KaoyanTrendsPage({ data }: { data: KaoyanData }) {
   return (
     <KaoyanShell title="趋势" data={data}>
       {(model) => <TrendsView model={model} />}
@@ -709,58 +607,104 @@ export function KaoyanTrendsPage() {
 
 // ---------- 薄弱点 ----------
 
-function WeaknessView({ model }: { model: KaoyanModel }) {
-  if (model.weaknesses.length === 0) return <p className="card">还没有可统计的薄弱点</p>;
+function allOf(subject: string) {
+  return "#/skills?subject=" + encodeURIComponent(subject);
+}
+
+function WeaknessView({ model, hash }: { model: KaoyanModel; hash: string }) {
+  const params = new URLSearchParams(hash.split("?")[1]);
+  const origin = params.get("origin");
+  const subject = params.get("subject") ?? "";
+  const subjects = model.weaknesses.map((row) => row.subject);
+  const active = subjects.includes(subject) ? subject : "";
+  useEffect(() => {
+    if (!origin) return;
+    const row = document.getElementById("weak-" + origin);
+    row?.focus({ preventScroll: true });
+    row?.scrollIntoView({ block: "nearest" });
+  }, [origin]);
+  if (!model.weaknesses.length) return <p className="card">还没有可统计的薄弱点</p>;
   return (
-    <div className="ky-stack">
-      {model.weaknesses.map((weakness) => (
-        <section className="card" key={weakness.subject} data-ky-weakness={weakness.subject}>
-          <h2>
-            <SubjectDot model={model} subject={weakness.subject} />
-            {weakness.label}
-          </h2>
-          {weakness.groups.length === 0 ? <p className="note">暂无统计</p> : null}
-          {weakness.groups.map((group) => (
-            <div className="ky-weak-group" key={group.title}>
-              <h3>{group.title}</h3>
-              {group.note ? <p className="note">{group.note}</p> : null}
-              {group.bars.length === 0 ? <p className="note">暂无统计</p> : null}
-              <ul className="ky-bars">
-                {group.bars.map((bar) => {
-                  const width = bar.denominator > 0 ? Math.min(100, Math.round((bar.count / bar.denominator) * 100)) : 0;
-                  return (
-                    <li key={bar.label}>
-                      <a
-                        className="ky-bar"
-                        href={skillsHref(bar.members, weakness.label + " / " + bar.label)}
-                        data-ky-weak-bar
-                        data-ky-members={bar.members.join(",")}
-                      >
-                        <span className="ky-bar-label">{bar.label}</span>
-                        <span className="ky-bar-track" aria-hidden="true">
-                          <span className={"ky-bar-fill " + toneOf(model, weakness.subject)} style={{ width: String(width) + "%" }} />
-                        </span>
-                        <span className="ky-num ky-bar-count">
-                          {bar.count} / {bar.denominator} {bar.unit}
-                        </span>
-                      </a>
-                    </li>
-                  );
-                })}
-              </ul>
-            </div>
-          ))}
-        </section>
-      ))}
+    <div className="ky-stack ky-weakness">
+      <SubjectTabs model={model} subjects={subjects} active={active} allowAll
+        onSelect={(id) => { window.location.hash = id ? "#/weak?subject=" + encodeURIComponent(id) : "#/weak"; }} />
+      <div className="ky-stack" role="tabpanel" id="subject-panel" aria-labelledby={"subject-tab-" + active}>
+        {model.weaknesses.filter((row) => !active || row.subject === active).map((weakness) => (
+          <section key={weakness.subject} data-ky-weakness={weakness.subject}>
+            <h2>
+              <SubjectDot model={model} subject={weakness.subject} />
+              {weakness.label}
+            </h2>
+            {weakness.groups.length === 0 ? <p className="note">暂无统计</p> : null}
+            {weakness.groups.map((group, groupIndex) => (
+              <div className="ky-weak-group" key={group.title}>
+                <h3>{group.title}</h3>
+                {group.note ? <p className="note">{group.note}</p> : null}
+                {group.bars.length === 0 ? <p className="note">暂无统计</p> : null}
+                <ul className="ky-bars">
+                  {group.bars.map((bar, barIndex) => {
+                    const anchor = [weakness.subject, groupIndex, barIndex].join("-");
+                    const selected = anchor === origin;
+                    const lookup = selected ? new Set(bar.members) : null;
+                    const matches = lookup ? (model.tables[weakness.subject] ?? []).filter((item) => lookup.has(item.id)) : [];
+                    const bank = skillsHref(bar.members, weakness.label + " / " + bar.label, "weak", false, anchor);
+                    const width = bar.denominator > 0 ? Math.min(100, Math.round((bar.count / bar.denominator) * 100)) : 0;
+                    return (
+                      <li key={bar.label}>
+                        <a
+                          id={"weak-" + anchor}
+                          className="ky-bar"
+                          href={bar.members.length ? "#/weak?subject=" + encodeURIComponent(weakness.subject)
+                            + (selected ? "" : "&origin=" + encodeURIComponent(anchor)) : undefined}
+                          aria-expanded={bar.members.length ? selected : undefined}
+                          aria-disabled={bar.members.length ? undefined : true}
+                          data-ky-weak-bar={bar.members.length ? true : undefined}
+                          data-ky-members={bar.members.join(",")}
+                        >
+                          <span className="ky-bar-label">{bar.label}{!bar.members.length ? "（暂无关联条目）" : null}</span>
+                          <span className="ky-bar-track" aria-hidden="true">
+                            <span className={"ky-bar-fill " + toneOf(model, weakness.subject)} style={{ width: String(width) + "%" }} />
+                          </span>
+                          <span className="ky-num ky-bar-count">
+                            {bar.count} / {bar.denominator} {bar.unit}
+                          </span>
+                        </a>
+                        {selected && lookup?.size ? (
+                          <div className="weak-list">
+                            <div className="study-heading">
+                              <h3>{bar.label}（{matches.length} 条）</h3>
+                              <a className="study-link" href={bank}>在题库查看<Icon id="right" /></a>
+                            </div>
+                            {matches.map((item) => (
+                              <a className="study-row" key={item.id} data-ky-row={item.id}
+                                href={bank + "&item=" + encodeURIComponent(item.id)}>
+                                <Icon id="page" /><span className="task-name">{item.title}</span>
+                                <small>{item.status}</small><Icon id="right" />
+                              </a>
+                            ))}
+                            {!matches.length ? <p className="note">关联条目已不在当前题库</p> : null}
+                            <div className="ky-chip" data-ky-member-chip>
+                              <a href={allOf(weakness.subject)}>清除筛选，查看本科目题库</a>
+                            </div>
+                          </div>
+                        ) : null}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            ))}
+          </section>
+        ))}
+      </div>
     </div>
   );
 }
 
-export function KaoyanWeaknessPage() {
-  const data = useKaoyanData();
+export function KaoyanWeaknessPage({ data, hash }: { data: KaoyanData; hash: string }) {
   return (
     <KaoyanShell title="薄弱点" data={data}>
-      {(model) => <WeaknessView model={model} />}
+      {(model) => <WeaknessView model={model} hash={hash} />}
     </KaoyanShell>
   );
 }
@@ -768,6 +712,8 @@ export function KaoyanWeaknessPage() {
 // ---------- 技能题库 ----------
 
 type SortKey = "default" | "date-desc" | "date-asc" | "title";
+type DrawerSelection = { kind: "item"; id: string } | { kind: "entry"; entry: KaoyanDrawerEntry };
+type ResumeItem = { id: string; keyword: string; statusFilter: string; sort: SortKey };
 
 function majorPlanIdFor(model: KaoyanModel, item: KaoyanItem): string | undefined {
   if (item.subject !== "major") return undefined;
@@ -795,28 +741,48 @@ function targetKey(item: KaoyanItem): string {
 
 function SkillsView({ model, hash, onModel }: { model: KaoyanModel; hash: string; onModel: (model: KaoyanModel) => void }) {
   const subjects = model.enabled_subjects;
-  const memberFilter = membersFromHash(hash);
-  const memberKey = memberFilter === null ? "" : memberFilter.members.join(",");
-  const [tab, setTab] = useState<string>(subjects[0] ?? "");
-  const [keyword, setKeyword] = useState("");
-  const [statusFilter, setStatusFilter] = useState("");
-  const [sort, setSort] = useState<SortKey>("default");
-  // 抽屉记住条目 id，写回后 model 更新时抽屉里的状态、版本随之更新。
-  const [open, setOpen] = useState<{ kind: "item"; id: string } | { kind: "entry"; entry: KaoyanDrawerEntry } | null>(null);
+  const memberFilter = useMemo(() => membersFromHash(hash), [hash]);
+  const items = useMemo(() => new Map(
+    subjects.flatMap((subject) => (model.tables[subject] ?? []).map((item) => [item.id, item] as const)),
+  ), [model, subjects]);
+  const first = memberFilter?.members.map((id) => items.get(id)).find((item) => item !== undefined);
+  const requested = memberFilter?.item && memberFilter.members.includes(memberFilter.item) ? items.get(memberFilter.item) : null;
+  const [resume] = useState<ResumeItem | undefined>(() => window.history.state?.reviewItem);
+  const initial = (resume && [...items.values()].find((item) => targetKey(item) === resume.id)) ?? requested ?? (memberFilter?.start ? first : null);
+  const [tab, setTab] = useState(() => initial?.subject ?? first?.subject ?? new URLSearchParams(hash.split("?")[1]).get("subject") ?? subjects[0] ?? "");
+  const [keyword, setKeyword] = useState(resume?.keyword ?? "");
+  const [statusFilter, setStatusFilter] = useState(resume?.statusFilter ?? "");
+  const [sort, setSort] = useState<SortKey>(resume?.sort ?? "default");
+  const [open, setOpen] = useState<DrawerSelection | null>(
+    // 抽屉记住题目本身而不是行号，写回后 model 更新时抽屉里的状态、版本随之更新。
+    () => initial ? { kind: "item", id: targetKey(initial) } : null,
+  );
+  const [focused, setFocused] = useState(false);
+  const [writing, setWriting] = useState(false);
+  const listRef = useRef<HTMLDivElement>(null);
+  const currentRow = useRef<HTMLButtonElement | null>(null);
+  const weeklyTrigger = useRef<HTMLButtonElement | null>(null);
+  const restoreFocus = useRef<HTMLElement | null>(null);
 
-  const subjectOf = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const subject of subjects) for (const item of model.tables[subject] ?? []) map.set(item.id, subject);
-    return map;
-  }, [model, subjects]);
-
-  // 从薄弱点跳过来时，切到成员所属的科目 tab。
   useEffect(() => {
-    if (memberFilter === null) return;
-    const owner = memberFilter.members.map((id) => subjectOf.get(id)).find((subject) => subject !== undefined);
-    if (owner !== undefined) setTab(owner);
-    setOpen(null);
-  }, [memberKey]);
+    const row = currentRow.current;
+    const table = row?.closest(".ky-table-wrap");
+    if (!row || !table || table.scrollHeight <= table.clientHeight) return;
+    const bounds = row.getBoundingClientRect();
+    const viewport = table.getBoundingClientRect();
+    if (bounds.bottom > viewport.bottom) table.scrollTop += bounds.bottom - viewport.bottom;
+    if (bounds.top < viewport.top) table.scrollTop -= viewport.top - bounds.top;
+  }, [open]);
+
+  function openNote(href: string) {
+    // 只在当前历史记录中记住筛选和题号，笔记副本不存题库状态。
+    if (open?.kind === "item") {
+      const reviewItem: ResumeItem = { id: open.id, keyword, statusFilter, sort };
+      window.history.replaceState({ ...window.history.state, reviewItem }, "");
+    }
+    window.location.hash = href;
+    window.history.replaceState({ ...window.history.state, fromSkills: true }, "");
+  }
 
   const activeTab = subjects.includes(tab) ? tab : subjects[0] ?? "";
   const rows = model.tables[activeTab] ?? [];
@@ -824,9 +790,10 @@ function SkillsView({ model, hash, onModel }: { model: KaoyanModel; hash: string
 
   const visible = useMemo(() => {
     const q = keyword.trim().toLowerCase();
-    const members = memberFilter === null ? null : new Set(memberFilter.members);
-    const filtered = rows.filter((row) => {
-      if (members !== null && !members.has(row.id)) return false;
+    const candidates = memberFilter
+      ? [...new Set(memberFilter.members)].map((id) => items.get(id)).filter((item): item is KaoyanItem => item?.subject === activeTab)
+      : rows;
+    const filtered = candidates.filter((row) => {
       if (statusFilter !== "" && row.status !== statusFilter) return false;
       if (q !== "" && !row.searchText.includes(q)) return false;
       return true;
@@ -835,14 +802,26 @@ function SkillsView({ model, hash, onModel }: { model: KaoyanModel; hash: string
     if (sort === "date-asc") return [...filtered].sort((a, b) => a.date.localeCompare(b.date));
     if (sort === "title") return [...filtered].sort((a, b) => a.title.localeCompare(b.title, "zh-Hans-CN"));
     return filtered;
-  }, [rows, keyword, statusFilter, sort, memberKey]);
+  }, [rows, keyword, statusFilter, sort, memberFilter, items, activeTab]);
 
-  const closeDrawer = useCallback(() => setOpen(null), []);
-  const openWeekly = useCallback((entry: KaoyanDrawerEntry) => setOpen({ kind: "entry", entry }), []);
+  const closeDrawer = useCallback(() => {
+    if (writing) return;
+    restoreFocus.current = (open?.kind === "entry" ? weeklyTrigger.current : currentRow.current) ?? listRef.current;
+    setFocused(false);
+    setOpen(null);
+  }, [writing, open?.kind]);
+
+  // 抽屉卸载、列表重新可见之后才能聚焦。用户已经点到别的控件时，保留他的选择。
+  useLayoutEffect(() => {
+    const target = restoreFocus.current;
+    restoreFocus.current = null;
+    if (open || !target || document.activeElement !== document.body) return;
+    (target.isConnected ? target : listRef.current)?.focus();
+  }, [open]);
 
   const openItem =
     open?.kind === "item"
-      ? subjects.flatMap((subject) => model.tables[subject] ?? []).find((item) => targetKey(item) === open.id) ?? null
+      ? [...items.values()].find((item) => targetKey(item) === open.id) ?? null
       : null;
   const entry = open?.kind === "entry" ? open.entry : openItem ? entryFromItem(openItem, labelOf(model, openItem.subject)) : null;
   const write: KaoyanWriteContext | undefined =
@@ -850,51 +829,58 @@ function SkillsView({ model, hash, onModel }: { model: KaoyanModel; hash: string
       ? { item: openItem, model, planId: majorPlanIdFor(model, openItem), onWritten: onModel }
       : undefined;
 
+  const position = openItem ? visible.findIndex((item) => item.id === openItem.id) : -1;
+  const navigate = (offset: number) => {
+    const target = visible[position + offset];
+    if (target && !writing) setOpen({ kind: "item", id: targetKey(target) });
+  };
+
   return (
-    <div className={"ky-skills" + (entry ? " has-drawer" : "")}>
-      <div className="ky-skills-main">
+    <div className={"ky-skills" + (entry ? " has-drawer" : "") + (entry && focused ? " is-focused" : "")}>
+      <div className="ky-skills-head">
         {!model.binding.writable ? (
           <p className="note" role="status" data-ky-read-only>
             考研台账只读。请到<a href="#/settings">设置</a>{model.binding.pending ? "核对上一次写回" : "核对路径和独立副本"}。
           </p>
         ) : null}
         {subjects.length === 0 ? <p className="card">没有启用的科目</p> : null}
-        <div className="ky-tabs" role="tablist" aria-label="科目" data-ky-tabs>
-          {subjects.map((subject) => (
-            <button
-              key={subject}
-              type="button"
-              role="tab"
-              className={"ky-tab " + toneOf(model, subject) + (subject === activeTab ? " is-active" : "")}
-              aria-selected={subject === activeTab}
-              data-ky-subject={subject}
-              onClick={() => {
-                setTab(subject);
-                setStatusFilter("");
-              }}
-            >
-              {labelOf(model, subject)}
-            </button>
-          ))}
-        </div>
-        {memberFilter !== null ? (
-          <p className="ky-chip" data-ky-member-chip>
-            <span>
-              薄弱点筛选{memberFilter.label ? "：" + memberFilter.label : ""}（{visible.length} 条）
-            </span>
-            <a href="#/skills" aria-label="清除薄弱点筛选">
-              清除
-            </a>
-          </p>
+        <SubjectTabs model={model} subjects={subjects} active={activeTab} disabled={writing}
+          onSelect={(subject) => {
+            if (subject === activeTab) return;
+            if (memberFilter) {
+              window.location.hash = allOf(subject);
+              return;
+            }
+            setOpen(null);
+            setTab(subject);
+            setStatusFilter("");
+            setKeyword("");
+          }} />
+      </div>
+      <div className="ky-skills-main" tabIndex={-1} ref={listRef} inert={writing}
+        id="subject-panel" role={activeTab ? "tabpanel" : undefined}
+        aria-labelledby={activeTab ? "subject-tab-" + activeTab : undefined}>
+        {memberFilter ? (
+          <div className="ky-chip" data-ky-member-chip>
+            {memberFilter.back ? (
+              <a className="ky-origin" href={memberFilter.back}>
+                <Icon id="back" />{memberFilter.source} / {memberFilter.label || "复习清单"}
+              </a>
+            ) : <span>已筛选条目 {memberFilter.label}</span>}
+            <a href={allOf(activeTab)} aria-label="清除来源筛选" title="清除来源筛选"><Icon id="close" /></a>
+          </div>
         ) : null}
         <div className="ky-filters">
-          <input
-            type="search"
-            aria-label="搜索题库"
-            placeholder="搜索标题、章节或内容"
-            value={keyword}
-            onChange={(event) => setKeyword(event.currentTarget.value)}
-          />
+          <label className="ky-search">
+            <Icon id="search" />
+            <input
+              type="search"
+              aria-label="搜索题库"
+              placeholder={memberFilter ? "搜索当前清单" : "搜索标题、章节或内容"}
+              value={keyword}
+              onChange={(event) => setKeyword(event.currentTarget.value)}
+            />
+          </label>
           <select aria-label="按状态筛选" value={statusFilter} onChange={(event) => setStatusFilter(event.currentTarget.value)}>
             <option value="">全部状态</option>
             {statuses.map((status) => (
@@ -914,19 +900,20 @@ function SkillsView({ model, hash, onModel }: { model: KaoyanModel; hash: string
           <table className="ky-table" data-ky-table>
             <thead>
               <tr>
-                <th scope="col">标题</th>
+                <th scope="col">标题（{visible.length}）</th>
                 <th scope="col">状态</th>
                 <th scope="col">日期</th>
               </tr>
             </thead>
             <tbody>
               {visible.map((row: KaoyanItem) => (
-                <tr key={row.id} data-ky-row={row.id}>
+                <tr key={row.id} data-ky-row={row.id} aria-current={row.id === openItem?.id || undefined}>
                   <td>
                     <button
                       type="button"
                       className="ky-row-button"
                       onClick={() => setOpen({ kind: "item", id: targetKey(row) })}
+                      ref={row.id === openItem?.id ? currentRow : undefined}
                     >
                       {row.title}
                     </button>
@@ -938,13 +925,36 @@ function SkillsView({ model, hash, onModel }: { model: KaoyanModel; hash: string
               ))}
             </tbody>
           </table>
-          {visible.length === 0 ? <p className="note ky-empty">没有符合条件的条目</p> : null}
+          {visible.length === 0 ? (
+            <div className="ky-empty" role="status">
+              <p className="note">没有符合条件的条目</p>
+              {keyword || statusFilter ? (
+                <button type="button" className="ghost hit" onClick={() => { setStatusFilter(""); setKeyword(""); }}>
+                  清空搜索和状态
+                </button>
+              ) : null}
+            </div>
+          ) : null}
         </div>
+      </div>
+      {entry ? (
+        <KaoyanDrawer contentKey={openItem ? targetKey(openItem) : entry.key} entry={entry} onClose={closeDrawer} write={write}
+          focused={focused} onFocusChange={setFocused}
+          onOpenNote={openNote} onBusy={setWriting} busy={writing} guided={focused || !!memberFilter}
+          position={position} count={visible.length} onStep={navigate} back={memberFilter?.back} />
+      ) : null}
+      <div className="ky-skills-extras" hidden={!!entry} inert={writing}>
         {activeTab === "politics" ? <PoliticsUpsertForm model={model} onModel={onModel} /> : null}
         {activeTab === "math" ? <MathManifestForm model={model} onModel={onModel} /> : null}
-        <WeeklySection model={model} onOpen={openWeekly} onModel={onModel} />
+        <WeeklySection
+          model={model}
+          onOpen={(entry, trigger) => {
+            weeklyTrigger.current = trigger;
+            setOpen({ kind: "entry", entry });
+          }}
+          onModel={onModel}
+        />
       </div>
-      {entry ? <KaoyanDrawer key={openItem ? targetKey(openItem) : entry.key} entry={entry} onClose={closeDrawer} write={write} /> : null}
     </div>
   );
 }
@@ -952,7 +962,8 @@ function SkillsView({ model, hash, onModel }: { model: KaoyanModel; hash: string
 type FormWriteState = { kind: "idle" } | { kind: "busy" } | { kind: "done"; text: string } | { kind: "failed"; text: string };
 
 function WriteFeedback({ state }: { state: FormWriteState }) {
-  if (state.kind === "busy") return <p role="status">正在写回</p>;
+  // 结果单独挂载，避免沿用“正在写回”的节点而跳过入场过渡。
+  if (state.kind === "busy") return <p key="busy" role="status">正在写回</p>;
   if (state.kind === "done") {
     return (
       <p role="status" data-ky-write-done>
@@ -976,7 +987,7 @@ function WeeklySection({
   onModel,
 }: {
   model: KaoyanModel;
-  onOpen: (entry: KaoyanDrawerEntry) => void;
+  onOpen: (entry: KaoyanDrawerEntry, trigger: HTMLButtonElement) => void;
   onModel: (model: KaoyanModel) => void;
 }) {
   const weekly = model.weekly;
@@ -995,7 +1006,7 @@ function WeeklySection({
   }
 
   return (
-    <section className="card ky-weekly" data-ky-weekly>
+    <section className="card ky-weekly" id="weekly-practice" tabIndex={-1} data-ky-weekly>
       <h2>周复盘</h2>
       <div className="ky-write-actions">
         <button type="button" className="ghost hit" disabled={state.kind === "busy" || !model.binding.writable} data-ky-weekly-build onClick={() => void build()}>
@@ -1019,7 +1030,7 @@ function WeeklySection({
                 <button
                   type="button"
                   className="ky-row-button"
-                  onClick={() =>
+                  onClick={(event) =>
                     onOpen({
                       key: sheet.id + ":" + (item.uid || String(index)),
                       title: item.title || "周复盘题",
@@ -1028,7 +1039,7 @@ function WeeklySection({
                       stem: item.prompt,
                       body: item.answer_note,
                       bodyLabel: "答案",
-                    })
+                    }, event.currentTarget)
                   }
                 >
                   {item.title || item.uid}
@@ -1057,15 +1068,13 @@ function WeeklySection({
   );
 }
 
-export function KaoyanSkillsPage({ hash }: { hash: string }) {
-  const data = useKaoyanData();
+export function KaoyanSkillsPage({ hash, data }: { hash: string; data: KaoyanData }) {
   return (
     <KaoyanShell title="技能题库" data={data}>
-      {(model) => <SkillsView key={model.binding.id + model.as_of} model={model} hash={hash} onModel={data.applyModel} />}
+      {(model) => <SkillsView key={hash + model.binding.id + model.as_of} model={model} hash={hash} onModel={data.applyModel} />}
     </KaoyanShell>
   );
 }
-
 
 // ---------- 技能题库内的受控写回表单 ----------
 

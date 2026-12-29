@@ -1,4 +1,6 @@
+import { useLeave } from "./motion";
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { Dialog, DialogCancel } from "./dialog";
 
 type Paint = { mode: "auto"; swatch: string } | { mode: "manual"; swatch: string } | { mode: "default" };
 
@@ -218,22 +220,7 @@ function DeleteDialog({
   onClose: () => void;
   onFinished: (notice: string | null) => void;
 }) {
-  const ref = useRef<HTMLDialogElement>(null);
   const filled = subject.itemCount > 0;
-
-  useEffect(() => {
-    const dialog = ref.current;
-    if (!dialog) {
-      return;
-    }
-    dialog.showModal();
-    dialog.querySelector<HTMLButtonElement>(".primary")?.focus();
-    return () => {
-      if (dialog.open) {
-        dialog.close();
-      }
-    };
-  }, []);
 
   async function confirm() {
     const path = filled
@@ -257,15 +244,7 @@ function DeleteDialog({
   }
 
   return (
-    <dialog
-      ref={ref}
-      className="db-dialog"
-      aria-label="删除科目"
-      onCancel={(event) => {
-        event.preventDefault();
-        onClose();
-      }}
-    >
+    <Dialog className="db-dialog" aria-label="删除科目" focusPrimary onDismiss={onClose}>
       {filled ? (
         <>
           <p>将 {subject.itemCount} 条复习行移到不归类</p>
@@ -275,9 +254,7 @@ function DeleteDialog({
         <p>这个科目下没有复习行，删除后不可恢复</p>
       )}
       <div className="dialog-actions">
-        <button type="button" className="ghost" onClick={onClose}>
-          取消
-        </button>
+        <DialogCancel />
         <button
           type="button"
           className="primary"
@@ -288,7 +265,7 @@ function DeleteDialog({
           {filled ? "移到不归类后删除" : "删除"}
         </button>
       </div>
-    </dialog>
+    </Dialog>
   );
 }
 
@@ -306,6 +283,7 @@ function SubjectLine({
   const [editing, setEditing] = useState(false);
   const [menu, setMenu] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
+  const popover = useLeave<HTMLDivElement>(undefined, "menu");
 
   useEffect(() => {
     if (!menu) {
@@ -377,7 +355,7 @@ function SubjectLine({
         删除
       </button>
       {menu ? (
-        <div className="db-pop subject-pop" role="menu" aria-label="改色">
+        <div ref={popover} className="db-pop subject-pop" role="menu" aria-label="改色">
           <button type="button" role="menuitem" onClick={() => void paint(null)}>
             <span className={chipClass(autoKey(row.colorSeq))} aria-hidden="true" />
             恢复自动
@@ -452,7 +430,7 @@ export function SubjectLibrary() {
       </form>
       {failure ? <p role="alert">{failure}</p> : null}
       {notice ? <p role="status">{notice}</p> : null}
-      {listed === null && failure === "" ? <p role="status">正在读取</p> : null}
+      {listed === null && failure === "" ? <p role="status" className="loading">正在读取</p> : null}
       {listed ? <a href="#/review/uncategorized">不归类（{listed.uncategorizedCount} 条）</a> : null}
       {listed?.subjects.map((row) => (
         <SubjectLine
@@ -500,6 +478,7 @@ function SubjectPicker({
 }) {
   const [open, setOpen] = useState(false);
   const buttonRef = useRef<HTMLButtonElement>(null);
+  const popover = useLeave<HTMLDivElement>(undefined, "menu");
   const known = subjects.find((row) => row.id === item.subjectId) ?? null;
   const label = known ? known.name : "不归类";
 
@@ -544,7 +523,7 @@ function SubjectPicker({
         {label}
       </button>
       {open ? (
-        <div className="db-pop subject-pop subject-pop-end" role="listbox" aria-label="选择科目">
+        <div ref={popover} className="db-pop subject-pop subject-pop-end" role="listbox" aria-label="选择科目">
           <button type="button" role="option" aria-selected={known === null} onClick={() => void choose(null)}>
             <span className="subject-swatch subject-default" aria-hidden="true" />
             不归类
@@ -600,7 +579,7 @@ export function ReviewRows({ filter }: { filter: "none" | null }) {
       <h1>复习</h1>
       {filter === "none" ? <p>科目：不归类</p> : null}
       {failure ? <p role="alert">{failure}</p> : null}
-      {items === null && failure === "" ? <p role="status">正在读取</p> : null}
+      {items === null && failure === "" ? <p role="status" className="loading">正在读取</p> : null}
       {items !== null && items.length === 0 ? <p>这里还没有复习行</p> : null}
       {items?.map((item) => (
         <div className="subject-line" key={item.id}>

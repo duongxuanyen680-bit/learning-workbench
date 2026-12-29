@@ -1,32 +1,24 @@
 import { flushEditors, hasPendingEdits } from "./editor-save";
 import { APP_NAME } from "@workbench/domain";
-import { Component, Fragment, useEffect, useRef, useState, type ReactNode } from "react";
+import { Component, Fragment, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { ACCENT_PRESETS, paintAccent } from "./accent";
 import { clearAccent, loadAccent, loadModules, saveAccent, setModuleEnabled, type ModuleView } from "./api";
 import { BackupPanel } from "./backup";
 import { FilesPage } from "./files";
 import { HtmlStandPage } from "./html-stand";
 import { DiagnosticPreview, RecoveryScreen, type DesktopStartupState, type RecoveryDesktopBridge } from "./recovery";
-import { LibraryPage, PageProvider, SidebarPages, TrashPage } from "./materials";
-import { KaoyanSettingsCard, KaoyanSkillsPage, KaoyanTodayPage, KaoyanTrendsPage, KaoyanWeaknessPage } from "./kaoyan-views";
-import { hrefFor, libraryPageId, pageFromHash, pages, reviewSubjectFilter, type ShellPage } from "./nav";
+import { LibraryPage, PageProvider, RecentPages, SidebarPages, TrashPage } from "./materials";
+import { useKaoyanData, type KaoyanData, KaoyanSettingsCard, KaoyanSkillsPage, KaoyanTodayPage, KaoyanTrendsPage, KaoyanWeaknessPage } from "./kaoyan-views";
+import { desktopLabel, hrefFor, libraryPageId, pageFromHash, pages, personalPages, reviewSubjectFilter, studyPages, type ShellPage } from "./nav";
 import { GoalSettings, ReviewRows, SubjectLibrary } from "./subjects";
+import { SchemeContext, useAppearance } from "./appearance";
+import { foldPlace, useDrawerSwipe, useFoldGlide, useLargeTitle, usePageMotion, useTrail, type FoldPlace } from "./chrome";
+import { Dialog } from "./dialog";
+import { Icon } from "./icon";
 import { ParticleField } from "./particles";
-import { SearchHost } from "./search";
-
-const ICONS: Record<string, string> = {
-  home: "M3 11 12 3l9 8v10h-6v-7H9v7H3Z",
-  today: "M12 8v4l3 2M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18",
-  trend: "M4 16l5-5 3.5 3.5L20 7M15 7h5v5",
-  weak: "M12 8v5M12 16.5v.5M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18",
-  library: "M5 4.5h11.5A1.5 1.5 0 0 1 18 6v13.5H7A2 2 0 0 0 5 21.5Z",
-  settings: "M4 7h16M4 12h16M4 17h16M8 7v.01M16 12v.01M11 17v.01",
-  trash: "M5 7h14M9 7V5h6v2M8 7l1 13h6l1-13",
-  files: "M4 7h6l2 2h8v9H4Z",
-  subjects: "M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16M8 12h8",
-  html: "M4 5h16v14H4Z M8 9l-2 3 2 3 M16 9l2 3-2 3 M13 8l-2 8",
-  skills: "M5 4h14v16H5ZM9 9h6M9 13h6M9 17h3",
-};
+import { PersonalStart } from "./personal-start";
+import { useWorkbenchSearch } from "./search";
+import { useSidebar } from "./sidebar";
 
 const DEMO_CARDS = [
   { title: "待整理的笔记", note: "先记下，再归类" },
@@ -37,18 +29,6 @@ const DEMO_CARDS = [
 
 function showDemoCards(): boolean {
   return new URLSearchParams(window.location.search).get("demo") === "1";
-}
-
-function Icon({ id }: { id: string }) {
-  const d = ICONS[id];
-  if (!d) {
-    return null;
-  }
-  return (
-    <svg className="icon" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
-      <path d={d} />
-    </svg>
-  );
 }
 
 class PageBoundary extends Component<{ children: ReactNode; label?: string }, { failed: boolean }> {
@@ -204,7 +184,7 @@ function Board({ label }: { label: string }) {
               </article>
             ))
           : null}
-        {!demo && modules === null && !failed ? <p role="status">正在读取</p> : null}
+        {!demo && modules === null && !failed ? <p role="status" className="loading">正在读取</p> : null}
         {!demo && failed ? <p role="alert">没能读取模块</p> : null}
         {!demo && modules !== null && !enabled ? (
           <section className="card">
@@ -212,11 +192,7 @@ function Board({ label }: { label: string }) {
             <a className="primary" href="#/settings">去设置开启模块</a>
           </section>
         ) : null}
-        {!demo && modules !== null && enabled ? (
-          <section className="card">
-            <p>暂无记录</p>
-          </section>
-        ) : null}
+        {!demo && modules !== null && enabled ? <RecentPages empty={<section className="card"><p>暂无记录</p></section>} /> : null}
       </div>
     </div>
   );
@@ -273,7 +249,6 @@ function DataDirFirstLaunch() {
   const bridge = desktopBridge();
   const [pending, setPending] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
-  const ref = useRef<HTMLDialogElement>(null);
 
   useEffect(() => {
     if (!bridge) {
@@ -292,12 +267,6 @@ function DataDirFirstLaunch() {
       alive = false;
     };
   }, [bridge]);
-
-  useEffect(() => {
-    if (pending) {
-      ref.current?.showModal();
-    }
-  }, [pending]);
 
   if (!bridge || !pending) {
     return null;
@@ -330,12 +299,8 @@ function DataDirFirstLaunch() {
   }
 
   return (
-    <dialog
-      ref={ref}
-      className="db-dialog data-dir-dialog"
-      aria-labelledby="data-dir-first-title"
-      onCancel={(event) => event.preventDefault()}
-    >
+    // 选好目录之前不能关掉。
+    <Dialog className="db-dialog data-dir-dialog" aria-labelledby="data-dir-first-title" onDismiss={() => undefined}>
       <h2 id="data-dir-first-title">选择数据目录</h2>
       <p className="note">笔记、数据库和文件会保存在这个目录里。之后可以在设置里更换。</p>
       {failed ? <p role="alert">{failed}</p> : null}
@@ -347,7 +312,7 @@ function DataDirFirstLaunch() {
           使用默认目录
         </button>
       </div>
-    </dialog>
+    </Dialog>
   );
 }
 
@@ -640,7 +605,9 @@ function Settings({
   const [loadFailed, setLoadFailed] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
   const [accentSaveFailed, setAccentSaveFailed] = useState(false);
-  const [busyId, setBusyId] = useState<string | null>(null);
+  const wanted = useRef(new Map<string, boolean>());
+  const stored = useRef(new Map<string, boolean>());
+  const toggleTail = useRef<Promise<void>>(Promise.resolve());
 
   useEffect(() => {
     let alive = true;
@@ -666,24 +633,45 @@ function Settings({
     }
   }
 
-  async function onToggle(mod: ModuleView, next: boolean) {
+  function paintModule(id: string, enabled: boolean) {
+    setModules((current) => current?.map((item) => (item.id === id ? { ...item, enabled } : item)) ?? current);
+  }
+
+  // 开关先动，请求排队走。连点时只存最后一次，没存上就回到服务器认可的状态。
+  function onToggle(mod: ModuleView, next: boolean) {
     setSaveFailed(false);
-    setBusyId(mod.id);
-    try {
-      const enabled = await setModuleEnabled(mod.id, next);
-      setModules((current) => current?.map((item) => (item.id === mod.id ? { ...item, enabled } : item)) ?? current);
-    } catch {
-      setSaveFailed(true);
-    } finally {
-      setBusyId(null);
+    if (!stored.current.has(mod.id)) {
+      stored.current.set(mod.id, mod.enabled);
     }
+    wanted.current.set(mod.id, next);
+    paintModule(mod.id, next);
+    toggleTail.current = toggleTail.current.then(async () => {
+      const target = wanted.current.get(mod.id);
+      if (target === undefined || target === stored.current.get(mod.id)) {
+        return;
+      }
+      try {
+        const enabled = await setModuleEnabled(mod.id, target);
+        stored.current.set(mod.id, enabled);
+        if (wanted.current.get(mod.id) === target) {
+          paintModule(mod.id, enabled);
+        }
+      } catch {
+        if (wanted.current.get(mod.id) === target) {
+          const last = stored.current.get(mod.id) ?? !target;
+          wanted.current.set(mod.id, last);
+          paintModule(mod.id, last);
+          setSaveFailed(true);
+        }
+      }
+    });
   }
 
   return (
     <div className="sheet settings-sheet">
       <h1>{label}</h1>
       <div className="stack">
-      {modules === null && !loadFailed ? <p role="status">正在读取</p> : null}
+      {modules === null && !loadFailed ? <p role="status" className="loading">正在读取</p> : null}
       {loadFailed ? <p role="alert">没能读取模块</p> : null}
       {saveFailed ? <p role="alert">没能保存开关</p> : null}
       {accentFailed ? <p role="alert">没能读取重点色</p> : null}
@@ -699,9 +687,8 @@ function Settings({
                   <input
                     type="checkbox"
                     checked={mod.enabled}
-                    disabled={busyId === mod.id}
                     onChange={(event) => {
-                      void onToggle(mod, event.currentTarget.checked);
+                      onToggle(mod, event.currentTarget.checked);
                     }}
                   />
                 </label>
@@ -771,6 +758,7 @@ function Settings({
 }
 
 function PageView({
+  data,
   page,
   hash,
   accent,
@@ -778,6 +766,7 @@ function PageView({
   accentFailed,
   onAccent,
 }: {
+  data: KaoyanData;
   page: ShellPage | null;
   hash: string;
   accent: string | null;
@@ -789,6 +778,7 @@ function PageView({
     return <MissingPage />;
   }
   if (page.kind === "board") {
+    if (desktopBridge() && !showDemoCards()) return <PersonalStart />;
     return <Board label={page.label} />;
   }
   if (page.kind === "library") {
@@ -805,14 +795,14 @@ function PageView({
   }
   if (page.kind === "empty") {
     if (desktopBridge()) {
-      if (page.id === "today") return <KaoyanTodayPage />;
-      if (page.id === "trend") return <KaoyanTrendsPage />;
-      if (page.id === "weak") return <KaoyanWeaknessPage />;
+      if (page.id === "today") return <KaoyanTodayPage data={data} />;
+      if (page.id === "trend") return <KaoyanTrendsPage data={data} />;
+      if (page.id === "weak") return <KaoyanWeaknessPage data={data} hash={hash} />;
     }
     return <EmptyView page={page} />;
   }
   if (page.kind === "skills") {
-    return desktopBridge() ? <KaoyanSkillsPage hash={hash} /> : <MissingPage />;
+    return desktopBridge() ? <KaoyanSkillsPage data={data} hash={hash} /> : <MissingPage />;
   }
   if (page.kind === "subjects") {
     return <SubjectLibrary />;
@@ -838,6 +828,15 @@ function PageView({
 }
 
 export function App() {
+  const { scheme, toggle } = useAppearance();
+  return (
+    <SchemeContext.Provider value={scheme}>
+      <Workspace onScheme={toggle} />
+    </SchemeContext.Provider>
+  );
+}
+
+function Workspace({ onScheme }: { onScheme: () => void }) {
   const hash = useHash();
   const bridge = desktopBridge();
   const isRecoveryRoute = hash.startsWith("#/recovery");
@@ -886,11 +885,24 @@ export function App() {
     );
   }
 
-  return <WorkbenchShell hash={hash} />;
+  return <WorkbenchShell hash={hash} onScheme={onScheme} />;
 }
 
-function WorkbenchShell({ hash }: { hash: string }) {
-  const page = pageFromHash(hash);
+function WorkbenchShell({ hash, onScheme }: { hash: string; onScheme: () => void }) {
+  const scheme = useContext(SchemeContext);
+  const route = pageFromHash(hash);
+  const desktop = desktopBridge() !== null;
+  const landing = desktop && route?.id === "home" && !showDemoCards();
+  const study = landing || studyPages.some((id) => id === route?.id);
+  const data = useKaoyanData(desktop && study && route ? route.id : null);
+  // 连上考研数据后，打开工作台直接看今天。
+  const page = landing && data.load?.kind !== "unconfigured" ? pageFromHash("#/today") : route;
+  const title = page ? (desktop ? desktopLabel(page) : page.label) : "";
+  const [personalHome, setPersonalHome] = useState(false);
+  useEffect(() => {
+    if (data.load) setPersonalHome(data.load.kind === "unconfigured");
+  }, [data.load]);
+  const search = useWorkbenchSearch(desktop);
   const narrow = useNarrow();
   const [open, setOpen] = useState(false);
   const [accent, setAccent] = useState<string | null>(null);
@@ -898,6 +910,16 @@ function WorkbenchShell({ hash }: { hash: string }) {
   const [accentFailed, setAccentFailed] = useState(false);
   const menuRef = useRef<HTMLButtonElement>(null);
   const navRef = useRef<HTMLElement>(null);
+  const viewRef = useRef<HTMLDivElement>(null);
+  const placeBefore = useRef<FoldPlace | null>(null);
+  const sidebar = useSidebar(desktop, narrow, () => {
+    placeBefore.current = foldPlace(viewRef.current, navRef.current);
+  });
+  const folded = sidebar.hidden;
+  useFoldGlide(viewRef, navRef, folded ? "hidden" : sidebar.rail ? "rail" : "open", placeBefore);
+  const trail = useTrail(hash);
+  const largeTitle = useLargeTitle(hash);
+  usePageMotion(viewRef, hash);
   const desiredAccent = useRef<string | null | undefined>(undefined);
   const acknowledgedAccent = useRef<string | null>(null);
   const accentSaveTail = useRef<Promise<void>>(Promise.resolve());
@@ -930,12 +952,8 @@ function WorkbenchShell({ hash }: { hash: string }) {
     if (!accentReady || accentFailed) {
       return;
     }
-    const apply = () => paintAccent(accent);
-    apply();
-    const media = window.matchMedia("(prefers-color-scheme: dark)");
-    media.addEventListener("change", apply);
-    return () => media.removeEventListener("change", apply);
-  }, [accent, accentReady, accentFailed]);
+    paintAccent(accent);
+  }, [accent, accentReady, accentFailed, scheme]);
 
   async function persistLatestAccent(): Promise<void> {
     const hex = desiredAccent.current;
@@ -973,8 +991,8 @@ function WorkbenchShell({ hash }: { hash: string }) {
   }
 
   useEffect(() => {
-    document.title = page ? `${page.label} ${APP_NAME}` : APP_NAME;
-  }, [page]);
+    document.title = title ? `${title} ${APP_NAME}` : APP_NAME;
+  }, [title]);
 
   useEffect(() => {
     if (!narrow) {
@@ -992,16 +1010,16 @@ function WorkbenchShell({ hash }: { hash: string }) {
     setOpen(true);
     requestAnimationFrame(() => {
       const nav = navRef.current;
-      // Opening moves focus to the first link. If focus is already inside the nav, leave it there.
+      // 可选入口可能全部隐藏，所以链接和按钮都算。焦点已经在里面时不动它。
       if (!nav || nav.contains(document.activeElement)) {
         return;
       }
-      nav.querySelector("a")?.focus();
+      nav.querySelector<HTMLElement>("a:not([hidden]), button:not([hidden])")?.focus();
     });
   };
 
   useEffect(() => {
-    if (!open) {
+    if (!open || sidebar.editing) {
       return;
     }
     const onKey = (event: KeyboardEvent) => {
@@ -1026,10 +1044,10 @@ function WorkbenchShell({ hash }: { hash: string }) {
       window.removeEventListener("keydown", onKey);
       document.removeEventListener("pointerdown", onPointer);
     };
-  }, [open]);
+  }, [open, sidebar.editing]);
 
   useEffect(() => {
-    if (!open || !narrow) {
+    if (!open || !narrow || sidebar.editing) {
       return;
     }
     const nav = navRef.current;
@@ -1038,6 +1056,9 @@ function WorkbenchShell({ hash }: { hash: string }) {
     }
     const onFocusOut = (event: FocusEvent) => {
       const next = event.relatedTarget;
+      if (next instanceof Element && next.closest(".sidebar-dialog")) {
+        return;
+      }
       if (next instanceof Node && (nav.contains(next) || menuRef.current?.contains(next))) {
         return;
       }
@@ -1045,17 +1066,38 @@ function WorkbenchShell({ hash }: { hash: string }) {
     };
     nav.addEventListener("focusout", onFocusOut);
     return () => nav.removeEventListener("focusout", onFocusOut);
-  }, [open, narrow]);
+  }, [open, narrow, sidebar.editing]);
+
+  useDrawerSwipe({ navRef, enabled: narrow && !sidebar.editing, open, onOpen: openSidebar, onClose: closeSidebar });
 
   const settings = pages.find((item) => item.id === "settings");
-  const htmlStand = desktopBridge() ? pages.find((item) => item.id === "html") : undefined;
-  const skillsBank = desktopBridge() ? pages.find((item) => item.id === "skills") : undefined;
+  const navLink = (id: ShellPage["id"]) => {
+    const item = pages.find((candidate) => candidate.id === id);
+    if (!item) return null;
+    const current = sidebar.rail || !sidebar.visible("tree") ? item.id === page?.id : linkCurrent(item, page, hash);
+    return (
+      <a
+        key={id}
+        href={hrefFor(item)}
+        aria-current={current ? "page" : undefined}
+        title={sidebar.rail ? desktopLabel(item) : undefined}
+        aria-label={sidebar.rail || id === "html" ? desktopLabel(item) : undefined}
+      >
+        <Icon id={id} size={sidebar.rail ? 20 : 16} />
+        {sidebar.rail ? null : id === "html" ? item.label : desktopLabel(item)}
+      </a>
+    );
+  };
+  const hideSide = narrow ? !open : folded;
+  const foldLabel = sidebar.compact ? "展开侧栏" : "收起侧栏";
+  const section = studyPages.some((id) => id === page?.id) ? "考研复习" : personalPages.some((id) => id === page?.id) ? "个人空间" : null;
 
   return (
     <PageProvider>
-      <SearchHost />
+      {search.dialog}
+      {sidebar.dialog}
       <DataDirFirstLaunch />
-      {page?.kind === "board" ? <ParticleField /> : null}
+      {!desktop && page?.kind === "board" ? <ParticleField /> : null}
       <a
         className="skip"
         href="#content"
@@ -1066,7 +1108,7 @@ function WorkbenchShell({ hash }: { hash: string }) {
       >
         跳到内容
       </a>
-      <div className="shell">
+      <div className={desktop ? (sidebar.rail ? "shell desktop is-rail" : "shell desktop") : "shell"} data-folded={folded ? "" : undefined} data-scrolled={largeTitle.scrolled ? "" : undefined}>
         <header className="top">
           <span className="rule rule-x" data-rule="top" />
           <button
@@ -1075,12 +1117,60 @@ function WorkbenchShell({ hash }: { hash: string }) {
             className="nav-toggle"
             hidden={!narrow}
             aria-expanded={open}
+            aria-label={open ? "关闭侧栏" : "打开侧栏"}
             aria-controls="nav"
             onClick={() => (open ? closeSidebar() : openSidebar())}
           >
-            {open ? "关闭侧栏" : "打开侧栏"}
+            <Icon id="sidebar" size={20} />
           </button>
-          <p className="brand">{APP_NAME}</p>
+          {narrow ? null : (
+            <button
+              id="sidebar-toggle"
+              type="button"
+              className="tool"
+              aria-label={foldLabel}
+              title={foldLabel + "（Ctrl \\）"}
+              aria-keyshortcuts={"Control+\\"}
+              aria-expanded={!sidebar.compact}
+              aria-controls="nav"
+              onClick={sidebar.toggleSidebar}
+            >
+              <Icon id="sidebar" size={18} />
+            </button>
+          )}
+          {desktop ? <a className="brand" href="#/" aria-label="返回工作台首页">{APP_NAME}</a> : <p className="brand">{APP_NAME}</p>}
+          <div className="top-trail">
+            <button type="button" className="tool" aria-label="后退" title="后退" disabled={!trail.canBack} onClick={trail.back}>
+              <Icon id="back" size={18} />
+            </button>
+            <button type="button" className="tool" aria-label="前进" title="前进" disabled={!trail.canForward} onClick={trail.forward}>
+              <Icon id="forward" size={18} />
+            </button>
+          </div>
+          {desktop && !narrow && title !== "" ? (
+            <span className={largeTitle.shown ? "bar-path is-off" : "bar-path"}>
+              {section ? <>{section}<Icon id="right" size={14} /></> : null}{title}
+            </span>
+          ) : null}
+          <span className={largeTitle.shown ? "top-title is-on" : "top-title"} data-label={largeTitle.text} aria-hidden="true" />
+          <div className="top-tools">
+            {desktop && study && data.load?.kind === "ready" ? (
+              <>
+                <span className="local-data"><Icon id="db" />{data.refreshing ? "正在刷新" : "本地数据"}</span>
+                <button type="button" className="tool" aria-label="刷新考研数据" title="刷新考研数据" disabled={data.refreshing} onClick={() => void data.reload(true)}>
+                  <Icon id="refresh" size={18} />
+                </button>
+              </>
+            ) : null}
+            {!desktop || hideSide ? (
+              <button type="button" className="tool" aria-label="打开搜索" title="搜索（Ctrl K）" onClick={search.openSearch}>
+                <Icon id="search" size={18} />
+              </button>
+            ) : null}
+            <button type="button" className="tool" aria-label={scheme === "dark" ? "切换为浅色" : "切换为深色"} title={scheme === "dark" ? "切换为浅色" : "切换为深色"} onClick={onScheme}>
+              <Icon id={scheme === "dark" ? "sun" : "moon"} size={18} />
+            </button>
+          </div>
         </header>
         <div className="body">
           <nav
@@ -1088,8 +1178,8 @@ function WorkbenchShell({ hash }: { hash: string }) {
             className={narrow && open ? "side is-open" : "side"}
             ref={navRef}
             aria-label="页面"
-            aria-hidden={narrow && !open ? true : undefined}
-            inert={narrow && !open ? true : undefined}
+            aria-hidden={hideSide || undefined}
+            inert={hideSide || undefined}
             onClick={(event) => {
               const target = event.target;
               if (!(target instanceof Element) || !target.closest("a, [data-nav]")) {
@@ -1099,11 +1189,29 @@ function WorkbenchShell({ hash }: { hash: string }) {
               if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
                 return;
               }
-              document.getElementById("content")?.focus();
+              document.getElementById("content")?.focus({ preventScroll: true });
             }}
           >
             <span className="rule rule-y" data-rule="side" />
-            {pages
+            {desktop ? (
+              <div className="side-search">
+                <button type="button" className="navish nav-search" aria-label="搜索笔记和文件" title={sidebar.rail ? "搜索（Ctrl K）" : undefined} onClick={search.openSearch}>
+                  <Icon id="search" size={sidebar.rail ? 20 : 16} />
+                  {sidebar.rail ? null : <>搜索<kbd>Ctrl K</kbd></>}
+                </button>
+              </div>
+            ) : null}
+            <div className="side-scroll">
+            {desktop ? (
+              <>
+                {personalHome ? navLink("home") : null}
+                {sidebar.links("study", navLink)}
+                {sidebar.links("personal", navLink)}
+                <PageBoundary label="笔记目录出错了">
+                  <SidebarPages hash={hash} showTree={page?.id === "library"} renderGroup={sidebar.group} />
+                </PageBoundary>
+              </>
+            ) : pages
               .filter((item) => item.nav && item.id !== "settings")
               .map((item) => (
                 <Fragment key={item.id}>
@@ -1119,67 +1227,56 @@ function WorkbenchShell({ hash }: { hash: string }) {
                   ) : null}
                 </Fragment>
               ))}
-            {htmlStand ? (
-              <a href={hrefFor(htmlStand)} aria-current={linkCurrent(htmlStand, page, hash) ? "page" : undefined}>
-                <Icon id={htmlStand.id} />
-                {htmlStand.label}
-              </a>
-            ) : null}
-            {skillsBank ? (
-              <a href={hrefFor(skillsBank)} aria-current={linkCurrent(skillsBank, page, hash) ? "page" : undefined}>
-                <Icon id={skillsBank.id} />
-                {skillsBank.label}
-              </a>
-            ) : null}
+            </div>
             <div className="side-foot">
-              <button
-                type="button"
-                className="navish"
-                data-nav
-                aria-current={page?.id === "subjects" ? "page" : undefined}
-                onClick={() => {
-                  window.location.hash = "#/subjects";
-                }}
-              >
-                <Icon id="subjects" />
-                科目
-              </button>
-              <button
-                type="button"
-                className="navish hit"
-                data-nav
-                aria-current={page?.id === "files" ? "page" : undefined}
-                onClick={() => {
-                  window.location.hash = "#/files";
-                }}
-              >
-                <Icon id="files" />
-                资料库
-              </button>
-              <button
-                type="button"
-                className="navish"
-                data-nav
-                aria-current={page?.id === "trash" ? "page" : undefined}
-                onClick={() => {
-                  window.location.hash = "#/trash";
-                }}
-              >
-                <Icon id="trash" />
-                垃圾箱
-              </button>
-              {settings ? (
-                <a href={hrefFor(settings)} aria-current={linkCurrent(settings, page, hash) ? "page" : undefined}>
-                  <Icon id={settings.id} />
-                  {settings.label}
-                </a>
-              ) : null}
+              {desktop ? (
+                <>
+                  {sidebar.visible("subjects") ? navLink("subjects") : null}
+                  {sidebar.visible("trash") ? navLink("trash") : null}
+                  <div className="side-controls">
+                    {navLink("settings")}
+                    <button type="button" className="navish" aria-label="自定义侧栏" title="自定义侧栏" aria-haspopup="dialog" onClick={sidebar.customize}>
+                      <Icon id="sliders" size={sidebar.rail ? 20 : 16} />
+                      {sidebar.rail ? null : <span>自定义</span>}
+                    </button>
+                  </div>
+                  {sidebar.temporary ? <p className="side-note" role="status">侧栏偏好仅本次有效</p> : null}
+                </>
+              ) : (
+                <>
+                  {(["subjects", "files", "trash"] as const).map((id) => (
+                    <button
+                      key={id}
+                      type="button"
+                      className={id === "files" ? "navish hit" : "navish"}
+                      data-nav
+                      aria-current={page?.id === id ? "page" : undefined}
+                      onClick={() => {
+                        window.location.hash = "#/" + id;
+                      }}
+                    >
+                      <Icon id={id} />
+                      {pages.find((item) => item.id === id)?.label}
+                    </button>
+                  ))}
+                  {settings ? (
+                    <a href={hrefFor(settings)} aria-current={linkCurrent(settings, page, hash) ? "page" : undefined}>
+                      <Icon id={settings.id} />
+                      {settings.label}
+                    </a>
+                  ) : null}
+                </>
+              )}
             </div>
           </nav>
+          {narrow ? <div className={open ? "scrim is-on" : "scrim"} aria-hidden="true" /> : null}
+          {narrow ? <div className="edge-grab" data-edge-grab aria-hidden="true" /> : null}
           <main id="content" tabIndex={-1}>
+            <div ref={viewRef} className="view">
             {window.workbenchDesktop?.available ? <MirrorNotice bridge={window.workbenchDesktop} /> : null}
             <PageBoundary key={page?.id ?? "missing"}>
               <PageView
+                data={data}
                 page={page}
                 hash={hash}
                 accent={accent}
@@ -1188,7 +1285,13 @@ function WorkbenchShell({ hash }: { hash: string }) {
                 onAccent={onAccent}
               />
             </PageBoundary>
+            </div>
           </main>
+          {narrow && desktop && data.load?.kind === "ready" && studyPages.some((id) => id === page?.id) ? (
+            <nav className="study-dock" inert={open} aria-label="快速切换复习视图">
+              {studyPages.map(navLink)}
+            </nav>
+          ) : null}
         </div>
       </div>
     </PageProvider>

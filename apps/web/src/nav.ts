@@ -71,3 +71,18 @@ export function filesFileId(hash: string): string | null {
 export function reviewSubjectFilter(hash: string): "none" | null {
   return secondPart(hash, "review") === "uncategorized" ? "none" : null;
 }
+
+export const studyPages = ["today", "skills", "weak", "trend"] as const;
+export const personalPages = ["library", "files", "html"] as const;
+const desktopLabels: Partial<Record<ShellPage["id"], string>> = {
+  home: "开始使用",
+  library: "我的笔记",
+  files: "文件库",
+  html: "网页展台",
+  trend: "学习趋势",
+  subjects: "复习科目",
+};
+
+export function desktopLabel(page: ShellPage) {
+  return desktopLabels[page.id] ?? page.label;
+}

@@ -350,7 +350,7 @@ test("配色变量跟随系统，并且不写成科目名", async () => {
   const darkPage = await dark.newPage();
   await darkPage.goto(`${server.origin}/#/`);
   assert.deepEqual(await tones(darkPage), ["#5f8ae8", "#2ea872", "#de6c38", "#1fa39e"]);
-  assert.equal(await darkPage.evaluate(() => getComputedStyle(document.body).backgroundColor), "rgb(14, 19, 26)");
+  assert.equal(await darkPage.evaluate(() => getComputedStyle(document.body).backgroundColor), "rgb(22, 22, 23)");
   const css = await darkPage.evaluate(() => [...document.styleSheets].flatMap((sheet) => [...sheet.cssRules].map((rule) => rule.cssText)).join("\n"));
   for (const word of ["math", "eng", "pol", "mse", "数学", "英语", "政治"]) {
     assert.equal(css.toLowerCase().includes(word), false, word);

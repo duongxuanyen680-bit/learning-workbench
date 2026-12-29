@@ -1,3 +1,4 @@
+import { useLeave } from "./motion";
 import {
   compileFormula,
   evaluateFormula,
@@ -10,7 +11,7 @@ import {
   type RollupFn,
   type ViewConfig,
 } from "@workbench/domain";
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type UIEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type UIEvent } from "react";
 import {
   claimIntent,
   createDatabaseProperty,
@@ -34,6 +35,8 @@ import {
 import { RecordViews, ViewBar, applyView, mergeConfig, viewPayload } from "./database-views";
 import { deletedClock, pageLabel } from "./page-tree";
 import { FilterControls } from "./view-filters";
+import { DialogCancel, Modal } from "./dialog";
+import { claimRowCreateKey, releaseRowCreateKey } from "./row-claim";
 
 // shortcut: 客户端最多累积 2000 行，再多就要改成只保留窗口附近的游标页。
 const CLIENT_ROW_CAP = 2000;
@@ -49,47 +52,6 @@ function boardGroupHint(detail: DatabaseDetail): string | undefined {
   return "board-group-note";
 }
 
-function rowCreateStorageKey(databaseId: string): string {
-  return `wb:row-create:${databaseId}`;
-}
-
-async function withRowCreateLock<T>(databaseId: string, run: () => T): Promise<T> {
-  const name = rowCreateStorageKey(databaseId);
-  if (navigator.locks) {
-    return navigator.locks.request(name, run);
-  }
-  return run();
-}
-
-async function claimRowCreateKey(databaseId: string): Promise<string> {
-  return withRowCreateLock(databaseId, () => {
-    const storageKey = rowCreateStorageKey(databaseId);
-    try {
-      const existing = localStorage.getItem(storageKey);
-      if (existing) {
-        return existing;
-      }
-      const created = crypto.randomUUID();
-      localStorage.setItem(storageKey, created);
-      return created;
-    } catch {
-      // shortcut: localStorage 不可用时这次点击用一次性键，两个窗口不再共用，存储恢复后改回读写同一个键。
-      return crypto.randomUUID();
-    }
-  });
-}
-
-async function releaseRowCreateKey(databaseId: string, key: string): Promise<void> {
-  await withRowCreateLock(databaseId, () => {
-    try {
-      if (localStorage.getItem(rowCreateStorageKey(databaseId)) === key) {
-        localStorage.removeItem(rowCreateStorageKey(databaseId));
-      }
-    } catch {
-      // 删不掉就留着这个键。下一次点击会重放已写上的行。
-    }
-  });
-}
 const WINDOW_ROWS = 30;
 const OVERSCAN = 4;
 
@@ -369,35 +331,6 @@ function capRows(rows: DatabaseQueryRow[], nextCursor: string | null): { rows: D
     return { rows, nextCursor, capped: false };
   }
   return { rows: rows.slice(0, CLIENT_ROW_CAP), nextCursor: null, capped: nextCursor !== null || rows.length > CLIENT_ROW_CAP };
-}
-
-export function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
-  const ref = useRef<HTMLDialogElement>(null);
-  const titleId = useId();
-  useEffect(() => {
-    const dialog = ref.current;
-    if (!dialog) {
-      return;
-    }
-    dialog.showModal();
-    return () => {
-      dialog.close();
-    };
-  }, []);
-  return (
-    <dialog
-      ref={ref}
-      className="db-dialog"
-      aria-labelledby={titleId}
-      onCancel={(event) => {
-        event.preventDefault();
-        onClose();
-      }}
-    >
-      <h2 id={titleId}>{title}</h2>
-      {children}
-    </dialog>
-  );
 }
 
 function FormulaFields({
@@ -842,9 +775,7 @@ function ColumnDialog({
         />
       ) : null}
       <div className="dialog-actions">
-        <button type="button" className="ghost" onClick={onClose}>
-          取消
-        </button>
+        <DialogCancel />
         <button type="button" className="ghost" disabled={busy} onClick={() => void create()}>
           添加
         </button>
@@ -996,9 +927,7 @@ function PropertyEditDialog({
         />
       ) : null}
       <div className="dialog-actions">
-        <button type="button" className="ghost" onClick={onClose}>
-          取消
-        </button>
+        <DialogCancel />
         <button type="button" className="ghost" disabled={busy} onClick={() => void save()}>
           保存
         </button>
@@ -1096,7 +1025,7 @@ function RelationDialog({
     <Modal title={property.name} onClose={onClose}>
       {failed ? <p role="alert">{failed}</p> : null}
       <p className="note">勾上要连上的行。</p>
-      {items === null && !failed ? <p className="note">正在读取</p> : null}
+      {items === null && !failed ? <p className="note loading">正在读取</p> : null}
       {items && items.length === 0 ? <p className="note">还没有行</p> : null}
       <div className="db-choices">
         {items?.map((item) => (
@@ -1124,9 +1053,7 @@ function RelationDialog({
       </div>
       {more ? <p className="note">还有更多，这里先显示 200 行</p> : null}
       <div className="dialog-actions">
-        <button type="button" className="ghost" onClick={onClose}>
-          取消
-        </button>
+        <DialogCancel />
         <button type="button" className="ghost" disabled={busy || items === null} onClick={() => void save()}>
           保存
         </button>
@@ -1192,9 +1119,7 @@ function ChoiceDialog({
         ))}
       </div>
       <div className="dialog-actions">
-        <button type="button" className="ghost" onClick={onClose}>
-          取消
-        </button>
+        <DialogCancel />
         <button type="button" className="ghost" disabled={busy} onClick={() => void save(null)}>
           清空
         </button>
@@ -1243,7 +1168,7 @@ function FileDialog({ onClose, onSave }: { onClose: () => void; onSave: (fileId:
   return (
     <Modal title="选择文件" onClose={onClose}>
       {failed ? <p role="alert">没能读取资料库</p> : null}
-      {files === null && !failed ? <p role="status">正在读取</p> : null}
+      {files === null && !failed ? <p role="status" className="loading">正在读取</p> : null}
       {files !== null && files.length === 0 ? <p className="note">资料库里还没有文件</p> : null}
       <div className="db-choices">
         {files?.map((file) => (
@@ -1253,9 +1178,7 @@ function FileDialog({ onClose, onSave }: { onClose: () => void; onSave: (fileId:
         ))}
       </div>
       <div className="dialog-actions">
-        <button type="button" className="ghost" onClick={onClose}>
-          取消
-        </button>
+        <DialogCancel />
         <button type="button" className="ghost" disabled={busy} onClick={() => void save(null)}>
           清空
         </button>
@@ -1295,6 +1218,7 @@ function AnchorMenu({
   onEdit?: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const menu = useLeave(ref, "menu");
   useEffect(() => {
     ref.current?.querySelector<HTMLElement>("[role=menuitem]")?.focus();
   }, []);
@@ -1315,7 +1239,7 @@ function AnchorMenu({
   }, [onDismiss]);
   return (
     <div
-      ref={ref}
+      ref={menu}
       id="db-menu"
       role="menu"
       aria-label={label}
@@ -1837,8 +1761,25 @@ export function DatabaseTable({ databaseId, variant }: { databaseId: string; var
     }
   }
 
+  /** 单选、状态和日期的值和服务器存的一样，可以先画出来。 */
+  function paintCell(rowId: string, propertyId: string, value: PublicCell | null, expected?: PublicCell | null) {
+    setRows((current) => {
+      const next = current.map((item) =>
+        item.id === rowId && (expected === undefined || item.cells[propertyId] === expected) ? { ...item, cells: { ...item.cells, [propertyId]: value } } : item,
+      );
+      rowsRef.current = next;
+      return next;
+    });
+  }
+
   async function commitValue(row: DatabaseQueryRow, property: DatabaseProperty, value: unknown) {
     setNotice(null);
+    const early =
+      (property.type === "select" || property.type === "status" || property.type === "date") && (typeof value === "string" || value === null) ? value : undefined;
+    const previous = row.cells[property.id] ?? null;
+    if (early !== undefined) {
+      paintCell(row.id, property.id, early);
+    }
     try {
       const saved = await saveDatabaseCell(databaseId, row.id, property.id, value);
       setRows((current) => {
@@ -1848,6 +1789,9 @@ export function DatabaseTable({ databaseId, variant }: { databaseId: string; var
       });
       setDialog(null);
     } catch (error) {
+      if (early !== undefined) {
+        paintCell(row.id, property.id, previous, early);
+      }
       setNotice("没能保存这一格");
       throw error;
     }
@@ -1859,7 +1803,7 @@ export function DatabaseTable({ databaseId, variant }: { databaseId: string; var
   }
 
   if (phase === "loading") {
-    return <p role="status">正在读取</p>;
+    return <p role="status" className="loading">正在读取</p>;
   }
   if (phase === "error" || !detail) {
     return (
@@ -2361,9 +2305,7 @@ export function DatabaseTable({ databaseId, variant }: { databaseId: string; var
         <Modal title="删除行" onClose={() => { setDialog(null); focusBack(); }}>
           <p>把「{pageLabel(dialog.row.title)}」放进垃圾箱。</p>
           <div className="dialog-actions">
-            <button type="button" className="ghost" onClick={() => { setDialog(null); focusBack(); }}>
-              取消
-            </button>
+            <DialogCancel />
             <button
               type="button"
               className="ghost"
@@ -2392,9 +2334,7 @@ export function DatabaseTable({ databaseId, variant }: { databaseId: string; var
         <Modal title="删除列" onClose={() => { setDialog(null); focusBack(); }}>
           <p>删除列「{dialog.property.name}」。这一列的格子会一起去掉。</p>
           <div className="dialog-actions">
-            <button type="button" className="ghost" onClick={() => { setDialog(null); focusBack(); }}>
-              取消
-            </button>
+            <DialogCancel />
             <button
               type="button"
               className="ghost"

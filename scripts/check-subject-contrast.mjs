@@ -89,8 +89,9 @@ function check(label, map) {
 }
 
 const light = vars(block(css, css.indexOf(":root")));
-const darkAt = css.indexOf("prefers-color-scheme: dark");
-const dark = vars(block(css, css.indexOf(":root", darkAt)));
+const darkAt = css.indexOf(':root[data-theme="dark"]');
+if (darkAt < 0) throw new Error("missing dark theme");
+const dark = vars(block(css, darkAt));
 check("light", light);
 check("dark", dark);
 

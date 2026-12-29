@@ -11,8 +11,8 @@ import {
   type SnapshotHead,
 } from "./api";
 import { iconLabel, PageMark } from "./block-menu";
-import { Modal } from "./database-table";
 import { pageLabel, taipeiMinute } from "./page-tree";
+import { DialogCancel, Modal } from "./dialog";
 
 function sourceLabel(source: SnapshotHead["source"]): string {
   switch (source) {
@@ -252,7 +252,7 @@ function HistoryDialog({
       </div>
       {notice ? <p role="status">{notice}</p> : null}
       {problem ? <p role="alert">{problem}</p> : null}
-      {rows === null && !failed ? <p role="status">正在读取</p> : null}
+      {rows === null && !failed ? <p role="status" className="loading">正在读取</p> : null}
       {failed ? (
         <p role="alert">
           没能读取历史。
@@ -301,9 +301,7 @@ function HistoryDialog({
             </>
           )}
           <div className="dialog-actions">
-            <button type="button" className="ghost" onClick={() => setConfirm(null)}>
-              取消
-            </button>
+            <DialogCancel />
             <button type="button" className="ghost" disabled={busy} onClick={() => void restore(confirm)}>
               恢复
             </button>

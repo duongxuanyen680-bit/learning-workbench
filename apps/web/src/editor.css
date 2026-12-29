@@ -10,16 +10,16 @@
   --bn-colors-editor-text: var(--text);
   --bn-colors-editor-background: var(--page);
   --bn-colors-menu-text: var(--text);
-  --bn-colors-menu-background: var(--page);
+  --bn-colors-menu-background: var(--float-bg);
   --bn-colors-tooltip-text: var(--text);
-  --bn-colors-tooltip-background: var(--page);
+  --bn-colors-tooltip-background: var(--float-bg);
   --bn-colors-hovered-text: var(--text);
   --bn-colors-hovered-background: var(--hover);
   --bn-colors-selected-text: var(--text);
   --bn-colors-selected-background: var(--hover);
   --bn-colors-disabled-text: var(--muted);
   --bn-colors-disabled-background: var(--hover);
-  --bn-colors-shadow: rgba(31, 31, 31, 0.05);
+  --bn-colors-shadow: transparent;
   --bn-colors-border: var(--line);
   --bn-colors-side-menu: var(--muted);
   --bn-font-family: var(--sans);
@@ -27,15 +27,7 @@
   --bn-border-radius: 8px;
   --bn-border-radius-medium: 8px;
   --bn-border-radius-large: 12px;
-  --bn-shadow-medium: 0 18px 40px rgba(31, 31, 31, 0.05);
-}
-
-@media (prefers-color-scheme: dark) {
-  .bn-root,
-  .bn-root[data-color-scheme="dark"] {
-    --bn-colors-shadow: rgba(0, 0, 0, 0.18);
-    --bn-shadow-medium: 0 18px 40px rgba(0, 0, 0, 0.18);
-  }
+  --bn-shadow-medium: var(--float);
 }
 
 .bn-editor {
@@ -107,18 +99,11 @@
 
 .bn-ak-menu,
 .bn-suggestion-menu {
-  background: var(--page);
+  background: var(--float-bg);
   color: var(--text);
-  border: 1px solid var(--line);
+  border: 0;
   border-radius: 12px;
-  box-shadow: 0 18px 40px rgba(31, 31, 31, 0.05);
-}
-
-@media (prefers-color-scheme: dark) {
-  .bn-ak-menu,
-  .bn-suggestion-menu {
-    box-shadow: 0 18px 40px rgba(0, 0, 0, 0.18);
-  }
+  box-shadow: var(--float);
 }
 
 .bn-ak-menu-item,

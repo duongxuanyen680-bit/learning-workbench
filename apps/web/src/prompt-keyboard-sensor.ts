@@ -1,4 +1,9 @@
-import { KeyboardSensor } from "@dnd-kit/core";
+import { KeyboardSensor, type DragEndEvent } from "@dnd-kit/core";
+
+/** 方向键之后马上按空格时，event.over 还是上一格，碰撞结果已经是眼前这一格。 */
+export function dropId(event: DragEndEvent): string {
+  return String(event.collisions?.[0]?.id ?? event.over?.id ?? event.active.id);
+}
 
 // dnd-kit 把 keydown 挂在定时器上，好让这次空格不要立刻放下。定时器触发前的键要先记下。
 type KeySensor = {
