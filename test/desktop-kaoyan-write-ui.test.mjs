@@ -409,13 +409,25 @@ test("桌面舱 2 写回界面：六类写回成功后按回读 model 刷新、�
 
     // 8. 生成本周练习
     const weekly = page.locator("[data-ky-weekly]");
-    const sheetsBefore = await weekly.locator(".ky-weekly-sheet").count();
+    const beforeBuild = await modelOf(page);
+    const previousIds = new Set(beforeBuild.weekly.sheets.map((sheet) => sheet.id));
+    const sheets = weekly.locator(".ky-weekly-sheet");
+    assert.equal(await sheets.count(), beforeBuild.weekly.sheets.length, "生成前周复盘列表应与模型一致");
     await weekly.locator("[data-ky-weekly-build]").click();
     await weekly.locator("[data-ky-write-done]").waitFor({ timeout: 30000 });
-    const sheetsAfterModel = (await modelOf(page)).weekly.sheets.length;
-    assert.ok(sheetsAfterModel > sheetsBefore, "周复盘卷数量应增加");
-    await until(async () => (await weekly.locator(".ky-weekly-sheet").count()) === sheetsAfterModel, "周复盘列表未刷新");
-    assert.ok((await weekly.innerText()).includes("2026-12-25"), "周复盘区域应出现新的日期条目");
+    const afterBuild = await modelOf(page);
+    const updatedSheets = afterBuild.weekly.sheets;
+    assert.equal(updatedSheets.length, beforeBuild.weekly.sheets.length + 1, "应新增一份周复盘卷");
+    const added = updatedSheets.filter((sheet) => !previousIds.has(sheet.id));
+    assert.equal(added.length, 1, "应能按 ID 识别新卷，即使同一天已有其他卷");
+    // 用工作区时区的基准日，允许点击与回读之间跨过午夜。
+    assert.ok([beforeBuild.as_of, afterBuild.as_of].includes(added[0].date), "新卷日期应为生成时的工作区日期");
+    await until(async () => (await sheets.count()) === updatedSheets.length, "周复盘列表未刷新");
+    assert.deepEqual(
+      await sheets.locator("summary .ky-num").allInnerTexts(),
+      updatedSheets.map((sheet) => sheet.date),
+      "周复盘列表应逐条显示回读的日期",
+    );
 
     // 9. 写回后「今天」数字与 GET /api/kaoyan/model 一致
     await gotoHash(page, "#/today");
