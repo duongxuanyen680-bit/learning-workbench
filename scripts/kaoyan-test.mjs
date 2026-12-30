@@ -31,6 +31,16 @@ export async function verifyFixture(page, workspace) {
   assert.equal(result.ok, true, JSON.stringify(result));
 }
 
+/** 用接口核验副本后，题库会先渲染首页缓存的只读状态。提示消失时标签栏会移动。 */
+export async function openWritableVocabTab(page) {
+  await page.evaluate(() => { window.location.hash = "#/skills"; });
+  const tab = page.locator('[data-ky-tabs] [data-ky-subject="vocab"]');
+  await tab.waitFor({ timeout: 15000 });
+  await page.locator("[data-ky-read-only]").waitFor({ state: "detached", timeout: 15000 });
+  await tab.click();
+  await page.locator('[data-ky-tabs] [data-ky-subject="vocab"][aria-selected="true"]').waitFor({ timeout: 15000 });
+}
+
 export async function boundBody(page, body) {
   const model = await page.evaluate(async () => (await fetch("/api/kaoyan/model")).json());
   return { ...body, operation: {

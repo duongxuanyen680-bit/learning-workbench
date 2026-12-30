@@ -1,4 +1,4 @@
-import { verifyFixture } from "../scripts/kaoyan-test.mjs";
+import { openWritableVocabTab, verifyFixture } from "../scripts/kaoyan-test.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
@@ -494,10 +494,7 @@ test("Batch-2 舱 2 M3 写回体验修复：vocab 错因+repair 修复轮、majo
     await page.locator("nav.side").waitFor({ timeout: 15000 });
     await verifyFixture(page, ws.workspace);
 
-    await page.evaluate(() => {
-      window.location.hash = "#/skills";
-    });
-    await page.locator('[data-ky-tabs] [data-ky-subject="vocab"]').click();
+    await openWritableVocabTab(page);
     await page.locator('[data-ky-row="vocab-0"] .ky-row-button').click();
     const drawer = page.locator("[data-ky-drawer]");
     await drawer.waitFor({ timeout: 15000 });
