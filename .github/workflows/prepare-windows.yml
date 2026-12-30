@@ -10,7 +10,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: e022bbd6dc6d7ef6983b128062d7cc341d2a23ee
+          ref: 7e154785415e9c0697b607a57e68d89872674a26
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -23,7 +23,7 @@ jobs:
       - name: Verify portable app against the independent builds
         working-directory: dist-pack
         run: |
-          echo "352bff2fcd536b19a491f715fb75e45eb523cc2e97dcb9ad1573d72b23843a89  workbench-win32-x64-portable.zip" | sha256sum --check
+          echo "33ac8514d2c8a37a67bdfc6f9058b72e42b3b2d405b9d96e5d0bd5c87809af96  workbench-win32-x64-portable.zip" | sha256sum --check
           sha256sum --check workbench-win32-x64-portable.zip.sha256
       - uses: actions/upload-artifact@v4
         with:
@@ -48,7 +48,9 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           test "$(gh release view v0.1.0 --json isDraft --jq '.isDraft')" = true
-          test "$(gh release view v0.1.0 --json targetCommitish --jq '.targetCommitish')" = e022bbd6dc6d7ef6983b128062d7cc341d2a23ee
-          echo "352bff2fcd536b19a491f715fb75e45eb523cc2e97dcb9ad1573d72b23843a89  workbench-win32-x64-portable.zip" | sha256sum --check
+          test "$(gh release view v0.1.0 --json targetCommitish --jq '.targetCommitish')" = 7e154785415e9c0697b607a57e68d89872674a26
+          echo "33ac8514d2c8a37a67bdfc6f9058b72e42b3b2d405b9d96e5d0bd5c87809af96  workbench-win32-x64-portable.zip" | sha256sum --check
           sha256sum workbench-win32-x64-portable.zip > workbench-win32-x64-portable.zip.sha256
-          gh release upload v0.1.0 workbench-win32-x64-portable.zip workbench-win32-x64-portable.zip.sha256
+          test "$(gh api "repos/$GH_REPO/releases/503248631" --jq '.assets[] | select(.name=="workbench-win32-x64-portable.zip") | .digest')" = sha256:352bff2fcd536b19a491f715fb75e45eb523cc2e97dcb9ad1573d72b23843a89
+          test "$(gh api "repos/$GH_REPO/releases/503248631" --jq '.assets[] | select(.name=="workbench-win32-x64-portable.zip.sha256") | .digest')" = sha256:e7caf700832b7b543bf8082878bd1d23f510ddcc20a63d362596a28aa78f9b96
+          gh release upload v0.1.0 --clobber workbench-win32-x64-portable.zip workbench-win32-x64-portable.zip.sha256
