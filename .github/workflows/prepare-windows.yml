@@ -1,0 +1,54 @@
+name: Prepare Windows portable release
+on:
+  push:
+    branches: [release/prepare-v0.1.0]
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: e022bbd6dc6d7ef6983b128062d7cc341d2a23ee
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.3'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: npm ci
+      - run: npm run pack:win
+      - name: Verify portable app against the independent builds
+        working-directory: dist-pack
+        run: |
+          echo "352bff2fcd536b19a491f715fb75e45eb523cc2e97dcb9ad1573d72b23843a89  workbench-win32-x64-portable.zip" | sha256sum --check
+          sha256sum --check workbench-win32-x64-portable.zip.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: portable
+          path: dist-pack/workbench-win32-x64-portable.zip*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  attach:
+    runs-on: ubuntu-latest
+    needs: package
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: portable
+      - name: Attach to the existing draft only
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          test "$(gh release view v0.1.0 --json isDraft --jq '.isDraft')" = true
+          test "$(gh release view v0.1.0 --json targetCommitish --jq '.targetCommitish')" = e022bbd6dc6d7ef6983b128062d7cc341d2a23ee
+          echo "352bff2fcd536b19a491f715fb75e45eb523cc2e97dcb9ad1573d72b23843a89  workbench-win32-x64-portable.zip" | sha256sum --check
+          sha256sum workbench-win32-x64-portable.zip > workbench-win32-x64-portable.zip.sha256
+          gh release upload v0.1.0 workbench-win32-x64-portable.zip workbench-win32-x64-portable.zip.sha256
