@@ -22,6 +22,14 @@ contextBridge.exposeInMainWorld(
         ipcRenderer.removeListener("workbench:resume", onResume);
       };
     },
+    quickSetup: () => ipcRenderer.invoke("workbench:quick-setup"),
+    agentAccess: (action: "status" | "codex" | "copy" | "disable" | "prompt") =>
+      ipcRenderer.invoke("workbench:agent", action),
+    onSetupChange: (callback: (report: unknown) => void) => {
+      const listener = (_event: Electron.IpcRendererEvent, report: unknown) => callback(report);
+      ipcRenderer.on("workbench:setup:changed", listener);
+      return () => { ipcRenderer.removeListener("workbench:setup:changed", listener); };
+    },
     readDiagnostics: () => ipcRenderer.invoke("workbench:diagnostics:read"),
     onMirrorChange: (callback: () => void) => {
       const listener = () => callback();

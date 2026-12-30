@@ -64,6 +64,8 @@ function assertAppLayout(appDir) {
   for (const rel of [
     "package.json",
     "dist/main.mjs",
+    "dist/mcp.cjs",
+    "dist/MCP-LICENSES.txt",
     "dist/preload.cjs",
     "dist/kaoyan-bridge.py",
     "dist/kaoyan_verify.py",
@@ -305,6 +307,8 @@ test("win32-x64 便携 zip 可由 zipfile 列出 workbench.exe 与 resources/app
     "locales/en-US.pak",
     "resources/app/package.json",
     "resources/app/dist/main.mjs",
+    "resources/app/dist/mcp.cjs",
+    "resources/app/dist/MCP-LICENSES.txt",
     "resources/app/dist/kaoyan-bridge.py",
     "resources/app/web/index.html",
     "resources/app/migrations/0017_review_item_created_at.sql",

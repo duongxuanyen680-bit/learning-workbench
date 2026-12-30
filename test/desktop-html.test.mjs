@@ -547,14 +547,17 @@ test("桌面端舱 3 展台：登记、相对脚本/CSS、跨源隔离、分组�
     const movedPlanDir = path.join(tmp, "plan-moved");
     await mkdir(movedPlanDir, { recursive: true });
     const movedPlanFile = path.join(movedPlanDir, "plan-moved.html");
-    await copyFile(planFile, movedPlanFile);
+    // 重定位会沿用条目 ID。区分两份网页，避免旧 iframe 在请求完成前满足检查。
+    const originalPlan = await readFile(planFile, "utf8");
+    await writeFile(movedPlanFile, originalPlan.replace("PLAN_HTML_READY", "MOVED_PLAN_READY"), "utf8");
+    assert.equal(await findLocalHtmlFrame(page, planId).locator("#plan-marker").textContent(), "PLAN_HTML_READY");
     await stubOpenDialog(app, { canceled: false, filePaths: [movedPlanFile] });
     await page.getByRole("button", { name: "重定位", exact: true }).click();
     await page.locator("[data-html-relocate-confirm]").waitFor({ timeout: 15000 });
     await page.getByRole("button", { name: "确认重定位", exact: true }).click();
     await until(async () => {
       const frame = findLocalHtmlFrame(page, planId);
-      return frame !== null && (await frame.locator("#plan-marker").textContent()) === "PLAN_HTML_READY";
+      return frame !== null && (await frame.locator("#plan-marker").textContent()) === "MOVED_PLAN_READY";
     }, "重定位后仍应保留原 entryId 并加载新路径");
 
     // 7. html-registry.json 落盘与重启持久化（schema v2）

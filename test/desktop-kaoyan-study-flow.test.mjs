@@ -3,7 +3,7 @@ import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { test } from "node:test";
 import { launchDesktopSession, resolveKaoyanRepo } from "../scripts/desktop-session.mjs";
-import { seedKaoyanWorkspace, verifyFixture } from "../scripts/kaoyan-test.mjs";
+import { openWritableVocabTab, seedKaoyanWorkspace, verifyFixture } from "../scripts/kaoyan-test.mjs";
 import { realTmpdir } from "../scripts/test-helpers.mjs";
 
 async function csv(file) {
@@ -38,8 +38,7 @@ async function setup(t, prepare) {
 const go = (page, hash) => page.evaluate((value) => { window.location.hash = value; }, hash);
 
 async function openWord(page, id) {
-  await go(page, "#/skills");
-  await page.locator('[data-ky-tabs] [data-ky-subject="vocab"]').click();
+  await openWritableVocabTab(page);
   await page.locator('[data-ky-row="' + id + '"] .ky-row-button').click();
   const drawer = page.locator("[data-ky-drawer]");
   await drawer.waitFor();

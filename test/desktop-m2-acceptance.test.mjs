@@ -801,6 +801,7 @@ test("M2 硬验收 4：保存不阻塞、mirror 2 秒内更新且无 BOM、切�
     await gotoHash(page, "#/settings");
     await page.getByRole("heading", { level: 1, name: "设置", exact: true }).waitFor({ timeout: 15000 });
     const navigated = page.waitForEvent("framenavigated", { predicate: (frame) => frame === page.mainFrame(), timeout: 15000 });
+    await page.getByText("管理目录和镜像", { exact: true }).click();
     await page.getByRole("button", { name: "更换目录", exact: true }).click();
     await navigated;
     await page.waitForLoadState("domcontentloaded");

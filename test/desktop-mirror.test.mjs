@@ -181,6 +181,7 @@ test("桌面窗口：笔记与数据库 2 秒内镜像到 mirror/，再编辑自
     await page.getByRole("heading", { level: 1, name: "设置", exact: true }).waitFor({ timeout: 15000 });
     const beforeA = await snapshotDir(path.join(dirA, "mirror"));
     const navigated = page.waitForEvent("framenavigated", { predicate: (frame) => frame === page.mainFrame(), timeout: 15000 });
+    await page.getByText("管理目录和镜像", { exact: true }).click();
     await page.getByRole("button", { name: "更换目录", exact: true }).click();
     await navigated;
     await page.waitForLoadState("domcontentloaded");
@@ -230,6 +231,7 @@ test("04 正文已保存时单独显示镜像故障，修复后解除提示，�
     await rebuild.click();
     await alert.waitFor({ state: "detached" });
     assert.ok((await readFile(path.join(target, "pages", pageId + ".md"), "utf8")).includes(privateText));
+    await page.getByText("诊断日志", { exact: true }).first().click();
     await page.getByRole("button", { name: "预览日志" }).click();
     const panel = page.locator("[data-diagnostics]");
     const preview = await panel.locator("pre").textContent();

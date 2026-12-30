@@ -80,6 +80,12 @@ async function openSettings(page) {
   await page.getByRole("heading", { level: 1, name: "设置", exact: true }).waitFor({ timeout: 15000 });
 }
 
+async function openDirectoryControls(page) {
+  await openSettings(page);
+  const details = page.locator("[data-dir-details]");
+  if (!await details.evaluate((node) => node.open)) await details.locator("summary").click();
+}
+
 async function shownDataDir(page) {
   await openSettings(page);
   const value = page.locator("[data-desktop-data-dir] .data-dir-path");
@@ -285,7 +291,7 @@ test("硬验收 2：桌面窗口新建笔记、公式库切换表格/看板、PD
 
     // 4. 切到目录 B：B 为空
     await stubDialog(session.app, dirB);
-    await openSettings(page);
+    await openDirectoryControls(page);
     await clickChangeAndWaitReload(page, "更换目录");
     assert.equal(await shownDataDir(page), dirB);
     assert.deepEqual((await listPages(page)).map((item) => item.title).filter((title) => title === NOTE_TITLE), []);
@@ -300,7 +306,7 @@ test("硬验收 2：桌面窗口新建笔记、公式库切换表格/看板、PD
 
     // 6. 切回目录 A，再退出重启
     await stubDialog(session.app, dirA);
-    await openSettings(page);
+    await openDirectoryControls(page);
     await clickChangeAndWaitReload(page, "更换目录");
     assert.equal(await shownDataDir(page), dirA);
     await session.close();

@@ -1,7 +1,7 @@
 {
   "name": "@workbench/desktop",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "license": "UNLICENSED",
   "type": "module",
   "main": "./dist/main.mjs",
@@ -10,7 +10,9 @@
     "start": "electron ."
   },
   "dependencies": {
-    "@workbench/local-runtime": "*"
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "@workbench/local-runtime": "*",
+    "smol-toml": "1.9.1"
   },
   "devDependencies": {
     "electron": "45.8.2",

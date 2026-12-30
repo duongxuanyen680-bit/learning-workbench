@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { QuickSetup } from "./quick-setup";
 import { Activity } from "./activity";
 import { Icon } from "./icon";
 import {
@@ -100,7 +101,11 @@ export function useKaoyanData(view: string | null): KaoyanData {
       return;
     }
     void reload();
+    const unsubscribe = window.workbenchDesktop?.onSetupChange?.((result) => {
+      if (result.kaoyan === "connected") void reload();
+    });
     return () => {
+      unsubscribe?.();
       generation.current++;
     };
   }, [reload, view]);
@@ -155,7 +160,7 @@ export function useKaoyanData(view: string | null): KaoyanData {
 
 // ---------- 配置引导与设置卡片 ----------
 
-function KaoyanConfigForm({ onSaved, primarySave }: { onSaved: () => void; primarySave: boolean }) {
+function KaoyanConfigForm({ onSaved }: { onSaved: () => void }) {
   const bridge = kaoyanBridge();
   const [candidate, setCandidate] = useState<Record<string, string> | null>(null);
   const [changed, setChanged] = useState(false);
@@ -286,7 +291,7 @@ function KaoyanConfigForm({ onSaved, primarySave }: { onSaved: () => void; prima
       <div>
         <button
           type="button"
-          className={(primarySave ? "primary" : "ghost") + " hit"}
+          className="ghost hit"
           disabled={busy || profilePath === "" || skillsRoot === ""}
           onClick={() => void save()}
         >
@@ -302,10 +307,10 @@ function SetupGuide({ load, onSaved }: { load: Exclude<KaoyanLoad, { kind: "read
     load.kind === "unconfigured" ? "还没有连接考研数据" : load.kind === "python-missing" ? "没有找到 Python" : "没能读取考研数据";
   const detail =
     load.kind === "unconfigured"
-      ? "选择考研工作区的 profile.json 和 kaoyan-skills 目录后，这里会显示今天的计划和复习任务，先以只读方式打开。笔记和展台不受影响。"
+      ? "连接后即可查看今天的计划和复习任务。首次连接为只读。"
       : load.message;
   return (
-    <section className="card ky-setup" data-ky-state={load.kind}>
+    <section className="ky-setup" data-ky-state={load.kind}>
       <h2>{title}</h2>
       <p className="note">{detail}</p>
       {load.kind !== "unconfigured" ? (
@@ -313,7 +318,11 @@ function SetupGuide({ load, onSaved }: { load: Exclude<KaoyanLoad, { kind: "read
           重新读取
         </button>
       ) : null}
-      <KaoyanConfigForm onSaved={onSaved} primarySave={load.kind === "unconfigured"} />
+      {window.workbenchDesktop?.quickSetup && <QuickSetup bridge={window.workbenchDesktop} />}
+      <details className="settings-more">
+        <summary>手动配置</summary>
+        <KaoyanConfigForm onSaved={onSaved} />
+      </details>
     </section>
   );
 }
@@ -331,6 +340,7 @@ export function KaoyanSettingsCard() {
 
   useEffect(() => {
     void read();
+    return window.workbenchDesktop?.onSetupChange?.(() => { void read(); });
   }, [read]);
 
   if (!bridge) return null;
@@ -380,7 +390,7 @@ export function KaoyanSettingsCard() {
       : status.state === "ready"
         ? "已连接 " + status.inspect.workspace + "，基准日 " + status.inspect.as_of
         : status.state === "unconfigured"
-          ? "尚未配置"
+          ? "尚未连接。只用笔记和文件库可以跳过。"
           : status.message;
 
   return (
@@ -391,19 +401,22 @@ export function KaoyanSettingsCard() {
       </p>
       {status?.state === "ready" ? (
         <div data-ky-binding>
-          <p className="ky-path">Python {status.binding.pythonVersion}　{status.binding.python}</p>
-          <p className="note">看板版本 {status.binding.builderVersion}，考试日期 {status.binding.examDate || "未设置"}</p>
-          {Object.entries(status.binding.paths).map(([subject, path]) => (
-            <p className="ky-path" key={subject}>
-              {SUBJECTS[subject] ?? subject}　{path || "未配置"}
-              {status.binding.scripts[subject] ? " （脚本 " + status.binding.scripts[subject].slice(0, 8) + "）" : ""}
-            </p>
-          ))}
+          <details className="settings-more">
+            <summary>查看连接详情</summary>
+            <p className="ky-path">Python {status.binding.pythonVersion}　{status.binding.python}</p>
+            <p className="note">看板版本 {status.binding.builderVersion}，考试日期 {status.binding.examDate || "未设置"}</p>
+            {Object.entries(status.binding.paths).map(([subject, path]) => (
+              <p className="ky-path" key={subject}>
+                {SUBJECTS[subject] ?? subject}　{path || "未配置"}
+                {status.binding.scripts[subject] ? " （脚本 " + status.binding.scripts[subject].slice(0, 8) + "）" : ""}
+              </p>
+            ))}
+          </details>
           {status.binding.writable ? <p className="note">已核验独立副本，本次连接可写回</p> : (
             <>
               <p className="ky-path">{status.binding.pending
                 ? "结果待核对，已暂停写回。操作编号 " + status.binding.pending
-                : "当前只读。请核对以上路径，选择独立副本中的 profile.json。重新连接后需再次核验。"}</p>
+                : "当前只读。如需评分，请先核对连接详情并验证独立副本。"}</p>
               <button type="button" className="ghost hit" disabled={checking} data-ky-verify onClick={() => void check()}>
                 {checking ? "正在核对" : status.binding.pending ? "核对原台账" : "选择并核验独立副本"}
               </button>
@@ -413,22 +426,25 @@ export function KaoyanSettingsCard() {
       ) : null}
       {failed ? <p role="alert">{failed}</p> : null}
       {notice ? <p role="status">{notice}</p> : null}
-      <KaoyanConfigForm
-        primarySave={false}
-        onSaved={() => {
-          setFailed(null);
-          setNotice("已保存配置");
-          void read();
-            }}
-      />
-      <div className="ky-settings-actions">
-        <button type="button" className="ghost hit" onClick={() => void refresh()}>
-          刷新
-        </button>
-        <button type="button" className="ghost hit" onClick={() => void clear()}>
-          清除配置
-        </button>
-      </div>
+      <details className="settings-more">
+        <summary>手动配置</summary>
+        <KaoyanConfigForm
+          key={status?.state}
+          onSaved={() => {
+            setFailed(null);
+            setNotice("已保存配置");
+            void read();
+          }}
+        />
+        <div className="ky-settings-actions">
+          <button type="button" className="ghost hit" onClick={() => void refresh()}>
+            刷新
+          </button>
+          <button type="button" className="ghost hit" onClick={() => void clear()}>
+            清除配置
+          </button>
+        </div>
+      </details>
     </div>
   );
 }

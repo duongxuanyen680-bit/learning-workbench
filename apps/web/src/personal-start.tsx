@@ -36,6 +36,7 @@ export function PersonalStart() {
         ["files", "文件库", "上传文件或阅读 PDF"],
         ["html", "网页展台", "打开本地 HTML 资料"],
         ["today", "连接考研数据", "连接后，直接从今天的复习任务开始"],
+        ...(window.workbenchDesktop?.quickSetup ? [["settings", "快速设置", "一键检查备份和题库，或连接 Agent"]] : []),
       ].map(([route, label, detail]) => (
         <a className="study-row" key={route} href={"#/" + route}>
           <Icon id={route} size={20} />

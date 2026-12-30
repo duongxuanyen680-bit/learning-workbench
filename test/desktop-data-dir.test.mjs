@@ -71,6 +71,12 @@ async function openSettings(page) {
   await page.getByRole("heading", { level: 1, name: "设置", exact: true }).waitFor({ timeout: 15000 });
 }
 
+async function openDirectoryControls(page) {
+  await openSettings(page);
+  const details = page.locator("[data-dir-details]");
+  if (!await details.evaluate((node) => node.open)) await details.locator("summary").click();
+}
+
 async function shownDataDir(page) {
   await openSettings(page);
   const value = page.locator("[data-desktop-data-dir] .data-dir-path");
@@ -274,14 +280,14 @@ test("桌面数据目录：首次选择、切换到 B 重启为空、切回 A �
 
     // 取消原生选择器：不切换
     await stubDialog(session.app, { canceled: true, filePaths: [] });
-    await openSettings(page);
+    await openDirectoryControls(page);
     await page.getByRole("button", { name: "更换目录", exact: true }).click();
     await page.waitForTimeout(500);
     assert.equal(await shownDataDir(page), dirA);
 
     // 切到目录 B：窗口重载，B 出现自己的 workbench.sqlite，A 的库仍在
     await stubDialog(session.app, { canceled: false, filePaths: [dirB] });
-    await openSettings(page);
+    await openDirectoryControls(page);
     await clickChangeAndWaitReload(page, "更换目录");
     assert.equal(await shownDataDir(page), dirB);
     assert.equal(existsSync(path.join(dirB, "workbench.sqlite")), true);
@@ -304,7 +310,7 @@ test("桌面数据目录：首次选择、切换到 B 重启为空、切回 A �
 
     // 切回目录 A 并重启：A 的数据完整
     await stubDialog(session.app, { canceled: false, filePaths: [dirA] });
-    await openSettings(session.page);
+    await openDirectoryControls(session.page);
     await clickChangeAndWaitReload(session.page, "更换目录");
     assert.equal(await shownDataDir(session.page), dirA);
     await session.close();
@@ -513,7 +519,7 @@ test("A1 同库互斥：不同 userData 及目录别名指向同一 dataDir 时�
     sessions.push(sessionD);
     await waitForShell(sessionD.page);
     await stubDialog(sessionD.app, { canceled: false, filePaths: [sharedData] });
-    await openSettings(sessionD.page);
+    await openDirectoryControls(sessionD.page);
     await sessionD.page.getByRole("button", { name: "更换目录", exact: true }).click();
     const alert = sessionD.page.locator('[data-desktop-data-dir] [role="alert"]');
     await alert.waitFor({ timeout: 15000 });
