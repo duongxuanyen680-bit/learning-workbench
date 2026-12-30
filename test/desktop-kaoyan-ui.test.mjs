@@ -174,9 +174,16 @@ test("桌面舱 2 界面：未配置引导、四视图、薄弱点下钻、KaTeX
     await session.page.locator('nav a[href="#/today"]').click();
     await session.page.locator('[data-ky-state="unconfigured"]').waitFor({ timeout: 15000 });
     assert.equal(await session.page.getByRole("button", { name: "一键配置", exact: true }).isVisible(), true);
-    await session.page.getByText("手动配置", { exact: true }).click();
-    assert.equal(await session.page.getByRole("button", { name: "选择 profile.json", exact: true }).isVisible(), true);
-    assert.equal(await session.page.getByRole("button", { name: "选择 kaoyan-skills 目录", exact: true }).isVisible(), true);
+    const manual = session.page.locator('[data-ky-state="unconfigured"] details');
+    assert.equal(await manual.evaluate((el) => el.open), false);
+    await manual.getByText("手动配置", { exact: true }).click();
+    assert.equal(await manual.evaluate((el) => el.open), true);
+    // 展开动画的第一帧可能还未绘制。两个选择按钮都要实际可见、可点击。
+    for (const name of ["选择 profile.json", "选择 kaoyan-skills 目录"]) {
+      const picker = manual.getByRole("button", { name, exact: true });
+      await picker.click({ trial: true, timeout: 15000 });
+      assert.equal(await picker.isVisible(), true);
+    }
     assert.equal(await session.page.locator('nav a[href="#/skills"]').count(), 1, "桌面侧栏应有技能题库");
     await session.page.locator('nav a[href="#/library"]').click();
     await session.page.getByRole("button", { name: "新建页面", exact: true }).click();
