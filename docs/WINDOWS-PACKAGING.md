@@ -30,8 +30,7 @@ zip 旁的 `.sha256` 是整个压缩包的摘要。压缩包按名称排序，�
 ## 运行前提
 
 - 安装目录只放程序和静态资源。用户数据在 Electron `userData`（Windows 为 `%APPDATA%\workbench`），或在 `desktop-settings.json` 指向的用户自选目录。
-- Python 由用户机器提供，不随包分发。舱 2 按 `WORKBENCH_KAOYAN_PYTHON`、`python3`、`python`、`py` 的顺序查找解释器。没有 Python 时，舱 2 显示 `python-missing` 引导，舱 1 与舱 3 仍可用。
-- `kaoyan-skills` 不随包分发，由用户在舱 2 里选择 profile。
+- Python 和 `kaoyan-skills` 只用于连接考研数据，不随包分发。用户可以在设置里选择解释器、技能仓库和个人工作区的 `profile.json`。未连接时仍可使用笔记、文件库和网页展台。
 
 ## Windows 真机一步生成 NSIS 安装包（可选）
 
@@ -43,4 +42,4 @@ npm install --no-save electron-builder@26.18.0 && npm run check-licenses && npx 
 
 `electron-builder` 不在本仓库默认依赖里。执行前必须确认 `npm run check-licenses` 零违规；许可证检查失败就停止，改用已产出的 `win32-x64` 便携目录，不得放宽许可证门禁。
 
-本 Linux 盒没有 `wine`、`makensis`，也没有执行这条命令，因此没有 NSIS 产物，也没有 Windows 运行结果。
+0.1.0 仅提供便携包，未验证上述 NSIS 安装流程。
