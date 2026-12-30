@@ -1,0 +1,63 @@
+name: Verify 0.1.0 release candidate
+on:
+  push:
+    branches: [release/verify-v0.1.0]
+permissions:
+  contents: read
+env:
+  KAOYAN_SKILLS_REPO: ${{ github.workspace }}/kaoyan-skills
+  WORKBENCH_REQUIRE_WIN_PACK: "1"
+defaults:
+  run:
+    working-directory: workbench
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 7e154785415e9c0697b607a57e68d89872674a26
+          persist-credentials: false
+          path: workbench
+      - uses: actions/checkout@v4
+        with:
+          repository: duongxuanyen680-bit/kaoyan-skills
+          ref: e054bf13b58a6d5a45309b2b208d2f60988bdd3f
+          persist-credentials: false
+          path: kaoyan-skills
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.3'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install and package from clean source
+        run: |
+          set -eu
+          git rev-parse HEAD
+          node -v
+          npm -v
+          python3 --version
+          npm ci
+          node node_modules/electron/install.js
+          npx playwright install --with-deps chromium
+          command -v xvfb-run || (sudo apt-get update && sudo apt-get install -y xvfb)
+          npm run pack:win
+          node scripts/pack-desktop.mjs --platform linux --arch x64 --out dist-pack
+          cd dist-pack
+          sha256sum -c workbench-win32-x64-portable.zip.sha256
+          cat workbench-win32-x64-portable.zip.sha256
+      - name: Three consecutive full runs
+        run: |
+          set -euo pipefail
+          for i in 1 2 3; do
+            echo "Round $i at $(date -u)"
+            test "$(git rev-parse HEAD)" = 7e154785415e9c0697b607a57e68d89872674a26
+            test -z "$(git status --porcelain)"
+            xvfb-run -a npm test 2>&1 | tee "$RUNNER_TEMP/round-$i.log"
+            grep -E '(tests|pass|fail|cancelled|skipped|duration_ms) [0-9]+' "$RUNNER_TEMP/round-$i.log" | tail -8 >> "$GITHUB_STEP_SUMMARY"
+            grep -Eq '(#|ℹ) pass 715$' "$RUNNER_TEMP/round-$i.log"
+            grep -Eq '(#|ℹ) skipped 0$' "$RUNNER_TEMP/round-$i.log"
+            test -z "$(git status --porcelain)"
+            echo "Passed round $i with a clean checkout"
+          done
