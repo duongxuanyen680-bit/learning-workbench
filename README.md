@@ -2,9 +2,9 @@
 
 在一个离线桌面窗口里读 PDF、写带公式的笔记、安排每周复习。用 [kaoyan-skills](https://github.com/duongxuanyen680-bit/kaoyan-skills) 备考的同学，还可以直接打开自己的题库，背单词、回看错题、找出常犯的错误。
 
-**[下载 Windows x64 便携版（v0.1.0）](https://github.com/duongxuanyen680-bit/learning-workbench/releases/download/v0.1.0/workbench-win32-x64-portable.zip)**　[校验文件](https://github.com/duongxuanyen680-bit/learning-workbench/releases/download/v0.1.0/workbench-win32-x64-portable.zip.sha256)　[版本说明](https://github.com/duongxuanyen680-bit/learning-workbench/releases/tag/v0.1.0)
+**[下载 Windows x64 便携版（v0.2.0）](https://github.com/duongxuanyen680-bit/learning-workbench/releases/download/v0.2.0/workbench-win32-x64-portable.zip)**　[校验文件](https://github.com/duongxuanyen680-bit/learning-workbench/releases/download/v0.2.0/workbench-win32-x64-portable.zip.sha256)　[版本说明](https://github.com/duongxuanyen680-bit/learning-workbench/releases/tag/v0.2.0)
 
-解压后双击 `workbench.exe`。核心功能无需账号、Node.js 或 Python，笔记和附件保存在自己的电脑上。
+完整解压后双击 `workbench.exe`。写笔记、读 PDF 无需账号、Node.js 或 Python。想让 AI 帮你配置题库，可以[一键接入 Codex](#快速设置与-agent)。
 
 ![收起侧栏后的「今天」页面，显示到期难词、专业课计划和近七天学习足迹](docs/images/today.png)
 
@@ -13,21 +13,27 @@
 ## 第一次打开
 
 1. 下载上方的 **Windows x64 便携版**。如果从 GitHub 发布页下载，在 **Assets** 中选 `workbench-win32-x64-portable.zip`。标有 `Source code` 的两项是源码。
-2. **完整解压**到本机，打开 `workbench-0.1.0-win32-x64` 文件夹，双击 `workbench.exe`。保留同目录的文件和子文件夹。
-3. 在「选择数据目录」里点 **使用默认目录**（`%APPDATA%\workbench`），或点 **选择其他目录**，选一个独立的本地空文件夹。请避开程序目录和网盘同步目录。
-4. 点 **新建笔记** 就可以开始。工作台会自动维护笔记镜像和每日备份。建议在 **设置 → 备份与恢复 → 备份位置和恢复记录** 选择另一块磁盘。
+2. **完整解压**到本机，打开 `workbench-0.2.0-win32-x64` 文件夹，双击 `workbench.exe`。保留同目录的文件和子文件夹。
+3. 首次打开点 **使用默认目录**，资料保存在 `%APPDATA%\workbench`。已有资料库可以点 **选择其他目录**，选原来的资料库文件夹。请避开程序目录和网盘同步目录。
+4. 点 **新建笔记** 即可开始。工作台自动维护笔记镜像和每日备份。建议在 **设置 → 备份与恢复 → 备份位置和恢复记录** 选择另一块磁盘。
+
+**从 v0.1.0 升级**时，先备份并退出旧版，再把新版解压到新的程序文件夹。保留原资料库，打开新版后核对笔记和附件。若已接入 Agent，移动程序后请重新接入。
 
 ## 快速设置与 Agent
 
-以下入口在本次更新的构建中提供。上方已发布的 v0.1.0 下载包尚未包含这些改动。
+从 **开始使用 → 快速设置** 或侧栏的 **设置** 进入。只用笔记和文件库时可以跳过题库和 Agent。
 
-- **自己配置**。从「开始使用」点 **快速设置**，或直接打开 **设置 → 一键配置**。工作台会检查镜像、在没有备份时创建首份备份，并尝试找到个人题库。只使用笔记时可以跳过题库。
-- **交给 Agent**。打开 **设置 → 连接 Agent → 一键接入 Codex**，点 **复制配置指令**。保持工作台打开，重启 Codex，在对话里粘贴发送。使用其他支持 stdio 的客户端时，选择 **启用并复制 MCP 配置**。
-- **首次连接题库**。工作台会显示个人题库和脚本目录。只在信任脚本来源时点 **信任并连接**。已有配置会保留，评分写回仍需核验独立副本。
+- **自己配置**可点 **一键配置**。工作台会检查镜像，缺少备份时尝试创建首份备份，并在常用目录查找题库、技能脚本和 Python。已有配置会保留。
+- **交给 Codex** 可展开 **连接 Agent**，点 **一键接入 Codex → 复制配置指令**。保持工作台打开，重启同一台电脑上的 Codex，在新对话里粘贴发送。也可以直接说「请调用 `workbench_setup` 配置学习工作台，再用 `workbench_status` 核对」。
+- **其他本机 MCP 客户端**可点 **启用并复制 MCP 配置**，把 `learning_workbench` 添加到客户端的 `mcpServers`。工作台自带 stdio 服务，无需另装 Node.js。
 
-[支持的目录、MCP 权限和常见问题](docs/AGENT-SETUP.md)
+![快速设置中的一键配置、检查结果和连接 Agent 入口](docs/images/quick-setup.png)
 
-> 首版供个人试用，没有代码签名和自动更新。Windows 可能提示未知发布者。请从本仓库下载，核对文件后再运行。首次试用请保留原始资料的独立副本。
+首次连接考研题库时，请核对路径，确认脚本来源可信后再点 **信任并连接**。新连接默认只读。MCP 只授权当前资料库，可检查配置、题量和诊断码，不提供笔记或题目正文。需要撤销时点 **关闭 MCP**。
+
+[自动查找范围、MCP 权限和常见问题](docs/AGENT-SETUP.md)
+
+> 便携版供个人试用，没有代码签名和自动更新。Windows 可能提示未知发布者。请从本仓库下载，核对文件后再运行，并保留原始资料的独立副本。
 
 <details>
 <summary>如何核对下载的 ZIP？</summary>

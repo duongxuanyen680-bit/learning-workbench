@@ -1,9 +1,10 @@
+import { version } from "../package.json";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { callDesktop, parseSuggestion, tools, type ToolName } from "./mcp-channel";
 
-const server = new Server({ name: "learning-workbench", version: "0.1.0" }, {
+const server = new Server({ name: "learning-workbench", version }, {
   capabilities: { tools: {} },
   instructions: "使用 workbench_setup 完成初次配置，用 workbench_status 核对结果。脚本信任和写回权限只能由用户在工作台确认。",
 });
