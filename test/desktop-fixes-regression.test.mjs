@@ -389,6 +389,7 @@ test("Batch-2 Electron 实机：中文菜单、外链 openExternal 白名单、�
     await page.evaluate(() => {
       window.location.hash = "#/settings";
     });
+    await page.getByText("管理目录和镜像", { exact: true }).click();
     await page.getByRole("button", { name: "迁移并更换目录", exact: true }).waitFor({ timeout: 15000 });
     await app.evaluate(({ dialog }, target) => {
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [target] });
@@ -420,6 +421,7 @@ test("Batch-2 Electron 实机：中文菜单、外链 openExternal 白名单、�
     await page.evaluate(() => {
       window.location.hash = "#/settings";
     });
+    await page.getByText("管理目录和镜像", { exact: true }).click();
     await page.getByRole("button", { name: "迁移并更换目录", exact: true }).waitFor({ timeout: 15000 });
     await app.evaluate(({ dialog }, target) => {
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [target] });

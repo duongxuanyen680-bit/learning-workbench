@@ -15,7 +15,7 @@ import {
 } from "electron";
 import { randomUUID } from "node:crypto";
 import { access, lstat, mkdir } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import {
   acquireWorkspaceLock,
   canonicalDataDir,
@@ -30,6 +30,7 @@ import {
   type LocalRuntime,
   type WorkspaceLockHandle,
 } from "@workbench/local-runtime";
+import { createAssistant } from "./assistant";
 import { BackupService, type BackupActionResult, type BackupStatus } from "./backup-service";
 import { inspectDataDir, migrateDataDir, validateDataDir, writeDataDir, type DataDirState } from "./data-dir";
 import { createDesktopApiHandler } from "./desktop-api";
@@ -117,6 +118,7 @@ export type SaveKaoyanConfigResult =
   | { status: "rejected"; message: string };
 
 let runtime: LocalRuntime | null = null;
+let assistant: ReturnType<typeof createAssistant>;
 let activeWorkspaceLock: WorkspaceLockHandle | null = null;
 let staticAssetsFetch: ReturnType<typeof createAssetsFetcher> | null = null;
 let startupState: StartupState | null = null;
@@ -1008,6 +1010,18 @@ function registerBackupIpc(): void {
 
 function registerDesktopIpc(): void {
   registerBackupIpc();
+  ipcMain.handle("workbench:quick-setup", (event) => {
+    if (!isTrustedSender(event) || event.sender !== mainWindow?.webContents) throw new Error("Forbidden sender");
+    return assistant.setup();
+  });
+  ipcMain.handle("workbench:agent", (event, action: unknown) => {
+    if (!isTrustedSender(event) || event.sender !== mainWindow?.webContents) throw new Error("Forbidden sender");
+    const active = runtime;
+    return enqueueSwitch(async () => {
+      if (!active || active !== runtime) throw new Error("当前工作区不可用");
+      return assistant.access(action);
+    });
+  });
   ipcMain.handle("workbench:save:ready", (event) => {
     if (isTrustedSender(event) && event.sender === mainWindow?.webContents) saveClient = mainWindow;
   });
@@ -1286,6 +1300,7 @@ app.on("before-quit", (event) => {
       quitting = false;
       return;
     }
+    assistant?.stop();
     backups.stop();
     if (windowStateTimer) clearTimeout(windowStateTimer);
     if (mainWindow && !mainWindow.isDestroyed()) queueWindowStateSave(captureWindowState(mainWindow));
@@ -1382,8 +1397,13 @@ async function initializeDesktop(): Promise<void> {
   );
   installLocalHtmlNetworkBlock();
   installApplicationMenu();
+  assistant = createAssistant(userDataDir, dirname(paths.preloadPath), {
+    current: () => runtime && dataDirState.configured ? { runtime, dataDir: dataDirState.dataDir } : null,
+    window: () => mainWindow, enqueue: enqueueSwitch, backups, kaoyan,
+  });
   registerDesktopIpc();
   await resolveInitialStartup();
+  if (runtime) await assistant.resume();
   mainPreloadPath = paths.preloadPath;
   revealMainWindow();
   app.on("activate", revealMainWindow);

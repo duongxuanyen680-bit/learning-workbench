@@ -173,6 +173,8 @@ test("桌面舱 2 界面：未配置引导、四视图、薄弱点下钻、KaTeX
     await dismissFirstLaunchIfPresent(session.page);
     await session.page.locator('nav a[href="#/today"]').click();
     await session.page.locator('[data-ky-state="unconfigured"]').waitFor({ timeout: 15000 });
+    assert.equal(await session.page.getByRole("button", { name: "一键配置", exact: true }).isVisible(), true);
+    await session.page.getByText("手动配置", { exact: true }).click();
     assert.equal(await session.page.getByRole("button", { name: "选择 profile.json", exact: true }).isVisible(), true);
     assert.equal(await session.page.getByRole("button", { name: "选择 kaoyan-skills 目录", exact: true }).isVisible(), true);
     assert.equal(await session.page.locator('nav a[href="#/skills"]').count(), 1, "桌面侧栏应有技能题库");
@@ -327,6 +329,7 @@ test("桌面舱 2 界面：未配置引导、四视图、薄弱点下钻、KaTeX
     await gotoHash(page, "#/settings");
     const settingsCard = page.locator("[data-ky-settings]");
     await settingsCard.waitFor({ timeout: 15000 });
+    await settingsCard.getByText("手动配置", { exact: true }).click();
     const pyInput = settingsCard.getByLabel("自定义 Python 路径");
     await pyInput.waitFor({ timeout: 15000 });
     assert.equal(await settingsCard.getByRole("button", { name: "选择 Python", exact: true }).isVisible(), true);

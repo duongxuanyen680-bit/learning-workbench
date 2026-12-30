@@ -167,14 +167,14 @@ export class BackupService {
     return (value: BackupProgress) => { this.job = { kind, ...value }; };
   }
 
-  async create(kind: BackupKind): Promise<BackupActionResult> {
+  async create(kind: BackupKind, expected?: LocalRuntime): Promise<BackupActionResult> {
     const result = await this.exclusive("backup", async () => {
       const root = await this.root();
       if ((await this.settings()).root) await access(root);
       // 排队只等到快照完成，附件复制期间仍可切换页面和保存。
       const { active, backup } = await this.host.enqueue(async () => {
         const active = this.host.active();
-        if (!active) throw Object.assign(new Error("当前工作区不可用"), { code: "ENOENT" });
+        if (!active || (expected && expected !== active.runtime)) throw Object.assign(new Error("当前工作区不可用"), { code: "ENOENT" });
         const backup = active.runtime.createBackup({
           root, kind, appVersion: this.host.appVersion, skipUnchanged: kind !== "manual", onProgress: this.progress("backup"),
         });
@@ -287,7 +287,7 @@ export class BackupService {
         this.checked.writes === writes && this.checked.config === config) return;
     const backups = await listBackups(root).catch(() => []);
     if (hasDailyBackupOn(backups, active.runtime.workspaceId, now)) return;
-    const result = await this.create("daily");
+    const result = await this.create("daily", active.runtime);
     if (result.status === "created" || result.status === "unchanged") this.checked = { runtime: active.runtime, root, writes, config };
   }
 

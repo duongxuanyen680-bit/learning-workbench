@@ -289,6 +289,7 @@ test("桌面端舱 2：未配置与 Python 缺失降级、inspect 一致、local
       predicate: (f) => f === page.mainFrame(),
       timeout: 15000,
     });
+    await page.getByText("管理目录和镜像", { exact: true }).click();
     await page.getByRole("button", { name: "更换目录", exact: true }).click();
     await navigated;
     await page.waitForLoadState("domcontentloaded");

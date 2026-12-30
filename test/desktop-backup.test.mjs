@@ -48,6 +48,7 @@ const settings = async (page) => {
   await page.evaluate(() => { window.location.hash = "#/settings"; });
   const panel = page.locator("[data-backup-settings] [data-backup-panel]");
   await panel.waitFor({ timeout: 15000 });
+  await panel.getByText("备份位置和恢复记录", { exact: true }).click();
   return panel;
 };
 

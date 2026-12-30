@@ -3,6 +3,7 @@ import { APP_NAME } from "@workbench/domain";
 import { Component, Fragment, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { ACCENT_PRESETS, paintAccent } from "./accent";
 import { clearAccent, loadAccent, loadModules, saveAccent, setModuleEnabled, type ModuleView } from "./api";
+import { QuickSetup, type SetupBridge } from "./quick-setup";
 import { BackupPanel } from "./backup";
 import { FilesPage } from "./files";
 import { HtmlStandPage } from "./html-stand";
@@ -220,7 +221,7 @@ type DesktopRevealHtmlResult =
   | { status: "revealed"; path: string }
   | { status: "not-found" };
 
-interface DesktopBridge extends RecoveryDesktopBridge {
+interface DesktopBridge extends RecoveryDesktopBridge, SetupBridge {
   available: true;
   readDiagnostics(): Promise<string[]>;
   onSaveRequest(save: () => Promise<boolean>, resume: () => void): () => void;
@@ -302,7 +303,7 @@ function DataDirFirstLaunch() {
     // 选好目录之前不能关掉。
     <Dialog className="db-dialog data-dir-dialog" aria-labelledby="data-dir-first-title" onDismiss={() => undefined}>
       <h2 id="data-dir-first-title">选择数据目录</h2>
-      <p className="note">笔记、数据库和文件会保存在这个目录里。之后可以在设置里更换。</p>
+      <p className="note">推荐使用默认目录，工作台会自动备份。已有资料库可以选择其他目录。</p>
       {failed ? <p role="alert">{failed}</p> : null}
       <div className="dialog-actions">
         <button type="button" className="ghost hit" onClick={() => void pick()}>
@@ -391,16 +392,18 @@ function Diagnostics({ bridge }: { bridge: DesktopBridge }) {
   }
   return (
     <div className="card stack" data-diagnostics>
-      <h2>诊断日志</h2>
-      <p className="note">最近 40 条本地记录，仅包含时间、版本、操作编号、处理阶段、状态和错误码。</p>
-      <div className="ky-settings-actions">
-        <button className="ghost hit" type="button" disabled={loading} onClick={() => void preview()}>
-          {loading ? "正在读取" : lines ? "刷新日志" : "预览日志"}
-        </button>
-        {lines ? <button className="ghost hit" type="button" onClick={() => setLines(null)}>收起</button> : null}
-      </div>
-      {failed ? <p role="alert">无法读取日志，请检查磁盘后重试。</p> : null}
-      {lines ? <DiagnosticPreview lines={lines} /> : null}
+      <details className="settings-more">
+        <summary>诊断日志</summary>
+        <p className="note">最近 40 条本地记录，仅包含时间、版本、操作编号、处理阶段、状态和错误码。</p>
+        <div className="ky-settings-actions">
+          <button className="ghost hit" type="button" disabled={loading} onClick={() => void preview()}>
+            {loading ? "正在读取" : lines ? "刷新日志" : "预览日志"}
+          </button>
+          {lines ? <button className="ghost hit" type="button" onClick={() => setLines(null)}>收起</button> : null}
+        </div>
+        {failed ? <p role="alert">无法读取日志，请检查磁盘后重试。</p> : null}
+        {lines ? <DiagnosticPreview lines={lines} /> : null}
+      </details>
     </div>
   );
 }
@@ -532,58 +535,61 @@ function DataDirSettings() {
     <div className="card data-dir" data-desktop-data-dir>
       <h2>数据目录</h2>
       {dataDir !== null ? <p className="data-dir-path">{dataDir}</p> : null}
-      {workspaceStatus ? (
-        <p className="note ky-num" data-workspace-id={workspaceStatus.workspaceId}>
-          工作区标识 {workspaceStatus.workspaceId}
-        </p>
-      ) : null}
-      {mirror ? (
-        <p className="note">
-          当前镜像目录 {mirror.mirrorDirName}
-        </p>
-      ) : null}
-      {hasMirrorIssues && mirror ? (
-        <div className="mirror-conflicts" data-mirror-conflicts role="status">
-          <p className="note">
-            {mirror.lastError
-              ? `镜像状态异常：${mirror.lastError}`
-              : `检测到 ${mirror.conflicts.length} 处未托管或外部改动项，原文件已保留。`}
+      <details className="settings-more" data-dir-details open={hasMirrorIssues || undefined}>
+        <summary>管理目录和镜像</summary>
+        {workspaceStatus ? (
+          <p className="note ky-num" data-workspace-id={workspaceStatus.workspaceId}>
+            工作区标识 {workspaceStatus.workspaceId}
           </p>
-          {mirror.legacyDetected ? (
-            <p className="note">发现已有镜像目录缺少清单记录，未改动现有陌生文件。可另建纯净镜像目录。</p>
-          ) : null}
-          {mirror.conflicts.length > 0 ? (
-            <ul className="recovery-list">
-              {mirror.conflicts.slice(0, 10).map((item) => (
-                <li key={`${item.reason}:${item.relativePath}`}>
-                  {item.relativePath}（{item.detail}）
-                </li>
-              ))}
-            </ul>
-          ) : null}
-          {mirror.conflicts.length > 10 ? (
-            <p className="note">其余 {mirror.conflicts.length - 10} 项已同样保留。</p>
+        ) : null}
+        {mirror ? (
+          <p className="note">
+            当前镜像目录 {mirror.mirrorDirName}
+          </p>
+        ) : null}
+        {hasMirrorIssues && mirror ? (
+          <div className="mirror-conflicts" data-mirror-conflicts role="status">
+            <p className="note">
+              {mirror.lastError
+                ? `镜像状态异常：${mirror.lastError}`
+                : `检测到 ${mirror.conflicts.length} 处未托管或外部改动项，原文件已保留。`}
+            </p>
+            {mirror.legacyDetected ? (
+              <p className="note">发现已有镜像目录缺少清单记录，未改动现有陌生文件。可另建纯净镜像目录。</p>
+            ) : null}
+            {mirror.conflicts.length > 0 ? (
+              <ul className="recovery-list">
+                {mirror.conflicts.slice(0, 10).map((item) => (
+                  <li key={`${item.reason}:${item.relativePath}`}>
+                    {item.relativePath}（{item.detail}）
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+            {mirror.conflicts.length > 10 ? (
+              <p className="note">其余 {mirror.conflicts.length - 10} 项已同样保留。</p>
+            ) : null}
+          </div>
+        ) : null}
+        {notice ? <p role="status" className="note">{notice}</p> : null}
+        {failed ? <p role="alert">{failed}</p> : null}
+        <div className="ky-settings-actions">
+          <button type="button" className="ghost hit" disabled={busy} onClick={() => void change(false)}>
+            更换目录
+          </button>
+          <button type="button" className="ghost hit" disabled={busy} onClick={() => void change(true)}>
+            迁移并更换目录
+          </button>
+          <button type="button" className="ghost hit" disabled={busy} onClick={() => void rebuildMirror()}>
+            重建镜像
+          </button>
+          {hasMirrorIssues && mirror?.mirrorDirName !== "mirror-workbench" ? (
+            <button type="button" className="ghost hit" disabled={busy} onClick={() => void switchMirrorDir()}>
+              另建镜像目录
+            </button>
           ) : null}
         </div>
-      ) : null}
-      {notice ? <p role="status" className="note">{notice}</p> : null}
-      {failed ? <p role="alert">{failed}</p> : null}
-      <div className="ky-settings-actions">
-        <button type="button" className="ghost hit" disabled={busy} onClick={() => void change(false)}>
-          更换目录
-        </button>
-        <button type="button" className="ghost hit" disabled={busy} onClick={() => void change(true)}>
-          迁移并更换目录
-        </button>
-        <button type="button" className="ghost hit" disabled={busy} onClick={() => void rebuildMirror()}>
-          重建镜像
-        </button>
-        {hasMirrorIssues && mirror?.mirrorDirName !== "mirror-workbench" ? (
-          <button type="button" className="ghost hit" disabled={busy} onClick={() => void switchMirrorDir()}>
-            另建镜像目录
-          </button>
-        ) : null}
-      </div>
+      </details>
     </div>
   );
 }
@@ -671,6 +677,8 @@ function Settings({
     <div className="sheet settings-sheet">
       <h1>{label}</h1>
       <div className="stack">
+      {window.workbenchDesktop?.quickSetup && <QuickSetup bridge={window.workbenchDesktop} />}
+      {desktopBridge() ? <KaoyanSettingsCard /> : null}
       {modules === null && !loadFailed ? <p role="status" className="loading">正在读取</p> : null}
       {loadFailed ? <p role="alert">没能读取模块</p> : null}
       {saveFailed ? <p role="alert">没能保存开关</p> : null}
@@ -751,7 +759,6 @@ function Settings({
         </div>
       ) : null}
       {window.workbenchDesktop?.available ? <Diagnostics bridge={window.workbenchDesktop} /> : null}
-      {desktopBridge() ? <KaoyanSettingsCard /> : null}
       </div>
     </div>
   );

@@ -279,6 +279,7 @@ test("桌面舱 2 写回界面：六类写回成功后按回读 model 刷新、�
     await session.app.evaluate(({ dialog }, file) => {
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [file] });
     }, fixture.profilePath);
+    await settings.getByText("手动配置", { exact: true }).click();
     await settings.getByRole("button", { name: "选择 profile.json", exact: true }).click();
     await settings.getByRole("button", { name: "预览路径", exact: true }).click();
     await settings.getByRole("button", { name: "确认路径并保存" }).waitFor({ timeout: 15000 });

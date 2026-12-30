@@ -30,7 +30,9 @@ zip 旁的 `.sha256` 是整个压缩包的摘要。压缩包按名称排序，�
 ## 运行前提
 
 - 安装目录只放程序和静态资源。用户数据在 Electron `userData`（Windows 为 `%APPDATA%\workbench`），或在 `desktop-settings.json` 指向的用户自选目录。
-- Python 和 `kaoyan-skills` 只用于连接考研数据，不随包分发。用户可以在设置里选择解释器、技能仓库和个人工作区的 `profile.json`。未连接时仍可使用笔记、文件库和网页展台。
+- Python 和 `kaoyan-skills` 只用于连接考研数据，不随包分发。使用快速设置可自动发现，手动配置仍可选择解释器、技能仓库和个人工作区的 `profile.json`。未连接时仍可使用笔记、文件库和网页展台。
+
+- [MCP 接口](AGENT-SETUP.md)随包提供。桌面构建生成 `dist/mcp.cjs` 和依赖许可文件，复用 Electron 的 Node 模式。运行 `npm run test:desktop` 可验证 Codex 配置、MCP 握手和临时题库绑定。
 
 ## Windows 真机一步生成 NSIS 安装包（可选）
 

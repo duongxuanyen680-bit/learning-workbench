@@ -143,6 +143,8 @@ export function BackupPanel({ bridge, recovery = false, onOpened }: {
     () => setLoadFailed(true),
   ), [bridge]);
 
+  useEffect(() => window.workbenchDesktop?.onSetupChange?.(() => { void refresh(); }), [refresh]);
+
   const working = busy || !!status?.job;
   useEffect(() => {
     void refresh();
@@ -205,20 +207,6 @@ export function BackupPanel({ bridge, recovery = false, onOpened }: {
           ) : null}
         </div>
       ) : <p>{status.listFailed ? "备份位置暂时无法读取，请检查磁盘连接" : "还没有可用的备份"}</p>}
-      <p className="note ky-num" data-last-restore>
-        {status.lastRestore ? `最近一次实际恢复：${time(status.lastRestore.at)}` : "还没有实际恢复过。建议恢复到一个空文件夹，确认备份能用。"}
-      </p>
-
-      <div>
-        <p className="note">备份位置</p>
-        <p className="data-dir-path" data-backup-root>{status.root}</p>
-        {status.location === "same" ? (
-          <p className="note">与资料库在同一分区，硬盘损坏时会一起丢失。建议改到移动硬盘。</p>
-        ) : status.location === "other" ? (
-          <p className="note">与资料库不在同一分区。如果仍是同一块硬盘，建议另存一份到移动硬盘。</p>
-        ) : null}
-      </div>
-
       {job ? (
         <p role="status" className="ky-num">
           {job.kind === "backup" ? "正在备份" : "正在恢复"}
@@ -228,49 +216,67 @@ export function BackupPanel({ bridge, recovery = false, onOpened }: {
       {notice ? <p role="status" className="note">{notice}</p> : null}
       {failed ?? status.lastError ? <p role="alert">{failed ?? status.lastError}</p> : null}
 
-      <div className="ky-settings-actions">
-        {recovery ? null : (
-          <button type="button" className="ghost hit" disabled={disabled} onClick={() => void run(() => bridge.createBackup())}>
-            立即备份
-          </button>
-        )}
-        <button type="button" className="ghost hit" disabled={disabled} onClick={() => void run(() => bridge.pickBackupDir())}>
-          更改备份位置
+      {recovery ? null : (
+        <button type="button" className="ghost hit" disabled={disabled} onClick={() => void run(() => bridge.createBackup())}>
+          立即备份
         </button>
-        <button type="button" className="ghost hit" onClick={() => void run(() => bridge.openBackupDir())}>
-          打开备份位置
-        </button>
-        <button type="button" className="ghost hit" disabled={disabled} onClick={() => void run(() => bridge.restoreBackup(null))}>
-          从其他位置恢复
-        </button>
-      </div>
+      )}
+      <details className="settings-more backup-more" open={recovery || undefined}>
+        <summary>备份位置和恢复记录</summary>
+        <div className="backup-panel">
+          <p className="note ky-num" data-last-restore>
+            {status.lastRestore ? `最近一次实际恢复：${time(status.lastRestore.at)}` : "还没有实际恢复过。建议恢复到一个空文件夹，确认备份能用。"}
+          </p>
 
-      {shown.length ? (
-        <ul className="backup-list" aria-label="备份列表">
-          {shown.map((item) => (
-            <li key={item.id} data-backup-state={item.state}>
-              <div>
-                <strong className="ky-num">{item.createdAt ? time(item.createdAt) : item.id}</strong>
-                <p className="note ky-num">
-                  {item.state === "damaged" ? "已损坏或不完整，无法恢复" : `${KINDS[item.kind ?? "manual"]}备份，${size(item.bytes)}`}
-                  {item.state === "ok" && status.workspaceId && item.workspaceId !== status.workspaceId ? "，来自其他资料库" : ""}
-                </p>
-              </div>
-              {item.state === "ok" ? (
-                <button type="button" className="ghost hit" disabled={disabled} onClick={() => void run(() => bridge.restoreBackup(item.id))}>
-                  恢复到新目录
-                </button>
-              ) : null}
-            </li>
-          ))}
-        </ul>
-      ) : null}
-      {status.backups.length > SHOWN ? (
-        <button type="button" className="ghost hit" aria-expanded={showAll} onClick={() => setShowAll((value) => !value)}>
-          {showAll ? "收起" : `显示全部 ${status.backups.length} 份`}
-        </button>
-      ) : null}
+          <div>
+            <p className="note">备份位置</p>
+            <p className="data-dir-path" data-backup-root>{status.root}</p>
+            {status.location === "same" ? (
+              <p className="note">与资料库在同一分区，硬盘损坏时会一起丢失。建议改到移动硬盘。</p>
+            ) : status.location === "other" ? (
+              <p className="note">与资料库不在同一分区。如果仍是同一块硬盘，建议另存一份到移动硬盘。</p>
+            ) : null}
+          </div>
 
+          <div className="ky-settings-actions">
+            <button type="button" className="ghost hit" disabled={disabled} onClick={() => void run(() => bridge.pickBackupDir())}>
+              更改备份位置
+            </button>
+            <button type="button" className="ghost hit" onClick={() => void run(() => bridge.openBackupDir())}>
+              打开备份位置
+            </button>
+            <button type="button" className="ghost hit" disabled={disabled} onClick={() => void run(() => bridge.restoreBackup(null))}>
+              从其他位置恢复
+            </button>
+          </div>
+
+          {shown.length ? (
+            <ul className="backup-list" aria-label="备份列表">
+              {shown.map((item) => (
+                <li key={item.id} data-backup-state={item.state}>
+                  <div>
+                    <strong className="ky-num">{item.createdAt ? time(item.createdAt) : item.id}</strong>
+                    <p className="note ky-num">
+                      {item.state === "damaged" ? "已损坏或不完整，无法恢复" : `${KINDS[item.kind ?? "manual"]}备份，${size(item.bytes)}`}
+                      {item.state === "ok" && status.workspaceId && item.workspaceId !== status.workspaceId ? "，来自其他资料库" : ""}
+                    </p>
+                  </div>
+                  {item.state === "ok" ? (
+                    <button type="button" className="ghost hit" disabled={disabled} onClick={() => void run(() => bridge.restoreBackup(item.id))}>
+                      恢复到新目录
+                    </button>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          {status.backups.length > SHOWN ? (
+            <button type="button" className="ghost hit" aria-expanded={showAll} onClick={() => setShowAll((value) => !value)}>
+              {showAll ? "收起" : `显示全部 ${status.backups.length} 份`}
+            </button>
+          ) : null}
+        </div>
+      </details>
       {report ? (
         <section aria-label="恢复结果">
           <h3>恢复结果</h3>

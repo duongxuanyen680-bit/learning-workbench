@@ -664,7 +664,7 @@ export function GoalSettings() {
         </label>
         {failure ? <p role="alert">{failure}</p> : null}
         <div className="dialog-actions">
-          <button type="submit" className="primary">
+          <button type="submit" className={window.workbenchDesktop?.quickSetup ? "ghost hit" : "primary"}>
             设定
           </button>
           <button
