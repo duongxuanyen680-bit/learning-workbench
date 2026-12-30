@@ -16,7 +16,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 6441d8992235f394cf5fad5d18b4a3e5a4a2be58
+          ref: 284ea7b8a0424d19a383122e3a9e2193baeda147
           persist-credentials: false
           path: workbench
       - uses: actions/checkout@v4
@@ -52,7 +52,7 @@ jobs:
           set -euo pipefail
           for i in 1 2 3; do
             echo "Round $i at $(date -u)"
-            test "$(git rev-parse HEAD)" = 6441d8992235f394cf5fad5d18b4a3e5a4a2be58
+            test "$(git rev-parse HEAD)" = 284ea7b8a0424d19a383122e3a9e2193baeda147
             test -z "$(git status --porcelain)"
             xvfb-run -a npm test 2>&1 | tee "$RUNNER_TEMP/round-$i.log"
             grep -E '(tests|pass|fail|cancelled|skipped|duration_ms) [0-9]+' "$RUNNER_TEMP/round-$i.log" | tail -8 >> "$GITHUB_STEP_SUMMARY"
@@ -66,7 +66,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 6441d8992235f394cf5fad5d18b4a3e5a4a2be58
+          ref: 284ea7b8a0424d19a383122e3a9e2193baeda147
           persist-credentials: false
           path: workbench
       - uses: actions/checkout@v4
@@ -84,7 +84,7 @@ jobs:
       - name: Create release ZIP from clean checkout
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = 6441d8992235f394cf5fad5d18b4a3e5a4a2be58
+          test "$(git rev-parse HEAD)" = 284ea7b8a0424d19a383122e3a9e2193baeda147
           test -z "$(git status --porcelain)"
           npm ci
           npm run pack:win
@@ -105,7 +105,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 6441d8992235f394cf5fad5d18b4a3e5a4a2be58
+          ref: 284ea7b8a0424d19a383122e3a9e2193baeda147
           persist-credentials: false
           path: workbench
       - uses: actions/checkout@v4
