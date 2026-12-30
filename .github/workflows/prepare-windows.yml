@@ -1,16 +1,29 @@
-name: Prepare Windows portable release
+name: Test the v0.1.0 release ZIP on Windows
 on:
   push:
     branches: [release/prepare-v0.1.0]
 permissions:
   contents: read
+  actions: read
+env:
+  KAOYAN_SKILLS_REPO: ${{ github.workspace }}/kaoyan-skills
+defaults:
+  run:
+    working-directory: workbench
 jobs:
-  package:
-    runs-on: ubuntu-latest
+  validate:
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
         with:
           ref: 7e154785415e9c0697b607a57e68d89872674a26
+          path: workbench
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: duongxuanyen680-bit/kaoyan-skills
+          ref: e054bf13b58a6d5a45309b2b208d2f60988bdd3f
+          path: kaoyan-skills
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -18,39 +31,26 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: npm ci
-      - run: npm run pack:win
-      - name: Verify portable app against the independent builds
-        working-directory: dist-pack
-        run: |
-          echo "33ac8514d2c8a37a67bdfc6f9058b72e42b3b2d405b9d96e5d0bd5c87809af96  workbench-win32-x64-portable.zip" | sha256sum --check
-          sha256sum --check workbench-win32-x64-portable.zip.sha256
-      - uses: actions/upload-artifact@v4
-        with:
-          name: portable
-          path: dist-pack/workbench-win32-x64-portable.zip*
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 1
-
-  attach:
-    runs-on: ubuntu-latest
-    needs: package
-    permissions:
-      contents: write
-    steps:
       - uses: actions/download-artifact@v4
         with:
           name: portable
-      - name: Attach to the existing draft only
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
+          path: workbench/dist-pack
+          github-token: ${{ github.token }}
+          run-id: 52659964748
+      - name: Verify the release digest before running any tests
         run: |
-          test "$(gh release view v0.1.0 --json isDraft --jq '.isDraft')" = true
-          test "$(gh release view v0.1.0 --json targetCommitish --jq '.targetCommitish')" = 7e154785415e9c0697b607a57e68d89872674a26
-          echo "33ac8514d2c8a37a67bdfc6f9058b72e42b3b2d405b9d96e5d0bd5c87809af96  workbench-win32-x64-portable.zip" | sha256sum --check
-          sha256sum workbench-win32-x64-portable.zip > workbench-win32-x64-portable.zip.sha256
-          test "$(gh api "repos/$GH_REPO/releases/503248631" --jq '.assets[] | select(.name=="workbench-win32-x64-portable.zip") | .digest')" = sha256:352bff2fcd536b19a491f715fb75e45eb523cc2e97dcb9ad1573d72b23843a89
-          test "$(gh api "repos/$GH_REPO/releases/503248631" --jq '.assets[] | select(.name=="workbench-win32-x64-portable.zip.sha256") | .digest')" = sha256:e7caf700832b7b543bf8082878bd1d23f510ddcc20a63d362596a28aa78f9b96
-          gh release upload v0.1.0 --clobber workbench-win32-x64-portable.zip workbench-win32-x64-portable.zip.sha256
+          $hash = (Get-FileHash .\dist-pack\workbench-win32-x64-portable.zip -Algorithm SHA256).Hash
+          Write-Output $hash
+          if ($hash -ne '33ac8514d2c8a37a67bdfc6f9058b72e42b3b2d405b9d96e5d0bd5c87809af96') { throw "Unexpected ZIP" }
+          if ((git rev-parse HEAD) -ne '7e154785415e9c0697b607a57e68d89872674a26') { throw "Unexpected source" }
+      - run: npm ci
+      - run: node node_modules/electron/install.js
+      - run: npx playwright install chromium
+      - run: npm run build
+      - name: Run the Windows suite on the extracted release ZIP
+        env:
+          WB_RUNNER_KIND: ${{ runner.environment }}
+        run: npm run test:candidate
+      - name: Verify a clean working tree
+        run: |
+          if (git status --porcelain) { throw "Working tree changed" }
