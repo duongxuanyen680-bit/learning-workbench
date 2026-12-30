@@ -274,6 +274,35 @@ describe("pdf text ui", { concurrency: false }, () => {
     }
   });
 
+  test("搜索框打开时完成 PDF 索引，无需重输关键词即可看到新文件", async () => {
+    const created = await createPage("索引中搜索");
+    const session = await openPage(true);
+    const { page, leaked } = session;
+    try {
+      await openEditor(page, created.id);
+      const name = "新讲义.pdf";
+      await sendFiles(page, [{ name, bytes: textPdf(1) }]);
+      const fileId = await untilFile(created.id, name);
+      await until(() => canvasHasInk(page), "PDF 已经显示");
+      await page.keyboard.press("Control+k");
+      const dialog = page.getByRole("dialog", { name: "搜索" });
+      const input = dialog.getByLabel("搜索");
+      const searched = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/search");
+      await input.fill(TEXT_WORD);
+      await searched;
+      await dialog.getByText("正在搜索", { exact: true }).waitFor({ state: "hidden" });
+      const result = dialog.locator(`[role="option"][href="#/files/${fileId}"]`);
+      assert.equal(await result.count(), 0);
+      session.releaseHold();
+      await until(async () => (await textState(fileId)).body?.state === "done", "PDF 已索引");
+      await until(async () => (await result.count()) === 1, "现有搜索未显示新索引的 PDF");
+      assert.equal(await input.inputValue(), TEXT_WORD);
+      assert.deepEqual(leaked, []);
+    } finally {
+      await session.close();
+    }
+  });
+
   test("没有文字层时显示扫描件，暂不能搜索", async () => {
     const created = await createPage("扫描页");
     const session = await openPage(false);

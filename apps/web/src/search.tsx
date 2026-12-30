@@ -3,6 +3,7 @@ import { Icon } from "./icon";
 import { useSheet } from "./motion";
 import { desktopLabel, hrefFor, pages, personalPages, studyPages } from "./nav";
 import { searchWorkbench, type SearchHitView } from "./api";
+import { PDF_TEXT_INDEXED } from "./pdf-text";
 
 function resultHref(hit: SearchHitView): string {
   if (hit.kind === "file") {
@@ -97,7 +98,7 @@ function SearchDialog({ desktop, back, onClose }: { desktop: boolean; back: HTML
   const [hits, setHits] = useState<SearchHitView[]>([]);
   const [phase, setPhase] = useState<"idle" | "loading" | "ready" | "empty" | "error">("idle");
   const [active, setActive] = useState(0);
-  const [retry, setRetry] = useState(0);
+  const [revision, setRevision] = useState(0);
   const needle = query.trim().toLocaleLowerCase();
   const shortcuts = desktop ? destinations.filter((item) => needle
     ? item.label.toLocaleLowerCase().includes(needle)
@@ -132,6 +133,14 @@ function SearchDialog({ desktop, back, onClose }: { desktop: boolean; back: HTML
   }, [back]);
 
   useEffect(() => {
+    // PDF 可以先显示画面再完成索引，让已经打开的搜索也能读到新正文。
+    if (!needle) return;
+    const refresh = () => setRevision((value) => value + 1);
+    window.addEventListener(PDF_TEXT_INDEXED, refresh);
+    return () => window.removeEventListener(PDF_TEXT_INDEXED, refresh);
+  }, [needle]);
+
+  useEffect(() => {
     const needle = query.trim();
     if (needle === "") {
       setHits([]);
@@ -164,7 +173,7 @@ function SearchDialog({ desktop, back, onClose }: { desktop: boolean; back: HTML
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [query, retry]);
+  }, [query, revision]);
 
   function openHit(index: number) {
     const hit = shown[index];
@@ -274,7 +283,7 @@ function SearchDialog({ desktop, back, onClose }: { desktop: boolean; back: HTML
         <p role="alert">没能搜索笔记和文件。
           <button type="button" className="ghost hit" onClick={() => {
             inputRef.current?.focus();
-            setRetry((value) => value + 1);
+            setRevision((value) => value + 1);
           }}>重试</button>
         </p>
       ) : null}
