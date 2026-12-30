@@ -8,6 +8,8 @@ type PdfLoadingTask = {
 
 type TextPhase = "pending" | "done" | "scanned" | "failed" | "none";
 
+export const PDF_TEXT_INDEXED = "workbench:pdf-text-indexed";
+
 const inflight = new Map<string, Promise<void>>();
 
 function start(fileId: string, run: () => Promise<void>): { promise: Promise<void>; owns: boolean } {
@@ -112,6 +114,7 @@ async function postFailed(fileId: string): Promise<void> {
 async function postDocumentText(fileId: string, doc: PDFDocumentProxy): Promise<void> {
   const text = await extractPdfText(doc);
   await postPlain(fileId, text);
+  if (text.trim()) window.dispatchEvent(new Event(PDF_TEXT_INDEXED));
 }
 
 export function readPdfTextState(fileId: string): Promise<TextPhase | null> {
