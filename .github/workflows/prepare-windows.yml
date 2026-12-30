@@ -1,0 +1,34 @@
+name: Attach tested v0.2.0 ZIP to draft
+on:
+  push:
+    branches: [release/prepare-v0.2.0]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  attach:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fetch the already tested portable package
+        uses: actions/download-artifact@v4
+        with:
+          name: portable
+          run-id: 52769884048
+          github-token: ${{ github.token }}
+      - name: Verify both files and attach only to the matching empty draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          zip=workbench-win32-x64-portable.zip
+          echo 'dba4bd433ddb37311f7b2c77cc8389a6d7b1f77bd5cd4a17feae6c4039852fde  workbench-win32-x64-portable.zip' | sha256sum --check
+          echo '0805292a3a618aec3a22ec112bbce6a3ed0e7c605b2233e6c5951f969f9edb89  workbench-win32-x64-portable.zip.sha256' | sha256sum --check
+          sha256sum --check "$zip.sha256"
+          test "$(gh api "repos/$GH_REPO/actions/jobs/163332511078" --jq .conclusion)" = success
+          release="repos/$GH_REPO/releases/504059439"
+          gh api "$release" | jq -e '.draft and .tag_name == "v0.2.0" and .target_commitish == "ef553a600cac17c6b84da44efcb571d3bcc60cfa" and (.assets | length == 0)'
+          gh release upload v0.2.0 "$zip" "$zip.sha256"
+          gh api "$release" | jq -e '.draft and (.assets | length == 2) and
+            any(.assets[]; .name == "workbench-win32-x64-portable.zip" and .digest == "sha256:dba4bd433ddb37311f7b2c77cc8389a6d7b1f77bd5cd4a17feae6c4039852fde") and
+            any(.assets[]; .name == "workbench-win32-x64-portable.zip.sha256" and .digest == "sha256:0805292a3a618aec3a22ec112bbce6a3ed0e7c605b2233e6c5951f969f9edb89")'
