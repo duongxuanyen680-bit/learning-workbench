@@ -131,7 +131,7 @@ describe("subject domain", { concurrency: false }, () => {
   });
 
   test("种子先有科目行，悬空行数是 0", async () => {
-    const { buildReviewSeed } = await import("../packages/local-runtime/src/review-seed.ts");
+    const { buildReviewSeed } = await import("../packages/local-runtime/src/testing/review-seed.ts");
     const seed = buildReviewSeed();
     assert.deepEqual(seed.subjects, ["subj_seed_1", "subj_seed_2", "subj_seed_3"]);
     const ids = new Set(seed.subjectRows.map((row) => row.id));

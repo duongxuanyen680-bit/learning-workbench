@@ -19,9 +19,8 @@ import {
   ensureWorkspaceMetadata, inspectWorkspaceDirectory, isValidMirrorDirName, setWorkspaceMirrorDir,
   WorkspaceVersionTooNewError, type DirectoryOwnership, type WorkspaceInspection,
 } from "./workspace-meta";
-import { createProdHandler, type ProdHandler } from "./prod-handler";
+import { createProdHandler, type LocalHandlerDeps } from "./prod-handler";
 import { openSqliteD1, querySqlite, sqliteHandle, type SqliteD1 } from "./sqlite-d1";
-import { createTestHandler, type LocalHandlerDeps } from "./test-handler";
 
 export { openSqliteD1, querySqlite, type SqliteD1 };
 export { applyMigrations, DatabaseCorruptError, SchemaVersionTooNewError, inspectSqliteBeforeOpen } from "./migrate";
@@ -54,8 +53,6 @@ export * from "./workspace-meta";
 export { createFsObjectStore };
 export { createAssetsFetcher };
 export { startHttpServer, type FetchHandler, type LocalHttpServer, type StartHttpServerOptions };
-export { createTestHandler, type LocalHandlerDeps };
-export { createProdHandler, type ProdHandler };
 export { jsonError } from "@workbench/worker";
 
 export { createMirrorWriter, MIRROR_MANIFEST_FILE, type MirrorWriter, type MirrorStatus } from "./mirror";
@@ -66,12 +63,13 @@ interface LocalRuntimeOptions {
   dataDir: string;
   assetsDir: string;
   migrationsDir: string;
-  mode: "test" | "prod";
   sqliteFileName?: string;
   lock?: WorkspaceLockHandle;
   onMirrorStatus?: (status: MirrorStatus) => void;
   /** 已有数据库需要升级时，先在此位置生成完整备份。备份失败则不升级。 */
   upgradeBackup?: Pick<BackupOptions, "root" | "appVersion" | "io">;
+  /** 仅供测试替换请求处理器。替换后不写镜像，也不做定时清理。 */
+  testHandler?: (deps: LocalHandlerDeps) => FetchHandler;
 }
 
 export interface LocalRuntime {
@@ -158,9 +156,9 @@ async function openLockedRuntime(
     dataDir, data: forUser(db, DEFAULT_USER_ID, deps.objects), workspaceId, mirrorDirName,
     onStatus: options.onMirrorStatus,
   });
-  let mirror = options.mode === "prod" ? newMirror() : null;
-  const prod = options.mode === "prod" ? createProdHandler(deps) : null;
-  const handler = prod !== null ? prod.fetch : createTestHandler(deps);
+  const prod = options.testHandler ? null : createProdHandler(deps);
+  const handler = options.testHandler?.(deps) ?? prod!.fetch;
+  let mirror = prod && newMirror();
   // 关闭数据库或释放工作区锁前，等待已进入运行时的写入和定时任务。
   const uploads = keyedQueue();
   const pending = new Set<Promise<unknown>>();
@@ -246,7 +244,7 @@ async function openLockedRuntime(
     },
     async switchMirrorDir(nextName) {
       if (closing) throw new Error("工作区已关闭");
-      if (!mirror) throw new Error("仅生产模式可以切换镜像目录");
+      if (!mirror) throw new Error("测试运行时没有镜像目录");
       if (inspection.corruptMeta) throw new Error("工作区元数据损坏，无法切换镜像目录");
       if (!isValidMirrorDirName(nextName)) throw new Error("镜像目录名无效");
       const result = switching.then(async () => {
@@ -286,7 +284,7 @@ export function restoreWorkspace(options: RestoreOptions & { assetsDir: string }
   return restoreBackup(options, async (lock) => {
     const opened = await openLocalRuntime({
       dataDir: lock.canonicalDir, assetsDir: options.assetsDir, migrationsDir: options.migrationsDir,
-      mode: "prod", sqliteFileName: "workbench.sqlite", lock,
+      sqliteFileName: "workbench.sqlite", lock,
     });
     try {
       const response = await opened.fetch(new Request("http://127.0.0.1/api/pages"));

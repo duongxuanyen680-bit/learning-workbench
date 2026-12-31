@@ -220,7 +220,6 @@ async function openRuntime(dataDir: string, lock: WorkspaceLockHandle): Promise<
     dataDir: paths.dataDir,
     assetsDir: paths.assetsDir,
     migrationsDir: paths.migrationsDir,
-    mode: "prod",
     sqliteFileName: "workbench.sqlite",
     upgradeBackup: { root: await backups.upgradeRoot(), appVersion: app.getVersion() },
     onMirrorStatus(status) {

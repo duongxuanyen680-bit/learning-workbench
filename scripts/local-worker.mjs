@@ -7,6 +7,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 await register(pathToFileURL(path.join(root, "scripts", "load-ts.mjs")).href, import.meta.url);
 const { openLocalRuntime, startHttpServer } = await import("@workbench/local-runtime");
+const { createTestHandler } = await import("@workbench/local-runtime/testing");
 
 const defaultAssetsDir = path.join(root, "apps", "web", "dist");
 const defaultMigrationsDir = path.join(root, "worker", "migrations");
@@ -16,7 +17,6 @@ export async function startLocalWorker(options = {}) {
   const persistDir = options.persistDir ?? await mkdtemp(path.join(tmpdir(), "workbench-local-"));
   const assetsDir = options.assetsDir ?? defaultAssetsDir;
   const migrationsDir = options.migrationsDir ?? defaultMigrationsDir;
-  const mode = options.mode ?? "test";
 
   let runtime = null;
   let httpServer = null;
@@ -26,7 +26,7 @@ export async function startLocalWorker(options = {}) {
       dataDir: persistDir,
       assetsDir,
       migrationsDir,
-      mode,
+      testHandler: createTestHandler,
     });
     try {
       const nextHttp = await startHttpServer({

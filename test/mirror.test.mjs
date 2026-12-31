@@ -13,6 +13,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 register(pathToFileURL(path.join(root, "scripts", "load-ts.mjs")));
 const { pageToMarkdown, markdownToPage } = await import("@workbench/domain");
 const { openLocalRuntime, createMirrorWriter, MIRROR_MANIFEST_FILE } = await import("@workbench/local-runtime");
+const { createTestHandler } = await import("@workbench/local-runtime/testing");
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -36,12 +37,12 @@ async function makeDataDir(prefix) {
   return dir;
 }
 
-function openRuntime(dataDir, mode) {
+function openRuntime(dataDir, options = {}) {
   return openLocalRuntime({
     dataDir,
     assetsDir: path.join(dataDir, "assets"),
     migrationsDir: path.join(root, "worker", "migrations"),
-    mode,
+    ...options,
   });
 }
 
@@ -145,7 +146,7 @@ test("markdownToPage：成对 $$ 围栏读回为一段正文，未配对 $$ 保�
 
 test("prod 镜像：含公式页面与数据库在 2 秒内写入 mirror/，UTF-8 无 BOM；移入垃圾箱后 .md 消失", async () => {
   const dataDir = await makeDataDir("workbench-mirror-basic-");
-  const runtime = await openRuntime(dataDir, "prod");
+  const runtime = await openRuntime(dataDir);
   try {
     const pageId = await createPage(runtime, "公式页");
     await putBlocks(runtime, pageId, [
@@ -196,9 +197,9 @@ test("prod 镜像：含公式页面与数据库在 2 秒内写入 mirror/，UTF-
   }
 });
 
-test("启动时完整导出已有数据；mode test 不创建 mirror/", async () => {
+test("启动时完整导出已有数据；测试运行时不创建 mirror/", async () => {
   const dataDir = await makeDataDir("workbench-mirror-start-");
-  let runtime = await openRuntime(dataDir, "test");
+  let runtime = await openRuntime(dataDir, { testHandler: createTestHandler });
   let pageId;
   try {
     pageId = await createPage(runtime, "旧笔记");
@@ -207,7 +208,7 @@ test("启动时完整导出已有数据；mode test 不创建 mirror/", async ()
   } finally {
     await runtime.close();
   }
-  runtime = await openRuntime(dataDir, "prod");
+  runtime = await openRuntime(dataDir);
   try {
     await until(() => existsSync(path.join(dataDir, "mirror", "pages", pageId + ".md")), "启动后未导出已有笔记");
   } finally {
@@ -218,7 +219,7 @@ test("启动时完整导出已有数据；mode test 不创建 mirror/", async ()
 
 test("close() 冲刷待执行的防抖并取消定时器，之后 1 秒 mirror/ 的 SHA-256 不变", async () => {
   const dataDir = await makeDataDir("workbench-mirror-close-");
-  const runtime = await openRuntime(dataDir, "prod");
+  const runtime = await openRuntime(dataDir);
   const pageId = await createPage(runtime, "关闭前");
   const renamed = await call(runtime, "PATCH", "/api/pages/" + pageId, { title: "关闭前最后一次改名" });
   assert.equal(renamed.status, 200, renamed.text);
@@ -235,13 +236,13 @@ test("目录 A 切到目录 B：A 的 mirror/ 不再变化，B 生成自己的 m
   const dirA = await makeDataDir("workbench-mirror-a-");
   const dirB = await makeDataDir("workbench-mirror-b-");
   try {
-    const a = await openRuntime(dirA, "prod");
+    const a = await openRuntime(dirA);
     const pageA = await createPage(a, "甲目录笔记");
     await a.close();
     await until(() => existsSync(path.join(dirA, "mirror", "pages", pageA + ".md")), "A 镜像缺失");
     const beforeA = await snapshotDir(path.join(dirA, "mirror"));
 
-    const b = await openRuntime(dirB, "prod");
+    const b = await openRuntime(dirB);
     try {
       const pageB = await createPage(b, "乙目录笔记");
       await until(() => existsSync(path.join(dirB, "mirror", "pages", pageB + ".md")), "B 镜像缺失");
@@ -350,7 +351,7 @@ test("MirrorWriter：400ms 内连续 schedule 合并；导出进行中的新请�
 
 test("mirror：205 个普通页面全量分页镜像不触发 200 条上限，同时 exportWorkspace 云端上限保持不变", async () => {
   const dataDir = await makeDataDir("workbench-mirror-205-");
-  const runtime = await openRuntime(dataDir, "prod");
+  const runtime = await openRuntime(dataDir);
   try {
     const ids = [];
     for (let i = 1; i <= 205; i += 1) {
@@ -377,7 +378,7 @@ test("mirror：205 个普通页面全量分页镜像不触发 200 条上限，�
     assert.deepEqual(hit, { id: ids[204], title: "大库笔记-205", path: "pages/" + ids[204] + ".md" });
 
     // 确认云端 exportWorkspace 仍维持 200 条上限
-    const reopened = await openRuntime(dataDir, "prod");
+    const reopened = await openRuntime(dataDir);
     try {
       const exported = await call(reopened, "POST", "/api/account/export", { includeFiles: false });
       assert.equal(exported.status, 400, "超过 200 条时云端导出仍应拒绝：" + exported.text);
@@ -393,7 +394,7 @@ test("mirror：205 个普通页面全量分页镜像不触发 200 条上限，�
 
 test("mirror：数据库行正文落盘到 databases/<dbId>/rows/<rowId>.md、index.json 可按标题检索、删行后清理旧文件", async () => {
   const dataDir = await makeDataDir("workbench-mirror-db-rows-");
-  const runtime = await openRuntime(dataDir, "prod");
+  const runtime = await openRuntime(dataDir);
   try {
     const hostId = await createPage(runtime, "行正文宿主库");
     const createdDb = await call(runtime, "POST", "/api/databases", { pageId: hostId, placement: "page" });
@@ -483,7 +484,7 @@ test("A1 陌生目录保护：已有 mirror/ 下的手工文件与未知子目�
     txt: await hashFile(keepTxt),
   };
 
-  let runtime = await openRuntime(dataDir, "prod");
+  let runtime = await openRuntime(dataDir);
   try {
     assert.equal(runtime.directoryOwnership, "stranger-non-empty");
     const pageId = await createPage(runtime, "工作台新建笔记");
@@ -502,7 +503,7 @@ test("A1 陌生目录保护：已有 mirror/ 下的手工文件与未知子目�
       before,
     );
 
-    runtime = await openRuntime(dataDir, "prod");
+    runtime = await openRuntime(dataDir);
     assert.equal(runtime.directoryOwnership, "workbench");
     const reopenedStatus = await runtime.rebuildMirror();
     assert.ok(reopenedStatus);
@@ -551,7 +552,7 @@ test("镜像清单更新失败或中断后，下一轮仍能认出自己写出�
   const root = path.join(dataDir, "mirror");
   const manifest = path.join(root, MIRROR_MANIFEST_FILE);
   const hidden = path.join(dataDir, "manifest-saved");
-  let runtime = await openRuntime(dataDir, "prod");
+  let runtime = await openRuntime(dataDir);
   /** 让清单替换失败，其余文件照常写出。 */
   const failManifest = async (change) => {
     const saved = await readFile(manifest);
@@ -591,7 +592,7 @@ test("镜像清单更新失败或中断后，下一轮仍能认出自己写出�
     assert.equal(third.status, 200, third.text);
     await runtime.close();
     await writeFile(manifest, await readFile(hidden));
-    runtime = await openRuntime(dataDir, "prod");
+    runtime = await openRuntime(dataDir);
     status = await runtime.rebuildMirror();
     assert.deepEqual([status.lastError, status.conflicts], [null, []]);
 
@@ -600,14 +601,14 @@ test("镜像清单更新失败或中断后，下一轮仍能认出自己写出�
     delete foreign.files["pages/" + pageId + ".md"];
     await runtime.close();
     await writeFile(manifest, JSON.stringify(foreign));
-    runtime = await openRuntime(dataDir, "prod");
+    runtime = await openRuntime(dataDir);
     for (let i = 0; i < 2; i += 1) {
       status = await runtime.rebuildMirror();
       assert.deepEqual(status.conflicts.map((item) => item.reason), ["unmanaged-existing"]);
     }
     await runtime.close();
     await writeFile(manifest, await readFile(hidden));
-    runtime = await openRuntime(dataDir, "prod");
+    runtime = await openRuntime(dataDir);
     status = await runtime.rebuildMirror();
     assert.deepEqual([status.lastError, status.conflicts], [null, []]);
 

@@ -219,6 +219,13 @@ describe("worker http", { concurrency: false }, () => {
     assert.equal(mine.text.includes("page-b"), false);
     assert.equal(mine.text.includes("only-b"), false);
 
+    for (const [user, own, other] of [[USER_A, "page-a", "page-b"], [USER_B, "page-b", "page-a"]]) {
+      const pages = await send(user, "/api/pages");
+      assert.equal(pages.text.includes(own), true);
+      assert.equal(pages.text.includes(other), false);
+      assertError(await send(user, `/api/pages/${other}/blocks`), 404, "NOT_FOUND");
+    }
+
     const theirs = await send(USER_B, "/api/x-workbench-test-workspace");
     assert.equal(theirs.text.includes("page-b"), true);
     assert.equal(theirs.text.includes("only-b"), true);

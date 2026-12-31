@@ -1,10 +1,15 @@
 import { forUser, purgeExpiredPages } from "@workbench/dal";
-import { DEFAULT_USER_ID } from "@workbench/domain";
+import { DEFAULT_USER_ID, type ObjectStore } from "@workbench/domain";
 import { handle } from "@workbench/worker";
 import type { FetchHandler } from "./http-node";
-import type { LocalHandlerDeps } from "./test-handler";
 
-export interface ProdHandler {
+export interface LocalHandlerDeps {
+  db: D1Database;
+  objects: ObjectStore;
+  assets: Pick<Fetcher, "fetch">;
+}
+
+interface ProdHandler {
   fetch: FetchHandler;
   runScheduled(now?: number): Promise<void>;
 }

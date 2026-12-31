@@ -242,7 +242,6 @@ test("Batch-2 LocalRuntime.runScheduled 定期清理 30 天过期废纸篓页面
     dataDir: tmp,
     assetsDir: path.join(root, "apps", "web", "dist"),
     migrationsDir: path.join(root, "worker", "migrations"),
-    mode: "prod",
     sqliteFileName: "workbench.sqlite",
   });
   try {

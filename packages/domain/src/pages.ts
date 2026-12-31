@@ -185,12 +185,6 @@ export function parseFavoritePlace(value: unknown): { beforeId: string | null } 
   return { beforeId };
 }
 
-export type PageRow = {
-  id: string;
-  parentId: string | null;
-  position: number;
-};
-
 export type LivePage = {
   id: string;
   parentId: string | null;

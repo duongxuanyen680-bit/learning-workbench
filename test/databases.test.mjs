@@ -150,13 +150,6 @@ async function rowsOf(user, databaseId, query = "") {
   return body(result);
 }
 
-async function workspaceRows(user, databaseId, query = "") {
-  const suffix = query === "" ? "" : `&${query.replace(/^\?/, "")}`;
-  const result = await send(user, `/api/x-workbench-test-workspace?databaseId=${encodeURIComponent(databaseId)}${suffix}`);
-  assert.equal(result.status, 200, result.text);
-  return body(result);
-}
-
 function block(fields) {
   return {
     parentBlockId: null,
@@ -573,17 +566,15 @@ describe("databases", { concurrency: false }, () => {
     assert.deepEqual((await rowsOf(USER_A, database.id)).rows.map((row) => row.id), ordered);
   });
 
-  test("驾驶舱读到的行和公开列表一致，并吃进同一个视图筛选", async () => {
-    const host = await createPage(USER_A, { title: "驾驶舱页" });
+  test("行列表吃进保存的视图筛选", async () => {
+    const host = await createPage(USER_A, { title: "筛选页" });
     const database = await createDatabase(USER_A, host.id, "inline");
     const text = await addProperty(USER_A, database.id, { name: "颜色", type: "text" });
     const kept = await addRow(USER_A, database.id, "留下");
     const dropped = await addRow(USER_A, database.id, "滤掉");
     await writeCell(USER_A, database.id, kept.id, text.id, "红");
     await writeCell(USER_A, database.id, dropped.id, text.id, "蓝");
-    const open = await rowsOf(USER_A, database.id);
-    const cockpit = await workspaceRows(USER_A, database.id);
-    assert.deepEqual(cockpit, open);
+    assert.deepEqual((await rowsOf(USER_A, database.id)).rows.map((row) => row.id), [kept.id, dropped.id]);
     const saved = await send(USER_A, `/api/databases/${database.id}/view`, {
       method: "PUT",
       body: JSON.stringify({
@@ -593,12 +584,10 @@ describe("databases", { concurrency: false }, () => {
     });
     assert.equal(saved.status, 200, saved.text);
     const listed = await rowsOf(USER_A, database.id);
-    const filtered = await workspaceRows(USER_A, database.id);
-    assert.deepEqual(filtered, listed);
     assert.deepEqual(listed.rows.map((row) => row.id), [kept.id]);
     assert.equal(listed.rows[0].title, "留下");
     assert.equal(listed.rows[0].cells[text.id], "红");
-    assert.equal(JSON.stringify(filtered).includes("滤掉"), false);
+    assert.equal(JSON.stringify(listed).includes("滤掉"), false);
   });
 
   test("别人用这个库的 id 读取、建行、改格、改视图、删列都是 404", async () => {
@@ -989,11 +978,6 @@ describe("databases", { concurrency: false }, () => {
     const host = await createPage(USER_A, { title: "分页页" });
     const database = await createDatabase(USER_A, host.id, "inline");
     assertError(await send(USER_A, `/api/databases/${database.id}/rows?pageSize=51`), 400, "VALIDATION_ERROR");
-    assertError(
-      await send(USER_A, `/api/x-workbench-test-workspace?databaseId=${database.id}&pageSize=51`),
-      400,
-      "VALIDATION_ERROR",
-    );
     const page = await rowsOf(USER_A, database.id, "?pageSize=1");
     assert.deepEqual(page.rows, []);
     assert.equal(page.nextCursor, null);
@@ -1201,9 +1185,7 @@ describe("databases", { concurrency: false }, () => {
     const open = await rowsOf(USER_A, database.id);
     assert.deepEqual(open.rows.map((row) => row.title), ["红", "绿", "红"]);
     assert.deepEqual(open.rows.map((row) => row.cells[number.id]), [-1, 1, 10]);
-    const cockpit = await workspaceRows(USER_A, database.id);
-    assert.deepEqual(cockpit, open);
-    assert.equal(JSON.stringify(cockpit).includes("蓝"), false);
+    assert.equal(JSON.stringify(open).includes("蓝"), false);
 
     await restart();
     const detail = await databaseOf(USER_A, database.id);

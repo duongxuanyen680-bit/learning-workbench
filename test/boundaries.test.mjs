@@ -24,7 +24,8 @@ const SQL_FILES = [
   "packages/dal/src/pages.ts",
   "packages/local-runtime/src/migrate.ts",
   "packages/local-runtime/src/sqlite-d1.ts",
-  "packages/local-runtime/src/test-identity.ts",
+  "packages/local-runtime/src/testing/identity.ts",
+  "packages/local-runtime/src/testing/raw-workspace.ts",
 ];
 
 test("包只引用允许的下层包，并在自己的 package.json 里声明", () => {

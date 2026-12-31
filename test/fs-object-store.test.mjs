@@ -10,6 +10,7 @@ import { createDirSymlink, tryCreateFileSymlink } from "../scripts/test-helpers.
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 await register(pathToFileURL(path.join(root, "scripts", "load-ts.mjs")).href, import.meta.url);
 const { createFsObjectStore, createAssetsFetcher, openLocalRuntime } = await import("@workbench/local-runtime");
+const { createTestHandler } = await import("@workbench/local-runtime/testing");
 
 let dir;
 let blobs;
@@ -298,7 +299,7 @@ test("storeUpload：复用同一 Uint8Array 缓冲区的流不会被后续分片
     dataDir: runtimeDir,
     assetsDir,
     migrationsDir: path.join(root, "worker", "migrations"),
-    mode: "test",
+    testHandler: createTestHandler,
   });
   try {
     const reserveRes = await runtime.fetch(
@@ -363,7 +364,7 @@ test("storeUpload：复用同一 Uint8Array 缓冲区的流不会被后续分片
 test("04 同一附件的失败上传不能删除另一笔已确认的内容，退出等已接收的写入完成", async () => {
   const dataDir = path.join(dir, "overlap-runtime");
   const runtime = await openLocalRuntime({
-    dataDir, assetsDir: path.join(root, "apps/web/dist"), migrationsDir: path.join(root, "worker/migrations"), mode: "test",
+    dataDir, assetsDir: path.join(root, "apps/web/dist"), migrationsDir: path.join(root, "worker/migrations"), testHandler: createTestHandler,
   });
   const request = (url, method, body) => runtime.fetch(new Request("http://localhost" + url, {
     method, body, headers: { "x-workbench-test-user": "usr_test_a", "Content-Type": "application/json" }, duplex: "half",
@@ -393,7 +394,7 @@ test("04 同一附件的失败上传不能删除另一笔已确认的内容，�
     assert.equal((await second).status, 400);
     await closing;
     const reopened = await openLocalRuntime({
-      dataDir, assetsDir: path.join(root, "apps/web/dist"), migrationsDir: path.join(root, "worker/migrations"), mode: "test",
+      dataDir, assetsDir: path.join(root, "apps/web/dist"), migrationsDir: path.join(root, "worker/migrations"), testHandler: createTestHandler,
     });
     try {
       const saved = await reopened.fetch(new Request("http://localhost/api/files/" + id + "/content", {

@@ -202,7 +202,7 @@ test("querySqlite 多语句脚本逐条执行，单语句查询仍返回行", as
 test("页面与搜索索引一起写入：索引写入失败时整笔回滚，恢复后可重试且能搜到", async () => {
   const dataDir = path.join(dir, "atomic");
   const file = path.join(dataDir, "main.sqlite");
-  const runtime = await openLocalRuntime({ dataDir, assetsDir: path.join(dataDir, "assets"), migrationsDir, mode: "prod" });
+  const runtime = await openLocalRuntime({ dataDir, assetsDir: path.join(dataDir, "assets"), migrationsDir });
   const call = async (method, pathname, body) => {
     const response = await runtime.fetch(new Request("http://127.0.0.1" + pathname, {
       method, headers: { "content-type": "application/json" }, body: body && JSON.stringify(body),

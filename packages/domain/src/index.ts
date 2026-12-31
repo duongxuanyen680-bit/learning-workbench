@@ -205,12 +205,9 @@ export {
   parseWorkspaceExport,
   type ChangeKind,
   type ChangeRow,
-  type DatabaseRow,
-  type DatabaseViewRow,
   type FileSlot,
   type UserData,
   type WorkspaceExportPart,
-  type WorkspaceFile,
 } from "./user-data";
 export { MAX_RECORD_JSON_BYTES, isRecord } from "./values";
 export { storeZip, zipSafeSegment } from "./zip";

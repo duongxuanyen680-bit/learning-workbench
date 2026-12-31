@@ -24,7 +24,7 @@ const base = await mkdtemp(path.join(realTmpdir(), "workbench-backup-"));
 after(() => rm(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
 const makeDir = (name) => mkdtemp(path.join(base, name + "-"));
 const openAt = (dataDir, extra = {}) => openLocalRuntime({
-  dataDir, assetsDir: path.join(base, "assets"), migrationsDir, mode: "prod", sqliteFileName: "workbench.sqlite", ...extra,
+  dataDir, assetsDir: path.join(base, "assets"), migrationsDir, sqliteFileName: "workbench.sqlite", ...extra,
 });
 const restoreTo = (backupDir, targetDir, extra = {}) =>
   restoreWorkspace({ backupDir, targetDir, migrationsDir, assetsDir: path.join(base, "assets"), ...extra });

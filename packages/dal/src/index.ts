@@ -25,14 +25,11 @@ import {
   type ObjectStore,
   type SearchHit,
   type SearchQuery,
-  type WorkspaceFile,
   enableWritesInstalledFirst,
   moduleTransition,
   planBlockDiff,
   readBlockContent,
   type CursorPage,
-  type DatabaseRow,
-  type DatabaseViewRow,
   type ListQuery,
   type ModuleId,
   type ModuleRecords,
@@ -1148,46 +1145,6 @@ export function forUser(db: D1Database, userId: UserId, objects: ObjectStore, no
     };
   }
 
-  async function listById<T>(
-    sql: string,
-    binds: unknown[],
-    query: ListQuery | undefined,
-    map: (row: Row) => T,
-    cursorOf: (row: T) => string,
-  ): Promise<CursorPage<T>> {
-    const page = resolvePage(query);
-    let after = "";
-    if (page.cursor !== null) {
-      after = parseRowId(page.cursor);
-    }
-    const result = await db
-      .prepare(sql)
-      .bind(...binds, after, page.pageSize + 1)
-      .all<Row>();
-    return slicePage(result.results.map(map), page.pageSize, cursorOf);
-  }
-
-  function positionCursor(position: number, id: string): string {
-    return encodeCursor(`${position}\n${id}`);
-  }
-
-  function positionStart(query: ListQuery | undefined): { pageSize: number; position: number; id: string } {
-    const page = resolvePage(query);
-    if (page.cursor === null) {
-      return { pageSize: page.pageSize, position: -1, id: "" };
-    }
-    const splitAt = page.cursor.indexOf("\n");
-    if (splitAt <= 0) {
-      throw validation("Invalid cursor");
-    }
-    const positionText = page.cursor.slice(0, splitAt);
-    const id = page.cursor.slice(splitAt + 1);
-    if (!/^[0-9]+$/.test(positionText)) {
-      throw validation("Invalid cursor");
-    }
-    return { pageSize: page.pageSize, position: Number(positionText), id: parseRowId(id) };
-  }
-
   async function preference(): Promise<AccentPreference> {
     const row = await db.prepare("SELECT accent FROM users WHERE id = ?").bind(userId).first<Row>();
     if (!row) {
@@ -1264,57 +1221,6 @@ export function forUser(db: D1Database, userId: UserId, objects: ObjectStore, no
     },
 
     records,
-
-    async listPages(query) {
-      const start = positionStart(query);
-      const result = await db
-        .prepare(
-          `SELECT id, parent_id, position
-           FROM pages
-           WHERE user_id = ? AND deleted_at IS NULL
-             AND (position > ? OR (position = ? AND id > ?))
-           ORDER BY position ASC, id ASC
-           LIMIT ?`,
-        )
-        .bind(userId, start.position, start.position, start.id, start.pageSize + 1)
-        .all<Row>();
-      return slicePage(
-        result.results.map((row) => ({
-          id: asText(row.id),
-          parentId: row.parent_id === null ? null : asText(row.parent_id),
-          position: asInt(row.position),
-        })),
-        start.pageSize,
-        (row) => positionCursor(row.position, row.id),
-      );
-    },
-
-    async listBlocks(pageId, query) {
-      const id = parseRowId(pageId);
-      const start = positionStart(query);
-      const result = await db
-        .prepare(
-          `SELECT id, page_id, position, type, content_json
-           FROM blocks
-           WHERE user_id = ? AND page_id = ? AND deleted_at IS NULL
-             AND (position > ? OR (position = ? AND id > ?))
-           ORDER BY position ASC, id ASC
-           LIMIT ?`,
-        )
-        .bind(userId, id, start.position, start.position, start.id, start.pageSize + 1)
-        .all<Row>();
-      return slicePage(
-        result.results.map((row) => ({
-          id: asText(row.id),
-          pageId: asText(row.page_id),
-          position: asInt(row.position),
-          type: asText(row.type),
-          content: parseJson(row.content_json),
-        })),
-        start.pageSize,
-        (row) => positionCursor(row.position, row.id),
-      );
-    },
 
     async listPageBlocks(pageId, query) {
       const id = parseRowId(pageId);
@@ -1527,39 +1433,6 @@ export function forUser(db: D1Database, userId: UserId, objects: ObjectStore, no
       }));
     },
 
-    listDatabases(query) {
-      return listById(
-        `SELECT id FROM databases
-         WHERE user_id = ? AND id > ?
-         ORDER BY id ASC
-         LIMIT ?`,
-        [userId],
-        query,
-        (row): DatabaseRow => ({ id: asText(row.id) }),
-        (row) => encodeCursor(row.id),
-      );
-    },
-
-    listDatabaseViews(databaseId, query) {
-      const id = parseRowId(databaseId);
-      return listById(
-        `SELECT id, database_id, type, config_json
-         FROM database_views
-         WHERE user_id = ? AND database_id = ? AND id > ?
-         ORDER BY id ASC
-         LIMIT ?`,
-        [userId, id],
-        query,
-        (row): DatabaseViewRow => ({
-          id: asText(row.id),
-          databaseId: asText(row.database_id),
-          type: asText(row.type),
-          config: parseJson(row.config_json),
-        }),
-        (row) => encodeCursor(row.id),
-      );
-    },
-
     ...pageMethods(db, userId, objects, now),
     ...databaseMethods(db, userId, objects, now),
     ...reviewMethods(db, userId, now),
@@ -1604,9 +1477,6 @@ export function forUser(db: D1Database, userId: UserId, objects: ObjectStore, no
       return searchFiles(db, userId, query);
     },
 
-    workspaceFiles(): Promise<WorkspaceFile[]> {
-      return workspaceFiles(db, userId, objects);
-    },
   };
 }
 
@@ -2039,25 +1909,4 @@ async function searchFiles(db: D1Database, userId: UserId, query: SearchQuery): 
     ? await db.prepare(sql).bind(query.pattern, userId, MAX_SEARCH_RESULTS).all<Row>()
     : await db.prepare(sql).bind(userId, query.pattern, MAX_SEARCH_RESULTS).all<Row>();
   return searchHits(result.results, query.needle);
-}
-
-async function workspaceFiles(db: D1Database, userId: UserId, objects: ObjectStore): Promise<WorkspaceFile[]> {
-  const result = await db
-    .prepare("SELECT id, byte_count, status, r2_key FROM files WHERE user_id = ? ORDER BY id")
-    .bind(userId)
-    .all<Row>();
-  const files: WorkspaceFile[] = [];
-  for (const row of result.results) {
-    const object = await objects.get(asText(row.r2_key));
-    if (object) {
-      await object.body.cancel();
-    }
-    files.push({
-      id: asText(row.id),
-      byteCount: asInt(row.byte_count),
-      status: asText(row.status),
-      objectPresent: object !== null,
-    });
-  }
-  return files;
 }

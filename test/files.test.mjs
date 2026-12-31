@@ -7,7 +7,8 @@ import { fileURLToPath } from "node:url";
 import { startLocalWorker } from "../scripts/local-worker.mjs";
 import { applyLocalMigrations, queryLocalSql, sqlitePathOf } from "../scripts/local-sql.mjs";
 
-const { createFsObjectStore, createTestHandler, openSqliteD1 } = await import("@workbench/local-runtime");
+const { createFsObjectStore, openSqliteD1 } = await import("@workbench/local-runtime");
+const { createTestHandler } = await import("@workbench/local-runtime/testing");
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const USER_A = "usr_test_a";

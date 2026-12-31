@@ -5,7 +5,6 @@ import type { ModuleStatus, ModuleRecords } from "./modules";
 import type { AccentPreference, AccentHex } from "./accent";
 import type { ListQuery, CursorPage } from "./listing";
 import type {
-  PageRow,
   LivePage,
   TrashPage,
   TrashBlock,
@@ -90,25 +89,6 @@ export type ChangeRow = {
   deleted: boolean;
 };
 
-type BlockRow = {
-  id: string;
-  pageId: string;
-  position: number;
-  type: string;
-  content: unknown;
-};
-
-export type DatabaseRow = {
-  id: string;
-};
-
-export type DatabaseViewRow = {
-  id: string;
-  databaseId: string;
-  type: string;
-  config: unknown;
-};
-
 export type WorkspaceExportPart =
   | { name: string; text: string }
   | { name: string; r2Key: string };
@@ -120,7 +100,6 @@ export type UserData = {
   preference(): Promise<AccentPreference>;
   setAccent(accent: AccentHex | null): Promise<AccentPreference>;
   records(moduleId: ModuleId): ModuleRecords;
-  listPages(query?: ListQuery): Promise<CursorPage<PageRow>>;
   listPageTree(query?: ListQuery): Promise<CursorPage<LivePage>>;
   listFavoritePages(query?: ListQuery): Promise<CursorPage<LivePage>>;
   listTrash(query?: ListQuery): Promise<CursorPage<TrashPage>>;
@@ -149,12 +128,9 @@ export type UserData = {
   restorePage(id: string): Promise<LivePage | null>;
   purgePage(id: string): Promise<boolean>;
   purgeExpired(): Promise<void>;
-  listBlocks(pageId: string, query?: ListQuery): Promise<CursorPage<BlockRow>>;
   listPageBlocks(pageId: string, query?: ListQuery): Promise<CursorPage<PageBlock> | null>;
   applyBlockDiff(pageId: string, diff: BlockDiff): Promise<PageBlock[] | null>;
-  listDatabases(query?: ListQuery): Promise<CursorPage<DatabaseRow>>;
   listVisibleDatabases(query?: ListQuery): Promise<CursorPage<{ id: string; pageId: string; title: string }>>;
-  listDatabaseViews(databaseId: string, query?: ListQuery): Promise<CursorPage<DatabaseViewRow>>;
   createDatabase(input: DatabaseCreate): Promise<DatabaseCreated | null>;
   getDatabase(id: string): Promise<DatabaseDetail | null>;
   pageDatabaseLink(pageId: string): Promise<PageDatabaseLink | null>;
@@ -180,7 +156,6 @@ export type UserData = {
   saveFileText(id: string, command: FileTextCommand): Promise<Exclude<FileTextState, "none" | "pending"> | "missing" | "not-pdf">;
   expirePendingFile(id: string): Promise<boolean>;
   search(query: SearchQuery): Promise<SearchHit[]>;
-  workspaceFiles(): Promise<WorkspaceFile[]>;
   ensureReviewLibrary(): Promise<ReviewLibraryCreated>;
   getReviewLibrary(): Promise<ReviewLibraryView | null>;
   patchReviewLibrary(patch: ReviewLibraryPatch): Promise<ReviewLibraryView | null>;
@@ -214,11 +189,4 @@ export type FileSlot = {
   contentType: string;
   expiresAt: number | null;
   file: FileMeta;
-};
-
-export type WorkspaceFile = {
-  id: string;
-  byteCount: number;
-  status: string;
-  objectPresent: boolean;
 };

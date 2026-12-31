@@ -1,50 +1,16 @@
 import { forUser, purgeExpiredPages } from "@workbench/dal";
-import type { ObjectStore, UserId } from "@workbench/domain";
-import { handle, jsonError, listQuery, mapError, notFound } from "@workbench/worker";
-import type { FetchHandler } from "./http-node";
-import { buildReviewSeed } from "./review-seed";
+import { handle, jsonError, mapError, notFound } from "@workbench/worker";
+import type { FetchHandler } from "../http-node";
+import type { LocalHandlerDeps } from "../prod-handler";
 import {
   dangleReviewSubject,
   ensureTestUser,
   resetReviewFixture,
   resolveTestIdentity,
   resolveTestNow,
-} from "./test-identity";
-
-const TEST_WORKSPACE = "/api/x-workbench-test-workspace";
-
-export interface LocalHandlerDeps {
-  db: D1Database;
-  objects: ObjectStore;
-  assets: Pick<Fetcher, "fetch">;
-}
-
-async function workspace(request: Request, deps: LocalHandlerDeps, userId: UserId): Promise<Response> {
-  const url = new URL(request.url);
-  const data = forUser(deps.db, userId, deps.objects);
-  const databaseId = url.searchParams.get("databaseId");
-  if (databaseId !== null) {
-    const page = await data.queryDatabase(databaseId, listQuery(url));
-    if (!page) {
-      return notFound();
-    }
-    return Response.json({ rows: page.items, nextCursor: page.nextCursor });
-  }
-  const pages = await data.listPages();
-  const databases = await data.listDatabases();
-  const blocks = [];
-  for (const page of pages.items) {
-    const listed = await data.listBlocks(page.id);
-    blocks.push(...listed.items);
-  }
-  const views = [];
-  for (const database of databases.items) {
-    const listed = await data.listDatabaseViews(database.id);
-    views.push(...listed.items);
-  }
-  const files = await data.workspaceFiles();
-  return Response.json({ pages, blocks, databases, views, files });
-}
+} from "./identity";
+import { buildReviewSeed } from "./review-seed";
+import { rawWorkspace } from "./raw-workspace";
 
 function dangleField(payload: unknown, key: string): string | null {
   if (typeof payload !== "object" || payload === null || !(key in payload)) {
@@ -54,6 +20,7 @@ function dangleField(payload: unknown, key: string): string | null {
   return typeof value === "string" && value !== "" ? value : null;
 }
 
+/** 测试用处理器：按请求头切换用户和时钟，并提供查看原始行的接口。不得被产品代码引用。 */
 export function createTestHandler(deps: LocalHandlerDeps): FetchHandler {
   return async (request: Request): Promise<Response> => {
     try {
@@ -82,8 +49,8 @@ export function createTestHandler(deps: LocalHandlerDeps): FetchHandler {
         const ok = await dangleReviewSubject(deps.db, userId, itemId, subjectId);
         return ok ? Response.json({ dangled: true }) : notFound();
       }
-      if (pathname === TEST_WORKSPACE) {
-        return await workspace(request, deps, userId);
+      if (pathname === "/api/x-workbench-test-workspace") {
+        return Response.json(await rawWorkspace(deps.db, deps.objects, userId));
       }
       return await handle(
         request,
