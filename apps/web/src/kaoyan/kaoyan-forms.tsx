@@ -2,31 +2,10 @@
 import type { KaoyanModel } from "../api/kaoyan-model";
 import type { KaoyanDrawerEntry } from "./kaoyan-drawer";
 import { useState, useMemo } from "react";
-import { postKaoyanAction, lockKaoyanModel } from "../api/kaoyan";
+import { postKaoyanAction } from "../api/kaoyan";
 import { parseVocabLines, normalizeWord } from "./kaoyan-vocab-entry";
+import { useWriteback, WriteFeedback } from "./use-writeback";
 import { VOCAB_ENTRY_LIMIT } from "@workbench/desktop-contract";
-
-type FormWriteState = { kind: "idle" } | { kind: "busy" } | { kind: "done"; text: string } | { kind: "failed"; text: string };
-
-function WriteFeedback({ state }: { state: FormWriteState }) {
-  // 结果单独挂载，避免沿用“正在写回”的节点而跳过入场过渡。
-  if (state.kind === "busy") return <p key="busy" role="status">正在写回</p>;
-  if (state.kind === "done") {
-    return (
-      <p role="status" data-ky-write-done>
-        {state.text}
-      </p>
-    );
-  }
-  if (state.kind === "failed") {
-    return (
-      <p role="alert" data-ky-write-error>
-        {state.text}
-      </p>
-    );
-  }
-  return null;
-}
 
 export function WeeklySection({
   model,
@@ -38,25 +17,14 @@ export function WeeklySection({
   onModel: (model: KaoyanModel) => void;
 }) {
   const weekly = model.weekly;
-  const [state, setState] = useState<FormWriteState>({ kind: "idle" });
-
-  async function build() {
-    setState({ kind: "busy" });
-    const result = await postKaoyanAction(model, "weekly-build", {});
-    if (result.ok) {
-      onModel(result.model);
-      setState({ kind: "done", text: result.already ? "此前已处理" : "已生成本周练习" });
-    } else {
-      if (result.code === "UNCERTAIN") onModel(lockKaoyanModel(model));
-      setState({ kind: "failed", text: result.message });
-    }
-  }
+  const { state, run, disabled } = useWriteback(model, onModel);
 
   return (
     <section className="card ky-weekly" id="weekly-practice" tabIndex={-1} data-ky-weekly>
       <h2>周复盘</h2>
       <div className="ky-write-actions">
-        <button type="button" className="ghost hit" disabled={state.kind === "busy" || !model.binding.writable} data-ky-weekly-build onClick={() => void build()}>
+        <button type="button" className="ghost hit" disabled={disabled} data-ky-weekly-build
+          onClick={() => void run(() => postKaoyanAction(model, "weekly-build", {}), () => "已生成本周练习")}>
           生成本周练习
         </button>
         <WriteFeedback state={state} />
@@ -145,40 +113,35 @@ const POLITICS_FIELDS: { key: string; label: string; options?: string[]; type?: 
 export function VocabEntryForm({ model, onModel }: { model: KaoyanModel; onModel: (model: KaoyanModel) => void }) {
   const [text, setText] = useState("");
   const [source, setSource] = useState("");
-  const [state, setState] = useState<FormWriteState>({ kind: "idle" });
+  const { state, run, reset, disabled } = useWriteback(model, onModel);
   const { entries, invalid } = useMemo(() => parseVocabLines(text), [text]);
   const known = new Set((model.tables.vocab ?? []).map((item) => normalizeWord(item.title)));
-  const locked = state.kind === "busy" || !model.binding.writable;
   const tooMany = entries.length > VOCAB_ENTRY_LIMIT;
 
-  async function submit(event: { preventDefault: () => void }) {
+  function submit(event: { preventDefault: () => void }) {
     event.preventDefault();
-    setState({ kind: "busy" });
-    const result = await postKaoyanAction(model, "vocab-upsert", {
-      records: entries.map((entry) => ({ ...entry, source: source.trim() })),
-    });
-    if (result.ok) {
-      onModel(result.model);
-      setText("");
-      setState({ kind: "done", text: result.already ? "这些词和释义已在词表中" : "已录入 " + entries.length + " 行，可以到「今天」开始复习" });
-    } else {
-      // 失败保留用户输入。
-      if (result.code === "UNCERTAIN") onModel(lockKaoyanModel(model));
-      setState({ kind: "failed", text: result.message });
-    }
+    // 失败保留用户输入。
+    void run(
+      () => postKaoyanAction(model, "vocab-upsert", { records: entries.map((entry) => ({ ...entry, source: source.trim() })) }),
+      () => {
+        setText("");
+        return "已录入 " + entries.length + " 行，可以到「今天」开始复习";
+      },
+      "这些词和释义已在词表中",
+    );
   }
 
   return (
-    <form className="card ky-write" aria-label="批量录入难词" data-ky-vocab-form onSubmit={(event) => void submit(event)}>
+    <form className="card ky-write" aria-label="批量录入难词" data-ky-vocab-form onSubmit={submit}>
       <h2>批量录入难词</h2>
       <label className="ky-write-field">
         <span>每行一个词，例如 yield v. 让步；产生</span>
-        <textarea rows={6} value={text} disabled={locked} data-ky-vocab-lines
-          onChange={(event) => { setText(event.currentTarget.value); setState({ kind: "idle" }); }} />
+        <textarea rows={6} value={text} disabled={disabled} data-ky-vocab-lines
+          onChange={(event) => { setText(event.currentTarget.value); reset(); }} />
       </label>
       <label className="ky-write-field">
         <span>来源（可选）</span>
-        <input type="text" value={source} disabled={locked} placeholder="例如 2024 Text 1" data-ky-vocab-source
+        <input type="text" value={source} disabled={disabled} placeholder="例如 2024 Text 1" data-ky-vocab-source
           onChange={(event) => setSource(event.currentTarget.value)} />
       </label>
       {invalid.length ? (
@@ -203,7 +166,7 @@ export function VocabEntryForm({ model, onModel }: { model: KaoyanModel; onModel
       ) : null}
       <p className="note">新词当天就会进入复习。已有的词只补充释义、词性和来源，掌握等级、次数和复习日期不变。</p>
       <div className="ky-write-actions">
-        <button type="submit" className="ghost hit" disabled={locked || !entries.length || invalid.length > 0 || tooMany} data-ky-vocab-submit>
+        <button type="submit" className="ghost hit" disabled={disabled || !entries.length || invalid.length > 0 || tooMany} data-ky-vocab-submit>
           {entries.length ? "录入 " + entries.length + " 行" : "录入"}
         </button>
         <WriteFeedback state={state} />
@@ -218,12 +181,12 @@ export function PoliticsUpsertForm({ model, onModel }: { model: KaoyanModel; onM
     Object.fromEntries(POLITICS_FIELDS.filter((field) => field.options).map((field) => [field.key, field.options?.[0] ?? ""])),
   );
   const [confirmed, setConfirmed] = useState(false);
-  const [state, setState] = useState<FormWriteState>({ kind: "idle" });
+  const { state, run, refuse, disabled } = useWriteback(model, onModel);
 
-  async function submit(event: { preventDefault: () => void }) {
+  function submit(event: { preventDefault: () => void }) {
     event.preventDefault();
     if (!confirmed) {
-      setState({ kind: "failed", text: "未确认的诊断不能写入" });
+      refuse("未确认的诊断不能写入");
       return;
     }
     const record: Record<string, unknown> = { confirmed: true, batch_id: crypto.randomUUID() };
@@ -232,23 +195,16 @@ export function PoliticsUpsertForm({ model, onModel }: { model: KaoyanModel; onM
       if (value === "") continue;
       record[field.key] = field.type === "number" && /^\d+$/.test(value) ? Number(value) : value;
     }
-    setState({ kind: "busy" });
-    const result = await postKaoyanAction(model, "politics-upsert", { records: [record] });
-    if (result.ok) {
-      onModel(result.model);
+    // 失败保留用户输入。
+    void run(() => postKaoyanAction(model, "politics-upsert", { records: [record] }), () => {
       setValues((prev) => ({ ...prev, batch_id: "", question_no: "" }));
       setConfirmed(false);
-      setState({ kind: "done", text: result.already ? "此前已处理" : "已写入政治记录" });
-    } else {
-      // 失败保留用户输入。
-      if (result.code === "UNCERTAIN") onModel(lockKaoyanModel(model));
-      setState({ kind: "failed", text: result.message });
-    }
+      return "已写入政治记录";
+    });
   }
 
-  const busy = state.kind === "busy" || !model.binding.writable;
   return (
-    <form className="card ky-write" aria-label="政治诊断入库" data-ky-politics-form onSubmit={(event) => void submit(event)}>
+    <form className="card ky-write" aria-label="政治诊断入库" data-ky-politics-form onSubmit={submit}>
       <h2>政治诊断入库</h2>
       <div className="ky-write-grid">
         {POLITICS_FIELDS.map((field) => (
@@ -257,7 +213,7 @@ export function PoliticsUpsertForm({ model, onModel }: { model: KaoyanModel; onM
             {field.options ? (
               <select
                 value={values[field.key] ?? field.options[0]}
-                disabled={busy}
+                disabled={disabled}
                 data-ky-pol={field.key}
                 onChange={(event) => {
                   const value = event.currentTarget.value;
@@ -274,7 +230,7 @@ export function PoliticsUpsertForm({ model, onModel }: { model: KaoyanModel; onM
               <input
                 type={field.type ?? "text"}
                 value={values[field.key] ?? ""}
-                disabled={busy}
+                disabled={disabled}
                 data-ky-pol={field.key}
                 onChange={(event) => {
                   const value = event.currentTarget.value;
@@ -286,11 +242,11 @@ export function PoliticsUpsertForm({ model, onModel }: { model: KaoyanModel; onM
         ))}
       </div>
       <label className="ky-check hit">
-        <input type="checkbox" checked={confirmed} disabled={busy} data-ky-pol-confirmed onChange={(event) => setConfirmed(event.currentTarget.checked)} />
+        <input type="checkbox" checked={confirmed} disabled={disabled} data-ky-pol-confirmed onChange={(event) => setConfirmed(event.currentTarget.checked)} />
         我已确认这条诊断
       </label>
       <div className="ky-write-actions">
-        <button type="submit" className="ghost hit" disabled={busy} data-ky-pol-submit>
+        <button type="submit" className="ghost hit" disabled={disabled} data-ky-pol-submit>
           写入政治记录
         </button>
         <WriteFeedback state={state} />
@@ -301,7 +257,7 @@ export function PoliticsUpsertForm({ model, onModel }: { model: KaoyanModel; onM
 
 export function MathManifestForm({ model, onModel }: { model: KaoyanModel; onModel: (model: KaoyanModel) => void }) {
   const [manifest, setManifest] = useState<{ name: string; value: unknown } | null>(null);
-  const [state, setState] = useState<FormWriteState>({ kind: "idle" });
+  const { state, run, refuse, reset, disabled } = useWriteback(model, onModel);
 
   async function pick(file: File | undefined) {
     setManifest(null);
@@ -309,27 +265,18 @@ export function MathManifestForm({ model, onModel }: { model: KaoyanModel; onMod
     try {
       const value: unknown = JSON.parse(await file.text());
       setManifest({ name: file.name, value });
-      setState({ kind: "idle" });
+      reset();
     } catch {
-      setState({ kind: "failed", text: "所选文件不是有效的 JSON：" + file.name });
+      refuse("所选文件不是有效的 JSON：" + file.name);
     }
   }
 
-  async function submit() {
+  function submit() {
     if (!manifest) return;
-    setState({ kind: "busy" });
     // 只发送解析后的 JSON 内容，不发送本地路径。
-    const result = await postKaoyanAction(model, "math-manifest", { manifest: manifest.value });
-    if (result.ok) {
-      onModel(result.model);
-      setState({ kind: "done", text: result.already ? "此前已处理" : "已写回数学清单" });
-    } else {
-      if (result.code === "UNCERTAIN") onModel(lockKaoyanModel(model));
-      setState({ kind: "failed", text: result.message });
-    }
+    void run(() => postKaoyanAction(model, "math-manifest", { manifest: manifest.value }), () => "已写回数学清单");
   }
 
-  const busy = state.kind === "busy" || !model.binding.writable;
   return (
     <section className="card ky-write" aria-label="数学清单写回" data-ky-math-form>
       <h2>数学清单写回</h2>
@@ -338,14 +285,14 @@ export function MathManifestForm({ model, onModel }: { model: KaoyanModel; onMod
         <input
           type="file"
           accept="application/json"
-          disabled={busy}
+          disabled={disabled}
           data-ky-math-file
           onChange={(event) => void pick(event.currentTarget.files?.[0])}
         />
       </label>
       {manifest ? <p className="note" data-ky-math-picked>已读取 {manifest.name}</p> : null}
       <div className="ky-write-actions">
-        <button type="button" className="ghost hit" disabled={busy || manifest === null} data-ky-math-submit onClick={() => void submit()}>
+        <button type="button" className="ghost hit" disabled={disabled || manifest === null} data-ky-math-submit onClick={submit}>
           提交数学清单
         </button>
         <WriteFeedback state={state} />
