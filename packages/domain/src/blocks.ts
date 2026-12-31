@@ -289,29 +289,24 @@ function trashRootOf(id: string, existing: readonly BlockSnapshot[], deleted: Re
   return root;
 }
 
-function refuseCycle(nodes: ReadonlyMap<string, string | null>): void {
-  const mark = new Map<string, number>();
-  function walk(id: string): boolean {
-    const state = mark.get(id) ?? 0;
-    if (state === 1) {
-      return true;
+/** 顺着上级往上走会不会绕回自己。 */
+export function hasParentCycle(parentOf: ReadonlyMap<string, string | null>): boolean {
+  const cleared = new Set<string>();
+  for (const start of parentOf.keys()) {
+    const path = new Set<string>();
+    let id: string | null | undefined = start;
+    while (typeof id === "string" && !cleared.has(id)) {
+      if (path.has(id)) {
+        return true;
+      }
+      path.add(id);
+      id = parentOf.get(id);
     }
-    if (state === 2) {
-      return false;
-    }
-    mark.set(id, 1);
-    const parent = nodes.get(id);
-    if (parent !== undefined && parent !== null && walk(parent)) {
-      return true;
-    }
-    mark.set(id, 2);
-    return false;
-  }
-  for (const id of nodes.keys()) {
-    if (walk(id)) {
-      throw new ConflictError("Block parent cycle");
+    for (const passed of path) {
+      cleared.add(passed);
     }
   }
+  return false;
 }
 
 function assertColumnTree(next: ReadonlyMap<string, string | null>, typeOf: ReadonlyMap<string, string>): void {
@@ -417,7 +412,9 @@ export function planBlockDiff(
       throw new ValidationError("Parent block is missing");
     }
   }
-  refuseCycle(next);
+  if (hasParentCycle(next)) {
+    throw new ConflictError("Block parent cycle");
+  }
   const typeOf = new Map<string, string>();
   for (const row of existing) {
     if (!row.deleted) {

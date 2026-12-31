@@ -4,6 +4,7 @@ export { accentLineHex, onAccentHex, parseAccent, type AccentHex, type AccentPre
 export { compareSiblings, placeBlocks, siblingsOf, type BlockTree, type PlacedBlock } from "./block-tree";
 export {
   BLOCK_TYPES,
+  hasParentCycle,
   MAX_BLOCK_DIFF_BYTES,
   MAX_LOCAL_BLOCK_OPS,
   mentionPageIds,
@@ -118,7 +119,6 @@ export {
   MAX_FORMULA_HOPS,
   formulaHasCycle,
   projectComputedCells,
-  type FormulaCell,
   type FormulaDatabase,
   type FormulaRow,
 } from "./computed-cells";

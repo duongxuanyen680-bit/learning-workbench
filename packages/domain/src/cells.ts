@@ -89,6 +89,21 @@ export function parseCellRequest(value: unknown): CellRequest {
   return { propertyId: parseRowId(body.propertyId), value: body.value };
 }
 
+/** 多选和关联的值：一组编号，重复的只留第一个。 */
+function distinctIds(value: unknown, max: number, known: (id: string) => boolean): string[] {
+  if (!Array.isArray(value) || value.length > max) {
+    invalid("Invalid property value");
+  }
+  const ids = new Set<string>();
+  for (const item of value) {
+    if (typeof item !== "string" || !known(item)) {
+      invalid("Invalid property value");
+    }
+    ids.add(item);
+  }
+  return [...ids];
+}
+
 export function encodeCell(property: DatabaseProperty, value: unknown): EncodedCell {
   const rule = propertyRule(property.type);
   if (!rule.writable) {
@@ -158,39 +173,11 @@ export function encodeCell(property: DatabaseProperty, value: unknown): EncodedC
     return { clear: false, json: limitedJson(value), fileId: null };
   }
   if (property.type === "multi_select") {
-    if (!Array.isArray(value) || value.length > MAX_OPTIONS) {
-      invalid("Invalid property value");
-    }
-    const ids: string[] = [];
-    const seen = new Set<string>();
-    for (const item of value) {
-      if (typeof item !== "string" || !optionIdOk(property.options, item)) {
-        invalid("Invalid property value");
-      }
-      if (seen.has(item)) {
-        continue;
-      }
-      seen.add(item);
-      ids.push(item);
-    }
+    const ids = distinctIds(value, MAX_OPTIONS, (id) => optionIdOk(property.options, id));
     return { clear: false, json: limitedJson(ids), fileId: null };
   }
   if (property.type === "relation") {
-    if (!Array.isArray(value) || value.length > MAX_RELATION_LINKS) {
-      invalid("Invalid property value");
-    }
-    const ids: string[] = [];
-    const seen = new Set<string>();
-    for (const item of value) {
-      if (typeof item !== "string" || !ROW_ID_PATTERN.test(item)) {
-        invalid("Invalid property value");
-      }
-      if (seen.has(item)) {
-        continue;
-      }
-      seen.add(item);
-      ids.push(item);
-    }
+    const ids = distinctIds(value, MAX_RELATION_LINKS, (id) => ROW_ID_PATTERN.test(id));
     return { clear: false, json: limitedJson(ids), fileId: null };
   }
   const fileId = parseRowId(value);

@@ -1,21 +1,11 @@
 import { propertyOption, type DatabaseProperty } from "./properties";
 import { evalAst, joinNames, publicValue } from "./formula";
 import { boolValue, dateValue, isError, NULL_VALUE, numberValue, textValue, TYPE_ERROR, type Value } from "./formula-values";
-import type { RelationLink, PublicCell } from "./cells";
+import type { CellValue, RelationLink, PublicCell } from "./cells";
 import { formulaPropIds, parseSource, STORED_FORMULA_LIMIT, type Ast } from "./formula-syntax";
 import { ValidationError } from "./errors";
 
 export const MAX_FORMULA_HOPS = 8;
-
-export type FormulaCell =
-  | { kind: "text"; text: string }
-  | { kind: "number"; number: number }
-  | { kind: "option"; optionId: string }
-  | { kind: "options"; optionIds: string[] }
-  | { kind: "date"; date: string }
-  | { kind: "checkbox"; checked: boolean }
-  | { kind: "file"; name: string | null }
-  | { kind: "relation"; pageIds: string[] };
 
 export type FormulaRow = {
   id: string;
@@ -23,7 +13,7 @@ export type FormulaRow = {
   databaseId: string;
   createdAt: string;
   updatedAt: string;
-  cells: ReadonlyMap<string, FormulaCell>;
+  cells: ReadonlyMap<string, CellValue>;
 };
 
 export type FormulaDatabase = {

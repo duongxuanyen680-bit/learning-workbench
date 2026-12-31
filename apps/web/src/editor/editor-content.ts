@@ -1,6 +1,7 @@
 // 编辑器文档与已保存内容块之间的转换和比较。不涉及界面。
 import {
   BLOCK_TYPES,
+  hasParentCycle,
   isFileBlockType,
   ROW_ID_PATTERN,
   sortKeyBetween,
@@ -205,29 +206,7 @@ export function readable(blocks: readonly PageBlock[]): boolean {
       return false;
     }
   }
-  const mark = new Map<string, number>();
-  function visit(id: string): boolean {
-    const state = mark.get(id) ?? 0;
-    if (state === 1) {
-      return true;
-    }
-    if (state === 2) {
-      return false;
-    }
-    mark.set(id, 1);
-    const parent = parentOf.get(id);
-    if (parent && visit(parent)) {
-      return true;
-    }
-    mark.set(id, 2);
-    return false;
-  }
-  for (const id of ids) {
-    if (visit(id)) {
-      return false;
-    }
-  }
-  return blocks.every(contentShapeOk);
+  return !hasParentCycle(parentOf) && blocks.every(contentShapeOk);
 }
 
 function canKeep(key: string, prev: string | null): boolean {

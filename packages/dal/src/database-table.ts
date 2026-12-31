@@ -4,7 +4,6 @@ import {
   cellFromJson,
   type LoadedRow,
   type FormulaRow,
-  type FormulaCell,
   type UserId,
   type DatabaseProperty,
   type FormulaDatabase,
@@ -15,21 +14,13 @@ import { asText, asTextOrNull, asInt, type Row } from "./rows";
 import { chunks, BIND_CHUNK } from "./statements";
 
 function formulaRow(row: LoadedRow, databaseId: string): FormulaRow {
-  const cells = new Map<string, FormulaCell>();
-  for (const [id, cell] of row.cells) {
-    if (cell.kind === "file") {
-      cells.set(id, { kind: "file", name: cell.name });
-    } else {
-      cells.set(id, cell);
-    }
-  }
   return {
     id: row.id,
     title: row.title,
     databaseId,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
-    cells,
+    cells: row.cells,
   };
 }
 

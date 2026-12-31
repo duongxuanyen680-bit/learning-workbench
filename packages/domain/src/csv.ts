@@ -334,38 +334,19 @@ function parseCsv(text: string): string[][] {
       index += 1;
       continue;
     }
-    if (fieldClosed) {
-      if (char === ",") {
-        pushField();
-        index += 1;
-        continue;
-      }
-      if (isLineBreak(char)) {
-        if (char === "\r" && text.charAt(index + 1) === "\n") {
-          index += 2;
-        } else {
-          index += 1;
-        }
-        line += 1;
-        pushRow();
-        continue;
-      }
-      rejectLine(line, "unexpected character after closing quote");
-    }
     if (char === ",") {
       pushField();
       index += 1;
       continue;
     }
     if (isLineBreak(char)) {
-      if (char === "\r" && text.charAt(index + 1) === "\n") {
-        index += 2;
-      } else {
-        index += 1;
-      }
+      index += char === "\r" && text.charAt(index + 1) === "\n" ? 2 : 1;
       line += 1;
       pushRow();
       continue;
+    }
+    if (fieldClosed) {
+      rejectLine(line, "unexpected character after closing quote");
     }
     if (char === '"') {
       if (!fieldStarted) {
