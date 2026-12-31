@@ -12,7 +12,7 @@ import {
   type PageTemplate,
 } from "../api/pages";
 import { createContext, useContext, useState, useRef, useCallback, useEffect, useMemo, type ReactNode } from "react";
-import { requireSaved } from "./editor-save";
+import { hasPendingEdits } from "./editor-save";
 
 type PageUndo = { undo: () => Promise<void>; redo: () => Promise<void> };
 
@@ -26,11 +26,14 @@ type PageStore = {
   create: (parentId: string | null, focusTitle?: boolean, from?: PageTemplate) => Promise<LivePage>;
   rename: (id: string, title: string) => Promise<void>;
   move: (id: string, parentId: string | null, beforeId: string | null) => Promise<"ok" | "cycle">;
-  /** 保存后登记撤销。 */
   setFavorite: (id: string, favorite: boolean) => Promise<void>;
   pushUndo: (entry: PageUndo) => void;
-  /** 先登记撤销再执行。执行期间按了撤销，就在执行完后立刻退回。失败时抛出，已经撤销的不抛。 */
+  /**
+   * 登记撤销，然后排队执行。执行完之前按了撤销，就在执行完后立刻退回。失败时抛出，已经撤销的不抛。
+   * run 和 undo 里不能等编辑器保存：标题保存也在这条队列里，会互相等。
+   */
   undoable: (run: () => Promise<void>, undo: () => Promise<void>) => Promise<void>;
+  /** 有内容还没存完时抛出，不移动。 */
   trash: (id: string) => Promise<void>;
   takeTitleFocus: (id: string) => boolean;
 };
@@ -58,8 +61,15 @@ export function PageProvider({ children }: { children: ReactNode }) {
     undoStack.current.push(entry);
     redoStack.current = [];
   }, []);
+  // 改动、撤销和重做都在这里排队，先按的先存，后面的改动不会被前面的盖掉。
+  const queue = useRef(Promise.resolve());
+  const enqueue = useCallback((run: () => Promise<void>) => {
+    const running = queue.current.then(run);
+    queue.current = running.catch(() => undefined);
+    return running;
+  }, []);
   const undoable = useCallback(async (run: () => Promise<void>, undo: () => Promise<void>) => {
-    const running = run();
+    const running = enqueue(run);
     const entry: PageUndo = { undo: () => running.then(undo, () => undefined), redo: run };
     pushUndo(entry);
     try {
@@ -70,11 +80,10 @@ export function PageProvider({ children }: { children: ReactNode }) {
         throw error;
       }
     }
-  }, [pushUndo]);
+  }, [enqueue, pushUndo]);
 
   useEffect(() => {
     // 按键一到就换栈，保存排队做。上一步还没存完时，下一次按键也算数。
-    let queue = Promise.resolve();
     function step(direction: "undo" | "redo"): boolean {
       const [from, to] = direction === "undo" ? [undoStack, redoStack] : [redoStack, undoStack];
       const entry = from.current.pop();
@@ -82,7 +91,7 @@ export function PageProvider({ children }: { children: ReactNode }) {
         return false;
       }
       to.current.push(entry);
-      queue = queue.then(entry[direction]).catch(() => {
+      enqueue(entry[direction]).catch(() => {
         if (to.current.includes(entry)) {
           to.current = to.current.filter((item) => item !== entry);
           from.current.push(entry);
@@ -108,7 +117,7 @@ export function PageProvider({ children }: { children: ReactNode }) {
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [enqueue]);
 
   const refresh = useMemo(() => {
     return async () => {
@@ -148,21 +157,6 @@ export function PageProvider({ children }: { children: ReactNode }) {
   const index = useMemo(() => indexPages(pages), [pages]);
 
   const store = useMemo<PageStore>(() => {
-    async function writeFavorite(id: string, favorite: boolean) {
-      await favoritePage(id, favorite);
-      try {
-        await refresh();
-      } catch {
-        setPages((current) => current.map((page) => (page.id === id ? { ...page, isFavorite: favorite } : page)));
-        setFavorites((current) => {
-          if (favorite) {
-            const page = pages.find((item) => item.id === id);
-            return page && !current.some((item) => item.id === id) ? [...current, { ...page, isFavorite: true }] : current;
-          }
-          return current.filter((page) => page.id !== id);
-        });
-      }
-    }
     return {
       status,
       problem,
@@ -217,20 +211,24 @@ export function PageProvider({ children }: { children: ReactNode }) {
         return result;
       },
       async setFavorite(id, favorite) {
-        await writeFavorite(id, favorite);
-        pushUndo({
-          undo: async () => {
-            await writeFavorite(id, !favorite);
-          },
-          redo: async () => {
-            await writeFavorite(id, favorite);
-          },
-        });
+        await favoritePage(id, favorite);
+        try {
+          await refresh();
+        } catch {
+          setPages((current) => current.map((page) => (page.id === id ? { ...page, isFavorite: favorite } : page)));
+          setFavorites((current) => {
+            if (favorite) {
+              const page = pages.find((item) => item.id === id);
+              return page && !current.some((item) => item.id === id) ? [...current, { ...page, isFavorite: true }] : current;
+            }
+            return current.filter((page) => page.id !== id);
+          });
+        }
       },
       pushUndo,
       undoable,
       async trash(id) {
-        await requireSaved();
+        if (hasPendingEdits()) throw new Error("请先处理未保存的更改");
         await trashPage(id);
         try {
           await refresh();
