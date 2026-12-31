@@ -1,7 +1,5 @@
 /** 一行查询结果。列值未经校验，用下面的函数读取。 */
-export type Row = Record<string, unknown>;
-
-export function asText(value: unknown): string {
+export type Row = Record<string, unknown>;export function asText(value: unknown): string {
   if (typeof value !== "string") {
     throw new Error("Unexpected text column");
   }
@@ -25,4 +23,19 @@ export function asIsoTime(value: unknown): string {
 
 export function parseJson(value: unknown): unknown {
   return JSON.parse(asText(value));
+}
+
+export function parseIdList(value: unknown): string[] {
+  if (typeof value !== "string") {
+    return [];
+  }
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (!Array.isArray(parsed)) {
+      return [];
+    }
+    return parsed.filter((item): item is string => typeof item === "string");
+  } catch {
+    return [];
+  }
 }

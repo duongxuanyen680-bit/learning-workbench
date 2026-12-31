@@ -198,6 +198,8 @@ export {
   parseSubjectCreate,
   parseSubjectPatch,
   presentSubject,
+  type StoredSubject,
+  type SubjectList,
   swatchFor,
 } from "./subjects";
 export {

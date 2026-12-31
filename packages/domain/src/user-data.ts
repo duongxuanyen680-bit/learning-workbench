@@ -127,7 +127,6 @@ export type UserData = {
   trashPage(id: string): Promise<boolean>;
   restorePage(id: string): Promise<LivePage | null>;
   purgePage(id: string): Promise<boolean>;
-  purgeExpired(): Promise<void>;
   listPageBlocks(pageId: string, query?: ListQuery): Promise<CursorPage<PageBlock> | null>;
   applyBlockDiff(pageId: string, diff: BlockDiff): Promise<PageBlock[] | null>;
   listVisibleDatabases(query?: ListQuery): Promise<CursorPage<{ id: string; pageId: string; title: string }>>;

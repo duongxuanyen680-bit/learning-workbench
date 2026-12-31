@@ -20,8 +20,6 @@ const LAYERS = {
 
 /** 直接写 SQL 的文件。 */
 const SQL_FILES = [
-  "packages/dal/src/index.ts",
-  "packages/dal/src/pages.ts",
   "packages/local-runtime/src/migrate.ts",
   "packages/local-runtime/src/sqlite-d1.ts",
   "packages/local-runtime/src/testing/identity.ts",
@@ -66,7 +64,7 @@ test("包内文件直接引用所属文件，不绕回自己的 index", () => {
 });
 
 test("SQL 只写在数据层和运行时的数据库入口", () => {
-  const used = allSources.filter((source) => source.text.includes(".prepare(")).map((source) => source.file);
+  const used = allSources.filter((source) => !source.file.startsWith("packages/dal/src/") && source.text.includes(".prepare(")).map((source) => source.file);
   assert.deepEqual(used.sort(), SQL_FILES);
 });
 
