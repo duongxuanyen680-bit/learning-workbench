@@ -33,8 +33,8 @@ export function parseSuggestion(name: unknown, args: unknown): SuggestedPaths | 
   return { profilePath: resolve(profilePath), skillsRoot: resolve(skillsRoot) };
 }
 
-interface Scope { dataDir: string; workspaceId: string }
-interface Grant extends Scope { endpoint: string; secret: string }
+interface WorkspaceScope { dataDir: string; workspaceId: string }
+interface Grant extends WorkspaceScope { endpoint: string; secret: string }
 
 const offline = "请打开学习工作台，在「设置 → 连接 Agent」中为当前资料库启用 MCP。";
 const failed = { error: "操作未完成，请在工作台中查看当前资料库和配置状态。" };
@@ -78,11 +78,11 @@ export async function callDesktop(file: string, name: ToolName, paths?: Suggeste
 
 export class AgentChannel {
   private server: Server | null = null;
-  private scope: Scope | null = null;
+  private scope: WorkspaceScope | null = null;
 
   constructor(
     private readonly file: string,
-    private readonly current: () => Scope | null,
+    private readonly current: () => WorkspaceScope | null,
     private readonly run: (name: ToolName, paths?: SuggestedPaths) => Promise<ToolResult>,
   ) {}
 

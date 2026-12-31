@@ -1,0 +1,38 @@
+name: 准备环境
+description: 取得固定版本的 kaoyan-skills，安装 Node、Python、项目依赖和 Electron。先把本仓库检出到 workbench。
+inputs:
+  browser:
+    description: 是否安装界面测试用的 Chromium
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - name: Checkout kaoyan-skills (pinned)
+      uses: actions/checkout@v4
+      with:
+        repository: duongxuanyen680-bit/kaoyan-skills
+        ref: e054bf13b58a6d5a45309b2b208d2f60988bdd3f
+        path: kaoyan-skills
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: 24.18.0
+        cache: npm
+        cache-dependency-path: workbench/package-lock.json
+    - name: Setup Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: "3.11"
+    - name: Install dependencies
+      shell: bash
+      working-directory: workbench
+      run: npm ci
+    - name: Install Electron binary
+      shell: bash
+      working-directory: workbench
+      run: node node_modules/electron/install.js
+    - name: Install Playwright Chromium
+      if: inputs.browser == 'true'
+      shell: bash
+      working-directory: workbench
+      run: npx playwright install ${{ runner.os == 'Linux' && '--with-deps' || '' }} chromium

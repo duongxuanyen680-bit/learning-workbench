@@ -1,4 +1,6 @@
-import { ValidationError, parseRowId } from "./index";
+import { REFUSALS, ValidationError } from "./errors";
+import { parseRowId } from "./ids";
+import { codePointLength, hasControlCharacter, isRecord, readRecord } from "./values";
 
 declare const TextDecoder: {
   new (label?: string, options?: { fatal?: boolean }): { decode(input?: Uint8Array): string };
@@ -16,19 +18,21 @@ export const MAX_FILE_BYTES = 104857600;
 export const MAX_USER_FILE_BYTES = 5368709120;
 export const MAX_FILE_NAME_LENGTH = 200;
 export const PENDING_FILE_MS = 15 * 60 * 1000;
-export const MAX_SEARCH_QUERY = 80;
+const MAX_SEARCH_QUERY = 80;
 export const MAX_SEARCH_RESULTS = 20;
-export const MAX_LIKE_CODE_POINTS = 16;
+const MAX_LIKE_CODE_POINTS = 16;
 
 const ZIP = [0x50, 0x4b, 0x03, 0x04];
 
-export type FileDisposition = "inline" | "attachment";
-export type FileGroup = "image" | "pdf" | "file";
+type FileDisposition = "inline" | "attachment";
+export type FileBlockType = "imageBlock" | "pdfBlock" | "fileBlock";
 
+/** 一种可以上传的文件。extensions 的第一个是默认后缀，blockType 是它在页面里默认显示成的内容块。 */
 type FileRule = {
   contentType: string;
+  extensions: readonly string[];
   disposition: FileDisposition;
-  group: FileGroup;
+  blockType: FileBlockType;
   text: boolean;
   sniff: (head: Uint8Array) => boolean;
 };
@@ -66,16 +70,16 @@ function webp(head: Uint8Array): boolean {
 }
 
 const FILE_RULES: readonly FileRule[] = [
-  { contentType: "application/pdf", disposition: "inline", group: "pdf", text: false, sniff: (head) => asciiAt(head, 0, "%PDF") },
-  { contentType: "image/png", disposition: "inline", group: "image", text: false, sniff: (head) => starts(head, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]) },
-  { contentType: "image/jpeg", disposition: "inline", group: "image", text: false, sniff: (head) => starts(head, [0xff, 0xd8, 0xff]) },
-  { contentType: "image/gif", disposition: "inline", group: "image", text: false, sniff: (head) => asciiAt(head, 0, "GIF87a") || asciiAt(head, 0, "GIF89a") },
-  { contentType: "image/webp", disposition: "inline", group: "image", text: false, sniff: webp },
-  { contentType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", disposition: "attachment", group: "file", text: false, sniff: zip },
-  { contentType: "application/vnd.openxmlformats-officedocument.presentationml.presentation", disposition: "attachment", group: "file", text: false, sniff: zip },
-  { contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", disposition: "attachment", group: "file", text: false, sniff: zip },
-  { contentType: "text/plain", disposition: "attachment", group: "file", text: true, sniff: () => false },
-  { contentType: "text/markdown", disposition: "attachment", group: "file", text: true, sniff: () => false },
+  { contentType: "application/pdf", extensions: ["pdf"], disposition: "inline", blockType: "pdfBlock", text: false, sniff: (head) => asciiAt(head, 0, "%PDF") },
+  { contentType: "image/png", extensions: ["png"], disposition: "inline", blockType: "imageBlock", text: false, sniff: (head) => starts(head, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]) },
+  { contentType: "image/jpeg", extensions: ["jpg", "jpeg"], disposition: "inline", blockType: "imageBlock", text: false, sniff: (head) => starts(head, [0xff, 0xd8, 0xff]) },
+  { contentType: "image/gif", extensions: ["gif"], disposition: "inline", blockType: "imageBlock", text: false, sniff: (head) => asciiAt(head, 0, "GIF87a") || asciiAt(head, 0, "GIF89a") },
+  { contentType: "image/webp", extensions: ["webp"], disposition: "inline", blockType: "imageBlock", text: false, sniff: webp },
+  { contentType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", extensions: ["docx"], disposition: "attachment", blockType: "fileBlock", text: false, sniff: zip },
+  { contentType: "application/vnd.openxmlformats-officedocument.presentationml.presentation", extensions: ["pptx"], disposition: "attachment", blockType: "fileBlock", text: false, sniff: zip },
+  { contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", extensions: ["xlsx"], disposition: "attachment", blockType: "fileBlock", text: false, sniff: zip },
+  { contentType: "text/plain", extensions: ["txt"], disposition: "attachment", blockType: "fileBlock", text: true, sniff: () => false },
+  { contentType: "text/markdown", extensions: ["md", "markdown"], disposition: "attachment", blockType: "fileBlock", text: true, sniff: () => false },
 ];
 
 const RULE_BY_TYPE = new Map(FILE_RULES.map((rule) => [rule.contentType, rule]));
@@ -135,35 +139,26 @@ export function fileObjectKey(userId: string, fileId: string): string {
   return `${userId}/${fileId}`;
 }
 
-function codePoints(value: string): string[] {
-  return Array.from(value);
-}
-
-function isControl(code: number): boolean {
-  return (code >= 0 && code <= 31) || code === 127 || (code >= 128 && code <= 159);
-}
-
-export function parseFileName(value: unknown): string {
+function parseFileName(value: unknown): string {
   if (typeof value !== "string") {
     throw new ValidationError("File name is invalid");
   }
   let name = "";
   for (const char of value) {
-    const code = char.codePointAt(0) ?? 0;
-    if (!isControl(code)) {
+    if (!hasControlCharacter(char)) {
       name += char;
     }
   }
-  const length = codePoints(name).length;
+  const length = codePointLength(name);
   if (length < 1 || length > MAX_FILE_NAME_LENGTH) {
     throw new ValidationError("File name is invalid");
   }
   return name;
 }
 
-export function declaredFileType(value: unknown): string {
+function declaredFileType(value: unknown): string {
   if (typeof value !== "string" || !RULE_BY_TYPE.has(value)) {
-    throw new ValidationError("File type is not allowed");
+    throw new ValidationError(REFUSALS.fileType);
   }
   return value;
 }
@@ -229,23 +224,31 @@ export function fileDisposition(contentType: string): FileDisposition {
 }
 
 export function fileReferenceAllowed(blockType: string, contentType: string): boolean {
-  const group = RULE_BY_TYPE.get(contentType)?.group;
-  if (!group) {
-    return false;
-  }
-  if (blockType === "fileBlock") {
-    return true;
-  }
-  if (blockType === "imageBlock") {
-    return group === "image";
-  }
-  if (blockType === "pdfBlock") {
-    return group === "pdf";
-  }
-  return false;
+  const own = RULE_BY_TYPE.get(contentType)?.blockType;
+  return own !== undefined && (blockType === own || blockType === "fileBlock");
 }
 
-export function isFileBlockType(type: string): boolean {
+export function fileBlockTypeOf(contentType: string): FileBlockType {
+  return RULE_BY_TYPE.get(contentType)?.blockType ?? "fileBlock";
+}
+
+export function fileExtensions(contentType: string): readonly string[] {
+  return RULE_BY_TYPE.get(contentType)?.extensions ?? [];
+}
+
+/** 能放进这种内容块的文件类型。 */
+export function contentTypesFor(blockType: FileBlockType): string[] {
+  return FILE_RULES.map((rule) => rule.contentType).filter((contentType) => fileReferenceAllowed(blockType, contentType));
+}
+
+/** 先看文件名后缀，再看系统给出的类型，都不支持时返回 null。 */
+export function uploadContentType(fileName: string, declared: string): string | null {
+  const extension = /[^/\\]\.([^./\\]+)$/.exec(fileName)?.[1]?.toLowerCase();
+  const rule = FILE_RULES.find((item) => extension !== undefined && item.extensions.includes(extension)) ?? RULE_BY_TYPE.get(declared);
+  return rule?.contentType ?? null;
+}
+
+export function isFileBlockType(type: string): type is FileBlockType {
   return type === "imageBlock" || type === "fileBlock" || type === "pdfBlock";
 }
 
@@ -268,28 +271,21 @@ export function fileBlockProps(props: Record<string, unknown>, content: unknown)
   };
 }
 
-function readRecord(value: unknown): Record<string, unknown> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new ValidationError("Invalid file");
-  }
-  return value as Record<string, unknown>;
-}
-
-export function parseFileByteCount(value: unknown): number {
+function parseFileByteCount(value: unknown): number {
   if (typeof value !== "number" || !Number.isSafeInteger(value)) {
-    throw new ValidationError("byteCount must be an integer from 1 to 100MB");
+    throw new ValidationError(REFUSALS.fileSize);
   }
   if (value > MAX_FILE_BYTES) {
-    throw new ValidationError("File is larger than 100MB");
+    throw new ValidationError(REFUSALS.fileTooLarge);
   }
   if (value < 1) {
-    throw new ValidationError("byteCount must be an integer from 1 to 100MB");
+    throw new ValidationError(REFUSALS.fileSize);
   }
   return value;
 }
 
 export function parseFileCreate(value: unknown): FileCreate {
-  const body = readRecord(value);
+  const body = readRecord(value, "Invalid file");
   if (!("name" in body) || !("contentType" in body) || !("byteCount" in body)) {
     throw new ValidationError("Invalid file");
   }
@@ -341,7 +337,7 @@ export function parseSearchQuery(value: string | null): SearchQuery {
   if (value === null || value === "") {
     throw new ValidationError("Search query is empty");
   }
-  const chars = codePoints(value);
+  const chars = Array.from(value);
   if (chars.length > MAX_SEARCH_QUERY) {
     throw new ValidationError("Search query is too long");
   }
@@ -355,8 +351,8 @@ export function parseSearchQuery(value: string | null): SearchQuery {
 }
 
 export function searchSnippet(text: string, needle: string): string {
-  const chars = codePoints(text);
-  const query = codePoints(needle);
+  const chars = Array.from(text);
+  const query = Array.from(needle);
   let start = 0;
   let found = -1;
   for (let index = 0; index + query.length <= chars.length; index += 1) {
@@ -384,7 +380,7 @@ export function indexText(text: string): string {
 }
 
 export const MAX_FILE_TEXT_BYTES = 1_000_000;
-export const MAX_FILE_TEXT_CODE_POINTS = 100_000;
+const MAX_FILE_TEXT_CODE_POINTS = 100_000;
 
 export type FileTextState = "pending" | "done" | "scanned" | "failed" | "none";
 
@@ -409,12 +405,7 @@ function decodeUtf8(bytes: Uint8Array): string {
 }
 
 function failedCommand(value: unknown): boolean {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return false;
-  }
-  const record = value as Record<string, unknown>;
-  const keys = Object.keys(record);
-  return keys.length === 1 && keys[0] === "failed" && record.failed === true;
+  return isRecord(value) && Object.keys(value).length === 1 && value.failed === true;
 }
 
 export function parseFileTextPost(contentType: string | null, bytes: Uint8Array): FileTextCommand {

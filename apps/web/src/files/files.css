@@ -1,0 +1,121 @@
+/* 文件列表、上传进度和文件预览。 */
+.file-name {
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.file-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.files-empty {
+  display: flex;
+  justify-content: center;
+  margin-top: 24px;
+}
+
+.workspace-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: min(48dvh, 352px);
+  padding: 48px 16px;
+  border-radius: 14px;
+  background: var(--card);
+  text-align: center;
+}
+
+.empty-icon {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 12px;
+  background: var(--hover);
+}
+
+.workspace-empty h2 {
+  margin: 16px 0 4px;
+  font: 600 16px/1.4 var(--sans);
+}
+
+.workspace-empty .note {
+  font-size: 14px;
+  text-wrap: balance;
+}
+
+.workspace-empty .note ~ * { margin-top: 16px; }
+.workspace-empty .ghost { background: var(--hover); }
+.workspace-empty .ghost:hover { background: var(--select); }
+.workspace-empty .html-stand-actions { justify-content: center; }
+
+.upload-jobs {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0 0 16px;
+}
+
+.upload-job p {
+  margin: 0 0 6px;
+}
+
+.progress-bar {
+  height: 4px;
+  overflow: hidden;
+  border-radius: 8px;
+  background: var(--hover);
+}
+
+.progress-bar span {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: var(--text);
+  transform-origin: left center;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .progress-bar span {
+    transition: transform 160ms ease-out;
+  }
+}
+
+.file-block img,
+.pdf-view canvas {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 0;
+  border-radius: 8px;
+}
+
+.file-block p {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+}
+
+.pdf-text-note {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.file-block p a.hit {
+  display: inline-flex;
+  align-items: center;
+  text-underline-offset: 2px;
+}
+
+.pdf-pager {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}

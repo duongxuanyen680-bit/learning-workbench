@@ -1,46 +1,15 @@
+import type { KaoyanConfig, KaoyanConfigLoad } from "@workbench/desktop-contract";
+import { isRecord } from "@workbench/domain";
+import { join, resolve, isAbsolute } from "node:path";
+import { stat, readFile, rm } from "node:fs/promises";
+import { isExecutableCandidate, isWindowsBatch } from "./kaoyan-process";
+import { KAOYAN_CONFIG_FILE } from "@workbench/local-runtime/data-files";
 import { replaceFile, serializeFile } from "@workbench/local-runtime/workspace-files";
-import { readFile, rm, stat } from "node:fs/promises";
-import { isAbsolute, join, resolve } from "node:path";
-import { isExecutableCandidate } from "./kaoyan-actions";
 
-export const KAOYAN_CONFIG_FILE = "kaoyan-config.json";
 export const KAOYAN_BUILDER_RELATIVE = join("skills", "kaoyan-dashboard", "scripts", "dashboard_core", "builder.py");
-
-export interface KaoyanConfig {
-  profilePath: string;
-  skillsRoot: string;
-  pythonPath?: string;
-}
-
-export interface KaoyanInspect {
-  workspace: string;
-  as_of: string;
-  enabled_subjects: string[];
-  subject_status: Record<string, string>;
-  counts: Record<string, number>;
-  weekly_sheets: number;
-  quality_warnings: string[];
-  input_hash: string;
-}
-
-export type KaoyanStatus =
-  | { state: "unconfigured" }
-  | { state: "python-missing"; message: string }
-  | { state: "error"; message: string }
-  | { state: "ready"; inspect: KaoyanInspect; binding: import("./kaoyan-bridge").WorkspaceInfo };
-
-/** 读盘结果：文件不存在是 unconfigured，文件损坏或路径失效是 invalid。 */
-export type KaoyanConfigLoad =
-  | { kind: "unconfigured" }
-  | { kind: "invalid"; message: string }
-  | { kind: "configured"; config: KaoyanConfig };
 
 export function kaoyanConfigPath(dataDir: string): string {
   return resolve(dataDir, KAOYAN_CONFIG_FILE);
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 async function isFile(path: string): Promise<boolean> {
@@ -90,7 +59,7 @@ export async function validateKaoyanConfig(input: unknown): Promise<{ config: Ka
       if (!isAbsolute(trimmed)) {
         return { message: "pythonPath 必须是绝对路径" };
       }
-      if (process.platform === "win32" && /\.(bat|cmd)$/i.test(trimmed)) {
+      if (isWindowsBatch(trimmed, process.platform)) {
         return { message: `Windows 下不支持直接启动 .bat 或 .cmd 包装脚本，请选择真实的 python.exe：${trimmed}` };
       }
       if (!(await isExecutableCandidate(trimmed, process.platform))) {
@@ -107,7 +76,7 @@ export async function validateKaoyanConfig(input: unknown): Promise<{ config: Ka
   return { config };
 }
 
-export async function readKaoyanConfig(dataDir: string): Promise<KaoyanConfigLoad> {
+async function readKaoyanConfig(dataDir: string): Promise<KaoyanConfigLoad> {
   let text: string;
   try {
     text = await readFile(kaoyanConfigPath(dataDir), "utf8");
@@ -136,7 +105,7 @@ export async function writeKaoyanConfig(dataDir: string, config: KaoyanConfig): 
   await replaceFile(target, JSON.stringify(config, null, 2) + "\n");
 }
 
-export async function clearKaoyanConfig(dataDir: string): Promise<void> {
+async function clearKaoyanConfig(dataDir: string): Promise<void> {
   const target = kaoyanConfigPath(dataDir);
   await serializeFile(target, () => rm(target, { force: true }));
 }

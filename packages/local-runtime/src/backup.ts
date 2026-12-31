@@ -1,6 +1,9 @@
+import type {
+  AttachmentProblem, BackupKind, BackupProgress, BackupSummary, CoverageItem, CoverageStatus, RestoreReport,
+} from "@workbench/desktop-contract";
 import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, readdir, readFile, realpath } from "node:fs/promises";
-import { dirname, isAbsolute, join, relative } from "node:path";
+import { dirname, join } from "node:path";
 import { backup as sqliteBackup, type DatabaseSync } from "node:sqlite";
 import type { ObjectStore } from "@workbench/domain";
 import { resolveInside } from "./fs-object-store";
@@ -12,44 +15,25 @@ import {
   assertFreeSpace, clearStagingMarker, codedError, copyVerified, createStaging, hashFile, removeStaleStaging,
   removeTree, renameSettled, SourceReadError, writeNewFile, type CopyIo, type FileDigest,
 } from "./verified-copy";
-import { acquireWorkspaceLock, normalizeCompareKey, type WorkspaceLockHandle } from "./workspace-lock";
-import { inspectWorkspaceDirectory, WORKSPACE_META_FILE } from "./workspace-meta";
+import { isInside, normalizeCompareKey } from "./paths";
+import { acquireWorkspaceLock, type WorkspaceLockHandle } from "./workspace-lock";
+import {
+  ATTACHMENTS_DIR, DATABASE_FILE, DEFAULT_MIRROR_DIR, HTML_REGISTRY_FILE, KAOYAN_CONFIG_FILE, KAOYAN_PENDING_FILE,
+  RESTORE_RECORD_FILE, RESTORE_REPORT_FILE, SETTINGS_FILES, WORKSPACE_META_FILE,
+} from "./data-files";
+import { inspectWorkspaceDirectory } from "./workspace-meta";
 
-export const BACKUP_MANIFEST_FILE = "manifest.json";
-export const RESTORE_RECORD_FILE = "workbench-restore.json";
-export const RESTORE_REPORT_FILE = "restore-report.md";
-export const DAILY_KEEP = 7;
-export const WEEKLY_KEEP = 4;
+const BACKUP_MANIFEST_FILE = "manifest.json";
+const DAILY_KEEP = 7;
+const WEEKLY_KEEP = 4;
 
 const FORMAT = "learning-workbench-backup";
 const VERSION = 1;
-const DATABASE = "workbench.sqlite";
 const DATA = "data";
 const PARTIAL = ".partial-";
 const RESTORE_STAGING = ".workbench-restore-";
-const HTML_REGISTRY = "html-registry.json";
-const KAOYAN_CONFIG = "kaoyan-config.json";
-const KAOYAN_PENDING = "kaoyan-pending.json";
-const CONFIG_FILES = [WORKSPACE_META_FILE, HTML_REGISTRY, KAOYAN_CONFIG, KAOYAN_PENDING, RESTORE_RECORD_FILE];
 
-export type BackupKind = "manual" | "daily" | "upgrade";
-
-export type CoverageStatus = "included" | "rebuild" | "reference" | "unsupported" | "failed";
-
-export interface CoverageItem {
-  status: CoverageStatus;
-  label: string;
-  detail: string;
-  path?: string;
-}
-
-export interface AttachmentProblem {
-  id: string;
-  name: string;
-  reason: "missing" | "size-mismatch" | "unreadable";
-}
-
-export interface BackupManifest {
+interface BackupManifest {
   format: typeof FORMAT;
   version: typeof VERSION;
   id: string;
@@ -62,24 +46,6 @@ export interface BackupManifest {
   attachments: { ready: number; problems: AttachmentProblem[] };
   coverage: CoverageItem[];
   files: (FileDigest & { path: string })[];
-}
-
-export interface BackupSummary {
-  id: string;
-  path: string;
-  state: "ok" | "damaged";
-  kind?: BackupKind;
-  createdAt?: string;
-  workspaceId?: string;
-  bytes?: number;
-  attachments?: number;
-  problems?: number;
-  coverage?: CoverageItem[];
-}
-
-export interface BackupProgress {
-  done: number;
-  total: number;
 }
 
 export interface BackupOptions {
@@ -118,11 +84,6 @@ export class UpgradeBackupError extends Error {
   }
 }
 
-export function isInside(parent: string, child: string): boolean {
-  const rel = relative(normalizeCompareKey(parent), normalizeCompareKey(child));
-  return rel === "" || (!/^\.\.(?:[/\\]|$)/.test(rel) && !isAbsolute(rel));
-}
-
 /** 备份期间推迟附件删除，已删除的键对读取方立即不可见。 */
 export function holdableObjects(store: ObjectStore): { objects: ObjectStore; hold(): () => Promise<void> } {
   let holds = 0;
@@ -151,7 +112,7 @@ export function holdableObjects(store: ObjectStore): { objects: ObjectStore; hol
   };
 }
 
-async function readJson(path: string): Promise<unknown> {
+async function readJsonFile(path: string): Promise<unknown> {
   try {
     return JSON.parse(await readFile(path, "utf8"));
   } catch (error) {
@@ -160,7 +121,7 @@ async function readJson(path: string): Promise<unknown> {
   }
 }
 
-function parseJson(value: string): unknown {
+function jsonOrNull(value: string): unknown {
   try {
     return JSON.parse(value);
   } catch {
@@ -175,17 +136,17 @@ async function readTextIfPresent(path: string): Promise<string | undefined> {
 /** 小配置文件的内容摘要。它们不经过数据库写入，每日备份需要单独判断是否变化。 */
 export async function configFingerprint(dataDir: string): Promise<string> {
   const hash = createHash("sha256");
-  for (const name of CONFIG_FILES) {
+  for (const name of SETTINGS_FILES) {
     hash.update(JSON.stringify([name, await readTextIfPresent(join(dataDir, name)) ?? null]));
   }
   return hash.digest("hex");
 }
 
 function mergeRegistries(current: string, unconfirmed: string): string {
-  const active = parseJson(current) as { entries?: unknown } | null;
-  const older = parseJson(unconfirmed) as { entries?: unknown } | null;
+  const active = jsonOrNull(current) as { entries?: unknown } | null;
+  const older = jsonOrNull(unconfirmed) as { entries?: unknown } | null;
   if (!Array.isArray(active?.entries) || !Array.isArray(older?.entries)) return current;
-  const key = (entry: { path?: unknown } | null) => normalizeCompareKey(text(entry?.path, ""));
+  const key = (entry: { path?: unknown } | null) => normalizeCompareKey(textOr(entry?.path, ""));
   const ids = new Set(active.entries.map((entry) => entry?.id));
   const paths = new Set(active.entries.map(key));
   return JSON.stringify({
@@ -203,8 +164,8 @@ interface ExternalOriginals {
 /** 合并当前配置和上次恢复后仍未确认的外部登记，连续备份和恢复不会丢失后者。 */
 async function readExternals(data: string): Promise<ExternalOriginals> {
   const [html, config, pending, record] = await Promise.all([
-    readTextIfPresent(join(data, HTML_REGISTRY)), readTextIfPresent(join(data, KAOYAN_CONFIG)),
-    readTextIfPresent(join(data, KAOYAN_PENDING)), readRestoreRecord(data),
+    readTextIfPresent(join(data, HTML_REGISTRY_FILE)), readTextIfPresent(join(data, KAOYAN_CONFIG_FILE)),
+    readTextIfPresent(join(data, KAOYAN_PENDING_FILE)), readRestoreRecord(data),
   ]);
   const older = record?.pending ?? {};
   const active = config !== undefined || pending !== undefined;
@@ -215,7 +176,7 @@ async function readExternals(data: string): Promise<ExternalOriginals> {
   };
 }
 
-function text(value: unknown, fallback: string): string {
+function textOr(value: unknown, fallback: string): string {
   return typeof value === "string" && value.trim() ? value : fallback;
 }
 
@@ -235,18 +196,18 @@ async function describeCoverage(data: string, ready: number, problems: Attachmen
 
   const externals = await readExternals(data);
   if (externals.html !== undefined) {
-    const registry = parseJson(externals.html);
+    const registry = jsonOrNull(externals.html);
     const entries = (registry as { entries?: unknown } | null)?.entries;
     if (!Array.isArray(entries)) {
       items.push({ status: "failed", label: "网页登记", detail: "登记文件损坏，仅保留原文件" });
     } else {
       items.push({ status: "included", label: "网页登记", detail: `${entries.length} 条，恢复后须确认才会启用` });
       for (const entry of entries) {
-        const path = text(entry?.path, "");
+        const path = textOr(entry?.path, "");
         const present = path && await lstatIfPresent(path).catch(() => null);
         items.push({
           status: present ? "reference" : "failed",
-          label: "网页：" + text(entry?.title, "未命名"),
+          label: "网页：" + textOr(entry?.title, "未命名"),
           detail: present ? "只记录路径，网页和资源文件需另行备份" : "备份时原路径不可用",
           ...(path ? { path } : {}),
         });
@@ -256,8 +217,8 @@ async function describeCoverage(data: string, ready: number, problems: Attachmen
   items.push({ status: "unsupported", label: "网页保存的状态", detail: "网页自身的进度和输入保存在本机浏览器存储中，不随备份恢复" });
 
   if (externals.kaoyan?.config !== undefined) {
-    const config = parseJson(externals.kaoyan.config);
-    const path = text((config as { profilePath?: unknown } | null)?.profilePath, "");
+    const config = jsonOrNull(externals.kaoyan.config);
+    const path = textOr((config as { profilePath?: unknown } | null)?.profilePath, "");
     items.push(config === null
       ? { status: "failed", label: "考研配置", detail: "配置文件损坏，仅保留原文件" }
       : {
@@ -287,7 +248,7 @@ function safeBackupPath(path: unknown): path is string {
     path.split("/").every((part) => part !== "" && part !== "." && part !== "..");
 }
 
-export async function readBackupManifest(dir: string): Promise<BackupManifest> {
+async function readBackupManifest(dir: string): Promise<BackupManifest> {
   let sealed: { digest?: unknown; manifest?: BackupManifest };
   try {
     sealed = JSON.parse(await readFile(join(dir, BACKUP_MANIFEST_FILE), "utf8"));
@@ -301,13 +262,13 @@ export async function readBackupManifest(dir: string): Promise<BackupManifest> {
   if (Number(manifest.version) > VERSION) throw codedError("VERSION_TOO_NEW", "备份由更新版本的程序生成，请先升级程序");
   if (sealed.digest !== createHash("sha256").update(JSON.stringify(manifest)).digest("hex") ||
       !Array.isArray(manifest.files) || !manifest.files.every((file) => safeBackupPath(file.path)) ||
-      !manifest.files.some((file) => file.path === DATA + "/" + DATABASE)) {
+      !manifest.files.some((file) => file.path === DATA + "/" + DATABASE_FILE)) {
     throw new BackupDamagedError("备份清单未通过校验");
   }
   return manifest;
 }
 
-function summarize(dir: string, manifest: BackupManifest): BackupSummary {
+function backupSummary(dir: string, manifest: BackupManifest): BackupSummary {
   return {
     id: manifest.id, path: dir, state: "ok", kind: manifest.kind, createdAt: manifest.createdAt,
     workspaceId: manifest.workspaceId, bytes: manifest.files.reduce((sum, file) => sum + file.size, 0),
@@ -335,7 +296,7 @@ export async function listBackups(root: string): Promise<BackupSummary[]> {
         const info = await lstatIfPresent(join(dir, file.path));
         if (!info?.isFile() || info.size !== file.size) { intact = false; break; }
       }
-      found.push({ ...summarize(dir, manifest), state: intact ? "ok" : "damaged" });
+      found.push({ ...backupSummary(dir, manifest), state: intact ? "ok" : "damaged" });
     } catch {
       found.push({ id: name, path: dir, state: "damaged" });
     }
@@ -351,7 +312,7 @@ function backupName(now: Date, kind: BackupKind): string {
 
 function sameContent(files: BackupManifest["files"], previous: BackupManifest, problems: AttachmentProblem[]): boolean {
   if (JSON.stringify(problems) !== JSON.stringify(previous.attachments.problems)) return false;
-  const known = new Map(previous.files.filter((file) => !file.path.startsWith(DATA + "/blobs/")).map((file) => [file.path, file.sha256]));
+  const known = new Map(previous.files.filter((file) => !file.path.startsWith(`${DATA}/${ATTACHMENTS_DIR}/`)).map((file) => [file.path, file.sha256]));
   return known.size === files.length && files.every((file) => known.get(file.path) === file.sha256);
 }
 
@@ -380,7 +341,7 @@ export async function createBackup(source: BackupSource, options: BackupOptions)
   try {
     const data = join(staging, DATA);
     await mkdir(data);
-    const database = join(data, DATABASE);
+    const database = join(data, DATABASE_FILE);
     const files: BackupManifest["files"] = [];
     const record = async (path: string, digest: FileDigest) => {
       files.push({ path: DATA + "/" + path, ...digest });
@@ -397,16 +358,16 @@ export async function createBackup(source: BackupSource, options: BackupOptions)
         }
         throw error;
       });
-      for (const name of CONFIG_FILES) {
+      for (const name of SETTINGS_FILES) {
         const path = join(source.dataDir, name);
         if ((await lstatIfPresent(path))?.isFile()) await record(name, await copyVerified(path, join(data, name), signal));
       }
       return at;
     });
-    await record(DATABASE, await hashFile(database, signal));
+    await record(DATABASE_FILE, await hashFile(database, signal));
 
     const { facts, attachments } = inspectSnapshot(database);
-    const blobs = join(source.dataDir, "blobs");
+    const blobs = join(source.dataDir, ATTACHMENTS_DIR);
     const problems: AttachmentProblem[] = [];
     for (const row of attachments) {
       const reason = await attachmentProblem(blobs, row);
@@ -430,7 +391,7 @@ export async function createBackup(source: BackupSource, options: BackupOptions)
       signal?.throwIfAborted();
       const known = problems.find((problem) => problem.id === row.id);
       if (!known || known.reason === "size-mismatch") {
-        const target = resolveInside(join(data, "blobs"), row.key);
+        const target = resolveInside(join(data, ATTACHMENTS_DIR), row.key);
         try {
           await record("blobs/" + row.key, await copyVerified(resolveInside(blobs, row.key), target, signal));
         } catch (error) {
@@ -455,7 +416,7 @@ export async function createBackup(source: BackupSource, options: BackupOptions)
     const final = join(root, manifest.id);
     await renameSettled(staging, final);
     await clearStagingMarker(final).catch(() => undefined);
-    return { status: "created", backup: summarize(final, manifest) };
+    return { status: "created", backup: backupSummary(final, manifest) };
   } catch (error) {
     await removeTree(staging).catch(() => undefined);
     throw error;
@@ -522,23 +483,6 @@ export function hasDailyBackupOn(backups: BackupSummary[], workspaceId: string, 
     localDay(new Date(item.createdAt!)) === localDay(now));
 }
 
-export interface RestoreReport {
-  restoredAt: string;
-  durationMs: number;
-  targetDir: string;
-  backup: { id: string; kind: BackupKind; createdAt: string; appVersion: string; workspaceId: string };
-  files: number;
-  bytes: number;
-  tables: { name: string; rows: number }[];
-  foreignKeyIssues: number;
-  attachments: { checked: number; problems: AttachmentProblem[] };
-  coverage: CoverageItem[];
-  /** 恢复后的目录是否已由当前程序实际打开并读取。 */
-  opened: boolean;
-}
-
-export type ExternalKind = "html" | "kaoyan";
-
 /** 外部登记原文。确认前不写回原配置文件名，恢复后的库因此不会连接原资料。 */
 export interface RestoreRecord {
   version: 1;
@@ -556,7 +500,7 @@ export interface RestoreOptions {
 }
 
 export async function readRestoreRecord(dataDir: string): Promise<RestoreRecord | null> {
-  const value = await readJson(join(dataDir, RESTORE_RECORD_FILE)) as RestoreRecord | null | undefined;
+  const value = await readJsonFile(join(dataDir, RESTORE_RECORD_FILE)) as RestoreRecord | null | undefined;
   return value?.version === 1 && value.report && value.pending ? value : null;
 }
 
@@ -597,8 +541,8 @@ function renderReport(report: RestoreReport): string {
 /** 目标目录在恢复前必须为空，因此可以安全清除本次恢复放入的条目。 */
 async function discardRestored(targetDir: string): Promise<void> {
   const { metadata } = await inspectWorkspaceDirectory(targetDir);
-  const names = [DATABASE, DATABASE + "-wal", DATABASE + "-shm", "blobs", WORKSPACE_META_FILE,
-    RESTORE_RECORD_FILE, RESTORE_REPORT_FILE, metadata?.mirrorDir ?? "mirror"];
+  const names = [DATABASE_FILE, DATABASE_FILE + "-wal", DATABASE_FILE + "-shm", ATTACHMENTS_DIR, WORKSPACE_META_FILE,
+    RESTORE_RECORD_FILE, RESTORE_REPORT_FILE, metadata?.mirrorDir ?? DEFAULT_MIRROR_DIR];
   for (const name of names) await removeTree(join(targetDir, name));
 }
 
@@ -651,7 +595,7 @@ export async function restoreBackup(
     }
 
     const data = join(staging, DATA);
-    const { facts, attachments } = inspectSnapshot(join(data, DATABASE));
+    const { facts, attachments } = inspectSnapshot(join(data, DATABASE_FILE));
     if (JSON.stringify(facts) !== JSON.stringify(manifest.database)) {
       throw new BackupDamagedError("恢复后的记录与备份清单不一致");
     }
@@ -659,7 +603,7 @@ export async function restoreBackup(
     let checked = 0;
     for (const row of attachments) {
       if (problems.some((problem) => problem.id === row.id)) continue;
-      if (await attachmentProblem(join(data, "blobs"), row)) throw new BackupDamagedError("恢复后缺少附件：" + row.name);
+      if (await attachmentProblem(join(data, ATTACHMENTS_DIR), row)) throw new BackupDamagedError("恢复后缺少附件：" + row.name);
       checked++;
     }
 
@@ -698,11 +642,11 @@ export async function restoreBackup(
       version: 1, appName: "learning-workbench", createdAt: metadata?.createdAt ?? new Date().toISOString(),
       ...metadata, workspaceId: randomUUID(),
     }, null, 2) + "\n");
-    if (await lstatIfPresent(join(data, "blobs"))) await place("blobs", join(data, "blobs"));
+    if (await lstatIfPresent(join(data, ATTACHMENTS_DIR))) await place(ATTACHMENTS_DIR, join(data, ATTACHMENTS_DIR));
     for (const name of [RESTORE_RECORD_FILE, RESTORE_REPORT_FILE, WORKSPACE_META_FILE]) await place(name, join(ready, name));
     signal?.throwIfAborted();
     // 数据库最后就位，中断时目标目录不会被当成可用工作区。
-    await place(DATABASE, join(data, DATABASE));
+    await place(DATABASE_FILE, join(data, DATABASE_FILE));
     await removeTree(staging);
     complete = true;
     return await tryOpen(lock.handle);
@@ -718,7 +662,7 @@ export async function restoreBackup(
 
 /** 备份的 data 目录可供旧程序手动复制，直接打开会改动备份，因此当前程序拒绝。 */
 export async function isBackupData(dir: string): Promise<boolean> {
-  const sealed = await readJson(join(dirname(dir), BACKUP_MANIFEST_FILE)) as { manifest?: { format?: unknown } } | null | undefined;
+  const sealed = await readJsonFile(join(dirname(dir), BACKUP_MANIFEST_FILE)) as { manifest?: { format?: unknown } } | null | undefined;
   return sealed?.manifest?.format === FORMAT;
 }
 

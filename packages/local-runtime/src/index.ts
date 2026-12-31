@@ -1,7 +1,9 @@
+import type { MirrorStatus } from "@workbench/desktop-contract";
 import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { createAssetsFetcher } from "./assets";
+import { ATTACHMENTS_DIR, DATABASE_FILE, DEFAULT_MIRROR_DIR } from "./data-files";
 import { forUser } from "@workbench/dal";
 import { DEFAULT_USER_ID } from "@workbench/domain";
 import { keyedQueue } from "./workspace-files";
@@ -13,50 +15,57 @@ import {
   createBackup, holdableObjects, readRestoreRecord, restoreBackup, UpgradeBackupError, writeRestoreRecord,
   type BackupOptions, type BackupResult, type BackupSource, type RestoreOptions, type RestoreRecord,
 } from "./backup";
-import { createMirrorWriter, type MirrorStatus } from "./mirror";
-import { acquireWorkspaceLock, canonicalDataDir, normalizeCompareKey, type WorkspaceLockHandle } from "./workspace-lock";
+import { createMirrorWriter } from "./mirror";
+import { acquireWorkspaceLock, canonicalDataDir, type WorkspaceLockHandle } from "./workspace-lock";
+import { normalizeCompareKey } from "./paths";
 import {
   ensureWorkspaceMetadata, inspectWorkspaceDirectory, isValidMirrorDirName, setWorkspaceMirrorDir,
   WorkspaceVersionTooNewError, type DirectoryOwnership, type WorkspaceInspection,
 } from "./workspace-meta";
-import { createProdHandler, type ProdHandler } from "./prod-handler";
+import { createProdHandler, type LocalHandlerDeps } from "./prod-handler";
 import { openSqliteD1, querySqlite, sqliteHandle, type SqliteD1 } from "./sqlite-d1";
-import { createTestHandler, type LocalHandlerDeps } from "./test-handler";
 
 export { openSqliteD1, querySqlite, type SqliteD1 };
 export { applyMigrations, DatabaseCorruptError, SchemaVersionTooNewError, inspectSqliteBeforeOpen } from "./migrate";
 export {
-  BACKUP_MANIFEST_FILE, BackupDamagedError, configFingerprint, DAILY_KEEP, expiredDailyBackups, hasDailyBackupOn, isBackupData, isInside,
-  listBackups, pruneDailyBackups, readRestoreRecord, RESTORE_RECORD_FILE, RESTORE_REPORT_FILE, sameVolume,
-  UpgradeBackupError, verifyBackup, WEEKLY_KEEP, writeRestoreRecord,
-  type BackupKind, type BackupManifest, type BackupOptions, type BackupProgress, type BackupResult, type BackupSummary,
-  type CoverageItem, type ExternalKind, type RestoreOptions, type RestoreRecord, type RestoreReport,
+  BackupDamagedError,
+  configFingerprint,
+  expiredDailyBackups,
+  hasDailyBackupOn,
+  isBackupData,
+  listBackups,
+  pruneDailyBackups,
+  readRestoreRecord,
+  sameVolume,
+  UpgradeBackupError,
+  verifyBackup,
+  writeRestoreRecord,
+  type BackupOptions,
+  type BackupResult,
+  type RestoreOptions,
+  type RestoreRecord,
 } from "./backup";
 export * from "./workspace-lock";
 export * from "./workspace-meta";
 export { createFsObjectStore };
 export { createAssetsFetcher };
 export { startHttpServer, type FetchHandler, type LocalHttpServer, type StartHttpServerOptions };
-export { createTestHandler, type LocalHandlerDeps };
-export { createProdHandler, type ProdHandler };
+export { jsonError } from "@workbench/worker";
 
-export {
-  createMirrorWriter, MIRROR_MANIFEST_FILE, MIRROR_MANIFEST_VERSION, type MirrorWriter, type MirrorWriterOptions,
-  type MirrorConflictReason, type MirrorConflict, type MirrorLegacyPreviewItem, type MirrorStatus,
-} from "./mirror";
+export { createMirrorWriter, MIRROR_MANIFEST_FILE, type MirrorWriter } from "./mirror";
 
 const WRITE_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
-export interface LocalRuntimeOptions {
+interface LocalRuntimeOptions {
   dataDir: string;
   assetsDir: string;
   migrationsDir: string;
-  mode: "test" | "prod";
-  sqliteFileName?: string;
   lock?: WorkspaceLockHandle;
   onMirrorStatus?: (status: MirrorStatus) => void;
   /** 已有数据库需要升级时，先在此位置生成完整备份。备份失败则不升级。 */
   upgradeBackup?: Pick<BackupOptions, "root" | "appVersion" | "io">;
+  /** 仅供测试替换请求处理器。替换后不写镜像，也不做定时清理。 */
+  testHandler?: (deps: LocalHandlerDeps) => FetchHandler;
 }
 
 export interface LocalRuntime {
@@ -113,13 +122,13 @@ async function openLockedRuntime(
   options: LocalRuntimeOptions, inspection: WorkspaceInspection, lock: WorkspaceLockHandle, ownsLock: boolean,
 ): Promise<LocalRuntime> {
   const dataDir = lock.canonicalDir;
-  const sqlitePath = join(dataDir, options.sqliteFileName ?? "main.sqlite");
+  const sqlitePath = join(dataDir, DATABASE_FILE);
   inspectSqliteBeforeOpen(sqlitePath, options.migrationsDir);
 
   const metadata = inspection.metadata ?? (inspection.corruptMeta ? null : (await ensureWorkspaceMetadata(dataDir)).metadata);
   const workspaceId = metadata?.workspaceId ?? randomUUID().toLowerCase();
-  let mirrorDirName = metadata?.mirrorDir ?? "mirror";
-  const blobsDir = join(dataDir, "blobs");
+  let mirrorDirName = metadata?.mirrorDir ?? DEFAULT_MIRROR_DIR;
+  const blobsDir = join(dataDir, ATTACHMENTS_DIR);
   await mkdir(blobsDir, { recursive: true });
   const db = openSqliteD1(sqlitePath);
   try {
@@ -143,9 +152,9 @@ async function openLockedRuntime(
     dataDir, data: forUser(db, DEFAULT_USER_ID, deps.objects), workspaceId, mirrorDirName,
     onStatus: options.onMirrorStatus,
   });
-  let mirror = options.mode === "prod" ? newMirror() : null;
-  const prod = options.mode === "prod" ? createProdHandler(deps) : null;
-  const handler = prod !== null ? prod.fetch : createTestHandler(deps);
+  const prod = options.testHandler ? null : createProdHandler(deps);
+  const handler = options.testHandler?.(deps) ?? prod!.fetch;
+  let mirror = prod && newMirror();
   // 关闭数据库或释放工作区锁前，等待已进入运行时的写入和定时任务。
   const uploads = keyedQueue();
   const pending = new Set<Promise<unknown>>();
@@ -231,7 +240,7 @@ async function openLockedRuntime(
     },
     async switchMirrorDir(nextName) {
       if (closing) throw new Error("工作区已关闭");
-      if (!mirror) throw new Error("仅生产模式可以切换镜像目录");
+      if (!mirror) throw new Error("测试运行时没有镜像目录");
       if (inspection.corruptMeta) throw new Error("工作区元数据损坏，无法切换镜像目录");
       if (!isValidMirrorDirName(nextName)) throw new Error("镜像目录名无效");
       const result = switching.then(async () => {
@@ -271,7 +280,7 @@ export function restoreWorkspace(options: RestoreOptions & { assetsDir: string }
   return restoreBackup(options, async (lock) => {
     const opened = await openLocalRuntime({
       dataDir: lock.canonicalDir, assetsDir: options.assetsDir, migrationsDir: options.migrationsDir,
-      mode: "prod", sqliteFileName: "workbench.sqlite", lock,
+      lock,
     });
     try {
       const response = await opened.fetch(new Request("http://127.0.0.1/api/pages"));

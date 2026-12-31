@@ -1,41 +1,14 @@
+import type { MirrorConflict, MirrorLegacyPreviewItem, MirrorStatus } from "@workbench/desktop-contract";
 import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, rm, rmdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { DatabaseQueryRow, LivePage, UserData } from "@workbench/domain";
+import { DEFAULT_MIRROR_DIR } from "./data-files";
 import { hasCode, lstatIfPresent, MIRROR_MANIFEST_FILE, writeAtomic } from "./workspace-files";
 import { isValidMirrorDirName } from "./workspace-meta";
 
 export { MIRROR_MANIFEST_FILE };
-export const MIRROR_MANIFEST_VERSION = 1;
-
-export type MirrorConflictReason = "unmanaged-existing" | "externally-modified" | "path-type-conflict";
-
-export interface MirrorConflict {
-  relativePath: string;
-  reason: MirrorConflictReason;
-  action: "preserved";
-  detail: string;
-}
-
-export interface MirrorLegacyPreviewItem {
-  relativePath: string;
-  status: "same" | "different" | "extra";
-}
-
-export interface MirrorStatus {
-  mirrorDirName: string;
-  rootPath: string;
-  lastSyncedAt: string | null;
-  lastError: string | null;
-  errorCode: string | null;
-  bodyPending: boolean;
-  conflicts: MirrorConflict[];
-  legacyDetected: boolean;
-  legacyPreview: MirrorLegacyPreviewItem[];
-  writtenCount: number;
-  skippedCount: number;
-  removedCount: number;
-}
+const MIRROR_MANIFEST_VERSION = 1;
 
 export interface MirrorWriter {
   schedule(bodySaved?: boolean): void;
@@ -45,12 +18,12 @@ export interface MirrorWriter {
   close(): Promise<void>;
 }
 
-export type MirrorDataSource = Pick<
+type MirrorDataSource = Pick<
   UserData,
   "listPageTree" | "pageMarkdown" | "listVisibleDatabases" | "databaseCsv" | "queryDatabase"
 >;
 
-export interface MirrorWriterOptions {
+interface MirrorWriterOptions {
   dataDir: string;
   data: MirrorDataSource;
   debounceMs?: number;
@@ -59,20 +32,20 @@ export interface MirrorWriterOptions {
   mirrorDirName?: string;
 }
 
-export interface MirrorIndexPage {
+interface MirrorIndexPage {
   id: string;
   title: string;
   path: string;
 }
 
-export interface MirrorIndexDatabase {
+interface MirrorIndexDatabase {
   id: string;
   title: string;
   csv: string;
   rows: MirrorIndexPage[];
 }
 
-export interface MirrorIndex {
+interface MirrorIndex {
   pages: MirrorIndexPage[];
   databases: MirrorIndexDatabase[];
 }
@@ -93,7 +66,7 @@ const README_TEXT = [
   "",
 ].join("\n");
 
-interface FileMeta {
+interface MirroredFile {
   sha256: string;
   size: number;
   kind: "page" | "database-csv" | "database-row" | "index" | "readme";
@@ -103,16 +76,16 @@ interface MirrorManifest {
   version: 1;
   workspaceId: string | null;
   updatedAt: string;
-  files: Record<string, FileMeta>;
+  files: Record<string, MirroredFile>;
 }
 
-type DesiredFiles = Map<string, { text: string; meta: FileMeta }>;
+type DesiredFiles = Map<string, { text: string; meta: MirroredFile }>;
 
 function sha256(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-function matchesLayout(rel: string, kind: FileMeta["kind"]): boolean {
+function matchesLayout(rel: string, kind: MirroredFile["kind"]): boolean {
   const parts = rel.split("/");
   if (!parts.every(isValidMirrorDirName)) return false;
   switch (kind) {
@@ -166,7 +139,7 @@ async function listAllDatabaseRows(data: MirrorDataSource, databaseId: string): 
 async function collectMirrorSnapshot(data: MirrorDataSource): Promise<DesiredFiles> {
   const desired: DesiredFiles = new Map();
   const index: MirrorIndex = { pages: [], databases: [] };
-  const add = (path: string, text: string, kind: FileMeta["kind"]) => {
+  const add = (path: string, text: string, kind: MirroredFile["kind"]) => {
     if (!matchesLayout(path, kind)) throw new Error("镜像文件路径无效：" + path);
     const bytes = new TextEncoder().encode(text);
     desired.set(path, { text, meta: { sha256: sha256(bytes), size: bytes.length, kind } });
@@ -218,7 +191,7 @@ function parseManifest(text: string): MirrorManifest {
   return value;
 }
 
-function conflict(status: MirrorStatus, relativePath: string, reason: MirrorConflictReason): void {
+function conflict(status: MirrorStatus, relativePath: string, reason: MirrorConflict["reason"]): void {
   const details = {
     "unmanaged-existing": "文件或目录不在镜像清单中",
     "externally-modified": "文件内容与上次导出记录不符",
@@ -457,7 +430,7 @@ async function exportMirror(
  * close() 拒绝新的调度，取消定时器，把尚未导出的变更冲刷一次，并等正在进行的导出结束。
  */
 export function createMirrorWriter(options: MirrorWriterOptions): MirrorWriter {
-  const mirrorDirName = options.mirrorDirName ?? "mirror";
+  const mirrorDirName = options.mirrorDirName ?? DEFAULT_MIRROR_DIR;
   if (!isValidMirrorDirName(mirrorDirName)) throw new Error("镜像目录名无效");
   const rootPath = join(options.dataDir, mirrorDirName);
   const emptyStatus = (): MirrorStatus => ({

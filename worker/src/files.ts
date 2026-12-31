@@ -1,9 +1,9 @@
 import { timingSafeEqual } from "node:crypto";
 import {
+  REFUSALS,
   ConflictError,
   MAX_FILE_TEXT_BYTES,
   ValidationError,
-  fileDisposition,
   fileObjectKey,
   isTextFileType,
   matchStoredType,
@@ -14,23 +14,12 @@ import {
   type UserData,
   type UserId,
 } from "@workbench/domain";
-import { jsonError, pageSizeOf, parsePathId, readBoundedBytes, readJson } from "./http";
+import { concatChunks, contentDisposition, listQuery, notFound, parsePathId, readBytes, readJson } from "./http";
 
 // shortcut: 只给本地模拟用，真要部署前换成 Worker secret
 const UPLOAD_SECRET = "workbench-local-upload-secret";
 
 const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-
-function missing(): Response {
-  return jsonError(404, "NOT_FOUND", "Not found");
-}
-
-function listQuery(url: URL) {
-  return {
-    cursor: url.searchParams.get("cursor"),
-    pageSize: pageSizeOf(url),
-  };
-}
 
 function base64Url(bytes: Uint8Array): string {
   let out = "";
@@ -76,18 +65,6 @@ async function macEquals(expected: string, provided: string): Promise<boolean> {
     return timingSafeEqual(new Uint8Array(first), new Uint8Array(second)) && false;
   }
   return timingSafeEqual(left, right);
-}
-
-function dispositionHeader(contentType: string, name: string): string {
-  let cleaned = "";
-  for (const char of name) {
-    const code = char.codePointAt(0) ?? 0;
-    if (code !== 0x0d && code !== 0x0a && code !== 0x22) {
-      cleaned += char;
-    }
-  }
-  const encoded = encodeURIComponent(cleaned).replace(/['()*]/g, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
-  return `${fileDisposition(contentType)}; filename*=UTF-8''${encoded}`;
 }
 
 async function countBody(body: ReadableStream<Uint8Array> | null, limit: number): Promise<number> {
@@ -173,14 +150,8 @@ async function storeUpload(
     await objects.delete(key);
     return "size";
   }
-  const bytes = new Uint8Array(received);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
   try {
-    await objects.put(key, bytes);
+    await objects.put(key, concatChunks(chunks, received));
   } catch (error) {
     await objects.delete(key);
     throw error;
@@ -235,7 +206,7 @@ async function putContent(
   const slot = await data.fileSlot(id);
   if (!slot) {
     await request.body?.cancel().catch(() => undefined);
-    return missing();
+    return notFound();
   }
   if (slot.state === "ready") {
     const received = await countBody(request.body, slot.byteCount);
@@ -281,7 +252,7 @@ async function putContent(
     if (!current || current.state !== "ready") {
       await objects.delete(key);
     }
-    throw new ValidationError("File contents do not match its type");
+    throw new ValidationError(REFUSALS.fileContents);
   }
   const file = await data.markFileReady(id, sniffed);
   if (!file) {
@@ -304,15 +275,15 @@ async function getContent(userId: UserId, data: UserData, objects: ObjectStore, 
   const id = parsePathId(fileId);
   const file = await data.getFile(id);
   if (!file || file.status !== "ready") {
-    return missing();
+    return notFound();
   }
   const stored = await objects.get(fileObjectKey(userId, id));
   if (!stored) {
-    return missing();
+    return notFound();
   }
   const headers = new Headers();
   headers.set("content-type", file.contentType);
-  headers.set("content-disposition", dispositionHeader(file.contentType, file.name));
+  headers.set("content-disposition", contentDisposition(file.contentType, file.name));
   headers.set("x-content-type-options", "nosniff");
   headers.set("cache-control", "private, no-store");
   headers.set("content-length", String(stored.byteCount));
@@ -329,7 +300,7 @@ export async function routeFiles(
   const path = url.pathname;
   if (path === "/api/search") {
     if (request.method !== "GET") {
-      return missing();
+      return notFound();
     }
     const results = await data.search(parseSearchQuery(url.searchParams.get("q")));
     return Response.json({ results });
@@ -343,7 +314,7 @@ export async function routeFiles(
       const input = parseFileCreate(await readJson(request));
       const slot = await data.reserveFile(input);
       if (!slot) {
-        return missing();
+        return notFound();
       }
       const sig = await uploadSignature(userId, slot.id, slot.byteCount, slot.expiresAt);
       return Response.json(
@@ -355,7 +326,7 @@ export async function routeFiles(
         { status: 201 },
       );
     }
-    return missing();
+    return notFound();
   }
 
   const content = path.match(/^\/api\/files\/([^/]+)\/content$/);
@@ -367,7 +338,7 @@ export async function routeFiles(
     if (request.method === "PUT") {
       return putContent(request, url, userId, data, objects, fileId);
     }
-    return missing();
+    return notFound();
   }
 
   const text = path.match(/^\/api\/files\/([^/]+)\/text$/);
@@ -375,21 +346,21 @@ export async function routeFiles(
     const id = parsePathId(text[1] ?? "");
     if (request.method === "GET") {
       const state = await data.getFileTextState(id);
-      return state === null ? missing() : Response.json({ state });
+      return state === null ? notFound() : Response.json({ state });
     }
     if (request.method === "POST") {
-      const bytes = await readBoundedBytes(request, MAX_FILE_TEXT_BYTES);
+      const bytes = await readBytes(request, MAX_FILE_TEXT_BYTES, "Text is too large");
       const command = parseFileTextPost(request.headers.get("content-type"), bytes);
       const saved = await data.saveFileText(id, command);
       if (saved === "missing") {
-        return missing();
+        return notFound();
       }
       if (saved === "not-pdf") {
         throw new ValidationError("File is not a PDF");
       }
       return Response.json({ state: saved });
     }
-    return missing();
+    return notFound();
   }
 
   const one = path.match(/^\/api\/files\/([^/]+)$/);
@@ -399,11 +370,11 @@ export async function routeFiles(
   const id = parsePathId(one[1] ?? "");
   if (request.method === "GET") {
     const file = await data.getFile(id);
-    return file ? Response.json(file) : missing();
+    return file ? Response.json(file) : notFound();
   }
   if (request.method === "DELETE") {
     const removed = await data.removeFile(id);
-    return removed ? Response.json({ id, deleted: true }) : missing();
+    return removed ? Response.json({ id, deleted: true }) : notFound();
   }
-  return missing();
+  return notFound();
 }

@@ -1,41 +1,29 @@
+import { ATTACHMENTS_DIR, DATABASE_FILE, RESTORE_REPORT_FILE, SETTINGS_FILES } from "@workbench/local-runtime/data-files";
 import {
   assertFreeSpace, copyVerified, createStaging, removeStaleStaging, removeTree, renameSettled, type CopyIo,
 } from "@workbench/local-runtime/verified-copy";
+import { isInside, normalizeCompareKey } from "@workbench/local-runtime/paths";
 import { replaceFile } from "@workbench/local-runtime/workspace-files";
 import { constants } from "node:fs";
 import { access, lstat, mkdir, readdir, readFile, realpath, stat } from "node:fs/promises";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 
-export const DESKTOP_SETTINGS_FILE = "desktop-settings.json";
+const DESKTOP_SETTINGS_FILE = "desktop-settings.json";
 
-export interface DataDirState {
-  dataDir: string;
-  configured: boolean;
-}
-
-export type DataDirInspection =
+type DataDirInspection =
   | { status: "first-launch"; dataDir: string; configured: false; configuredPath: null }
   | { status: "ready"; dataDir: string; configured: true; configuredPath: string }
   | { status: "corrupt-settings"; dataDir: null; configured: false; configuredPath: null; message: string }
   | { status: "missing-offline"; dataDir: null; configured: true; configuredPath: string; message: string }
   | { status: "permission-denied"; dataDir: null; configured: true; configuredPath: string; message: string };
 
-export type MigrateDataDirResult =
+type MigrateDataDirResult =
   | { ok: true; copied: string[] }
   | { ok: false; message: string };
 
-const MIGRATE_DATABASE = "workbench.sqlite";
-const MIGRATE_FILES = [
-  "workbench-workspace.json",
-  "html-registry.json",
-  "kaoyan-config.json",
-  "kaoyan-pending.json",
-  "workbench-restore.json",
-  "restore-report.md",
-];
 const MIGRATE_STAGING = ".workbench-migrate-";
 
-export function settingsFilePath(userDataDir: string): string {
+function settingsFilePath(userDataDir: string): string {
   return resolve(userDataDir, DESKTOP_SETTINGS_FILE);
 }
 
@@ -102,27 +90,12 @@ export async function inspectDataDir(userDataDir: string): Promise<DataDirInspec
   return inspectDirectory(resolve(rawDataDir));
 }
 
-/** 兼容旧调用方。启动流程必须直接检查指针状态。 */
-export async function readDataDir(userDataDir: string): Promise<DataDirState> {
-  const { dataDir, configured } = await inspectDataDir(userDataDir);
-  return dataDir === null ? { dataDir: resolve(userDataDir), configured: false } : { dataDir, configured };
-}
-
 /** 原子写入指针：同目录临时文件写完并 fsync 后 rename 覆盖。 */
 export async function writeDataDir(userDataDir: string, dataDir: string): Promise<void> {
   const target = settingsFilePath(userDataDir);
   await replaceFile(target, JSON.stringify({ dataDir }, null, 2) + "\n", {
     prepare: async () => { await mkdir(userDataDir, { recursive: true }); },
   });
-}
-
-function normalizeForCompare(target: string): string {
-  return process.platform === "win32" ? target.toLowerCase() : target;
-}
-
-function isNestedPath(parentDir: string, childDir: string): boolean {
-  const rel = relative(normalizeForCompare(parentDir), normalizeForCompare(childDir));
-  return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
 }
 
 async function pathExists(target: string): Promise<boolean> {
@@ -157,23 +130,23 @@ export async function migrateDataDir(fromDir: string, toDir: string, io?: CopyIo
   if (fromReal === null || toReal === null) {
     return { ok: false, message: "所选位置不是可用的目录" };
   }
-  if (normalizeForCompare(fromReal) === normalizeForCompare(toReal)) {
+  if (normalizeCompareKey(fromReal) === normalizeCompareKey(toReal)) {
     return { ok: false, message: "目标目录与当前数据目录相同" };
   }
-  if (isNestedPath(fromReal, toReal)) {
+  if (isInside(fromReal, toReal)) {
     return { ok: false, message: "不能迁移到当前数据目录的子目录" };
   }
-  if (isNestedPath(toReal, fromReal)) {
+  if (isInside(toReal, fromReal)) {
     return { ok: false, message: "不能迁移到当前数据目录的上级目录" };
   }
-  if (await pathExists(join(toReal, "workbench.sqlite"))) {
-    return { ok: false, message: "目标目录已存在工作台数据（workbench.sqlite），请选择空目录或仅切换目录" };
+  if (await pathExists(join(toReal, DATABASE_FILE))) {
+    return { ok: false, message: `目标目录已存在工作台数据（${DATABASE_FILE}），请选择空目录或仅切换目录` };
   }
 
   let staging: string | undefined;
   const placed: string[] = [];
   try {
-    const log = await stat(join(fromReal, MIGRATE_DATABASE + "-wal")).catch((error: NodeJS.ErrnoException) => {
+    const log = await stat(join(fromReal, DATABASE_FILE + "-wal")).catch((error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT") return null;
       throw error;
     });
@@ -182,18 +155,18 @@ export async function migrateDataDir(fromDir: string, toDir: string, io?: CopyIo
     }
     const files: { path: string; size: number }[] = [];
     const tops: string[] = [];
-    for (const name of MIGRATE_FILES) {
+    for (const name of [...SETTINGS_FILES, RESTORE_REPORT_FILE]) {
       if (!(await pathExists(join(fromReal, name)))) continue;
       files.push({ path: name, size: (await stat(join(fromReal, name))).size });
       tops.push(name);
     }
-    if (await pathExists(join(fromReal, "blobs"))) {
-      files.push(...await listAttachments(fromReal, "blobs"));
-      tops.push("blobs");
+    if (await pathExists(join(fromReal, ATTACHMENTS_DIR))) {
+      files.push(...await listAttachments(fromReal, ATTACHMENTS_DIR));
+      tops.push(ATTACHMENTS_DIR);
     }
-    if (await pathExists(join(fromReal, MIGRATE_DATABASE))) {
-      files.push({ path: MIGRATE_DATABASE, size: (await stat(join(fromReal, MIGRATE_DATABASE))).size });
-      tops.push(MIGRATE_DATABASE);
+    if (await pathExists(join(fromReal, DATABASE_FILE))) {
+      files.push({ path: DATABASE_FILE, size: (await stat(join(fromReal, DATABASE_FILE))).size });
+      tops.push(DATABASE_FILE);
     }
     for (const name of tops) {
       if (await pathExists(join(toReal, name))) throw new Error(`目标目录已存在 ${name}`);
@@ -203,7 +176,7 @@ export async function migrateDataDir(fromDir: string, toDir: string, io?: CopyIo
     staging = await createStaging(toReal, MIGRATE_STAGING, "migrate");
     const data = join(staging, "data");
     await mkdir(data);
-    if (tops.includes("blobs")) await mkdir(join(data, "blobs"));
+    if (tops.includes(ATTACHMENTS_DIR)) await mkdir(join(data, ATTACHMENTS_DIR));
     for (const file of files) {
       await mkdir(dirname(join(data, file.path)), { recursive: true });
       await copyVerified(join(fromReal, file.path), join(data, file.path));

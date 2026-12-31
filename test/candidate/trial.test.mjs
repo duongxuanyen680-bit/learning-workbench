@@ -2,14 +2,14 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { cp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { test } from "node:test";
-import {
-  assertReleased, call, candidateSandbox, createPage, pageTitles, pointerOf, pointTo, recovery, retryOpen, shell, treeDigest,
-} from "../../scripts/candidate-helpers.mjs";
-import { packagedApp, resolveKaoyanRepo } from "../../scripts/desktop-session.mjs";
-import { boundBody, verifyFixture } from "../../scripts/kaoyan-test.mjs";
+import { assertReleased, candidateSandbox, pageTitles, pointerOf, pointTo, recovery, retryOpen } from "../helpers/candidate-suite.mjs";
+import { call, recordsIn, waitForShell } from "../helpers/desktop-suite.mjs";
+import { fileDigests } from "../helpers/files.mjs";
+import { packagedApp } from "../../scripts/desktop-session.mjs";
+import { bindKaoyan, boundBody, seedKaoyanWorkspace, verifyFixture } from "../helpers/kaoyan.mjs";
 import { textPdf } from "../../scripts/pdf-text-fixture.mjs";
 
 assert.ok(packagedApp, "请通过 npm run test:candidate 运行");
@@ -22,23 +22,23 @@ function pick(digests, names) {
 test("A1 陌生目录：打开、重建镜像、关闭和重开后手工文件不变", async () => {
   const userData = await box.dir("a1-user");
   const data = await box.dir("a1 我的 资料");
-  const manual = ["mirror/pages/手记.md", "mirror/databases/旧表.csv", "mirror/databases/photos/keep.txt", "说明.txt"].map(path.normalize);
+  const manual = ["mirror/pages/手记.md", "mirror/databases/旧表.csv", "mirror/databases/photos/keep.txt", "说明.txt"];
   for (const name of manual) {
     await mkdir(path.dirname(path.join(data, name)), { recursive: true });
     await writeFile(path.join(data, name), "手工内容 " + name);
   }
-  const before = await treeDigest(data);
+  const before = await fileDigests(data);
   assert.deepEqual(Object.keys(before).sort(), [...manual].sort());
   await pointTo(userData, data);
 
   for (let round = 0; round < 2; round++) {
     const session = await box.launch(userData);
-    await shell(session.page);
-    await createPage(session.page, "镜像页 " + round);
+    await waitForShell(session.page);
+    await recordsIn(session.page).createPage({ title: "镜像页 " + round });
     const rebuilt = await call(session.page, "/api/desktop/workspace/mirror/rebuild", "POST", {});
     assert.equal(rebuilt.status, 200, rebuilt.text);
     await session.close();
-    const files = await treeDigest(data);
+    const files = await fileDigests(data);
     assert.deepEqual(pick(files, manual), before);
     assert.ok(Object.keys(files).some((name) => name.endsWith(".md") && !manual.includes(name)), "应生成新镜像");
   }
@@ -60,8 +60,8 @@ test("A1 盘符移除后保留原指针，盘符恢复后可重试打开", async
   await pointTo(userData, data);
 
   let session = await box.launch(userData);
-  await shell(session.page);
-  await createPage(session.page, "移动盘笔记");
+  await waitForShell(session.page);
+  await recordsIn(session.page).createPage({ title: "移动盘笔记" });
   await session.close();
 
   disconnect();
@@ -96,11 +96,11 @@ test("A3 数据库被独占或目录不可写时进入恢复窗口，原件不�
   const database = path.join(data, "workbench.sqlite");
   await pointTo(userData, data);
   let session = await box.launch(userData);
-  await shell(session.page);
-  await createPage(session.page, "占用前笔记");
+  await waitForShell(session.page);
+  await recordsIn(session.page).createPage({ title: "占用前笔记" });
   await session.close();
   await assertReleased(data);
-  const before = await treeDigest(data);
+  const before = await fileDigests(data);
 
   const release = await holdExclusively(database);
   try {
@@ -110,19 +110,19 @@ test("A3 数据库被独占或目录不可写时进入恢复窗口，原件不�
   } finally {
     await release();
   }
-  assert.deepEqual(pick(await treeDigest(data), Object.keys(before)), before);
+  assert.deepEqual(pick(await fileDigests(data), Object.keys(before)), before);
   let page = await retryOpen(session);
   assert.ok((await pageTitles(page)).includes("占用前笔记"));
   await session.close();
   await assertReleased(data);
 
-  const settled = await treeDigest(data);
+  const settled = await fileDigests(data);
   const allow = () => execFileSync("icacls.exe", [data, "/remove:d", "*S-1-1-0"], { stdio: "ignore" });
   execFileSync("icacls.exe", [data, "/deny", "*S-1-1-0:(OI)(CI)(WD,AD)"], { stdio: "ignore" });
   t.after(allow);
   session = await box.launch(userData);
   await recovery(session.page, ["permission-denied"]);
-  assert.deepEqual(await treeDigest(data), settled);
+  assert.deepEqual(await fileDigests(data), settled);
   allow();
   page = await retryOpen(session);
   assert.ok((await pageTitles(page)).includes("占用前笔记"));
@@ -134,12 +134,12 @@ test("A3 损坏的数据库进入恢复窗口，退出后无残留进程和写�
   const userData = await box.dir("a3-bad-user");
   const data = await box.dir("a3-bad-data");
   await writeFile(path.join(data, "workbench.sqlite"), "NOT_A_VALID_SQLITE_FILE");
-  const before = await treeDigest(data);
+  const before = await fileDigests(data);
   await pointTo(userData, data);
   const session = await box.launch(userData);
   await recovery(session.page, ["corrupt-db"]);
   await session.close();
-  assert.deepEqual(await treeDigest(data), before);
+  assert.deepEqual(await fileDigests(data), before);
   await assertReleased(data);
 });
 
@@ -155,11 +155,11 @@ test("A4 超过 200 页和 20 MiB 附件：备份、恢复到新目录、编辑�
   const target = await box.dir("a4 恢复后");
   const missingLedger = path.join(box.base, "no-ledger");
   await pointTo(userData, data);
-  await writeFile(path.join(data, "kaoyan-config.json"), JSON.stringify({ profilePath: path.join(missingLedger, "profile.json"), skillsRoot: missingLedger }));
+  await bindKaoyan(data, { profilePath: path.join(missingLedger, "profile.json"), skillsRoot: missingLedger });
 
   let session = await box.launch(userData);
   let { page } = session;
-  await shell(page);
+  await waitForShell(page);
   const fileId = await page.evaluate(async (head) => {
     for (let index = 0; index < 205; index++) {
       const made = await fetch("/api/pages", { method: "POST", body: JSON.stringify({ title: "页 " + index }) });
@@ -214,15 +214,15 @@ test("A4 超过 200 页和 20 MiB 附件：备份、恢复到新目录、编辑�
   await page.evaluate(() => { void window.workbenchDesktop.openRestored(); });
   await page.waitForFunction((name) => window.workbenchDesktop.getStartupState().then((state) => state.dataDir?.endsWith(name)), path.basename(target));
   await page.waitForLoadState("domcontentloaded");
-  await shell(page);
+  await waitForShell(page);
   assert.equal((await pageTitles(page)).filter((title) => /^页 \d+$/.test(title)).length, 205);
   assert.deepEqual(await digest(page), attachment);
-  await createPage(page, "恢复后编辑");
+  await recordsIn(page).createPage({ title: "恢复后编辑" });
   await session.close();
 
   session = await box.launch(userData);
   ({ page } = session);
-  await shell(page);
+  await waitForShell(page);
   assert.ok((await pageTitles(page)).includes("恢复后编辑"));
   assert.deepEqual(await digest(page), attachment);
   await session.close();
@@ -230,7 +230,7 @@ test("A4 超过 200 页和 20 MiB 附件：备份、恢复到新目录、编辑�
   // 回退：改回原目录，原库仍可打开，且不含恢复后的编辑。
   await pointTo(userData, data);
   session = await box.launch(userData);
-  await shell(session.page);
+  await waitForShell(session.page);
   const original = await pageTitles(session.page);
   assert.equal(original.length, 205);
   assert.ok(!original.includes("恢复后编辑"));
@@ -238,35 +238,23 @@ test("A4 超过 200 页和 20 MiB 附件：备份、恢复到新目录、编辑�
 });
 
 test("B1 宿主环境指向 B、设置选 A：查看、写回、重复提交、重启只影响 A", async () => {
-  const skills = resolveKaoyanRepo();
-  const seed = async (name) => {
-    const workspace = await box.dir(name);
-    execFileSync("python", ["-B", "-c", [
-      "import sys", "sys.path.insert(0, sys.argv[1])", "import test_dashboard as t", "from pathlib import Path",
-      "t.seed_full_workspace(Path(sys.argv[2]))",
-    ].join("\n"), path.join(skills, "skills", "kaoyan-dashboard", "scripts"), workspace], {
-      env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1", PYTHONUTF8: "1" }, cwd: box.base,
-    });
-    await rm(path.join(workspace, "data/vocab/.grade-pending"), { recursive: true, force: true });
-    return workspace;
-  };
-  const a = await seed("b1 台账A/ws");
-  const b = await seed("b1 台账B/ws");
+  const { workspace: a, profilePath: profileA } = await seedKaoyanWorkspace(await box.dir("b1 台账A/ws"));
+  const { workspace: b, profilePath: profileB } = await seedKaoyanWorkspace(await box.dir("b1 台账B/ws"));
   const vocabB = path.join(b, "data/vocab/vocab.csv");
   await writeFile(vocabB, (await readFile(vocabB, "utf8")).replace("obscure", "other"));
-  const beforeB = await treeDigest(b);
+  const beforeB = await fileDigests(b);
 
   const userData = await box.dir("b1-user");
   const data = await box.dir("b1-data");
   await pointTo(userData, data);
-  await writeFile(path.join(data, "kaoyan-config.json"), JSON.stringify({ profilePath: path.join(a, "profile.json"), skillsRoot: skills }));
-  const env = { KAOYAN_PROFILE: path.join(b, "profile.json"), KAOYAN_VOCAB_DATA_DIR: path.dirname(vocabB) };
+  await bindKaoyan(data, { profilePath: profileA });
+  const env = { KAOYAN_PROFILE: profileB, KAOYAN_VOCAB_DATA_DIR: path.dirname(vocabB) };
   const words = (model) => model.tables.vocab.map((row) => row.title);
   const grade = { records: [{ word: "obscure", result: "uncertain", session_id: "wo08", phase: "first", quiz_type: "meaning", answer: "", expected: "", error_type: "" }] };
 
   let session = await box.launch(userData, env);
   let { page } = session;
-  await shell(page);
+  await waitForShell(page);
   let model = (await call(page, "/api/kaoyan/model")).body;
   assert.ok(words(model).includes("obscure") && !words(model).includes("other"));
   const readOnly = await call(page, "/api/kaoyan/actions/vocab-grade", "POST", await boundBody(page, grade));
@@ -280,12 +268,12 @@ test("B1 宿主环境指向 B、设置选 A：查看、写回、重复提交、�
 
   session = await box.launch(userData, env);
   ({ page } = session);
-  await shell(page);
+  await waitForShell(page);
   const reopened = (await call(page, "/api/kaoyan/model")).body;
   assert.equal(reopened.input_hash, model.input_hash);
   assert.equal(reopened.binding.writable, false, "重启后默认只读");
   await session.close();
   const log = await readFile(path.join(a, "data/vocab/review_log.csv"), "utf8");
   assert.equal(log.split("wo08").length, 2);
-  assert.deepEqual(await treeDigest(b), beforeB);
+  assert.deepEqual(await fileDigests(b), beforeB);
 });

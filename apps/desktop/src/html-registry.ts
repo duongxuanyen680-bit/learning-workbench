@@ -1,38 +1,13 @@
+import type { HtmlAuthMode, HtmlAuthorizationPatch, HtmlEntry, HtmlEntryKind, HtmlEntryView } from "@workbench/desktop-contract";
+import { HTML_REGISTRY_FILE } from "@workbench/local-runtime/data-files";
+import { isInside, normalizeCompareKey } from "@workbench/local-runtime/paths";
 import { replaceFile } from "@workbench/local-runtime/workspace-files";
 import { randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, relative, resolve, sep } from "node:path";
 
-export const HTML_REGISTRY_FILE = "html-registry.json";
 
-export type HtmlEntryKind = "file" | "directory";
-export type HtmlAuthMode = "file-only" | "companion-assets" | "directory";
-
-export interface HtmlEntry {
-  id: string;
-  kind: HtmlEntryKind;
-  path: string;
-  title: string;
-  group: string;
-  favorite: boolean;
-  authMode: HtmlAuthMode;
-  allowedFiles: string[];
-  assetsDir: string | null;
-  allowDataAssets: boolean;
-  allowForms: boolean;
-  legacyAuthPending: boolean;
-}
-
-export interface HtmlAuthorizationPatch {
-  mode?: "file-only" | "companion-assets";
-  allowedFiles?: string[];
-  assetsDir?: string | null;
-  allowDataAssets?: boolean;
-  allowForms?: boolean;
-  confirmLegacy?: boolean;
-}
-
-export interface HtmlRelocateInput {
+interface HtmlRelocateInput {
   path: string;
   trustConfirmed: boolean;
 }
@@ -41,17 +16,12 @@ type EntryChangeResult<Code extends string> =
   | { ok: true; entry: HtmlEntryView }
   | { ok: false; code: "NOT_FOUND" | "INVALID_PATH" | Code; message: string };
 
-export interface HtmlEntryView extends HtmlEntry {
-  files: string[];
-  missing: boolean;
-}
-
-export interface HtmlRegistryReadResult {
+interface HtmlRegistryReadResult {
   entries: HtmlEntry[];
   error: string | null;
 }
 
-export interface ValidatedEntryPath {
+interface ValidatedEntryPath {
   kind: HtmlEntryKind;
   path: string;
   defaultTitle: string;
@@ -63,13 +33,9 @@ export function htmlRegistryPath(dataDir: string): string {
   return resolve(dataDir, HTML_REGISTRY_FILE);
 }
 
-export function isHtmlFileName(name: string): boolean {
+function isHtmlFileName(name: string): boolean {
   const ext = extname(name).toLowerCase();
   return ext === ".html" || ext === ".htm";
-}
-
-export function whitelistRootOf(entry: HtmlEntry): string {
-  return entry.path;
 }
 
 export function isFilesystemRoot(dirPath: string): boolean {
@@ -77,21 +43,11 @@ export function isFilesystemRoot(dirPath: string): boolean {
   return dirname(absolute) === absolute;
 }
 
-export function normalizeComparePath(p: string): string {
-  const path = p.replace(/^\\\\\?\\UNC\\/i, "\\\\").replace(/^\\\\\?\\/, "");
-  return process.platform === "win32" ? path.toLowerCase() : path;
-}
-
-export function escapesRoot(root: string, target: string): boolean {
-  const rel = relative(normalizeComparePath(root), normalizeComparePath(target));
-  return rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel);
-}
-
 function isAbsolutePath(value: unknown): value is string {
   return typeof value === "string" && value.trim() !== "" && isAbsolute(value);
 }
 
-export async function validateEntryPath(
+async function validateEntryPath(
   candidate: unknown,
   expectedKind?: HtmlEntryKind,
 ): Promise<ValidatedEntryPath | null> {
@@ -254,7 +210,7 @@ async function scanDirectoryHtmlFiles(
     let info;
     try {
       realTarget = await realpath(candidate);
-      if (escapesRoot(realRoot, realTarget)) {
+      if (!isInside(realRoot, realTarget)) {
         continue;
       }
       info = await stat(realTarget);
@@ -274,7 +230,7 @@ async function scanDirectoryHtmlFiles(
   }
 }
 
-export async function describeHtmlEntry(entry: HtmlEntry): Promise<HtmlEntryView> {
+async function describeHtmlEntry(entry: HtmlEntry): Promise<HtmlEntryView> {
   if (entry.kind === "file") {
     try {
       const info = await stat(entry.path);
@@ -292,7 +248,7 @@ export async function describeHtmlEntry(entry: HtmlEntry): Promise<HtmlEntryView
     realRoot = await realpath(entry.path);
     const info = await stat(realRoot);
     if (!info.isDirectory() || isFilesystemRoot(realRoot) ||
-        normalizeComparePath(realRoot) !== normalizeComparePath(entry.path)) {
+        normalizeCompareKey(realRoot) !== normalizeCompareKey(entry.path)) {
       return { ...entry, files: [], missing: true };
     }
   } catch {
@@ -328,7 +284,7 @@ async function validateCompanionFiles(paths: string[]): Promise<string[] | null>
       if (!isAbsolutePath(path)) return null;
       const real = await realpath(path);
       if (!(await stat(real)).isFile()) return null;
-      files.set(normalizeComparePath(real), real);
+      files.set(normalizeCompareKey(real), real);
     }
   } catch {
     return null;

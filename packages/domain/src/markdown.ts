@@ -1,24 +1,13 @@
-import { ROW_ID_PATTERN, ValidationError, parsePageTitle, parseRowId } from "./index";
-import { MAX_IMPORT_TEXT_BYTES, importTextByteLength } from "./csv";
+import { siblingsOf, type BlockTree, type PlacedBlock } from "./block-tree";
+import { isFileBlockType } from "./files";
+import { MAX_IMPORT_TEXT_BYTES } from "./csv";
+import { ValidationError } from "./errors";
+import { ROW_ID_PATTERN, parseRowId } from "./ids";
+import { parsePageTitle } from "./pages";
+import { readRecord, utf8ByteLength } from "./values";
 
 export const MAX_MARKDOWN_REQUEST_BYTES = 2_000_000;
 const MAX_MARKDOWN_BLOCKS = 500;
-
-export type MarkdownSourceBlock = {
-  id: string;
-  parentBlockId: string | null;
-  sortKey: string;
-  type: string;
-  props: Record<string, unknown>;
-  content: unknown;
-};
-
-export type MarkdownDraft = {
-  type: string;
-  props: Record<string, unknown>;
-  content: unknown;
-  children: MarkdownDraft[];
-};
 
 type InlineText = { type: "text"; text: string; styles: Record<string, true> };
 type InlineLink = { type: "link"; href: string; content: InlineText[] };
@@ -39,46 +28,19 @@ const HEADING_LINE = /^(#{1,3}) (.+)$/;
 const FILE_LINE = /^\[([^\]\r\n]+)\]\(file:([A-Za-z0-9_-]{1,80})\)$/;
 
 export function parseMarkdownImport(value: unknown): { markdown: string; parentId: string | null } {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new ValidationError("Invalid import");
-  }
-  const body = value as Record<string, unknown>;
+  const body = readRecord(value, "Invalid import");
   if (typeof body.markdown !== "string" || !("parentId" in body)) {
     throw new ValidationError("Invalid import");
   }
-  if (importTextByteLength(body.markdown) > MAX_IMPORT_TEXT_BYTES) {
+  if (utf8ByteLength(body.markdown) > MAX_IMPORT_TEXT_BYTES) {
     throw new ValidationError("Import is too large");
   }
   const parentId = body.parentId === null ? null : parseRowId(body.parentId);
   return { markdown: body.markdown, parentId };
 }
 
-export function pageToMarkdown(title: string, blocks: readonly MarkdownSourceBlock[]): string {
-  const byParent = new Map<string, MarkdownSourceBlock[]>();
-  for (const block of blocks) {
-    const key = block.parentBlockId ?? "";
-    const list = byParent.get(key) ?? [];
-    list.push(block);
-    byParent.set(key, list);
-  }
-  for (const list of byParent.values()) {
-    list.sort((left, right) => {
-      if (left.sortKey < right.sortKey) {
-        return -1;
-      }
-      if (left.sortKey > right.sortKey) {
-        return 1;
-      }
-      if (left.id < right.id) {
-        return -1;
-      }
-      if (left.id > right.id) {
-        return 1;
-      }
-      return 0;
-    });
-  }
-  const childrenOf = (id: string | null): MarkdownSourceBlock[] => byParent.get(id ?? "") ?? [];
+export function pageToMarkdown(title: string, blocks: readonly PlacedBlock[]): string {
+  const childrenOf = siblingsOf(blocks);
   const chunks: string[] = [];
   for (const block of childrenOf(null)) {
     for (const chunk of renderChunks(block, childrenOf)) {
@@ -94,8 +56,8 @@ export function pageToMarkdown(title: string, blocks: readonly MarkdownSourceBlo
   return `# ${safeTitle}\n\n${chunks.join("\n\n")}\n`;
 }
 
-export function markdownToPage(markdown: string): { title: string; blocks: MarkdownDraft[] } {
-  if (importTextByteLength(markdown) > MAX_IMPORT_TEXT_BYTES) {
+export function markdownToPage(markdown: string): { title: string; blocks: BlockTree[] } {
+  if (utf8ByteLength(markdown) > MAX_IMPORT_TEXT_BYTES) {
     throw new ValidationError("Import is too large");
   }
   let source = markdown;
@@ -122,8 +84,8 @@ export function markdownToPage(markdown: string): { title: string; blocks: Markd
 }
 
 function renderChunks(
-  block: MarkdownSourceBlock,
-  childrenOf: (id: string | null) => MarkdownSourceBlock[],
+  block: PlacedBlock,
+  childrenOf: (id: string | null) => PlacedBlock[],
 ): string[] {
   if (block.type === "columnList" || block.type === "column") {
     return childrenOf(block.id).flatMap((child) => renderChunks(child, childrenOf));
@@ -135,9 +97,9 @@ function renderChunks(
 }
 
 function renderList(
-  block: MarkdownSourceBlock,
+  block: PlacedBlock,
   depth: number,
-  childrenOf: (id: string | null) => MarkdownSourceBlock[],
+  childrenOf: (id: string | null) => PlacedBlock[],
 ): string {
   const indent = depth === 0 ? "" : "  ";
   const lines = [`${indent}${marker(block)}${renderInline(block.content)}`];
@@ -151,7 +113,7 @@ function renderList(
   return lines.join("\n");
 }
 
-function spill(block: MarkdownSourceBlock, childrenOf: (id: string | null) => MarkdownSourceBlock[]): string[] {
+function spill(block: PlacedBlock, childrenOf: (id: string | null) => PlacedBlock[]): string[] {
   const lines = [visibleLine(block)];
   for (const child of childrenOf(block.id)) {
     lines.push(...spill(child, childrenOf));
@@ -159,7 +121,7 @@ function spill(block: MarkdownSourceBlock, childrenOf: (id: string | null) => Ma
   return lines;
 }
 
-function visibleLine(block: MarkdownSourceBlock): string {
+function visibleLine(block: PlacedBlock): string {
   if (isList(block.type) || block.type === "paragraph" || block.type === "callout" || block.type === "toggleListItem" || block.type === "quote" || block.type === "heading") {
     return renderInline(block.content);
   }
@@ -169,7 +131,7 @@ function visibleLine(block: MarkdownSourceBlock): string {
   return renderLeaf(block);
 }
 
-function renderLeaf(block: MarkdownSourceBlock): string {
+function renderLeaf(block: PlacedBlock): string {
   if (block.type === "heading") {
     const level = block.props.level === 2 ? "##" : block.props.level === 3 ? "###" : "#";
     return `${level} ${renderInline(block.content)}`;
@@ -192,7 +154,7 @@ function renderLeaf(block: MarkdownSourceBlock): string {
   if (block.type === "databaseBlock") {
     return "数据库";
   }
-  if (block.type === "imageBlock" || block.type === "fileBlock" || block.type === "pdfBlock") {
+  if (isFileBlockType(block.type)) {
     const name = typeof block.props.name === "string" ? block.props.name : "";
     const fileId = typeof block.props.fileId === "string" ? block.props.fileId : "";
     return `[${name}](file:${fileId})`;
@@ -212,7 +174,7 @@ function tableText(content: unknown): string {
     .join("\n");
 }
 
-function marker(block: MarkdownSourceBlock): string {
+function marker(block: PlacedBlock): string {
   if (block.type === "checkListItem") {
     return block.props.checked === true ? "- [x] " : "- [ ] ";
   }
@@ -292,12 +254,12 @@ function wrapStyles(text: string, styles: unknown): string {
   return out;
 }
 
-function parseBlocks(body: string): MarkdownDraft[] {
+function parseBlocks(body: string): BlockTree[] {
   const lines = body.split("\n");
-  const blocks: MarkdownDraft[] = [];
+  const blocks: BlockTree[] = [];
   const counter = { n: 0 };
   let index = 0;
-  const take = (block: MarkdownDraft): MarkdownDraft => {
+  const take = (block: BlockTree): BlockTree => {
     counter.n += 1;
     if (counter.n > MAX_MARKDOWN_BLOCKS) {
       throw new ValidationError("Too many blocks");
@@ -385,7 +347,7 @@ function parseBlocks(body: string): MarkdownDraft[] {
     }
     const listed = parseListLine(line);
     if (listed && listed.depth === 0) {
-      let parent: MarkdownDraft | null = null;
+      let parent: BlockTree | null = null;
       while (index < lines.length) {
         const current = lines[index] ?? "";
         if (current === "") {
@@ -414,7 +376,7 @@ function parseBlocks(body: string): MarkdownDraft[] {
   return blocks;
 }
 
-function listDraft(item: ListParsed): MarkdownDraft {
+function listDraft(item: ListParsed): BlockTree {
   if (item.kind === "check") {
     return { type: "checkListItem", props: { checked: item.checked }, content: parseInline(item.text), children: [] };
   }

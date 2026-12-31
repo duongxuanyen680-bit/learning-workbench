@@ -6,13 +6,17 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./data-files": "./src/data-files.ts",
+    "./paths": "./src/paths.ts",
+    "./testing": "./src/testing/index.ts",
     "./verified-copy": "./src/verified-copy.ts",
     "./workspace-files": "./src/workspace-files.ts"
   },
   "dependencies": {
     "@cloudflare/workers-types": "4.20250718.0",
     "@workbench/dal": "*",
+    "@workbench/desktop-contract": "*",
     "@workbench/domain": "*",
-    "@workbench/modules": "*"
+    "@workbench/worker": "*"
   }
 }

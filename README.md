@@ -108,6 +108,6 @@ node node_modules/electron/install.js
 npm run desktop
 ```
 
-运行 `npm run build` 做类型检查和构建。Windows x64 便携包用 `npm run pack:win` 生成，压缩步骤还需要 Python。Linux x64 构建用于开发测试。更多信息见[打包说明](docs/WINDOWS-PACKAGING.md)和[试用验收](docs/TRIAL-ACCEPTANCE.md)。
+运行 `npm run build` 做类型检查和构建。Windows x64 便携包用 `npm run pack:win` 生成，压缩步骤还需要 Python。Linux x64 构建用于开发测试。更多信息见[代码结构](docs/ARCHITECTURE.md)、[打包说明](docs/WINDOWS-PACKAGING.md)和[试用验收](docs/TRIAL-ACCEPTANCE.md)。
 
 </details>

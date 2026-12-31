@@ -1,9 +1,10 @@
+import { KAOYAN_PENDING_FILE } from "@workbench/local-runtime/data-files";
+import type { KaoyanActionId, KaoyanConfig } from "@workbench/desktop-contract";
 import { createHash, randomUUID } from "node:crypto";
 import { readFile, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { mapCliFailure, runKaoyanAction, subjectForAction, type CliInvocation, type KaoyanActionId } from "./kaoyan-actions";
+import { mapCliFailure, runKaoyanAction, subjectForAction, type CliInvocation } from "./kaoyan-actions";
 import type { KaoyanBridge, KaoyanBridgeResult } from "./kaoyan-bridge";
-import type { KaoyanConfig } from "./kaoyan-config";
 
 type Snapshot = Extract<KaoyanBridgeResult, { state: "ok" }>;
 type Check = { action: KaoyanActionId; body: Record<string, unknown> };
@@ -61,7 +62,7 @@ export class KaoyanWriteback {
   }
 
   private get file(): string {
-    return join(this.dataDir, "kaoyan-pending.json");
+    return join(this.dataDir, KAOYAN_PENDING_FILE);
   }
 
   private async pending(): Promise<Pending | null> {

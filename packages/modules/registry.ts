@@ -5,7 +5,6 @@ export const registry: readonly Manifest[] = [
     id: asModuleId("sample.ping"),
     version: 1,
     title: "样例",
-    migrations: [],
   },
 ];
 

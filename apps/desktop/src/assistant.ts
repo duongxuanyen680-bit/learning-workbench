@@ -1,7 +1,8 @@
+import { DESKTOP_CHANNELS, type AgentState, type BackupStatus, type SetupReport } from "@workbench/desktop-contract";
 import { app, clipboard, dialog, type BrowserWindow } from "electron";
 import { dirname, join } from "node:path";
 import type { LocalRuntime } from "@workbench/local-runtime";
-import type { BackupService, BackupStatus } from "./backup-service";
+import type { BackupService } from "./backup-service";
 import type { KaoyanService } from "./kaoyan-api";
 import { readRecentRecoveryLog } from "./recovery-log";
 import { connectKaoyan } from "./quick-setup";
@@ -23,7 +24,9 @@ const prompt = [
   "准备好后再调用 workbench_setup。不要上传资料、启用写回或恢复备份。",
 ].join("\n");
 
-function health(runtime: LocalRuntime, status: BackupStatus) {
+type Health = Omit<SetupReport, "kaoyan"> & { workspace: "ready"; lastBackup: string | null };
+
+function health(runtime: LocalRuntime, status: BackupStatus): Health {
   const latest = status.backups.find((item) => item.state === "ok" && item.workspaceId === runtime.workspaceId);
   const mirror = runtime.getMirrorStatus();
   return {
@@ -102,7 +105,7 @@ export function createAssistant(userData: string, dist: string, host: Host) {
           Object.assign(result, health(runtime, status));
         }
         const win = host.window();
-        if (win && !win.isDestroyed()) win.webContents.send("workbench:setup:changed", result);
+        if (win && !win.isDestroyed()) win.webContents.send(DESKTOP_CHANNELS.setupChanged, result);
       }
       return result;
     } catch {
@@ -112,7 +115,7 @@ export function createAssistant(userData: string, dist: string, host: Host) {
     }
   }
 
-  async function access(action: unknown) {
+  async function access(action: unknown): Promise<AgentState> {
     const state = (message?: string, error?: string) => ({ enabled: channel.enabled, message, error });
     if (action === "status") return state();
     if (action === "prompt") {
@@ -151,7 +154,8 @@ export function createAssistant(userData: string, dist: string, host: Host) {
   }
 
   return {
-    access, setup: () => run("workbench_setup", false),
+    access,
+    setup: () => run("workbench_setup", false) as Promise<SetupReport | { error: string }>,
     resume: () => channel.resume().catch(() => undefined),
     stop: () => channel.stop(),
   };

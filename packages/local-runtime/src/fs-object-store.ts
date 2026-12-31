@@ -1,6 +1,7 @@
 import { replaceFile, serializeFile } from "./workspace-files";
 import { mkdir, readFile, realpath, rm, stat } from "node:fs/promises";
-import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, resolve } from "node:path";
+import { isInside } from "./paths";
 import type { ObjectStore, StoredObject } from "@workbench/domain";
 
 function invalidKey(key: string): Error {
@@ -19,11 +20,6 @@ function decodeOnce(key: string): string {
   }
 }
 
-function escapes(root: string, target: string): boolean {
-  const rel = relative(root, target);
-  return rel === "" || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel);
-}
-
 export function resolveInside(root: string, key: string): string {
   if (typeof key !== "string" || key.length === 0) {
     throw invalidKey(key);
@@ -37,7 +33,7 @@ export function resolveInside(root: string, key: string): string {
     }
   }
   const target = resolve(root, key);
-  if (escapes(root, target)) {
+  if (!isInside(root, target)) {
     throw invalidKey(key);
   }
   return target;
@@ -58,7 +54,7 @@ async function assertNoSymlinkEscape(root: string, target: string, key: string):
     try {
       const real = await realpath(probe);
       const base = await realRoot(root);
-      if (real !== base && escapes(base, real)) {
+      if (real !== base && !isInside(base, real)) {
         throw invalidKey(key);
       }
       return;

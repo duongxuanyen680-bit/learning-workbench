@@ -1,0 +1,136 @@
+/* 颜色、动效等变量，以及不带类名的基础样式。DESIGN.md 的颜色以这里为准。 */
+:root {
+  color-scheme: light;
+  --page: #ffffff;
+  --ink: #000000;
+  --text: #1d1d1f;
+  --muted: #636366;
+  --side-bg: #f5f5f7;
+  --card: #f5f5f7;
+  --hover: #e8e8ed;
+  --line: #e5e5ea;
+  --float-bg: #ffffff;
+  --thumb: #ffffff;
+  --knob: #ffffff;
+  --track: #aeaeb2;
+  --scrim: rgba(0, 0, 0, 0.28);
+  --float: 0 0 0 0.5px rgba(0, 0, 0, 0.1), 0 2px 8px rgba(0, 0, 0, 0.05), 0 16px 40px rgba(0, 0, 0, 0.14);
+  --select: rgba(29, 29, 31, 0.12);
+  --tone-1: #3b6fe0;
+  --tone-2: #22a36b;
+  --tone-3: #e0663a;
+  --tone-4: #0f9a96;
+  --accent: var(--ink);
+  --on-accent: #ffffff;
+  --accent-ink: var(--ink);
+  --subject-brown: #6b3e22;
+  --subject-red: #b42318;
+  --subject-orange: #9a3412;
+  --subject-yellow: #7a4e00;
+  --subject-green: #1b5e20;
+  --subject-blue: #1d4e89;
+  --subject-gray: var(--muted);
+  --overdue: #9f1239;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans CJK SC", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+  --bar: 44px;
+  /* 真实阻尼弹簧的采样，由 motion.ts 的同一套公式算出。smooth 不回弹，snappy 只过冲一点。 */
+  --spring-smooth: linear(0, 0.048, 0.155, 0.282, 0.407, 0.521, 0.619, 0.701, 0.768, 0.821, 0.863, 0.896, 0.921, 0.941, 0.956, 0.967, 0.975, 0.982, 0.986, 0.99, 0.993, 0.995, 0.996, 0.997, 1);
+  --spring-snappy: linear(0, 0.047, 0.154, 0.288, 0.424, 0.551, 0.662, 0.753, 0.827, 0.883, 0.925, 0.955, 0.977, 0.991, 0.999, 1.004, 1.007, 1.008, 1.008, 1.007, 1.006, 1.005, 1.004, 1.003, 1);
+  --side: 220px;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --page: #161617;
+  --ink: #ffffff;
+  --text: #f5f5f7;
+  --muted: #aeaeb2;
+  --side-bg: #1f1f21;
+  --card: #232325;
+  --hover: #323235;
+  --line: #38383a;
+  --float-bg: #29292b;
+  --thumb: #5a5a5e;
+  --track: #636366;
+  --scrim: rgba(0, 0, 0, 0.5);
+  --float: 0 0 0 0.5px rgba(255, 255, 255, 0.14), 0 2px 8px rgba(0, 0, 0, 0.24), 0 16px 40px rgba(0, 0, 0, 0.48);
+  --select: rgba(255, 255, 255, 0.16);
+  --on-accent: #000000;
+  --subject-brown: #e2b089;
+  --subject-red: #ffb4ab;
+  --subject-orange: #ffb68a;
+  --subject-yellow: #f5d067;
+  --subject-green: #8fd49a;
+  --subject-blue: #a8c7fa;
+  --subject-gray: var(--muted);
+  --overdue: #ffb3c0;
+  --tone-1: #5f8ae8;
+  --tone-2: #2ea872;
+  --tone-3: #de6c38;
+  --tone-4: #1fa39e;
+}
+
+/* 脚本还没写上 data-theme 的那一瞬间，深色系统不闪白底。 */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+    color-scheme: dark;
+    --page: #161617;
+  }
+}
+
+* { box-sizing: border-box; }
+
+html {
+  scrollbar-width: thin;
+  scrollbar-color: var(--track) transparent;
+  -webkit-tap-highlight-color: transparent;
+}
+
+[hidden] { display: none !important; }
+
+html { background: var(--page); }
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  overflow-x: clip;
+  color: var(--text);
+  font: 15px/1.65 var(--sans);
+  background-color: var(--page);
+  -webkit-font-smoothing: antialiased;
+}
+
+button,
+a,
+summary,
+label { touch-action: manipulation; }
+
+::selection {
+  background: var(--select);
+  color: var(--text);
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent-ink);
+  outline-offset: 3px;
+  scroll-margin-top: calc(var(--bar) + 12px);
+  scroll-margin-bottom: 24px;
+}
+
+/* 输入框自己有边界，描边贴着它画。 */
+:is(input:not([type="checkbox"], [type="radio"]), select, textarea):focus-visible { outline-offset: 0; }
+
+.skip {
+  position: absolute;
+  left: 16px;
+  top: -48px;
+  z-index: 40;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--page);
+  color: var(--text);
+  text-decoration: none;
+}
+
+.skip:focus { top: 8px; }

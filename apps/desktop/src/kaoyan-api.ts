@@ -1,11 +1,17 @@
+import type { KaoyanConfig, KaoyanInspect } from "@workbench/desktop-contract";
+import { isRecord } from "@workbench/domain";
+import { jsonError } from "@workbench/local-runtime";
 import { KaoyanWriteback } from "./kaoyan-writeback";
-import type { KaoyanConfig, KaoyanConfigStore, KaoyanStatus } from "./kaoyan-config";
-import type { KaoyanBridge, KaoyanBridgeMethod, KaoyanBridgeResult } from "./kaoyan-bridge";
-import { invalidatePythonLaunchCache, parseActionRequest } from "./kaoyan-actions";
+import type { KaoyanConfigStore } from "./kaoyan-config";
+import type { KaoyanBridge, KaoyanBridgeMethod, KaoyanBridgeResult, WorkspaceInfo } from "./kaoyan-bridge";
+import { invalidatePythonLaunchCache } from "./kaoyan-process";
+import { parseActionRequest } from "./kaoyan-actions";
 
-function jsonError(status: number, code: string, message: string): Response {
-  return Response.json({ error: { code, message } }, { status });
-}
+type KaoyanStatus =
+  | { state: "unconfigured" }
+  | { state: "python-missing"; message: string }
+  | { state: "error"; message: string }
+  | { state: "ready"; inspect: KaoyanInspect; binding: WorkspaceInfo };
 
 async function readOptionalKnownHash(request: Request, url: URL): Promise<string | undefined> {
   const fromQuery = url.searchParams.get("knownHash")?.trim();
@@ -18,11 +24,9 @@ async function readOptionalKnownHash(request: Request, url: URL): Promise<string
   }
   try {
     const parsed: unknown = JSON.parse(text);
-    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
-      const raw = (parsed as Record<string, unknown>).knownHash;
-      if (typeof raw === "string" && raw.trim() !== "") {
-        return raw.trim();
-      }
+    const raw = isRecord(parsed) ? parsed.knownHash : undefined;
+    if (typeof raw === "string" && raw.trim() !== "") {
+      return raw.trim();
     }
   } catch {
     return undefined;
@@ -30,7 +34,7 @@ async function readOptionalKnownHash(request: Request, url: URL): Promise<string
   return undefined;
 }
 
-export interface KaoyanServiceDeps {
+interface KaoyanServiceDeps {
   config: KaoyanConfigStore;
   createBridge: () => KaoyanBridge;
   cliTimeoutMs?: number;

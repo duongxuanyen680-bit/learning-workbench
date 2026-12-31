@@ -1,0 +1,329 @@
+import {
+  REFUSALS,
+  pageToMarkdown,
+  markdownToPage,
+  ValidationError,
+  placeBlocks,
+  siblingsOf,
+  sortKeyBetween,
+  readBlockContent,
+  MAX_RECORD_JSON_BYTES,
+  fileBlockTypeOf,
+  fileReferenceAllowed,
+  isRecord,
+  type UserId,
+  type LivePage,
+  type UserData,
+  type PlacedBlock,
+  type BlockTree,
+} from "@workbench/domain";
+import { liveBlocks, copiedBlockStatements, blockPlainText, type StoredBlock } from "./blocks";
+import { getPage, siblingKey, LIVE_COLUMNS, livePage } from "./pages";
+import { asText, type Row } from "./rows";
+import { searchUpsert } from "./search";
+import { insertOnce, chunks } from "./statements";
+
+export async function pageMarkdown(db: D1Database, userId: UserId, pageId: string): Promise<{ markdown: string; filename: string } | null> {
+  const page = await getPage(db, userId, pageId);
+  if (!page) {
+    return null;
+  }
+  const blocks = await liveBlocks(db, userId, page.id);
+  return { markdown: pageToMarkdown(page.title, blocks.map(sourceBlock)), filename: page.title };
+}
+
+export function markdownMethods(db: D1Database, userId: UserId, now: () => number) {
+  return {
+    pageMarkdown: (pageId: string) => pageMarkdown(db, userId, pageId),
+
+    async importMarkdown(markdown: string, parentId: string | null, createKey: string | null): Promise<LivePage | null> {
+      const parsed = markdownToPage(markdown);
+      const resolved = await resolveBlockTrees(db, userId, parsed.blocks);
+      const storedKey = createKey === null ? null : `md:${createKey}`;
+      const existing = storedKey === null ? null : async () => {
+        const page = await plainPageForKey(db, userId, storedKey);
+        if (page && !(await markdownImportMatches(db, userId, page.id, parsed.title, parentId, resolved))) {
+          throw new ValidationError("Idempotency key was reused with a different import");
+        }
+        return page;
+      };
+      return insertOnce(existing, async () => {
+        const pageId = crypto.randomUUID();
+        const upper = await siblingKey(db, userId, pageId, parentId, null);
+        const sortKey = sortKeyBetween(upper, null);
+        const timestamp = now();
+        const stored = storedDrafts(resolved);
+        const insertPage = db
+          .prepare(
+            `INSERT INTO pages (
+               user_id, id, parent_id, position, title, icon, is_favorite, sort_key,
+               created_at, updated_at, version, create_key, origin_page_id
+             )
+             SELECT ?, ?, ?, 0, ?, NULL, 0, ?, ?, ?, 1, ?, NULL
+             WHERE ? IS NULL OR EXISTS (
+               SELECT 1 FROM pages WHERE user_id = ? AND id = ? AND deleted_at IS NULL AND database_id IS NULL
+             )
+             RETURNING ${LIVE_COLUMNS}`,
+          )
+          .bind(userId, pageId, parentId, parsed.title, sortKey, timestamp, timestamp, storedKey, parentId, userId, parentId);
+        const inserted = await db.batch<Row>([insertPage, ...copiedBlockStatements(db, userId, pageId, stored, timestamp)]);
+        const row = inserted[0]?.results[0];
+        if (!row) {
+          return null;
+        }
+        await db.batch([
+          searchUpsert(db, userId, "page", pageId, pageId, parsed.title),
+          ...stored.map((block) => searchUpsert(db, userId, "block", block.id, pageId, blockPlainText(block.contentJson))),
+        ]);
+        return livePage(row);
+      });
+    },
+  } satisfies Partial<UserData>;
+}
+
+function sourceBlock(block: StoredBlock): PlacedBlock {
+  let props: Record<string, unknown> = {};
+  let content: unknown = null;
+  try {
+    const stored = readBlockContent(JSON.parse(block.contentJson));
+    props = stored.props;
+    content = stored.content;
+  } catch {
+    content = null;
+  }
+  return {
+    id: block.id,
+    parentBlockId: block.parentBlockId,
+    sortKey: block.sortKey,
+    type: block.type,
+    props,
+    content,
+  };
+}
+
+function sameValue(left: unknown, right: unknown): boolean {
+  if (left === right) {
+    return true;
+  }
+  if (typeof left !== typeof right || left === null || right === null) {
+    return false;
+  }
+  if (Array.isArray(left) || Array.isArray(right)) {
+    if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) {
+      return false;
+    }
+    return left.every((item, index) => sameValue(item, right[index]));
+  }
+  if (typeof left === "object" && typeof right === "object") {
+    const leftRecord = left as Record<string, unknown>;
+    const rightRecord = right as Record<string, unknown>;
+    const keys = new Set([...Object.keys(leftRecord), ...Object.keys(rightRecord)]);
+    for (const key of keys) {
+      if (!sameValue(leftRecord[key], rightRecord[key])) {
+        return false;
+      }
+    }
+    return true;
+  }
+  return false;
+}
+
+function sameTree(left: readonly BlockTree[], right: readonly BlockTree[]): boolean {
+  if (left.length !== right.length) {
+    return false;
+  }
+  for (let index = 0; index < left.length; index += 1) {
+    const a = left[index];
+    const b = right[index];
+    if (!a || !b || a.type !== b.type || !sameValue(a.props, b.props) || !sameValue(a.content, b.content) || !sameTree(a.children, b.children)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function storedTree(blocks: readonly StoredBlock[]): BlockTree[] {
+  const placedUnder = siblingsOf(blocks.map(sourceBlock));
+  const childrenOf = (parentId: string | null): BlockTree[] =>
+    placedUnder(parentId).map(({ id, type, props, content }) => ({ type, props, content, children: childrenOf(id) }));
+  return childrenOf(null);
+}
+
+function blockContentJson(props: Record<string, unknown>, content: unknown): string {
+  const text = JSON.stringify({ props, content });
+  if (text === undefined || new TextEncoder().encode(text).byteLength > MAX_RECORD_JSON_BYTES) {
+    throw new ValidationError(REFUSALS.blockTooLarge);
+  }
+  return text;
+}
+
+function storedDrafts(drafts: readonly BlockTree[]): StoredBlock[] {
+  return placeBlocks(drafts).map(({ props, content, ...place }) => ({ ...place, contentJson: blockContentJson(props, content) }));
+}
+
+function textParagraph(name: string): BlockTree {
+  return { type: "paragraph", props: {}, content: [{ type: "text", text: name, styles: {} }], children: [] };
+}
+
+function collectFileIds(nodes: readonly BlockTree[], into: Set<string>): void {
+  for (const node of nodes) {
+    if (node.type === "fileLink" && typeof node.props.fileId === "string") {
+      into.add(node.props.fileId);
+    }
+    collectFileIds(node.children, into);
+  }
+}
+
+function mentionedPageId(item: Record<string, unknown>): string | null {
+  const pageId = item.type === "pageMention" && isRecord(item.props) ? item.props.pageId : null;
+  return typeof pageId === "string" ? pageId : null;
+}
+
+function collectMentionIds(value: unknown, into: Set<string>): void {
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      collectMentionIds(item, into);
+    }
+    return;
+  }
+  if (typeof value !== "object" || value === null) {
+    return;
+  }
+  const record = value as Record<string, unknown>;
+  const pageId = mentionedPageId(record);
+  if (pageId !== null) {
+    into.add(pageId);
+  }
+  for (const child of Object.values(record)) {
+    collectMentionIds(child, into);
+  }
+}
+
+function collectDraftMentions(nodes: readonly BlockTree[], into: Set<string>): void {
+  for (const node of nodes) {
+    collectMentionIds(node.content, into);
+    collectDraftMentions(node.children, into);
+  }
+}
+
+function rewriteMentionContent(value: unknown, live: ReadonlySet<string>): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => rewriteMentionContent(item, live));
+  }
+  if (typeof value !== "object" || value === null) {
+    return value;
+  }
+  const record = value as Record<string, unknown>;
+  const pageId = mentionedPageId(record);
+  if (pageId !== null && !live.has(pageId)) {
+    return { type: "text", text: `[page](page:${pageId})`, styles: {} };
+  }
+  const next: Record<string, unknown> = {};
+  for (const [key, child] of Object.entries(record)) {
+    next[key] = rewriteMentionContent(child, live);
+  }
+  return next;
+}
+
+function resolveDraftNode(
+  node: BlockTree,
+  files: ReadonlyMap<string, string>,
+  live: ReadonlySet<string>,
+): BlockTree {
+  if (node.type === "fileLink") {
+    const fileId = typeof node.props.fileId === "string" ? node.props.fileId : "";
+    const name = typeof node.props.name === "string" ? node.props.name : "";
+    const contentType = files.get(fileId);
+    if (contentType === undefined) {
+      return textParagraph(name);
+    }
+    const type = fileBlockTypeOf(contentType);
+    if (!fileReferenceAllowed(type, contentType)) {
+      return textParagraph(name);
+    }
+    return { type, props: { fileId, name, contentType }, content: null, children: [] };
+  }
+  return {
+    type: node.type,
+    props: node.props,
+    content: rewriteMentionContent(node.content, live),
+    children: node.children.map((child) => resolveDraftNode(child, files, live)),
+  };
+}
+
+async function idsIn(db: D1Database, userId: UserId, sql: string, ids: readonly string[]): Promise<Row[]> {
+  const rows: Row[] = [];
+  for (const group of chunks(ids, 40)) {
+    const marks = group.map(() => "?").join(", ");
+    const result = await db.prepare(sql.replace("IN (?)", `IN (${marks})`)).bind(userId, ...group).all<Row>();
+    rows.push(...result.results);
+  }
+  return rows;
+}
+
+async function resolveBlockTrees(db: D1Database, userId: UserId, nodes: readonly BlockTree[]): Promise<BlockTree[]> {
+  const fileIds = new Set<string>();
+  const mentionIds = new Set<string>();
+  collectFileIds(nodes, fileIds);
+  collectDraftMentions(nodes, mentionIds);
+  const files = new Map<string, string>();
+  const fileRows = await idsIn(
+    db,
+    userId,
+    "SELECT id, content_type FROM files WHERE user_id = ? AND status = 'ready' AND id IN (?)",
+    [...fileIds],
+  );
+  for (const row of fileRows) {
+    files.set(asText(row.id), asText(row.content_type));
+  }
+  const live = new Set<string>();
+  const pageRows = await idsIn(
+    db,
+    userId,
+    "SELECT id FROM pages WHERE user_id = ? AND deleted_at IS NULL AND id IN (?)",
+    [...mentionIds],
+  );
+  for (const row of pageRows) {
+    live.add(asText(row.id));
+  }
+  return nodes.map((node) => resolveDraftNode(node, files, live));
+}
+
+async function plainPageForKey(db: D1Database, userId: UserId, createKey: string): Promise<LivePage | null> {
+  const row = await db
+    .prepare(
+      `SELECT ${LIVE_COLUMNS}
+       FROM pages
+       WHERE user_id = ? AND create_key = ? AND database_id IS NULL AND deleted_at IS NULL AND is_template = 0`,
+    )
+    .bind(userId, createKey)
+    .first<Row>();
+  return row ? livePage(row) : null;
+}
+
+async function markdownImportMatches(
+  db: D1Database,
+  userId: UserId,
+  pageId: string,
+  title: string,
+  parentId: string | null,
+  drafts: readonly BlockTree[],
+): Promise<boolean> {
+  const row = await db
+    .prepare(
+      `SELECT ${LIVE_COLUMNS}
+       FROM pages
+       WHERE user_id = ? AND id = ? AND deleted_at IS NULL`,
+    )
+    .bind(userId, pageId)
+    .first<Row>();
+  if (!row) {
+    return false;
+  }
+  const page = livePage(row);
+  if (page.title !== title || page.parentId !== parentId) {
+    return false;
+  }
+  const blocks = await liveBlocks(db, userId, pageId);
+  return sameTree(storedTree(blocks), drafts);
+}

@@ -1,18 +1,14 @@
-import { register } from "node:module";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { loadSource, MIGRATIONS_DIR } from "./repo.mjs";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-await register(pathToFileURL(path.join(root, "scripts", "load-ts.mjs")).href, import.meta.url);
-const { openSqliteD1, applyMigrations, querySqlite } = await import("@workbench/local-runtime");
-
-const defaultMigrationsDir = path.join(root, "worker", "migrations");
+const { openSqliteD1, applyMigrations, querySqlite } = await loadSource("@workbench/local-runtime");
+const { DATABASE_FILE } = await loadSource("@workbench/local-runtime/data-files");
 
 export function sqlitePathOf(persistDir) {
-  return path.join(persistDir, "main.sqlite");
+  return path.join(persistDir, DATABASE_FILE);
 }
 
-export function applyLocalMigrations(persistDir, migrationsDir = defaultMigrationsDir) {
+export function applyLocalMigrations(persistDir, migrationsDir = MIGRATIONS_DIR) {
   const db = openSqliteD1(sqlitePathOf(persistDir));
   try {
     return applyMigrations(db, migrationsDir);

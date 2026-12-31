@@ -1,17 +1,19 @@
+import type { BrowserWindow } from "electron";
 import { replaceFile } from "@workbench/local-runtime/workspace-files";
 import { mkdir, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
-export const WINDOW_STATE_FILE = "window-state.json";
-export const DEFAULT_WINDOW_WIDTH = 1280;
-export const DEFAULT_WINDOW_HEIGHT = 800;
+const WINDOW_STATE_FILE = "window-state.json";
+const DEFAULT_WINDOW_WIDTH = 1280;
+const DEFAULT_WINDOW_HEIGHT = 800;
 
+const SAVE_DELAY_MS = 300;
 const MIN_WINDOW_WIDTH = 400;
 const MIN_WINDOW_HEIGHT = 320;
 const MIN_VISIBLE_X = 80;
 const MIN_VISIBLE_Y = 60;
 
-export interface WindowState {
+interface WindowState {
   width: number;
   height: number;
   x?: number;
@@ -19,14 +21,14 @@ export interface WindowState {
   maximized: boolean;
 }
 
-export interface DisplayWorkArea {
+interface DisplayWorkArea {
   x: number;
   y: number;
   width: number;
   height: number;
 }
 
-export function windowStateFilePath(userDataDir: string): string {
+function windowStateFilePath(userDataDir: string): string {
   return resolve(userDataDir, WINDOW_STATE_FILE);
 }
 
@@ -34,7 +36,7 @@ function isFiniteNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
 }
 
-export function parseWindowState(text: string): WindowState | null {
+function parseWindowState(text: string): WindowState | null {
   try {
     const parsed: unknown = JSON.parse(text);
     if (typeof parsed !== "object" || parsed === null) {
@@ -143,4 +145,51 @@ export async function writeWindowState(userDataDir: string, state: WindowState):
   await replaceFile(target, JSON.stringify(payload, null, 2) + "\n", {
     prepare: async () => { await mkdir(userDataDir, { recursive: true }); },
   });
+}
+
+/** 记住主窗口的位置和大小，下次打开时用。 */
+export class WindowStateKeeper {
+  private last: WindowState | null = null;
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private saving: Promise<void> = Promise.resolve();
+
+  constructor(private readonly userDataDir: string, private readonly failed: (error: unknown) => void) {}
+
+  async load(): Promise<void> {
+    this.last = await readWindowState(this.userDataDir);
+  }
+
+  bounds(workAreas: readonly DisplayWorkArea[]): WindowState {
+    return sanitizeWindowBounds(this.last, workAreas);
+  }
+
+  track(win: BrowserWindow): void {
+    const later = () => {
+      if (this.timer !== null) clearTimeout(this.timer);
+      this.timer = setTimeout(() => {
+        this.timer = null;
+        this.save(win);
+      }, SAVE_DELAY_MS);
+      this.timer.unref();
+    };
+    win.on("resize", later);
+    win.on("move", later);
+    win.on("maximize", later);
+    win.on("unmaximize", later);
+  }
+
+  /** 退出前立即保存。 */
+  async flush(win: BrowserWindow | null): Promise<void> {
+    if (this.timer !== null) clearTimeout(this.timer);
+    if (win !== null) this.save(win);
+    await this.saving;
+  }
+
+  private save(win: BrowserWindow): void {
+    if (win.isDestroyed()) return;
+    const { width, height, x, y } = win.getNormalBounds();
+    const state = { width, height, x, y, maximized: win.isMaximized() };
+    this.last = state;
+    this.saving = this.saving.then(() => writeWindowState(this.userDataDir, state)).catch(this.failed);
+  }
 }

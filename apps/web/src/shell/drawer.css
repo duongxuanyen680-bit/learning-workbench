@@ -1,0 +1,112 @@
+/* 背景，以及窄屏的抽屉边栏。 */
+.bg {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.bg canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.bg i {
+  position: absolute;
+  width: 0;
+  height: 0;
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .bg i:nth-child(1) { animation: drift-a 26s ease-in-out infinite alternate; }
+  .bg i:nth-child(2) { animation: drift-b 32s ease-in-out infinite alternate; }
+  .bg i:nth-child(3) { animation: drift-c 38s ease-in-out infinite alternate; }
+}
+
+@keyframes drift-a { to { transform: translate(14vmax, 10vmax) scale(1.15); } }
+@keyframes drift-b { to { transform: translate(-12vmax, 14vmax) scale(0.9); } }
+@keyframes drift-c { to { transform: translate(-10vmax, -12vmax) scale(1.1); } }
+
+html[data-paused] .bg i:nth-child(1),
+html[data-paused] .bg i:nth-child(2),
+html[data-paused] .bg i:nth-child(3) {
+  animation-play-state: paused;
+}
+
+@media (max-width: 1000px) {
+  :root { --side: 188px; }
+  main { padding: 40px 36px 64px; }
+  .page-handle-wrap { left: 0; }
+}
+
+@media (max-width: 760px) {
+  :root { --side: 152px; }
+  .side-scroll { padding: 8px 8px 48px; }
+  .side-foot { padding: 6px 8px 10px; }
+  main { padding: 32px 20px 48px; }
+  h1 { font-size: 30px; }
+}
+
+/* 窄屏：边栏变成左侧抽屉，盖在正文上面。 */
+.scrim,
+.edge-grab { display: none; }
+
+@media (max-width: 560px) {
+  .body,
+  .shell[data-folded] .body { grid-template-columns: minmax(0, 1fr); }
+  main { grid-column: 1; }
+  .side {
+    z-index: 25;
+    width: min(300px, 84vw);
+    visibility: hidden;
+    transform: translateX(-100%);
+    pointer-events: none;
+    touch-action: pan-y;
+  }
+  .side.is-open,
+  .side.is-dragging {
+    visibility: visible;
+    pointer-events: auto;
+  }
+  .side.is-open { transform: none; }
+  .scrim {
+    position: fixed;
+    z-index: 24;
+    inset: var(--bar) 0 0;
+    display: block;
+    background: var(--scrim);
+    opacity: 0;
+    pointer-events: none;
+  }
+  .scrim.is-on {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  /* 工具栏中间放应用名，大标题收上来时换成页面标题。 */
+  .brand {
+    position: absolute;
+    left: 50%;
+    transform: translateX(-50%);
+  }
+  .top:has(.top-title.is-on) .brand { opacity: 0; }
+  .top-trail { margin-left: 0; }
+  .top-title { max-width: calc(100% - 290px); }
+  main { padding: 28px 16px 48px; }
+}
+
+@media (max-width: 560px) and (pointer: coarse) {
+  .edge-grab {
+    position: fixed;
+    z-index: 23;
+    top: var(--bar);
+    bottom: 0;
+    left: 0;
+    display: block;
+    width: 16px;
+    touch-action: pan-y;
+  }
+}

@@ -1,12 +1,14 @@
+import type { KaoyanConfig, KaoyanConnection } from "@workbench/desktop-contract";
 import { lstat, readFile, realpath, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative } from "node:path";
+import { KAOYAN_PENDING_FILE } from "@workbench/local-runtime/data-files";
 import { writeAtomic } from "@workbench/local-runtime/workspace-files";
 import { KaoyanBridge } from "./kaoyan-bridge";
-import { KAOYAN_BUILDER_RELATIVE, kaoyanConfigPath, validateKaoyanConfig, type KaoyanConfig } from "./kaoyan-config";
+import { KAOYAN_BUILDER_RELATIVE, kaoyanConfigPath, validateKaoyanConfig } from "./kaoyan-config";
 import type { SuggestedPaths } from "./mcp-channel";
 import type { KaoyanService } from "./kaoyan-api";
 
-export interface SearchLocations {
+interface SearchLocations {
   dataDir: string;
   home: string;
   documents: string;
@@ -14,10 +16,7 @@ export interface SearchLocations {
   env: NodeJS.ProcessEnv;
 }
 
-export type Connection = "connected" | "existing" | "missing-profile" | "missing-skills" |
-  "ambiguous" | "invalid" | "python-missing" | "cancelled" | "pending" | "failed";
-
-type Discovery = { config: KaoyanConfig } | { state: Connection };
+type Discovery = { config: KaoyanConfig } | { state: KaoyanConnection };
 
 async function candidates(paths: string[], marker = "") {
   const results = new Set<string>();
@@ -79,12 +78,12 @@ export async function connectKaoyan(
   service: KaoyanService, locations: SearchLocations, restorePending: boolean,
   confirm: (config: KaoyanConfig) => Promise<boolean>,
   suggestion?: SuggestedPaths,
-): Promise<Connection> {
+): Promise<KaoyanConnection> {
   if (restorePending) return "pending";
   if (service.config.state.kind === "invalid") return "invalid";
   const { dataDir } = locations;
   try {
-    await lstat(join(dataDir, "kaoyan-pending.json"));
+    await lstat(join(dataDir, KAOYAN_PENDING_FILE));
     return "pending";
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") return "failed";

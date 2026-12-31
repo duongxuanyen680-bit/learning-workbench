@@ -1,0 +1,243 @@
+/* 正文版面、标题、卡片、徽标、开关和提示文字。 */
+.icon {
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.rule {
+  position: absolute;
+  z-index: 2;
+  background: var(--line);
+  pointer-events: none;
+}
+
+.rule-x {
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 1px;
+}
+
+.rule-y {
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 1px;
+}
+
+main {
+  grid-column: 2;
+  min-width: 0;
+  overflow-x: clip;
+  padding: 48px 56px 80px;
+  background: var(--page);
+}
+
+.sheet {
+  max-width: 880px;
+  margin-inline: auto;
+}
+
+.settings-sheet { max-width: 720px; }
+
+a { color: var(--text); }
+
+h1 {
+  margin: 0 0 16px;
+  color: var(--text);
+  font: 700 34px/1.2 var(--sans);
+  letter-spacing: -0.02em;
+}
+
+.board {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 16px;
+}
+
+.card {
+  margin: 0;
+  padding: 16px 18px 18px;
+  border-radius: 14px;
+  background: var(--card);
+}
+
+a.card {
+  color: var(--text);
+  text-decoration: none;
+}
+
+a.card:hover { background: var(--hover); }
+
+.recent > h2 {
+  margin: 0 0 12px;
+  font: 600 16px/1.4 var(--sans);
+}
+
+.recent-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.recent-card .icon { margin-bottom: 4px; }
+
+.recent-name {
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.recent-meta {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.card h2 {
+  margin: 0 0 6px;
+  color: var(--text);
+  font: 600 16px/1.4 var(--sans);
+}
+
+.card p { margin: 0 0 12px; }
+.card p:last-child,
+.card .note { margin: 0; }
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  min-height: 22px;
+  margin: 0 0 12px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--hover);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font: inherit;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.settings ul {
+  margin: 0;
+  padding: 0;
+  border-radius: 14px;
+  background: var(--card);
+  list-style: none;
+}
+
+.settings li {
+  position: relative;
+}
+
+.settings li + li::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 18px;
+  height: 1px;
+  background: var(--line);
+}
+
+.switch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 52px;
+  padding: 8px 14px 8px 18px;
+  cursor: pointer;
+}
+
+.switch input {
+  position: relative;
+  flex: none;
+  width: 44px;
+  height: 26px;
+  margin: 0;
+  border-radius: 999px;
+  background: var(--track);
+  cursor: pointer;
+  appearance: none;
+}
+
+.switch input::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  background: var(--knob);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22);
+}
+
+.switch input:checked {
+  background: var(--accent);
+}
+
+.switch input:checked::after {
+  background: var(--on-accent);
+  transform: translateX(18px);
+}
+
+/* 按住时圆点被压宽，松手再弹回去。 */
+.switch:active input::after { width: 26px; }
+.switch:active input:checked::after { transform: translateX(14px); }
+
+.switch input:disabled { opacity: 0.6; }
+
+.note { margin: 0; color: var(--muted); }
+
+main [role="status"] { color: var(--muted); }
+
+main [role="alert"] {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--card);
+  color: var(--text);
+}
+
+/* 只给读屏软件读的文字。 */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}

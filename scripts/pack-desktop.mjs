@@ -3,11 +3,10 @@ import { cp, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node
 import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { packager } from "@electron/packager";
 import { BUILD_INFO, CHECKSUMS, GUIDE, checksumsOf, sha256File, sourceInfo } from "./pack-info.mjs";
+import { MIGRATIONS_DIR, root } from "./repo.mjs";
 
-const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const APP_NAME = "workbench";
 const PLATFORMS = new Set(["linux", "win32"]);
 
@@ -27,7 +26,7 @@ function parseArgs(argv) {
 }
 
 function requirePath(target, hint) {
-  if (!existsSync(target)) throw new Error(`缺少 ${path.relative(repoRoot, target)}，请先运行 npm run build（${hint}）`);
+  if (!existsSync(target)) throw new Error(`缺少 ${path.relative(root, target)}，请先运行 npm run build（${hint}）`);
 }
 
 const KEEP_LOCALES = new Set(["zh-CN.pak", "en-US.pak"]);
@@ -64,9 +63,9 @@ async function slimLocales(appDir) {
 
 /** 组装 resources/app 的内容：只放程序与静态资源，不放 node_modules、Python、kaoyan-skills 或任何用户数据。 */
 async function stageApp(stageDir) {
-  const desktopDist = path.join(repoRoot, "apps", "desktop", "dist");
-  const webDist = path.join(repoRoot, "apps", "web", "dist");
-  const migrations = path.join(repoRoot, "worker", "migrations");
+  const desktopDist = path.join(root, "apps", "desktop", "dist");
+  const webDist = path.join(root, "apps", "web", "dist");
+  const migrations = MIGRATIONS_DIR;
   const files = ["main.mjs", "preload.cjs", "mcp.cjs", "kaoyan-bridge.py", "kaoyan_verify.py", "MCP-LICENSES.txt"];
   for (const name of files) requirePath(path.join(desktopDist, name), "桌面构建产物");
   requirePath(path.join(webDist, "index.html"), "前端构建产物");
@@ -80,7 +79,7 @@ async function stageApp(stageDir) {
   await slimKatexFonts(path.join(stageDir, "web"));
   await cp(migrations, path.join(stageDir, "migrations"), { recursive: true });
 
-  const rootManifest = JSON.parse(await readFile(path.join(repoRoot, "package.json"), "utf8"));
+  const rootManifest = JSON.parse(await readFile(path.join(root, "package.json"), "utf8"));
   const manifest = { name: APP_NAME, version: rootManifest.version, private: true, type: "module", main: "dist/main.mjs" };
   await writeFile(path.join(stageDir, "package.json"), `${JSON.stringify(manifest, null, 2)}\n`);
 }
@@ -114,13 +113,13 @@ function makePortableZip(appDir, zipPath, top, commitDate) {
 /** 写入提交信息、随包说明和校验清单。说明用 .txt，双击即可打开。 */
 async function writePackDocs(appDir, options, version, electronVersion) {
   const source = sourceInfo();
-  const migrations = (await readdir(path.join(repoRoot, "worker", "migrations"))).filter((name) => name.endsWith(".sql")).sort();
+  const migrations = (await readdir(MIGRATIONS_DIR)).filter((name) => name.endsWith(".sql")).sort();
   const info = {
     name: "learning-workbench", version, ...source,
     platform: options.platform, arch: options.arch, electron: electronVersion, databaseMigration: migrations.at(-1),
   };
   await writeFile(path.join(appDir, BUILD_INFO), `${JSON.stringify(info, null, 2)}\n`);
-  await cp(path.join(repoRoot, "docs", "TRIAL-GUIDE.md"), path.join(appDir, GUIDE));
+  await cp(path.join(root, "docs", "TRIAL-GUIDE.md"), path.join(appDir, GUIDE));
   await writeFile(path.join(appDir, CHECKSUMS), checksumsOf(appDir));
   return info;
 }
@@ -138,8 +137,8 @@ const mb = (bytes) => `${(bytes / 1024 / 1024).toFixed(1)} MiB`;
 
 async function main() {
   const options = parseArgs(process.argv.slice(2));
-  const outDir = path.resolve(repoRoot, options.out);
-  const desktopManifest = JSON.parse(await readFile(path.join(repoRoot, "apps", "desktop", "package.json"), "utf8"));
+  const outDir = path.resolve(root, options.out);
+  const desktopManifest = JSON.parse(await readFile(path.join(root, "apps", "desktop", "package.json"), "utf8"));
   const stageDir = await mkdtemp(path.join(os.tmpdir(), "workbench-pack-stage-"));
   try {
     await stageApp(stageDir);
@@ -155,7 +154,7 @@ async function main() {
       prune: false,
       overwrite: true,
       ...(options.platform === "win32" ? {
-        icon: path.join(repoRoot, "apps", "desktop", "assets", "icon.ico"),
+        icon: path.join(root, "apps", "desktop", "assets", "icon.ico"),
         win32metadata: { CompanyName: "learning-workbench", FileDescription: "学习工作台", ProductName: "学习工作台" },
       } : {}),
     });

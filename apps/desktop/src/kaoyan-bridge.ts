@@ -1,10 +1,10 @@
+import type { KaoyanConfig, KaoyanInspect } from "@workbench/desktop-contract";
+import { isRecord } from "@workbench/domain";
 import { randomUUID } from "node:crypto";
-import { pythonEnv, pythonProcess, stopTree } from "./kaoyan-process";
+import { pythonEnv, pythonProcess, stopTree, resolvePythonLaunch } from "./kaoyan-process";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { KaoyanConfig, KaoyanInspect } from "./kaoyan-config";
-import { resolvePythonLaunch } from "./kaoyan-actions";
 
 export type KaoyanBridgeMethod = "inspect" | "model" | "refresh";
 
@@ -19,7 +19,7 @@ export interface WorkspaceInfo {
   examDate: string | null;
 }
 
-export interface Evidence {
+interface Evidence {
   matched: boolean;
   missing?: boolean;
   counts?: number[];
@@ -30,13 +30,13 @@ export type KaoyanBridgeResult =
   | { state: "python-missing"; message: string }
   | { state: "error"; message: string };
 
-export interface KaoyanBridgeRequestOptions {
+interface KaoyanBridgeRequestOptions {
   knownHash?: string;
   backup?: string;
   check?: { action: string; body: Record<string, unknown> };
 }
 
-export interface KaoyanBridgeOptions {
+interface KaoyanBridgeOptions {
   /** Python 可执行文件，默认走 resolvePythonLaunch。测试可用不存在的路径模拟未安装。 */
   pythonBin?: string;
   /** 桥接脚本路径，默认与本模块同目录的 kaoyan-bridge.py（构建后位于 dist/）。 */
@@ -93,10 +93,6 @@ function createStderrBuffer(maxBytes = STDERR_LIMIT_BYTES): StderrRingBuffer {
 function appendStderr(base: string, stderrBuf: StderrRingBuffer): string {
   const detail = stderrBuf.text().trim();
   return detail === "" ? base : `${base}\nstderr:\n${detail}`;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function errorCode(error: unknown): unknown {
