@@ -15,7 +15,7 @@ import { liveBlocks, copiedBlockStatements, indexWrittenPage, type StoredBlock }
 import { copyBlocks, copyInlineDatabases, indexedCopy, assertCopyLimit } from "./page-copy";
 import { resolvePage, CURSOR_PARENT, CURSOR_SORT_KEY, CURSOR_ID, pageOf, encodeCursor } from "./paging";
 import { asText, asTextOrNull, asInt, asIsoTime, type Row } from "./rows";
-import { isCreateKeyConflict } from "./statements";
+import { insertOnce } from "./statements";
 
 export const LIVE_COLUMNS = "id, parent_id, title, icon, is_favorite, created_at, updated_at, version";
 
@@ -161,85 +161,69 @@ export function pageMethods(db: D1Database, userId: UserId, now: () => number) {
     },
 
     async createPage(input: PageCreate, createKey: string | null = null): Promise<LivePage | null> {
-      if (createKey !== null && input.templateId !== null) {
-        const replay = await replayPlainPage(db, userId, createKey, input.title, input.templateId, false);
-        if (replay) {
-          return replay;
+      const { title, templateId } = input;
+      const existing = createKey === null || templateId === null ? null
+        : () => replayPlainPage(db, userId, createKey, title, templateId, false);
+      return insertOnce(existing, async () => {
+        const id = crypto.randomUUID();
+        let copied: StoredBlock[] = [];
+        let schema: D1PreparedStatement[] = [];
+        if (input.templateId !== null) {
+          const template = await db
+            .prepare(
+              `SELECT id
+               FROM pages
+               WHERE user_id = ? AND id = ? AND deleted_at IS NULL AND is_template = 1 AND database_id IS NULL`,
+            )
+            .bind(userId, input.templateId)
+            .first<Row>();
+          if (!template) {
+            return null;
+          }
+          const blocks = await liveBlocks(db, userId, input.templateId);
+          assertCopyLimit(blocks);
+          const prepared = await copyInlineDatabases(db, userId, input.templateId, id, copyBlocks(blocks, input.templateId, id));
+          copied = prepared.blocks;
+          schema = prepared.statements;
         }
-      }
-      const id = crypto.randomUUID();
-      let copied: StoredBlock[] = [];
-      let schema: D1PreparedStatement[] = [];
-      if (input.templateId !== null) {
-        const template = await db
+        // shortcut: two creates under one parent can read the same tail key; id breaks ties, upgrade when two clients insert under one parent at once.
+        const upper = await siblingKey(db, userId, id, input.parentId, null);
+        const sortKey = sortKeyBetween(upper, null);
+        const timestamp = now();
+        const insertPage = db
           .prepare(
-            `SELECT id
-             FROM pages
-             WHERE user_id = ? AND id = ? AND deleted_at IS NULL AND is_template = 1 AND database_id IS NULL`,
+            `INSERT INTO pages (
+               user_id, id, parent_id, position, title, icon, is_favorite, sort_key,
+               created_at, updated_at, version, create_key, origin_page_id
+             )
+             SELECT ?, ?, ?, 0, ?, ?, 0, ?, ?, ?, 1, ?, ?
+             WHERE ? IS NULL OR EXISTS (
+               SELECT 1 FROM pages WHERE user_id = ? AND id = ? AND deleted_at IS NULL AND database_id IS NULL
+             )
+             RETURNING ${LIVE_COLUMNS}`,
           )
-          .bind(userId, input.templateId)
-          .first<Row>();
-        if (!template) {
-          return null;
-        }
-        const blocks = await liveBlocks(db, userId, input.templateId);
-        assertCopyLimit(blocks);
-        const prepared = await copyInlineDatabases(db, userId, input.templateId, id, copyBlocks(blocks, input.templateId, id));
-        copied = prepared.blocks;
-        schema = prepared.statements;
-      }
-      // shortcut: two creates under one parent can read the same tail key; id breaks ties, upgrade when two clients insert under one parent at once.
-      const upper = await siblingKey(db, userId, id, input.parentId, null);
-      const sortKey = sortKeyBetween(upper, null);
-      const timestamp = now();
-      const insertPage = db
-        .prepare(
-          `INSERT INTO pages (
-             user_id, id, parent_id, position, title, icon, is_favorite, sort_key,
-             created_at, updated_at, version, create_key, origin_page_id
-           )
-           SELECT ?, ?, ?, 0, ?, ?, 0, ?, ?, ?, 1, ?, ?
-           WHERE ? IS NULL OR EXISTS (
-             SELECT 1 FROM pages WHERE user_id = ? AND id = ? AND deleted_at IS NULL AND database_id IS NULL
-           )
-           RETURNING ${LIVE_COLUMNS}`,
-        )
-        .bind(
-          userId,
-          id,
-          input.parentId,
-          input.title,
-          input.icon,
-          sortKey,
-          timestamp,
-          timestamp,
-          createKey,
-          input.templateId,
-          input.parentId,
-          userId,
-          input.parentId,
-        );
-      let row: Row | undefined;
-      try {
+          .bind(
+            userId,
+            id,
+            input.parentId,
+            input.title,
+            input.icon,
+            sortKey,
+            timestamp,
+            timestamp,
+            createKey,
+            input.templateId,
+            input.parentId,
+            userId,
+            input.parentId,
+          );
         const inserted = await db.batch<Row>([
           insertPage, ...schema, ...copiedBlockStatements(db, userId, id, copied, timestamp),
           ...indexWrittenPage(db, userId, id, input.title, copied),
         ]);
-        row = inserted[0]?.results[0];
-      } catch (error) {
-        if (createKey !== null && input.templateId !== null && isCreateKeyConflict(error)) {
-          const replay = await replayPlainPage(db, userId, createKey, input.title, input.templateId, false);
-          if (replay) {
-            return replay;
-          }
-          throw new ConflictError("Create key is in progress");
-        }
-        throw error;
-      }
-      if (!row) {
-        return null;
-      }
-      return livePage(row);
+        const row = inserted[0]?.results[0];
+        return row ? livePage(row) : null;
+      });
     },
 
     async updatePage(id: string, patch: PagePatch): Promise<LivePage | null> {

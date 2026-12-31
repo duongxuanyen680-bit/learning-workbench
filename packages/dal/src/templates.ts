@@ -3,6 +3,7 @@ import {
   ConflictError,
   parseRowId,
   ValidationError,
+  type LivePage,
   type UserId,
   type TemplateCreate,
   type TemplateCreated,
@@ -18,7 +19,7 @@ import { resolvePage, CURSOR_ID, pageOf, encodeCursor } from "./paging";
 import { asText, parseJson, asInt, type Row } from "./rows";
 import { searchUpsert } from "./search";
 import { takeSnapshot } from "./snapshots";
-import { isCreateKeyConflict } from "./statements";
+import { insertOnce } from "./statements";
 
 function isPageInsertConflict(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
@@ -72,22 +73,20 @@ async function replayInsert(db: D1Database, userId: UserId, createKey: string, p
   return { blockIds: stored.blockIds };
 }
 
+/** 页面模板不属于任何数据库。 */
+function pageTemplate(page: LivePage | null): TemplateCreated | null {
+  return page && { id: page.id, title: page.title, kind: "page", databaseId: null, pageId: page.id };
+}
+
 export function templateMethods(db: D1Database, userId: UserId, now: () => number) {
   return {
     async createTemplate(input: TemplateCreate, createKey: string | null = null): Promise<TemplateCreated | null> {
       const timestamp = now();
       if (input.kind === "page") {
-        if (createKey !== null) {
-          const replay = await replayPlainPage(db, userId, createKey, input.title, null, true);
-          if (replay) {
-            return { id: replay.id, title: replay.title, kind: "page", databaseId: null, pageId: replay.id };
-          }
-        }
-        const id = crypto.randomUUID();
-        const upper = await siblingKey(db, userId, id, null, null);
-        const sortKey = sortKeyBetween(upper, null);
-        let row: Row | undefined;
-        try {
+        const existing = createKey === null ? null : () => replayPlainPage(db, userId, createKey, input.title, null, true);
+        return pageTemplate(await insertOnce(existing, async () => {
+          const id = crypto.randomUUID();
+          const sortKey = sortKeyBetween(await siblingKey(db, userId, id, null, null), null);
           const insertPage = db
             .prepare(
               `INSERT INTO pages (
@@ -99,22 +98,9 @@ export function templateMethods(db: D1Database, userId: UserId, now: () => numbe
             )
             .bind(userId, id, input.title, sortKey, timestamp, timestamp, createKey);
           const inserted = await db.batch<Row>([insertPage, ...indexWrittenPage(db, userId, id, input.title)]);
-          row = inserted[0]?.results[0];
-        } catch (error) {
-          if (createKey === null || !isCreateKeyConflict(error)) {
-            throw error;
-          }
-          const replay = await replayPlainPage(db, userId, createKey, input.title, null, true);
-          if (!replay) {
-            throw new ConflictError("Create key is in progress");
-          }
-          return { id: replay.id, title: replay.title, kind: "page", databaseId: null, pageId: replay.id };
-        }
-        if (!row) {
-          return null;
-        }
-        const page = livePage(row);
-        return { id: page.id, title: page.title, kind: "page", databaseId: null, pageId: page.id };
+          const row = inserted[0]?.results[0];
+          return row ? livePage(row) : null;
+        }));
       }
       if (input.databaseId === null) {
         return null;
@@ -208,52 +194,33 @@ export function templateMethods(db: D1Database, userId: UserId, now: () => numbe
       if (!mark || (mark.database_id !== null && mark.database_id !== undefined)) {
         return null;
       }
-      if (createKey !== null) {
-        const replay = await replayPlainPage(db, userId, createKey, page.title, pageId, true);
-        if (replay) {
-          return { id: replay.id, title: replay.title, kind: "page", databaseId: null, pageId: replay.id };
-        }
-      }
-      const sourceBlocks = await liveBlocks(db, userId, pageId);
-      assertCopyLimit(sourceBlocks);
-      const id = crypto.randomUUID();
-      const copied = await copyInlineDatabases(db, userId, pageId, id, copyBlocks(sourceBlocks, pageId, id));
-      const timestamp = now();
-      const sortKey = sortKeyBetween(await siblingKey(db, userId, id, null, null), null);
-      const insertPage = db
-        .prepare(
-          `INSERT INTO pages (
-             user_id, id, parent_id, position, title, icon, is_favorite, sort_key,
-             created_at, updated_at, version, is_template, create_key, origin_page_id
-           )
-           VALUES (?, ?, NULL, 0, ?, ?, 0, ?, ?, ?, 1, 1, ?, ?)
-           RETURNING ${LIVE_COLUMNS}`,
-        )
-        .bind(userId, id, page.title, page.icon, sortKey, timestamp, timestamp, createKey, pageId);
-      let row: Row | undefined;
-      try {
+      const existing = createKey === null ? null : () => replayPlainPage(db, userId, createKey, page.title, pageId, true);
+      return pageTemplate(await insertOnce(existing, async () => {
+        const sourceBlocks = await liveBlocks(db, userId, pageId);
+        assertCopyLimit(sourceBlocks);
+        const id = crypto.randomUUID();
+        const copied = await copyInlineDatabases(db, userId, pageId, id, copyBlocks(sourceBlocks, pageId, id));
+        const timestamp = now();
+        const sortKey = sortKeyBetween(await siblingKey(db, userId, id, null, null), null);
+        const insertPage = db
+          .prepare(
+            `INSERT INTO pages (
+               user_id, id, parent_id, position, title, icon, is_favorite, sort_key,
+               created_at, updated_at, version, is_template, create_key, origin_page_id
+             )
+             VALUES (?, ?, NULL, 0, ?, ?, 0, ?, ?, ?, 1, 1, ?, ?)
+             RETURNING ${LIVE_COLUMNS}`,
+          )
+          .bind(userId, id, page.title, page.icon, sortKey, timestamp, timestamp, createKey, pageId);
         const inserted = await db.batch<Row>([
           insertPage,
           ...copied.statements,
           ...copiedBlockStatements(db, userId, id, copied.blocks, timestamp),
           ...indexWrittenPage(db, userId, id, page.title, copied.blocks),
         ]);
-        row = inserted[0]?.results[0];
-      } catch (error) {
-        if (createKey === null || !isCreateKeyConflict(error)) {
-          throw error;
-        }
-        const replay = await replayPlainPage(db, userId, createKey, page.title, pageId, true);
-        if (!replay) {
-          throw new ConflictError("Create key is in progress");
-        }
-        return { id: replay.id, title: replay.title, kind: "page", databaseId: null, pageId: replay.id };
-      }
-      if (!row) {
-        return null;
-      }
-      const created = livePage(row);
-      return { id: created.id, title: created.title, kind: "page", databaseId: null, pageId: created.id };
+        const row = inserted[0]?.results[0];
+        return row ? livePage(row) : null;
+      }));
     },
 
     async insertTemplate(

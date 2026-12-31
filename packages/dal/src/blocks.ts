@@ -327,82 +327,30 @@ export function blockMethods(db: D1Database, userId: UserId, now: () => number) 
         );
       }
       for (const item of plan.upserts) {
-        if (item.restore) {
-          if (item.type === "databaseBlock" && typeof item.props.databaseId === "string") {
-            statements.push(...(await restoreRowStatements(db, userId, item.id, timestamp)));
-          }
-          statements.push(
-            db
-              .prepare(
-                `UPDATE blocks
-                 SET parent_block_id = ?, sort_key = ?, position = 0, type = ?, content_json = ?,
-                     updated_at = ?, version = version + 1, deleted_at = NULL, trashed_root = NULL
-                 WHERE user_id = ? AND page_id = ? AND id = ? AND version = ? AND deleted_at IS NOT NULL`,
-              )
-              .bind(
-                item.parentBlockId,
-                item.sortKey,
-                item.type,
-                item.contentJson,
-                timestamp,
-                userId,
-                id,
-                item.id,
-                item.previousVersion,
-              ),
-            rollback(),
-            searchUpsert(db, userId, "block", item.id, id, extractBlockText(item.content)),
-            ...replaceBlockLinkStatements(db, userId, id, item.id, item.contentJson),
-          );
-          continue;
-        }
-        if (item.previousVersion === null) {
-          statements.push(
-            db
-              .prepare(
-                // Primary key is (user_id, id). This keeps another user's row with the same id from committing.
-                `INSERT INTO blocks (
-                   user_id, id, page_id, parent_block_id, sort_key, position, type, content_json, updated_at, version
-                 )
-                 SELECT ?, ?, ?, ?, ?, 0, ?, ?, ?, 1
-                 WHERE NOT EXISTS (SELECT 1 FROM blocks WHERE id = ?)`,
-              )
-              .bind(
-                userId,
-                item.id,
-                id,
-                item.parentBlockId,
-                item.sortKey,
-                item.type,
-                item.contentJson,
-                timestamp,
-                item.id,
-              ),
-            rollback(),
-            searchUpsert(db, userId, "block", item.id, id, extractBlockText(item.content)),
-            ...replaceBlockLinkStatements(db, userId, id, item.id, item.contentJson),
-          );
-          continue;
+        if (item.restore && item.type === "databaseBlock" && typeof item.props.databaseId === "string") {
+          statements.push(...(await restoreRowStatements(db, userId, item.id, timestamp)));
         }
         statements.push(
-          db
-            .prepare(
-              `UPDATE blocks
-               SET parent_block_id = ?, sort_key = ?, position = 0, type = ?, content_json = ?,
-                   updated_at = ?, version = version + 1
-               WHERE user_id = ? AND page_id = ? AND id = ? AND version = ?`,
-            )
-            .bind(
-              item.parentBlockId,
-              item.sortKey,
-              item.type,
-              item.contentJson,
-              timestamp,
-              userId,
-              id,
-              item.id,
-              item.previousVersion,
-            ),
+          item.previousVersion === null
+            ? db
+                .prepare(
+                  // Primary key is (user_id, id). This keeps another user's row with the same id from committing.
+                  `INSERT INTO blocks (
+                     user_id, id, page_id, parent_block_id, sort_key, position, type, content_json, updated_at, version
+                   )
+                   SELECT ?, ?, ?, ?, ?, 0, ?, ?, ?, 1
+                   WHERE NOT EXISTS (SELECT 1 FROM blocks WHERE id = ?)`,
+                )
+                .bind(userId, item.id, id, item.parentBlockId, item.sortKey, item.type, item.contentJson, timestamp, item.id)
+            : db
+                .prepare(
+                  // 移进和移出回收站都会让 version 加一，所以版本对得上就说明删除状态没变过。
+                  `UPDATE blocks
+                   SET parent_block_id = ?, sort_key = ?, position = 0, type = ?, content_json = ?,
+                       updated_at = ?, version = version + 1, deleted_at = NULL, trashed_root = NULL
+                   WHERE user_id = ? AND page_id = ? AND id = ? AND version = ?`,
+                )
+                .bind(item.parentBlockId, item.sortKey, item.type, item.contentJson, timestamp, userId, id, item.id, item.previousVersion),
           rollback(),
           searchUpsert(db, userId, "block", item.id, id, extractBlockText(item.content)),
           ...replaceBlockLinkStatements(db, userId, id, item.id, item.contentJson),

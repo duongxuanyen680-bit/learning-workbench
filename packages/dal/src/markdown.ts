@@ -6,11 +6,11 @@ import {
   placeBlocks,
   siblingsOf,
   sortKeyBetween,
-  ConflictError,
   readBlockContent,
   MAX_RECORD_JSON_BYTES,
   fileBlockTypeOf,
   fileReferenceAllowed,
+  isRecord,
   type UserId,
   type LivePage,
   type UserData,
@@ -21,7 +21,7 @@ import { liveBlocks, copiedBlockStatements, blockPlainText, type StoredBlock } f
 import { getPage, siblingKey, LIVE_COLUMNS, livePage } from "./pages";
 import { asText, type Row } from "./rows";
 import { searchUpsert } from "./search";
-import { isCreateKeyConflict, chunks } from "./statements";
+import { insertOnce, chunks } from "./statements";
 
 export async function pageMarkdown(db: D1Database, userId: UserId, pageId: string): Promise<{ markdown: string; filename: string } | null> {
   const page = await getPage(db, userId, pageId);
@@ -40,58 +40,43 @@ export function markdownMethods(db: D1Database, userId: UserId, now: () => numbe
       const parsed = markdownToPage(markdown);
       const resolved = await resolveBlockTrees(db, userId, parsed.blocks);
       const storedKey = createKey === null ? null : `md:${createKey}`;
-      if (storedKey !== null) {
-        const existing = await plainPageForKey(db, userId, storedKey);
-        if (existing) {
-          if (!(await markdownImportMatches(db, userId, existing.id, parsed.title, parentId, resolved))) {
-            throw new ValidationError("Idempotency key was reused with a different import");
-          }
-          return existing;
+      const existing = storedKey === null ? null : async () => {
+        const page = await plainPageForKey(db, userId, storedKey);
+        if (page && !(await markdownImportMatches(db, userId, page.id, parsed.title, parentId, resolved))) {
+          throw new ValidationError("Idempotency key was reused with a different import");
         }
-      }
-      const pageId = crypto.randomUUID();
-      const upper = await siblingKey(db, userId, pageId, parentId, null);
-      const sortKey = sortKeyBetween(upper, null);
-      const timestamp = now();
-      const stored = storedDrafts(resolved);
-      const insertPage = db
-        .prepare(
-          `INSERT INTO pages (
-             user_id, id, parent_id, position, title, icon, is_favorite, sort_key,
-             created_at, updated_at, version, create_key, origin_page_id
-           )
-           SELECT ?, ?, ?, 0, ?, NULL, 0, ?, ?, ?, 1, ?, NULL
-           WHERE ? IS NULL OR EXISTS (
-             SELECT 1 FROM pages WHERE user_id = ? AND id = ? AND deleted_at IS NULL AND database_id IS NULL
-           )
-           RETURNING ${LIVE_COLUMNS}`,
-        )
-        .bind(userId, pageId, parentId, parsed.title, sortKey, timestamp, timestamp, storedKey, parentId, userId, parentId);
-      let inserted: D1Result<Row>[];
-      try {
-        inserted = await db.batch<Row>([insertPage, ...copiedBlockStatements(db, userId, pageId, stored, timestamp)]);
-      } catch (error) {
-        if (storedKey !== null && isCreateKeyConflict(error)) {
-          const existing = await plainPageForKey(db, userId, storedKey);
-          if (!existing) {
-            throw new ConflictError("Create key is in progress");
-          }
-          if (!(await markdownImportMatches(db, userId, existing.id, parsed.title, parentId, resolved))) {
-            throw new ValidationError("Idempotency key was reused with a different import");
-          }
-          return existing;
+        return page;
+      };
+      return insertOnce(existing, async () => {
+        const pageId = crypto.randomUUID();
+        const upper = await siblingKey(db, userId, pageId, parentId, null);
+        const sortKey = sortKeyBetween(upper, null);
+        const timestamp = now();
+        const stored = storedDrafts(resolved);
+        const insertPage = db
+          .prepare(
+            `INSERT INTO pages (
+               user_id, id, parent_id, position, title, icon, is_favorite, sort_key,
+               created_at, updated_at, version, create_key, origin_page_id
+             )
+             SELECT ?, ?, ?, 0, ?, NULL, 0, ?, ?, ?, 1, ?, NULL
+             WHERE ? IS NULL OR EXISTS (
+               SELECT 1 FROM pages WHERE user_id = ? AND id = ? AND deleted_at IS NULL AND database_id IS NULL
+             )
+             RETURNING ${LIVE_COLUMNS}`,
+          )
+          .bind(userId, pageId, parentId, parsed.title, sortKey, timestamp, timestamp, storedKey, parentId, userId, parentId);
+        const inserted = await db.batch<Row>([insertPage, ...copiedBlockStatements(db, userId, pageId, stored, timestamp)]);
+        const row = inserted[0]?.results[0];
+        if (!row) {
+          return null;
         }
-        throw error;
-      }
-      const row = inserted[0]?.results[0];
-      if (!row) {
-        return null;
-      }
-      await db.batch([
-        searchUpsert(db, userId, "page", pageId, pageId, parsed.title),
-        ...stored.map((block) => searchUpsert(db, userId, "block", block.id, pageId, blockPlainText(block.contentJson))),
-      ]);
-      return livePage(row);
+        await db.batch([
+          searchUpsert(db, userId, "page", pageId, pageId, parsed.title),
+          ...stored.map((block) => searchUpsert(db, userId, "block", block.id, pageId, blockPlainText(block.contentJson))),
+        ]);
+        return livePage(row);
+      });
     },
   } satisfies Partial<UserData>;
 }
@@ -189,6 +174,11 @@ function collectFileIds(nodes: readonly BlockTree[], into: Set<string>): void {
   }
 }
 
+function mentionedPageId(item: Record<string, unknown>): string | null {
+  const pageId = item.type === "pageMention" && isRecord(item.props) ? item.props.pageId : null;
+  return typeof pageId === "string" ? pageId : null;
+}
+
 function collectMentionIds(value: unknown, into: Set<string>): void {
   if (Array.isArray(value)) {
     for (const item of value) {
@@ -200,11 +190,9 @@ function collectMentionIds(value: unknown, into: Set<string>): void {
     return;
   }
   const record = value as Record<string, unknown>;
-  if (record.type === "pageMention" && typeof record.props === "object" && record.props !== null && !Array.isArray(record.props)) {
-    const pageId = (record.props as Record<string, unknown>).pageId;
-    if (typeof pageId === "string") {
-      into.add(pageId);
-    }
+  const pageId = mentionedPageId(record);
+  if (pageId !== null) {
+    into.add(pageId);
   }
   for (const child of Object.values(record)) {
     collectMentionIds(child, into);
@@ -226,11 +214,9 @@ function rewriteMentionContent(value: unknown, live: ReadonlySet<string>): unkno
     return value;
   }
   const record = value as Record<string, unknown>;
-  if (record.type === "pageMention" && typeof record.props === "object" && record.props !== null && !Array.isArray(record.props)) {
-    const pageId = (record.props as Record<string, unknown>).pageId;
-    if (typeof pageId === "string" && !live.has(pageId)) {
-      return { type: "text", text: `[page](page:${pageId})`, styles: {} };
-    }
+  const pageId = mentionedPageId(record);
+  if (pageId !== null && !live.has(pageId)) {
+    return { type: "text", text: `[page](page:${pageId})`, styles: {} };
   }
   const next: Record<string, unknown> = {};
   for (const [key, child] of Object.entries(record)) {
