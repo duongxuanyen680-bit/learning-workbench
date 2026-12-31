@@ -1,6 +1,7 @@
 /**
- * 数据目录里的文件和文件夹。备份、恢复和搬移数据目录都按这份清单来，
- * 新增一种设置文件时加进 `SETTINGS_FILES`，三处就都会带上它。
+ * 数据目录里的文件和文件夹，名字只写在这里。
+ * 新增一种设置文件时加进 `SETTINGS_FILES`，备份和搬移数据目录就会带上它。
+ * 恢复时每种文件要不要生效各有规矩，还要在 `restoreBackup` 里写明怎么处理。
  */
 export const DATABASE_FILE = "workbench.sqlite";
 export const ATTACHMENTS_DIR = "blobs";

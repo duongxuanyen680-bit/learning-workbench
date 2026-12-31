@@ -77,7 +77,7 @@
 | 还没保存的正文和标题 | `web/pages/editor-save` | IndexedDB |
 | 主题、边栏布局、卷种范围 | `web/ui/appearance`、`shell/sidebar`、`kaoyan/kaoyan-scope` | localStorage |
 
-数据目录里的文件名都在 `packages/local-runtime/src/data-files.ts`。备份、恢复和搬移数据目录按这份清单走，新增设置文件时加进去即可。
+数据目录里的文件名都在 `packages/local-runtime/src/data-files.ts`。新增设置文件时加进去，备份和搬移数据目录就会带上它。恢复要另外在 `backup.ts` 的 `restoreBackup` 里写明怎么处理，不写就不会恢复出来。
 
 ## 要改什么，改哪里
 

@@ -94,9 +94,9 @@ function toggle<T>(items: T[], id: T) {
   return items.includes(id) ? items.filter((item) => item !== id) : [...items, id];
 }
 
-/** 桌面和网页共用的收起状态与快捷键。beforeToggle 在布局变化前记下正文位置，供弹簧过渡使用。 */
 export type Sidebar = ReturnType<typeof useSidebar>;
 
+/** 桌面和网页共用的收起状态与快捷键。beforeToggle 在布局变化前记下正文位置，供弹簧过渡使用。 */
 export function useSidebar(desktop: boolean, narrow: boolean, beforeToggle: () => void) {
   const [layout, setLayout] = useState(() => desktop ? readLayout() : readWebLayout());
   const [editing, setEditing] = useState(false);
