@@ -1,4 +1,6 @@
 import {
+  MAX_FILTER_DEPTH,
+  MAX_FILTER_NODES,
   propertyOption,
   appendViewFilter,
   replaceViewFilterLeaf,
@@ -115,7 +117,7 @@ export function FilterControls({
     }
     const next = appendViewFilter(detail, one);
     if (!next) {
-      setFailed("筛选最多 3 层、30 个条件，这条没有加上");
+      setFailed(`筛选最多 ${MAX_FILTER_DEPTH} 层、${MAX_FILTER_NODES} 个条件，这条没有加上`);
       return;
     }
     await commit(next);

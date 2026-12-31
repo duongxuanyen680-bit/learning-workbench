@@ -1,4 +1,4 @@
-import { filterOperators, type DatabaseDetail, type ViewConfig } from "@workbench/domain";
+import { filterOperators, MAX_FILTER_DEPTH, type DatabaseDetail, type ViewConfig } from "@workbench/domain";
 import { blankDraft, draftFromDetail, advancedPatch, type DraftFilter, type DraftGroup } from "./filter-draft";
 import { useState, type ReactNode } from "react";
 import { Modal, DialogCancel } from "../ui/dialog";
@@ -150,7 +150,7 @@ function GroupEditor({
         <button
           type="button"
           className="ghost db-hit db-secondary"
-          disabled={depth >= 3 || !first}
+          disabled={depth >= MAX_FILTER_DEPTH || !first}
           onClick={() => {
             if (first) {
               onChange({ ...group, items: [...group.items, { kind: "group", group: { op: "and", items: [{ kind: "filter", filter: blankDraft(first) }] } }] });

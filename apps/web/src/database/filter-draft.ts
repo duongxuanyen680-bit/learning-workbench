@@ -1,5 +1,7 @@
 import {
   filterOperators,
+  isFilterGroup,
+  publishFilterTree,
   type ViewFilter,
   type DatabaseDetail,
   type DatabaseProperty,
@@ -58,7 +60,7 @@ export function blankDraft(property: DatabaseProperty): DraftFilter {
 }
 
 function draftNode(node: FilterNode): DraftNode {
-  return isGroupNode(node) ? { kind: "group", group: draftGroup(node) } : { kind: "filter", filter: draftFilter(node) };
+  return isFilterGroup(node) ? { kind: "group", group: draftGroup(node) } : { kind: "filter", filter: draftFilter(node) };
 }
 
 function draftGroup(group: FilterGroup): DraftGroup {
@@ -75,13 +77,6 @@ function packGroup(detail: DatabaseDetail, group: DraftGroup): FilterGroup | nul
     items.push(packed);
   }
   return items.length === 0 ? null : { op: group.op, items };
-}
-
-function storesTree(group: DraftGroup): boolean {
-  if (group.op === "or") {
-    return true;
-  }
-  return group.items.some((item) => item.kind === "group");
 }
 
 export function draftFromDetail(detail: DatabaseDetail): DraftGroup | null {
@@ -108,21 +103,13 @@ export function advancedPatch(detail: DatabaseDetail, tree: DraftGroup | null): 
   if (!packedTree) {
     return null;
   }
-  if (storesTree(tree)) {
-    return { filter: packedTree, filters: [] };
-  }
-  const leaves = packedTree.items.filter((item): item is ViewFilter => !("items" in item));
-  return { filters: leaves, filter: null };
-}
-
-function isGroupNode(node: FilterNode): node is FilterGroup {
-  return "items" in node;
+  return publishFilterTree(packedTree);
 }
 
 export function leafAt(detail: DatabaseDetail, index: number): ViewFilter | undefined {
   if (detail.filter?.op === "and") {
     const item = detail.filter.items[index];
-    return item && !isGroupNode(item) ? item : undefined;
+    return item && !isFilterGroup(item) ? item : undefined;
   }
   return detail.filters[index];
 }
@@ -137,5 +124,5 @@ export function filterChips(detail: DatabaseDetail): FilterChip[] {
   if (tree.op === "or") {
     return [{ kind: "group", key: "or" }];
   }
-  return tree.items.map((item, index) => (isGroupNode(item) ? { kind: "group", key: String(index) } : { kind: "leaf", index, filter: item }));
+  return tree.items.map((item, index) => (isFilterGroup(item) ? { kind: "group", key: String(index) } : { kind: "leaf", index, filter: item }));
 }

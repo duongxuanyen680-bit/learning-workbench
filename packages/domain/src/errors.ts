@@ -17,6 +17,10 @@ export class ValidationError extends Error {
   }
 }
 
+export function invalid(message: string): never {
+  throw new ValidationError(message);
+}
+
 export class ConflictError extends Error {
   readonly code = "CONFLICT";
 

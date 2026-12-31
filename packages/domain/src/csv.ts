@@ -1,4 +1,5 @@
-import { encodeCell, propertyOption, type DatabaseProperty, type PublicCell } from "./databases";
+import { encodeCell, type PublicCell } from "./cells";
+import { propertyOption, type DatabaseProperty } from "./properties";
 import { ValidationError } from "./errors";
 import { parsePageTitle } from "./pages";
 

@@ -24,59 +24,59 @@ export {
 export {
   propertyOption,
   MAX_PROPERTIES,
-  MAX_RELATION_LINKS,
-  PLACEMENTS,
   PROPERTY_TYPES,
   ROLLUP_FNS,
   STATUS_GROUPS,
-  VIEW_TYPES,
-  appendViewFilter,
-  cellFromJson,
-  encodeCell,
   filterOperators,
   isPropertyType,
-  isViewType,
-  orderRows,
-  parseCellRequest,
-  parseDatabaseCreate,
-  parseIdempotencyKey,
   parsePropertyCreate,
   parsePropertyPatch,
-  parseRowCreate,
-  parseViewConfig,
   propertyConfigJson,
   propertyWritable,
   readPropertyConfig,
-  readViewConfig,
-  removeViewFilterLeaf,
-  replaceViewFilterLeaf,
-  toPublicRow,
-  viewJson,
-  viewWithoutProperty,
-  type CellRequest,
-  type DatabaseCreate,
-  type DatabaseCreated,
-  type DatabaseDetail,
   type DatabaseProperty,
-  type DatabaseQueryRow,
-  type FilterGroup,
-  type FilterNode,
-  type LoadedRow,
   type OptionDraft,
-  type PageDatabaseLink,
-  type Placement,
   type PropertyCreate,
   type PropertyPatch,
   type PropertyType,
-  type PublicCell,
   type PublicOption,
   type RollupConfig,
   type RollupFn,
+} from "./properties";
+export { MAX_RELATION_LINKS, cellFromJson, encodeCell, parseCellRequest, type CellRequest, type PublicCell } from "./cells";
+export {
+  PLACEMENTS,
+  parseDatabaseCreate,
+  parseIdempotencyKey,
+  parseRowCreate,
+  type DatabaseCreate,
+  type DatabaseCreated,
+  type DatabaseDetail,
+  type PageDatabaseLink,
+  type Placement,
+} from "./databases";
+export {
+  VIEW_TYPES,
+  appendViewFilter,
+  isViewType,
+  parseViewConfig,
+  readViewConfig,
+  removeViewFilterLeaf,
+  replaceViewFilterLeaf,
+  viewJson,
+  viewWithoutProperty,
+  MAX_FILTER_DEPTH,
+  MAX_FILTER_NODES,
+  isFilterGroup,
+  publishFilterTree,
+  type FilterGroup,
+  type FilterNode,
   type ViewConfig,
   type ViewFilter,
   type ViewSort,
   type ViewType,
-} from "./databases";
+} from "./views";
+export { orderRows, toPublicRow, type DatabaseQueryRow, type LoadedRow } from "./database-rows";
 export { DAY_MS, dayNumber, todayTaipei, type TaipeiDate } from "./dates";
 export { ConflictError, ModuleDisabledError, REFUSALS, ValidationError, type ApiErrorBody } from "./errors";
 export {
@@ -116,16 +116,14 @@ export {
 } from "./files";
 export {
   MAX_FORMULA_HOPS,
-  compileFormula,
-  displayFormula,
-  evaluateFormula,
   formulaHasCycle,
-  formulaPropIds,
   projectComputedCells,
   type FormulaCell,
   type FormulaDatabase,
   type FormulaRow,
-} from "./formula";
+} from "./computed-cells";
+export { compileFormula, displayFormula, formulaPropIds } from "./formula-syntax";
+export { evaluateFormula } from "./formula";
 export { DEFAULT_USER_ID, ROW_ID_PATTERN, asModuleId, asUserId, parseRowId, type ModuleId, type UserId } from "./ids";
 export { MAX_PAGE_SIZE, type CursorPage, type ListQuery } from "./listing";
 export {

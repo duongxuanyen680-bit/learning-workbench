@@ -21,18 +21,11 @@ import type {
   PageMove,
 } from "./pages";
 import type { PageBlock, BlockDiff } from "./blocks";
-import type {
-  DatabaseCreate,
-  DatabaseCreated,
-  DatabaseDetail,
-  PageDatabaseLink,
-  ViewConfig,
-  PropertyCreate,
-  DatabaseProperty,
-  PropertyPatch,
-  CellRequest,
-  DatabaseQueryRow,
-} from "./databases";
+import type { DatabaseCreate, DatabaseCreated, DatabaseDetail, PageDatabaseLink } from "./databases";
+import type { ViewConfig } from "./views";
+import type { PropertyCreate, DatabaseProperty, PropertyPatch } from "./properties";
+import type { CellRequest } from "./cells";
+import type { DatabaseQueryRow } from "./database-rows";
 import type { FileCreate, FileUploadSlot, FileMeta, FileTextState, FileTextCommand, SearchQuery, SearchHit } from "./files";
 import type {
   ReviewLibraryCreated,

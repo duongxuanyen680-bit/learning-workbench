@@ -87,7 +87,9 @@
 | 加一个接口 | `dal` 写数据操作，`worker` 加路由，`apps/web/src/api` 加函数 |
 | 改表结构 | `worker/migrations` 加一个迁移文件，不改已有的 |
 | 加一个桌面能力 | 先在 `desktop-contract` 写通道和类型，再写主进程和网页两端 |
-| 加一个数据库列类型 | `domain/databases.ts` 加类型，`web/database` 加单元格 |
+| 加一个数据库列类型 | `domain/properties.ts` 加类型和可用的筛选，`cells.ts` 加值的校验，`database-rows.ts` 加排序和比较，`web/database` 加单元格 |
+| 改视图能存什么、筛选怎样分组 | `domain/views.ts` |
+| 加一个公式函数 | `domain/formula-syntax.ts` 登记参数，`formula.ts` 写计算 |
 | 加一个页面 | 新建或选定功能目录，在 `platform/nav.ts` 登记地址，在 `App.tsx` 接上 |
 
 ## 机器检查的规则
