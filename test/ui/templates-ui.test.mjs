@@ -376,6 +376,28 @@ test("模板菜单里的空标题叫做无标题模板", async () => {
   }
 });
 
+test("模板多于一页时也全部列出，按名称排，没有名称的在最后", async () => {
+  const titles = ["", ...Array.from({ length: 51 }, (_, at) => `排序模板 ${51 - at}`)];
+  for (const title of titles) {
+    const created = await api("/api/templates", { method: "POST", body: JSON.stringify({ kind: "page", title, databaseId: null }) });
+    assert.equal(created.status, 201, created.text);
+  }
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  try {
+    await openLibrary(page);
+    const menu = await openTemplateMenu(page);
+    await menu.getByRole("menuitem", { name: "排序模板 51", exact: true }).waitFor();
+    const labels = await menu.getByRole("menuitem").allInnerTexts();
+    assert.deepEqual(labels.filter((label) => label.startsWith("排序模板")), titles.slice(1).reverse());
+    const named = labels.lastIndexOf("排序模板 51");
+    assert.equal(labels.indexOf("无标题模板") > named, true);
+  } finally {
+    await page.close();
+    // 后面的测试只读第一页模板。
+    await trashPageTemplates();
+  }
+});
+
 test("套用模板响应丢失后再点仍是同一页", async () => {
   const source = await createPage("幂等套用");
   await putBlocks(source.id, [
@@ -553,12 +575,14 @@ test("存成模板连点只建一个模板", async () => {
 });
 
 async function trashPageTemplates() {
-  const listed = await api("/api/templates?kind=page");
-  assert.equal(listed.status, 200, listed.text);
-  assert.equal(listed.body.nextCursor, null);
-  for (const item of listed.body.templates) {
-    const removed = await api(`/api/pages/${item.id}`, { method: "DELETE" });
-    assert.equal(removed.status, 200, removed.text);
+  for (;;) {
+    const listed = await api("/api/templates?kind=page");
+    assert.equal(listed.status, 200, listed.text);
+    if (listed.body.templates.length === 0) return;
+    for (const item of listed.body.templates) {
+      const removed = await api(`/api/pages/${item.id}`, { method: "DELETE" });
+      assert.equal(removed.status, 200, removed.text);
+    }
   }
 }
 
@@ -731,12 +755,7 @@ test("模板刷新回来后焦点留在已经聚焦的后一项", async () => {
   await trashPageTemplates();
   await saveSentenceTemplate("刷新顺序甲", "顺序甲的正文", "order-a-once");
   await saveSentenceTemplate("刷新顺序乙", "顺序乙的正文", "order-b-once");
-  const listed = await api("/api/templates?kind=page");
-  assert.equal(listed.status, 200, listed.text);
-  assert.equal(listed.body.nextCursor, null);
-  const ordered = [...listed.body.templates].sort((left, right) => (left.id < right.id ? -1 : 1));
-  assert.equal(ordered.length, 2);
-  const later = ordered[1].title;
+  const later = "刷新顺序乙";
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   let release = () => {};
   try {
