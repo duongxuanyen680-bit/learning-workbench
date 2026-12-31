@@ -45,6 +45,23 @@ const SQL_FILES = [
   "packages/local-runtime/src/testing/raw-workspace.ts",
 ];
 
+/** 引用 Electron 的文件。其余的主进程文件不启动 Electron 就能测，新增时先想想能否把数据传进来。 */
+const ELECTRON_FILES = [
+  "app-menu",
+  "assistant",
+  "desktop-handlers",
+  "desktop-ipc",
+  "editor-handshake",
+  "local-html-protocol",
+  "main",
+  "preload",
+  "window-guards",
+  "window-health",
+  "window-state",
+  "windows",
+  "workbench-protocol",
+];
+
 test("包只引用允许的下层包，并在自己的 package.json 里声明", () => {
   const problems = [];
   for (const dir of PACKAGE_DIRS) {
@@ -132,6 +149,12 @@ test("页面与桌面主进程只通过约定包往来", () => {
   assert.deepEqual(channels.map((source) => source.file), [], "通道名由 packages/desktop-contract 给出，不要手写");
   const bridges = sourcesOf("apps/web").filter((source) => source.text.includes("workbenchDesktop"));
   assert.deepEqual(bridges.map((source) => source.file), ["apps/web/src/platform/desktop.ts"], "页面用 desktopBridge() 取得桌面能力");
+});
+
+test("主进程里只有直接操作窗口、菜单和协议的文件引用 Electron", () => {
+  const src = "apps/desktop/src/";
+  const users = sourcesOf("apps/desktop").filter((source) => source.imports.includes("electron")).map((source) => source.file.slice(src.length, -3));
+  assert.deepEqual(users.sort(), ELECTRON_FILES);
 });
 
 test("同名的顶层声明只有一份，例外都写明原因", () => {

@@ -332,7 +332,7 @@ async function dailyService(dir, runtime) {
   const userData = await makeDir("user");
   const failures = [];
   const service = new BackupService({
-    userDataDir: () => userData, active: () => ({ runtime, dataDir: dir }), paths: () => ({ assetsDir: base, migrationsDir: MIGRATIONS_DIR }),
+    userDataDir: userData, active: () => ({ runtime, dataDir: dir }), assetsDir: base, migrationsDir: MIGRATIONS_DIR,
     appVersion: "1.2.3", enqueue: (task) => task(), failure: (_phase, error) => { failures.push(error); return "失败"; },
     reloadHtml: async () => {}, reloadKaoyan: async () => {}, hasKaoyanConfig: () => false,
   });

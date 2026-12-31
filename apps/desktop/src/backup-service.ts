@@ -26,10 +26,11 @@ interface BackupSettings {
 }
 
 interface BackupHost {
-  userDataDir(): string;
+  userDataDir: string;
   /** 当前工作区。恢复模式下为 null。 */
   active(): { runtime: LocalRuntime; dataDir: string } | null;
-  paths(): { assetsDir: string; migrationsDir: string };
+  assetsDir: string;
+  migrationsDir: string;
   appVersion: string;
   enqueue<T>(task: () => Promise<T>): Promise<T>;
   /** 记录诊断日志并返回可显示的原因。 */
@@ -54,12 +55,12 @@ export class BackupService {
   constructor(private readonly host: BackupHost, private readonly checkDelayMs = CHECK_DELAY_MS) {}
 
   defaultRoot(): string {
-    return join(this.host.userDataDir(), "backups");
+    return join(this.host.userDataDir, "backups");
   }
 
   private async settings(): Promise<BackupSettings> {
     try {
-      const value = JSON.parse(await readFile(join(this.host.userDataDir(), BACKUP_SETTINGS_FILE), "utf8"));
+      const value = JSON.parse(await readFile(join(this.host.userDataDir, BACKUP_SETTINGS_FILE), "utf8"));
       const last = value?.lastRestore;
       return {
         ...(typeof value?.root === "string" && isAbsolute(value.root) ? { root: value.root } : {}),
@@ -72,7 +73,7 @@ export class BackupService {
   }
 
   private async saveSettings(patch: BackupSettings): Promise<void> {
-    await replaceFile(join(this.host.userDataDir(), BACKUP_SETTINGS_FILE),
+    await replaceFile(join(this.host.userDataDir, BACKUP_SETTINGS_FILE),
       JSON.stringify({ ...await this.settings(), ...patch }, null, 2) + "\n");
   }
 
@@ -93,7 +94,7 @@ export class BackupService {
     let listFailed = false;
     const backups = await listBackups(root).catch(() => { listFailed = true; return []; });
     if (settings.root) await access(root).catch(() => { listFailed = true; });
-    const same = active ? await sameVolume(active.dataDir, await access(root).then(() => root, () => this.host.userDataDir())) : null;
+    const same = active ? await sameVolume(active.dataDir, await access(root).then(() => root, () => this.host.userDataDir)) : null;
     const record = active ? await readRestoreRecord(active.dataDir) : null;
     return {
       root, isDefault: !settings.root, location: listFailed || same === null ? "unknown" : same ? "same" : "other",
@@ -183,7 +184,8 @@ export class BackupService {
         throw Object.assign(new Error("请选择当前数据目录和备份位置之外的空目录"), { code: "INVALID_TARGET" });
       }
       const { report } = await restoreWorkspace({
-        backupDir, targetDir: target, ...this.host.paths(), signal: this.stopping.signal, onProgress: this.progress("restore"),
+        backupDir, targetDir: target, assetsDir: this.host.assetsDir, migrationsDir: this.host.migrationsDir,
+        signal: this.stopping.signal, onProgress: this.progress("restore"),
       });
       await this.saveSettings({ lastRestore: { at: report.restoredAt, backupId: report.backup.id, targetDir: report.targetDir } })
         .catch((error: unknown) => { this.host.failure("restore", error); });

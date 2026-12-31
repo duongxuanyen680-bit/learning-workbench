@@ -275,12 +275,12 @@ export function App() {
   const { scheme, toggle } = useAppearance();
   return (
     <SchemeContext.Provider value={scheme}>
-      <Workspace onScheme={toggle} />
+      <AppShell onScheme={toggle} />
     </SchemeContext.Provider>
   );
 }
 
-function Workspace({ onScheme }: { onScheme: () => void }) {
+function AppShell({ onScheme }: { onScheme: () => void }) {
   const hash = useHash();
   const bridge = desktopBridge();
   const isRecoveryRoute = hash.startsWith("#/recovery");

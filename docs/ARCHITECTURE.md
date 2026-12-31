@@ -44,6 +44,25 @@
 
 样式和界面放在同一个目录。`main.tsx` 里的导入顺序就是层叠顺序。改界面前先读 [DESIGN.md](../DESIGN.md)。
 
+## 桌面主进程
+
+`apps/desktop/src/main.ts` 只负责启动顺序、退出和把下面的模块接起来。
+
+| 文件 | 负责 | 对外入口 |
+|---|---|---|
+| `workspace` | 当前打开的数据目录：打开、切换、失败时退回、关闭。所有切换在同一个队列里依次进行 | `Workspace` |
+| `windows`、`window-state`、`window-health` | 主窗口和恢复窗口，位置记忆，崩溃后重载 | `Windows` |
+| `editor-handshake` | 关窗或换目录前，等编辑器把正文存完 | `EditorHandshake` |
+| `window-guards` | 窗口能打开什么地址、能用什么权限 | `guardWindow` |
+| `desktop-ipc`、`desktop-handlers` | 网页调用桌面能力时的来源检查和实现 | `serveDesktopCalls`、`createDesktopHandlers` |
+| `backup-service` | 备份、恢复、升级前保护的时机 | `BackupService` |
+| `kaoyan-*`、`quick-setup` | 考研脚本的配置、运行、读取和写回 | `KaoyanService` |
+| `html-registry`、`local-html-protocol`、`workbench-protocol` | 离线网页和应用自己的地址 | 各自的注册函数 |
+| `mcp*`、`assistant` | 外部助手（MCP）的授权、连接配置和可调用的几个工具 | `createAssistant` |
+| `diagnostics`、`recovery-log` | 错误记录和给用户看的失败说明 | `createDiagnostics` |
+
+只有直接操作窗口、菜单和协议的文件引用 Electron，清单在边界测试里。其余文件用普通 Node 就能测。
+
 ## 数据归谁写
 
 | 数据 | 唯一写入方 | 位置 |
@@ -77,6 +96,7 @@
 
 - 包和网页目录只引用上面两张表允许的对象，包内没有循环引用。
 - SQL 只写在 `dal` 和运行时的数据库入口。网页只在 `api` 目录发请求。通道名只来自 `desktop-contract`。
+- 主进程里能引用 Electron 的文件有固定清单。
 - 同名的顶层声明只有一份。确实是两回事的，在 `test/helpers/duplicate-names.mjs` 写明原因。
 - 没人用的导出要删掉。测试之间不照抄函数和数据，公用的放在 `test/helpers`。
 

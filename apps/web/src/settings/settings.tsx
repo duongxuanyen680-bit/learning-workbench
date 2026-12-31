@@ -38,7 +38,7 @@ export function MirrorNotice({ bridge }: { bridge: DesktopBridge }) {
   ) : null;
 }
 
-function Diagnostics({ bridge }: { bridge: DesktopBridge }) {
+function DiagnosticsRow({ bridge }: { bridge: DesktopBridge }) {
   const [lines, setLines] = useState<string[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -366,7 +366,7 @@ export function Settings({ label, accent }: { label: string; accent: Accent }) {
           <BackupPanel bridge={bridge} />
         </div>
       ) : null}
-      {bridge ? <Diagnostics bridge={bridge} /> : null}
+      {bridge ? <DiagnosticsRow bridge={bridge} /> : null}
       </div>
     </div>
   );
