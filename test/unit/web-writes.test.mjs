@@ -5,6 +5,7 @@ import { loadSource } from "../../scripts/repo.mjs";
 const { latestWriter } = await loadSource("apps/web/src/api/latest-write.ts");
 const { createOnce, createProblem } = await loadSource("apps/web/src/api/intents.ts");
 const { ApiError } = await loadSource("apps/web/src/api/http.ts");
+const { fileContentExists } = await loadSource("apps/web/src/api/files.ts");
 
 /** 记下每次保存，由测试决定何时成功或失败。 */
 function heldSaves() {
@@ -108,4 +109,17 @@ test("结果不明的失败沿用原键，明确拒绝和成功之后换新键",
   assert.equal(keys[2], keys[0]);
   assert.notEqual(keys[3], keys[0]);
   assert.notEqual(keys[4], keys[3]);
+});
+
+test("只问附件在不在时立即断开，不把整个文件传完", async (t) => {
+  let cancelled = 0;
+  let status = 200;
+  t.mock.method(globalThis, "fetch", async () => new Response(new ReadableStream({ cancel() { cancelled += 1; } }), { status }));
+  assert.equal(await fileContentExists("f1"), true);
+  await settled();
+  assert.equal(cancelled, 1);
+  t.mock.restoreAll();
+  status = 404;
+  t.mock.method(globalThis, "fetch", async () => new Response("", { status }));
+  assert.equal(await fileContentExists("f1"), false);
 });

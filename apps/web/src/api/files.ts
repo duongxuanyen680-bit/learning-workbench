@@ -26,13 +26,20 @@ export async function loadAllFiles(): Promise<LibraryFile[]> {
   return items;
 }
 
-export async function fileExists(id: string): Promise<boolean> {
-  return await orNull(send(path`/api/files/${id}`)) !== null;
+/** 只看有没有，不要内容。立即断开，免得大文件在后台传完。 */
+async function answers(url: string): Promise<boolean> {
+  const response = await orNull(send(url));
+  void response?.body?.cancel();
+  return response !== null;
+}
+
+export function fileExists(id: string): Promise<boolean> {
+  return answers(path`/api/files/${id}`);
 }
 
 /** 记录还在但内容丢了时为 false。 */
-export async function fileContentExists(id: string): Promise<boolean> {
-  return await orNull(send(fileContentPath(id))) !== null;
+export function fileContentExists(id: string): Promise<boolean> {
+  return answers(fileContentPath(id));
 }
 
 /** 文件不存在时返回 null。 */
