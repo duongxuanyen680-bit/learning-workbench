@@ -19,7 +19,7 @@ const forbiddenFiles = new Set([
 ]);
 const forbiddenPrefixes = [".audit/", "handoff/", "plan/", "wip-scripts/", "qa/", "step8-shots/"];
 const skippedDirs = new Set(["node_modules", "dist", "dist-pack", ".git"]);
-const skippedFiles = new Set(["scripts/check-repo-hygiene.mjs", "test/repo-hygiene.test.mjs"]);
+const skippedFiles = new Set(["scripts/check-repo-hygiene.mjs", "test/unit/repo-hygiene.test.mjs"]);
 const textExtensions = new Set([
   ".md", ".ts", ".tsx", ".js", ".mjs", ".cjs", ".json", ".yml", ".yaml",
   ".txt", ".py", ".sh", ".css", ".html", ".sql", ".tsv",

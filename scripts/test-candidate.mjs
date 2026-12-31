@@ -8,12 +8,12 @@ import { CHECKSUMS, checksumsOf, readBuildInfo, sha256File, sourceInfo, WIN_ZIP 
 import { realTmpdir } from "./test-helpers.mjs";
 import { root } from "./repo.mjs";
 
-// 需要固定测试日期的四个套件（kaoyan、kaoyan-write-ui、m2、m3）不在此列。
-// 便携包会忽略测试时钟，它们只能对开发构建运行。
-const SUITES = [
-  "desktop-acceptance", "desktop-agent", "desktop-backup", "desktop-data-dir", "desktop-fixes-regression", "desktop-html",
-  "desktop-kaoyan-actions", "desktop-kaoyan-study-flow", "desktop-kaoyan-ui", "desktop-mirror", "desktop-shell",
-].map((name) => `test/${name}.test.mjs`).concat("test/candidate/trial.test.mjs");
+// 桌面套件全部跑一遍。这三个需要固定测试日期，便携包会忽略测试时钟，它们只能对开发构建运行。
+const NEEDS_TEST_CLOCK = new Set(["desktop-kaoyan.test.mjs", "desktop-kaoyan-write-ui.test.mjs", "desktop-m2-acceptance.test.mjs"]);
+const SUITES = readdirSync(path.join(root, "test", "desktop"))
+  .filter((name) => name.endsWith(".test.mjs") && !NEEDS_TEST_CLOCK.has(name))
+  .map((name) => `test/desktop/${name}`)
+  .concat("test/candidate/trial.test.mjs");
 
 if (process.platform !== "win32") {
   console.error("test:candidate 只验证 Windows 便携包，请在 Windows 上运行。");
