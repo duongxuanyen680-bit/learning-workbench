@@ -2,6 +2,7 @@ import type { DatabaseDetail } from "@workbench/domain";
 import { useRef, useState } from "react";
 import { loadDatabaseCsv } from "../api/databases";
 import { downloadText } from "../platform/download";
+import { returnFocusSoon } from "../ui/menu";
 import { CsvImportDialog } from "./database-pickers";
 import { CLIENT_ROW_CAP, useDatabaseSheet, type DatabaseSheet } from "./database-sheet";
 import { RecordViews, ViewBar } from "./database-views";
@@ -53,7 +54,7 @@ function Sheet({ databaseId, variant, sheet }: TableProps & { sheet: DatabaseShe
   const scroller = useRef<HTMLDivElement>(null);
 
   function focusSoon(id: string | null) {
-    window.setTimeout(() => ((id === null ? null : document.getElementById(id)) ?? scroller.current)?.focus(), 0);
+    returnFocusSoon(() => (id === null ? null : document.getElementById(id)) ?? scroller.current);
   }
 
   const createButton = (

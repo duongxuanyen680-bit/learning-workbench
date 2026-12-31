@@ -1,4 +1,4 @@
-// 各种弹出菜单共用的操作习惯：方向键循环选择，Tab 不离开，按在外面就关。
+// 各种弹出菜单共用的操作习惯：方向键循环选择，Tab 不离开，按在外面就关，关掉后焦点回到原处。
 import { useEffect, useRef } from "react";
 
 /** 按上下键时把焦点移到菜单里的上一项或下一项，到头后绕回去。处理了就返回 true。 */
@@ -29,6 +29,20 @@ export function keepTabInside(event: { key: string; shiftKey: boolean; preventDe
     event.preventDefault();
     to?.focus();
   }
+}
+
+/**
+ * 关掉菜单、对话框或输入框后，把焦点送回 find 找到的地方。
+ * 要等它们从页面上移走，所以晚一步。这期间用户已经把焦点移到别处，就不抢回来。
+ */
+export function returnFocusSoon(find: () => HTMLElement | null): void {
+  const from = document.activeElement;
+  window.setTimeout(() => {
+    const now = document.activeElement;
+    if (now === null || now === document.body || now === from) {
+      find()?.focus();
+    }
+  }, 0);
 }
 
 /**

@@ -14,6 +14,7 @@ import { OPERATOR_LABEL, ValueFields, AdvancedDialog } from "./filter-fields";
 import { useState, useRef, type ReactNode } from "react";
 import { packFilter, filterChips, blankDraft, leafAt, draftFilter, type DraftFilter } from "./filter-draft";
 import { Popover } from "./filter-popover";
+import { returnFocusSoon } from "../ui/menu";
 
 type Pop =
   | { kind: "add-filter" }
@@ -79,7 +80,7 @@ export function FilterControls({
     setPicked(null);
     setSortDraft(null);
     setFailed(null);
-    window.setTimeout(() => back?.focus(), 0);
+    returnFocusSoon(() => back);
   }
 
   function openPop(next: Pop, anchor: HTMLElement | null) {

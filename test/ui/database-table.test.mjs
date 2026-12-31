@@ -670,3 +670,55 @@ test("公式布尔值在表格里写成是或否，而且不能点进编辑", as
     await page.close();
   }
 });
+
+test("关掉对话框和弹层后焦点回到打开它的按钮，已经移到别处时不抢回来", async () => {
+  const created = await createPage("焦点表");
+  const database = await createDatabase(created.id, "page");
+  await addProperty(database.id, { name: "算式", type: "formula", formula: { source: "1+1" } });
+  await addRow(database.id, "焦点行");
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  // 扣住零延时的计时器，由测试决定什么时候放行。
+  await page.addInitScript(() => {
+    const native = window.setTimeout.bind(window);
+    let held = null;
+    window.setTimeout = (run, wait, ...rest) => (held && !wait ? held.push(run) : native(run, wait, ...rest));
+    window.holdTimers = () => {
+      held = [];
+    };
+    window.releaseTimers = () => {
+      const runs = held;
+      held = null;
+      for (const run of runs) run();
+    };
+  });
+  try {
+    await openDatabasePage(page, created.id);
+    const column = page.getByRole("button", { name: "算式", exact: true });
+    const filter = page.getByRole("button", { name: "筛选", exact: true });
+    const elsewhere = page.getByRole("button", { name: "新列", exact: true });
+    const editing = page.getByRole("dialog", { name: "编辑算式" });
+    const popover = page.locator(".db-pop");
+    const openings = [
+      [column, editing, async () => {
+        await column.press("Enter");
+        await page.getByRole("menuitem", { name: "编辑", exact: true }).press("Enter");
+      }],
+      [filter, popover, () => filter.press("Enter")],
+    ];
+    for (const [opener, box, open] of openings) {
+      for (const moved of [false, true]) {
+        await open();
+        await box.waitFor();
+        await page.evaluate(() => window.holdTimers());
+        await page.keyboard.press("Escape");
+        await box.waitFor({ state: "detached" });
+        if (moved) await elsewhere.focus();
+        await page.evaluate(() => window.releaseTimers());
+        const expected = moved ? elsewhere : opener;
+        assert.equal(await expected.evaluate((node) => node === document.activeElement), true, `${await opener.innerText()} ${moved ? "已移走" : "没移走"}`);
+      }
+    }
+  } finally {
+    await page.close();
+  }
+});
