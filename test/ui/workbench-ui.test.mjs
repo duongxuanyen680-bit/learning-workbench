@@ -148,7 +148,7 @@ test("刷新失败保留旧内容，空成员不展示复习按钮，未设考�
   await page.locator("[data-ky-priority]").waitFor();
   assert.equal(await page.locator("[data-ky-days-left]").count(), 0);
   assert.equal(await page.locator("[data-ky-priority] .primary").count(), 0);
-  await page.getByRole("button", { name: "刷新考研数据" }).click();
+  await page.getByRole("button", { name: "刷新考研题库" }).click();
   await page.locator("[data-ky-refresh-note]").waitFor();
   assert.match(await page.locator("[data-ky-refresh-note]").innerText(), /仍显示上一次/);
   assert.equal(await page.locator(".study-plans [data-done=true]").count(), 1);

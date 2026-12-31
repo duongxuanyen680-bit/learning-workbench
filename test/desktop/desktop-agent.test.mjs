@@ -102,24 +102,24 @@ test("从桌面一键接入实际 MCP 客户端，取消、只读绑定、重启
     }
     await app.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response: 1 }); });
     await button("一键配置").click();
-    await card.getByText(/已跳过考研连接/).waitFor();
+    await card.getByText(/已跳过考研题库连接/).waitFor();
     await card.getByText(/已有可用备份/).waitFor();
     await assert.rejects(readFile(path.join(dataDir, "kaoyan-config.json")), { code: "ENOENT" });
     await assert.rejects(readFile(path.join(userDataDir, "agent-access.json")), { code: "ENOENT" });
-    await card.getByRole("button", { name: /连接 Agent/ }).click();
+    await card.getByRole("button", { name: /连接 AI 助手/ }).click();
     await button("一键接入 Codex").click();
-    await card.getByText(/已写入 Codex 配置/).waitFor();
+    await card.getByText(/已写入 Codex 的配置文件/).waitFor();
     const config = parse(await readFile(configFile, "utf8")).mcp_servers;
     assert.equal(config.other.command, "keep");
     const launch = config.learning_workbench;
     assert.equal(launch.env.ELECTRON_RUN_AS_NODE, "1");
     assert.equal(path.basename(launch.args[0]), "mcp.cjs");
-    await button("启用并复制 MCP 配置").click();
-    await card.getByText(/已复制本机 MCP 配置/).waitFor();
+    await button("开启并复制 MCP 配置").click();
+    await card.getByText(/已开启并复制本机 MCP 配置/).waitFor();
     const copied = await app.evaluate(async ({ clipboard }) => JSON.parse(await clipboard.readText()));
     assert.deepEqual(copied.mcpServers.learning_workbench, JSON.parse(JSON.stringify(launch)));
     await button("复制配置指令").click();
-    await card.getByText(/已复制。把这段话/).waitFor();
+    await card.getByText(/已复制配置指令。把它发给/).waitFor();
     assert.match(await app.evaluate(({ clipboard }) => clipboard.readText()), /workbench_setup/);
     await client.connect(new StdioClientTransport(launch));
     assert.deepEqual((await client.listTools()).tools.map((tool) => tool.name).sort(), [

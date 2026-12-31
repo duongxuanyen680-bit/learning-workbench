@@ -248,7 +248,7 @@ function WorkbenchShell({ hash, onScheme }: { hash: string; onScheme: () => void
           {desktop && study && data.load?.kind === "ready" ? (
             <>
               <span className="local-data"><Icon id="db" />{data.refreshing ? "正在刷新" : "本地数据"}</span>
-              <button type="button" className="tool" aria-label="刷新考研数据" title="刷新考研数据" disabled={data.refreshing} onClick={() => void data.reload(true)}>
+              <button type="button" className="tool" aria-label="刷新考研题库" title="刷新考研题库" disabled={data.refreshing} onClick={() => void data.reload(true)}>
                 <Icon id="refresh" size={18} />
               </button>
             </>

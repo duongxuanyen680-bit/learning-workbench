@@ -191,7 +191,7 @@ export class KaoyanBridge {
     const payload = { ...options, id: randomUUID(), method, profilePath };
     const response = await this.exchange(child, this.childStderr, payload);
     if (!response.ok) {
-      return { state: "error", message: response.error ?? "考研数据读取失败" };
+      return { state: "error", message: response.error ?? "考研题库读取失败" };
     }
     if (!response.inspect || !response.workspace || !response.inspect.input_hash ||
         !response.workspace.fingerprint || !isRecord(response.workspace.paths) ||

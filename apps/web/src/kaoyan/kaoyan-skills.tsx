@@ -162,7 +162,7 @@ export function SkillsView({ model, hash, onModel }: { model: KaoyanModel; hash:
       <div className="ky-skills-head">
         {!model.binding.writable ? (
           <p className="note" role="status" data-ky-read-only>
-            考研台账只读。请到<a href="#/settings">设置</a>{model.binding.pending ? "核对上一次写回" : "核对路径和独立副本"}。
+            考研题库目前只读。到<a href="#/settings">设置</a>{model.binding.pending ? "核对原题库" : "核验题库备份"}。
           </p>
         ) : null}
         {subjects.length === 0 ? <p className="card">没有启用的科目</p> : null}

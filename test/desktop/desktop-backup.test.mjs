@@ -78,7 +78,7 @@ test("设置页备份、恢复到新目录、改用后确认外部资料并重�
   let session = await launch(userData);
   let { page } = session;
   let panel = await settings(page);
-  await panel.getByText("还没有可用的备份").waitFor();
+  await panel.getByText("还没有可用的备份。").waitFor();
   const note = await createPage(page, "恢复验证");
   const added = await page.evaluate(async (entry) => {
     const response = await fetch("/api/desktop/html-registry/entries", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(entry) });
@@ -102,9 +102,9 @@ test("设置页备份、恢复到新目录、改用后确认外部资料并重�
   await panel.getByRole("button", { name: "立即备份" }).click();
   await panel.getByText("备份完成，文件已逐个核对。").waitFor({ timeout: 20000 });
   await panel.locator("[data-backup-usable]").waitFor();
-  await panel.getByText("还没有实际恢复过").waitFor();
+  await panel.getByText("还没有恢复过").waitFor();
   await panel.getByText("覆盖范围").first().click();
-  await panel.locator("[data-coverage='reference']", { hasText: "考研台账" }).waitFor();
+  await panel.locator("[data-coverage='reference']", { hasText: "考研题库" }).waitFor();
   await shot(page, "settings-light");
   await page.emulateMedia({ colorScheme: "dark" });
   await shot(page, "settings-dark");
@@ -133,7 +133,7 @@ test("设置页备份、恢复到新目录、改用后确认外部资料并重�
   await page.waitForFunction(() => window.workbenchDesktop.getStartupState().then((state) => state.dataDir.endsWith("main-restored")));
   panel = await settings(page);
   await htmlSection.waitFor({ timeout: 15000 });
-  await panel.locator("[data-last-restore]", { hasText: "最近一次实际恢复" }).waitFor();
+  await panel.locator("[data-last-restore]", { hasText: "最近一次恢复" }).waitFor();
   assert.equal(await titleOf(page, note.id), "恢复验证");
   assert.equal(await page.evaluate(async (id) => (await fetch(`/api/files/${id}/content`)).status, pdf), 200);
   await shot(page, "restored");

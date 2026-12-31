@@ -222,8 +222,8 @@ async function describeCoverage(data: string, ready: number, problems: Attachmen
     items.push(config === null
       ? { status: "failed", label: "考研配置", detail: "配置文件损坏，仅保留原文件" }
       : {
-          status: "reference", label: "考研台账",
-          detail: "只记录路径，台账由外部脚本写入，无法保证一致，需另行备份。恢复后须确认才会重新连接",
+          status: "reference", label: "考研题库",
+          detail: "只记录路径，题库由外部脚本写入，无法保证一致，需另行备份。恢复后须确认才会重新连接",
           ...(path ? { path } : {}),
         });
   }

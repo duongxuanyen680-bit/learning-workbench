@@ -8,8 +8,8 @@ const COVERAGE: Record<CoverageStatus, string> = {
   included: "已包含", rebuild: "恢复后重建", reference: "仅记录路径", unsupported: "不支持", failed: "失败",
 };
 const EXTERNAL: Record<ExternalKind, { title: string; note: string }> = {
-  html: { title: "网页登记", note: "启用后会读取登记的原网页路径。" },
-  kaoyan: { title: "考研台账", note: "启用后会连接原台账，写回操作会改动原文件。只是演练时请选择不启用。" },
+  html: { title: "网页登记", note: "启用后会重新读取原来登记的网页路径，原文件需自行保留。" },
+  kaoyan: { title: "考研题库", note: "启用后会连接原题库，写回会改动原文件。只是测试恢复的话选「不启用」。" },
 };
 const SHOWN = 5;
 
@@ -44,13 +44,13 @@ function ReportView({ report }: { report: RestoreReport }) {
   return (
     <div data-restore-report>
       <p className="note ky-num">
-        恢复点 {time(report.backup.createdAt)}，用时 {(report.durationMs / 1000).toFixed(1)} 秒。
-        已核对 {report.files} 个文件、{report.attachments.checked} 个附件和{" "}
-        {report.tables.reduce((sum, table) => sum + table.rows, 0)} 条记录，并实际打开过一次。
+        已恢复到 {time(report.backup.createdAt)} 的备份，用时 {(report.durationMs / 1000).toFixed(1)} 秒。
+        核对了 {report.files} 个文件、{report.attachments.checked} 个附件和{" "}
+        {report.tables.reduce((sum, table) => sum + table.rows, 0)} 条记录，已试开确认能用。
       </p>
       {missing || report.foreignKeyIssues ? (
         <p className="note ky-num">
-          有 {missing} 项内容在备份时已缺失或损坏，{report.foreignKeyIssues} 条关联异常。详情见覆盖范围。
+          有 {missing} 项内容在备份时已缺失或损坏，{report.foreignKeyIssues} 条关联异常，展开下方「覆盖范围」查看。
         </p>
       ) : null}
       <p className="note data-dir-path">{report.targetDir}</p>
@@ -100,11 +100,11 @@ export function BackupPanel({ bridge, recovery = false, onOpened }: {
       else if (result.status === "created") setNotice("备份完成，文件已逐个核对。");
       else if (result.status === "restored") {
         setReport(result.report);
-        setNotice("恢复完成。当前资料库没有改动，确认后再切换。");
+        setNotice("已恢复到新目录，当前资料库未改动。核对无误后再点「改用恢复后的资料库」。");
       } else if (result.status === "switched") await onOpened?.();
       await refresh();
     } catch {
-      setFailed("操作没有完成，请稍后重试。");
+      setFailed("操作没完成，检查磁盘空间和权限后重试。");
     } finally {
       setBusy(false);
     }
@@ -113,7 +113,7 @@ export function BackupPanel({ bridge, recovery = false, onOpened }: {
   if (status === null) {
     return loadFailed ? (
       <>
-        <p role="alert">没能读取备份状态</p>
+        <p role="alert">没能读取备份状态，点重试再查一次。</p>
         <button type="button" className="ghost hit" onClick={() => void refresh()}>重试</button>
       </>
     ) : <p role="status" className="loading">正在读取备份</p>;
@@ -133,7 +133,7 @@ export function BackupPanel({ bridge, recovery = false, onOpened }: {
             <strong>{latest.problems ? "备份可用，但不完整" : "备份可用"}</strong>
           </p>
           <p className="note ky-num">
-            最近一次成功备份：{time(latest.createdAt)}，含 {latest.attachments ?? 0} 个附件，写入后已核对摘要。
+            最近一次备份：{time(latest.createdAt)}，含 {latest.attachments ?? 0} 个附件，写入后已逐个核对。
             {latest.problems ? `其中 ${latest.problems} 个附件在备份前已缺失或损坏。` : ""}
           </p>
           {latest.coverage ? (
@@ -143,7 +143,7 @@ export function BackupPanel({ bridge, recovery = false, onOpened }: {
             </details>
           ) : null}
         </div>
-      ) : <p>{status.listFailed ? "备份位置暂时无法读取，请检查磁盘连接" : "还没有可用的备份"}</p>}
+      ) : <p>{status.listFailed ? "备份位置暂时读不到，检查硬盘连接或权限后重试。" : "还没有可用的备份。"}</p>}
       {job ? (
         <p role="status" className="ky-num">
           {job.kind === "backup" ? "正在备份" : "正在恢复"}
@@ -162,16 +162,16 @@ export function BackupPanel({ bridge, recovery = false, onOpened }: {
         <summary>备份位置和恢复记录</summary>
         <div className="backup-panel">
           <p className="note ky-num" data-last-restore>
-            {status.lastRestore ? `最近一次实际恢复：${time(status.lastRestore.at)}` : "还没有实际恢复过。建议恢复到一个空文件夹，确认备份能用。"}
+            {status.lastRestore ? `最近一次恢复：${time(status.lastRestore.at)}` : "还没有恢复过。建议先恢复到一个空文件夹试一次，确认备份能用（不改当前资料库）。"}
           </p>
 
           <div>
             <p className="note">备份位置</p>
             <p className="data-dir-path" data-backup-root>{status.root}</p>
             {status.location === "same" ? (
-              <p className="note">与资料库在同一分区，硬盘损坏时会一起丢失。建议改到移动硬盘。</p>
+              <p className="note">与资料库在同一分区，硬盘坏了会一起丢，建议改存到移动硬盘或 U 盘。</p>
             ) : status.location === "other" ? (
-              <p className="note">与资料库不在同一分区。如果仍是同一块硬盘，建议另存一份到移动硬盘。</p>
+              <p className="note">与资料库不在同一分区。如果还在同一块硬盘上，建议另存一份到移动硬盘或 U 盘。</p>
             ) : null}
           </div>
 

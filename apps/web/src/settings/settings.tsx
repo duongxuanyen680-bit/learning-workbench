@@ -21,8 +21,8 @@ export function MirrorNotice({ bridge }: { bridge: DesktopBridge }) {
       try {
         const { mirror } = await loadWorkspaceStatus();
         if (ticket !== sequence) return;
-        setMessage(mirror?.bodyPending ? "正文已保存，镜像待更新。" :
-          mirror?.lastError || mirror?.conflicts.length ? "镜像待更新。" : "");
+        setMessage(mirror?.bodyPending ? "正文已保存，笔记镜像（阅读副本）待更新。" :
+          mirror?.lastError || mirror?.conflicts.length ? "笔记镜像（阅读副本）待更新。" : "");
       } catch {
         // 无法读取状态时保留上一条提醒。
       }
@@ -33,7 +33,7 @@ export function MirrorNotice({ bridge }: { bridge: DesktopBridge }) {
   }, [bridge]);
   return message ? (
     <p role="alert" data-mirror-pending>
-      {message}<a href="#/settings">在设置中检查镜像</a>
+      {message}<a href="#/settings">去设置检查</a>
     </p>
   ) : null;
 }
@@ -58,14 +58,14 @@ function DiagnosticsRow({ bridge }: { bridge: DesktopBridge }) {
     <div className="card stack" data-diagnostics>
       <details className="settings-more">
         <summary>诊断日志</summary>
-        <p className="note">最近 40 条本地记录，仅包含时间、版本、操作编号、处理阶段、状态和错误码。</p>
+        <p className="note">排查故障用。最近 40 条本地记录，只有时间、版本、操作编号、处理阶段、状态和错误码，没有笔记内容和路径。</p>
         <div className="ky-settings-actions">
           <button className="ghost hit" type="button" disabled={loading} onClick={() => void preview()}>
             {loading ? "正在读取" : lines ? "刷新日志" : "预览日志"}
           </button>
           {lines ? <button className="ghost hit" type="button" onClick={() => setLines(null)}>收起</button> : null}
         </div>
-        {failed ? <p role="alert">无法读取日志，请检查磁盘后重试。</p> : null}
+        {failed ? <p role="alert">没能读取日志，检查磁盘权限后重试。</p> : null}
         {lines ? <DiagnosticPreview lines={lines} /> : null}
       </details>
     </div>
@@ -104,7 +104,7 @@ function DataDirSettings() {
         if (aliveRef.current) setDataDir(state.dataDir);
       },
       () => {
-        if (aliveRef.current) setFailed("没能读取数据目录");
+        if (aliveRef.current) setFailed("没能读取当前数据目录，重启工作台后再试。");
       },
     );
     const unsubscribe = bridge.onMirrorChange(() => { void refreshStatus(aliveRef); });
@@ -133,7 +133,7 @@ function DataDirSettings() {
         setFailed(result.message);
       }
     } catch {
-      setFailed(migrate ? "没能迁移数据目录" : "没能更换数据目录");
+      setFailed(migrate ? "没能迁移数据目录，检查目标目录空间和权限后重试。" : "没能更换数据目录，检查目标目录权限后重试。");
     } finally {
       setBusy(false);
     }
@@ -162,28 +162,29 @@ function DataDirSettings() {
   return (
     <div className="card data-dir" data-desktop-data-dir>
       <h2>数据目录</h2>
+      <p className="note">保存当前笔记、表格和附件的文件夹。</p>
       {dataDir !== null ? <p className="data-dir-path">{dataDir}</p> : null}
       <details className="settings-more" data-dir-details open={hasMirrorIssues || undefined}>
         <summary>管理目录和镜像</summary>
         {workspaceStatus ? (
           <p className="note ky-num" data-workspace-id={workspaceStatus.workspaceId}>
-            工作区标识 {workspaceStatus.workspaceId}
+            资料库编号 {workspaceStatus.workspaceId}
           </p>
         ) : null}
         {mirror ? (
           <p className="note">
-            当前镜像目录 {mirror.mirrorDirName}
+            笔记镜像（{mirror.mirrorDirName}）是自动生成的 Markdown 和 CSV 阅读副本，编辑仍在工作台里完成。
           </p>
         ) : null}
         {hasMirrorIssues && mirror ? (
           <div className="mirror-conflicts" data-mirror-conflicts role="status">
             <p className="note">
               {mirror.lastError
-                ? `镜像状态异常：${mirror.lastError}`
-                : `检测到 ${mirror.conflicts.length} 处未托管或外部改动项，原文件已保留。`}
+                ? `镜像更新失败：${mirror.lastError}`
+                : `镜像目录里有 ${mirror.conflicts.length} 个被外部改动或非工作台生成的文件，已保留未覆盖。`}
             </p>
             {mirror.legacyDetected ? (
-              <p className="note">发现已有镜像目录缺少清单记录，未改动现有陌生文件。可另建纯净镜像目录。</p>
+              <p className="note">当前镜像目录缺少工作台记录，未改动原文件。可点「另建镜像目录」启用新目录。</p>
             ) : null}
             {mirror.conflicts.length > 0 ? (
               <ul className="recovery-list">
@@ -195,12 +196,13 @@ function DataDirSettings() {
               </ul>
             ) : null}
             {mirror.conflicts.length > 10 ? (
-              <p className="note">其余 {mirror.conflicts.length - 10} 项已同样保留。</p>
+              <p className="note">还有 {mirror.conflicts.length - 10} 个文件同样已保留。</p>
             ) : null}
           </div>
         ) : null}
         {notice ? <p role="status" className="note">{notice}</p> : null}
         {failed ? <p role="alert">{failed}</p> : null}
+        <p className="note">「更换目录」直接改用其他文件夹；「迁移并更换目录」先复制到新空文件夹再切换，原目录保留不动。</p>
         <div className="ky-settings-actions">
           <button type="button" className="ghost hit" disabled={busy} onClick={() => void change(false)}>
             更换目录
@@ -209,17 +211,17 @@ function DataDirSettings() {
             迁移并更换目录
           </button>
           <button type="button" className="ghost hit" disabled={busy} onClick={() => void updateMirror(rebuildMirror, {
-            done: "已完成镜像检查与更新。",
-            pending: "镜像仍待更新。请检查目录或被保留的文件后重试。",
-            failed: "没能重建镜像",
+            done: "笔记镜像已检查并更新。",
+            pending: "镜像仍未更新。检查磁盘空间或被保留的文件后重试。",
+            failed: "没能重建镜像，检查目录权限和磁盘空间后重试。",
           })}>
             重建镜像
           </button>
           {hasMirrorIssues && mirror?.mirrorDirName !== SPARE_MIRROR_DIR ? (
             <button type="button" className="ghost hit" disabled={busy} onClick={() => void updateMirror(() => switchMirrorDir(SPARE_MIRROR_DIR), {
-              done: `已切换到新的镜像目录 ${SPARE_MIRROR_DIR}，原有目录内容已保留。`,
-              pending: "已切换目录，镜像仍待更新。请检查新目录后重试。",
-              failed: "没能另建镜像目录",
+              done: `已改用新镜像目录 ${SPARE_MIRROR_DIR}，原目录文件已保留。`,
+              pending: "已改用新镜像目录，但更新还没完成。检查目录权限后重试。",
+              failed: "没能另建镜像目录，检查目录权限后重试。",
             })}>
               另建镜像目录
             </button>
@@ -288,10 +290,10 @@ export function Settings({ label, accent }: { label: string; accent: Accent }) {
       {bridge ? <QuickSetup bridge={bridge} /> : null}
       {bridge ? <KaoyanSettingsCard /> : null}
       {modules === null && !loadFailed ? <p role="status" className="loading">正在读取</p> : null}
-      {loadFailed ? <p role="alert">没能读取模块</p> : null}
-      {saveFailed ? <p role="alert">没能保存开关</p> : null}
-      {accent.phase === "failed" ? <p role="alert">没能读取重点色</p> : null}
-      {accentSaveFailed ? <p role="alert">没能保存重点色</p> : null}
+      {loadFailed ? <p role="alert">没能读取功能模块，重新打开设置页再试。</p> : null}
+      {saveFailed ? <p role="alert">没能保存模块开关，稍后重试。</p> : null}
+      {accent.phase === "failed" ? <p role="alert">没能读取重点色设置，重新打开设置页再试。</p> : null}
+      {accentSaveFailed ? <p role="alert">没能保存重点色设置，稍后重试。</p> : null}
       {modules !== null && modules.length === 0 ? <p className="card">这里还没有内容</p> : null}
       {modules !== null && modules.length > 0 ? (
         <div className="settings">

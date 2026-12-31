@@ -110,12 +110,12 @@ test("04 正文已保存时单独显示镜像故障，修复后解除提示，�
     await alert.waitFor();
     assert.doesNotMatch(await alert.innerText(), /正文已保存/);
     const pageId = await createNoteInUi(page, "笔记", privateText);
-    await until(async () => (await alert.innerText()).includes("正文已保存，镜像待更新"), "镜像失败应单独报告");
+    await until(async () => (await alert.innerText()).includes("正文已保存，笔记镜像（阅读副本）待更新"), "镜像失败应单独报告");
     await alert.getByRole("link").click();
     const rebuild = page.getByRole("button", { name: "重建镜像" });
     await rebuild.click();
-    await page.getByText(/镜像仍待更新/).waitFor();
-    assert.equal(await page.getByText(/已完成镜像检查/).count(), 0);
+    await page.getByText(/镜像仍未更新/).waitFor();
+    assert.equal(await page.getByText(/笔记镜像已检查并更新/).count(), 0);
     assert.equal(await readFile(target, "utf8"), "manual");
     await rm(target);
     await rebuild.click();

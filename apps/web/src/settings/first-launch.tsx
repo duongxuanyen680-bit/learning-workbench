@@ -37,7 +37,7 @@ export function DataDirFirstLaunch() {
       await bridge.confirmDefaultDataDir();
       setPending(false);
     } catch {
-      setFailed("没能保存数据目录");
+      setFailed("没能保存目录设置，检查磁盘权限后重试。");
     }
   }
 
@@ -52,7 +52,7 @@ export function DataDirFirstLaunch() {
         setFailed(result.message);
       }
     } catch {
-      setFailed("没能更换数据目录");
+      setFailed("没能切换到所选目录，检查文件夹权限后重试。");
     }
   }
 
@@ -60,7 +60,7 @@ export function DataDirFirstLaunch() {
     // 选好目录之前不能关掉。
     <Dialog className="db-dialog data-dir-dialog" aria-labelledby="data-dir-first-title" onDismiss={() => undefined}>
       <h2 id="data-dir-first-title">选择数据目录</h2>
-      <p className="note">推荐使用默认目录，工作台会自动备份。已有资料库可以选择其他目录。</p>
+      <p className="note">保存笔记、表格和附件的位置。新用户点默认目录即可，工作台会自动备份；已有资料库选其他目录。</p>
       {failed ? <p role="alert">{failed}</p> : null}
       <div className="dialog-actions">
         <button type="button" className="ghost hit" onClick={() => void pick()}>

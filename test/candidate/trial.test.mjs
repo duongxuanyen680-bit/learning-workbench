@@ -209,7 +209,7 @@ test("A4 超过 200 页和 20 MiB 附件：备份、恢复到新目录、编辑�
   assert.equal(restored.status, "restored", JSON.stringify(restored));
   t.diagnostic(`恢复点 ${created.backup.createdAt}，备份 ${backupMs} ms，恢复 ${restored.report.durationMs} ms，界面等待 ${Math.round(elapsed)} ms`);
   const report = await readFile(path.join(target, "restore-report.md"), "utf8");
-  assert.match(report, /考研台账/);
+  assert.match(report, /考研题库/);
   assert.equal(await pointerOf(userData), data, "确认前不切换");
   await page.evaluate(() => { void window.workbenchDesktop.openRestored(); });
   await page.waitForFunction((name) => window.workbenchDesktop.getStartupState().then((state) => state.dataDir?.endsWith(name)), path.basename(target));
