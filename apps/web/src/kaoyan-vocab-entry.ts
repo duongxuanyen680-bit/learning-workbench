@@ -1,4 +1,4 @@
-export type VocabEntry = { word: string; pos: string; meaning: string };
+type VocabEntry = { word: string; pos: string; meaning: string };
 
 // 不带点的写法只认明确的缩写，“such a 这样的”里的 a 仍属于词。
 const POS = String.raw`(?:(?:n|v|vi|vt|adj|adv|a|ad|prep|conj|pron|num|art|int|phr)\.|(?:n|v|vi|vt|adj|adv|prep|conj|pron)(?=\s))`;

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { BackupPanel, type BackupDesktopBridge } from "./backup";
 
-export type RecoveryReason =
+type RecoveryReason =
   | "missing-offline"
   | "permission-denied"
   | "locked"
@@ -10,7 +10,7 @@ export type RecoveryReason =
   | "corrupt-settings"
   | "open-failed";
 
-export interface RecoveryLockHolder {
+interface RecoveryLockHolder {
   pid: number;
   hostname: string;
   startedAt: string;

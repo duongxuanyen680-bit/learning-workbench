@@ -14,7 +14,7 @@ import { realTmpdir } from "../scripts/test-helpers.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 register(pathToFileURL(path.join(root, "scripts", "load-ts.mjs")));
-const { inspectDataDir, readDataDir, validateDataDir, writeDataDir } = await import(
+const { inspectDataDir, validateDataDir, writeDataDir } = await import(
   pathToFileURL(path.join(root, "apps", "desktop", "src", "data-dir.ts")).href
 );
 
@@ -113,7 +113,7 @@ async function listFiles(page) {
   return result.body.files;
 }
 
-test("data-dir 边界：配置缺失或损坏回落默认目录，写入原子且只含 dataDir", async () => {
+test("data-dir 边界：配置缺失用默认目录，损坏或失效时如实报告，写入原子且只含 dataDir", async () => {
   const userData = await mkdtemp(path.join(realTmpdir(), "workbench-datadir-unit-"));
   const other = await mkdtemp(path.join(realTmpdir(), "workbench-datadir-other-"));
   try {
@@ -123,7 +123,6 @@ test("data-dir 边界：配置缺失或损坏回落默认目录，写入原子�
       configured: false,
       configuredPath: null,
     });
-    assert.deepEqual(await readDataDir(userData), { dataDir: userData, configured: false });
 
     await writeDataDir(userData, other);
     const stored = JSON.parse(await readFile(path.join(userData, "desktop-settings.json"), "utf8"));
@@ -134,14 +133,12 @@ test("data-dir 边界：配置缺失或损坏回落默认目录，写入原子�
       configured: true,
       configuredPath: other,
     });
-    assert.deepEqual(await readDataDir(userData), { dataDir: other, configured: true });
 
     await writeFile(path.join(userData, "desktop-settings.json"), "{ not json");
     const corrupt = await inspectDataDir(userData);
     assert.equal(corrupt.status, "corrupt-settings");
     assert.equal(corrupt.dataDir, null);
     assert.equal(await readFile(path.join(userData, "desktop-settings.json"), "utf8"), "{ not json");
-    assert.deepEqual(await readDataDir(userData), { dataDir: userData, configured: false });
 
     await writeFile(path.join(userData, "desktop-settings.json"), JSON.stringify({ dataDir: "relative/dir" }));
     const relInspect = await inspectDataDir(userData);
@@ -151,7 +148,6 @@ test("data-dir 边界：配置缺失或损坏回落默认目录，写入原子�
       await readFile(path.join(userData, "desktop-settings.json"), "utf8"),
       JSON.stringify({ dataDir: "relative/dir" }),
     );
-    assert.deepEqual(await readDataDir(userData), { dataDir: userData, configured: false });
 
     const missingPath = path.join(userData, "missing");
     await writeFile(
@@ -166,7 +162,6 @@ test("data-dir 边界：配置缺失或损坏回落默认目录，写入原子�
       JSON.parse(await readFile(path.join(userData, "desktop-settings.json"), "utf8")),
       { dataDir: missingPath },
     );
-    assert.deepEqual(await readDataDir(userData), { dataDir: userData, configured: false });
 
     const filePath = path.join(userData, "plain.txt");
     await writeFile(filePath, "x");

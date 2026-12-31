@@ -1,7 +1,7 @@
 import type { CustomScheme, Protocol } from "electron";
 
-export const WORKBENCH_SCHEME = "workbench";
-export const WORKBENCH_HOST = "app";
+const WORKBENCH_SCHEME = "workbench";
+const WORKBENCH_HOST = "app";
 export const WORKBENCH_ORIGIN = `${WORKBENCH_SCHEME}://${WORKBENCH_HOST}`;
 export const WORKBENCH_ENTRY_URL = `${WORKBENCH_ORIGIN}/`;
 
@@ -16,7 +16,7 @@ export const WORKBENCH_SCHEME_PRIVILEGE: CustomScheme = {
   },
 };
 
-export type WorkbenchProtocolRequest = Request & {
+type WorkbenchProtocolRequest = Request & {
   readonly initiatorOrigin?: string;
 };
 
@@ -47,10 +47,6 @@ export function isAllowedNavigationUrl(targetUrl: string): boolean {
   } catch {
     return false;
   }
-}
-
-export function registerWorkbenchScheme(electronProtocol: Protocol): void {
-  electronProtocol.registerSchemesAsPrivileged([WORKBENCH_SCHEME_PRIVILEGE]);
 }
 
 export async function handleWorkbenchRequest(

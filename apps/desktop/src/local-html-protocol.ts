@@ -3,7 +3,7 @@ import { open, readFile, realpath, stat } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
 import { escapesRoot, isFilesystemRoot, normalizeComparePath, type HtmlEntry } from "./html-registry";
 
-export const LOCAL_HTML_SCHEME = "local-html";
+const LOCAL_HTML_SCHEME = "local-html";
 
 export const LOCAL_HTML_SCHEME_PRIVILEGE: CustomScheme = {
   scheme: LOCAL_HTML_SCHEME,
@@ -17,7 +17,7 @@ export const LOCAL_HTML_SCHEME_PRIVILEGE: CustomScheme = {
 };
 
 /** 舱 3 离线 CSP：只允许同源与 data:/blob:，不放行任何 http(s) 外部来源。 */
-export const LOCAL_HTML_CSP = [
+const LOCAL_HTML_CSP = [
   "default-src 'self' data: blob:",
   "script-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:",
   "style-src 'self' 'unsafe-inline' data: blob:",
@@ -32,21 +32,21 @@ export const LOCAL_HTML_CSP = [
   "form-action 'self'",
 ].join("; ");
 
-export type HtmlBlockReason =
+type HtmlBlockReason =
   | "external-network"
   | "unauthorized-sibling"
   | "disallowed-extension"
   | "path-escape"
   | "method-not-allowed";
 
-export interface HtmlBlockedEvent {
+interface HtmlBlockedEvent {
   target: string;
   reason: HtmlBlockReason;
   status: number | null;
   at: string;
 }
 
-export interface HtmlBlockedSummary {
+interface HtmlBlockedSummary {
   total: number;
   counts: Record<HtmlBlockReason, number>;
   recent: HtmlBlockedEvent[];

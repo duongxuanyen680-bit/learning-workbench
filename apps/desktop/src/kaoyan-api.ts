@@ -6,7 +6,7 @@ import type { KaoyanBridge, KaoyanBridgeMethod, KaoyanBridgeResult, KaoyanInspec
 import { invalidatePythonLaunchCache } from "./kaoyan-process";
 import { parseActionRequest } from "./kaoyan-actions";
 
-export type KaoyanStatus =
+type KaoyanStatus =
   | { state: "unconfigured" }
   | { state: "python-missing"; message: string }
   | { state: "error"; message: string }
@@ -33,7 +33,7 @@ async function readOptionalKnownHash(request: Request, url: URL): Promise<string
   return undefined;
 }
 
-export interface KaoyanServiceDeps {
+interface KaoyanServiceDeps {
   config: KaoyanConfigStore;
   createBridge: () => KaoyanBridge;
   cliTimeoutMs?: number;

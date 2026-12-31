@@ -6,21 +6,21 @@ import { constants } from "node:fs";
 import { access, lstat, mkdir, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
-export const DESKTOP_SETTINGS_FILE = "desktop-settings.json";
+const DESKTOP_SETTINGS_FILE = "desktop-settings.json";
 
 export interface DataDirState {
   dataDir: string;
   configured: boolean;
 }
 
-export type DataDirInspection =
+type DataDirInspection =
   | { status: "first-launch"; dataDir: string; configured: false; configuredPath: null }
   | { status: "ready"; dataDir: string; configured: true; configuredPath: string }
   | { status: "corrupt-settings"; dataDir: null; configured: false; configuredPath: null; message: string }
   | { status: "missing-offline"; dataDir: null; configured: true; configuredPath: string; message: string }
   | { status: "permission-denied"; dataDir: null; configured: true; configuredPath: string; message: string };
 
-export type MigrateDataDirResult =
+type MigrateDataDirResult =
   | { ok: true; copied: string[] }
   | { ok: false; message: string };
 
@@ -35,7 +35,7 @@ const MIGRATE_FILES = [
 ];
 const MIGRATE_STAGING = ".workbench-migrate-";
 
-export function settingsFilePath(userDataDir: string): string {
+function settingsFilePath(userDataDir: string): string {
   return resolve(userDataDir, DESKTOP_SETTINGS_FILE);
 }
 
@@ -100,12 +100,6 @@ export async function inspectDataDir(userDataDir: string): Promise<DataDirInspec
     return { ...corrupt, message: "数据目录设置损坏或路径无效" };
   }
   return inspectDirectory(resolve(rawDataDir));
-}
-
-/** 兼容旧调用方。启动流程必须直接检查指针状态。 */
-export async function readDataDir(userDataDir: string): Promise<DataDirState> {
-  const { dataDir, configured } = await inspectDataDir(userDataDir);
-  return dataDir === null ? { dataDir: resolve(userDataDir), configured: false } : { dataDir, configured };
 }
 
 /** 原子写入指针：同目录临时文件写完并 fsync 后 rename 覆盖。 */

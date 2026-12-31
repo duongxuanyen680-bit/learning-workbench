@@ -6,18 +6,18 @@ import { hasCode, lstatIfPresent, MIRROR_MANIFEST_FILE, writeAtomic } from "./wo
 import { isValidMirrorDirName } from "./workspace-meta";
 
 export { MIRROR_MANIFEST_FILE };
-export const MIRROR_MANIFEST_VERSION = 1;
+const MIRROR_MANIFEST_VERSION = 1;
 
-export type MirrorConflictReason = "unmanaged-existing" | "externally-modified" | "path-type-conflict";
+type MirrorConflictReason = "unmanaged-existing" | "externally-modified" | "path-type-conflict";
 
-export interface MirrorConflict {
+interface MirrorConflict {
   relativePath: string;
   reason: MirrorConflictReason;
   action: "preserved";
   detail: string;
 }
 
-export interface MirrorLegacyPreviewItem {
+interface MirrorLegacyPreviewItem {
   relativePath: string;
   status: "same" | "different" | "extra";
 }
@@ -45,12 +45,12 @@ export interface MirrorWriter {
   close(): Promise<void>;
 }
 
-export type MirrorDataSource = Pick<
+type MirrorDataSource = Pick<
   UserData,
   "listPageTree" | "pageMarkdown" | "listVisibleDatabases" | "databaseCsv" | "queryDatabase"
 >;
 
-export interface MirrorWriterOptions {
+interface MirrorWriterOptions {
   dataDir: string;
   data: MirrorDataSource;
   debounceMs?: number;
@@ -59,20 +59,20 @@ export interface MirrorWriterOptions {
   mirrorDirName?: string;
 }
 
-export interface MirrorIndexPage {
+interface MirrorIndexPage {
   id: string;
   title: string;
   path: string;
 }
 
-export interface MirrorIndexDatabase {
+interface MirrorIndexDatabase {
   id: string;
   title: string;
   csv: string;
   rows: MirrorIndexPage[];
 }
 
-export interface MirrorIndex {
+interface MirrorIndex {
   pages: MirrorIndexPage[];
   databases: MirrorIndexDatabase[];
 }

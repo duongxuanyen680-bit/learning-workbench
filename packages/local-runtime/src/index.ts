@@ -26,11 +26,28 @@ import { createTestHandler, type LocalHandlerDeps } from "./test-handler";
 export { openSqliteD1, querySqlite, type SqliteD1 };
 export { applyMigrations, DatabaseCorruptError, SchemaVersionTooNewError, inspectSqliteBeforeOpen } from "./migrate";
 export {
-  BACKUP_MANIFEST_FILE, BackupDamagedError, configFingerprint, DAILY_KEEP, expiredDailyBackups, hasDailyBackupOn, isBackupData, isInside,
-  listBackups, pruneDailyBackups, readRestoreRecord, RESTORE_RECORD_FILE, RESTORE_REPORT_FILE, sameVolume,
-  UpgradeBackupError, verifyBackup, WEEKLY_KEEP, writeRestoreRecord,
-  type BackupKind, type BackupManifest, type BackupOptions, type BackupProgress, type BackupResult, type BackupSummary,
-  type CoverageItem, type ExternalKind, type RestoreOptions, type RestoreRecord, type RestoreReport,
+  BackupDamagedError,
+  configFingerprint,
+  expiredDailyBackups,
+  hasDailyBackupOn,
+  isBackupData,
+  isInside,
+  listBackups,
+  pruneDailyBackups,
+  readRestoreRecord,
+  sameVolume,
+  UpgradeBackupError,
+  verifyBackup,
+  writeRestoreRecord,
+  type BackupKind,
+  type BackupOptions,
+  type BackupProgress,
+  type BackupResult,
+  type BackupSummary,
+  type ExternalKind,
+  type RestoreOptions,
+  type RestoreRecord,
+  type RestoreReport,
 } from "./backup";
 export * from "./workspace-lock";
 export * from "./workspace-meta";
@@ -41,14 +58,11 @@ export { createTestHandler, type LocalHandlerDeps };
 export { createProdHandler, type ProdHandler };
 export { jsonError } from "@workbench/worker";
 
-export {
-  createMirrorWriter, MIRROR_MANIFEST_FILE, MIRROR_MANIFEST_VERSION, type MirrorWriter, type MirrorWriterOptions,
-  type MirrorConflictReason, type MirrorConflict, type MirrorLegacyPreviewItem, type MirrorStatus,
-} from "./mirror";
+export { createMirrorWriter, MIRROR_MANIFEST_FILE, type MirrorWriter, type MirrorStatus } from "./mirror";
 
 const WRITE_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
-export interface LocalRuntimeOptions {
+interface LocalRuntimeOptions {
   dataDir: string;
   assetsDir: string;
   migrationsDir: string;

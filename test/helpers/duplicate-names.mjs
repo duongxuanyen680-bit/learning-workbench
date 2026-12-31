@@ -45,7 +45,6 @@ export const DUPLICATE_NAMES = {
   VOCAB_ENTRY_LIMIT: "待收敛",
   asInt: "待收敛",
   asText: "待收敛",
-  bool: "待收敛",
   database: "待收敛",
   dayOf: "待收敛",
   decodeCursor: "待收敛",

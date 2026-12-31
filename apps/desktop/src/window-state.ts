@@ -2,9 +2,9 @@ import { replaceFile } from "@workbench/local-runtime/workspace-files";
 import { mkdir, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
-export const WINDOW_STATE_FILE = "window-state.json";
-export const DEFAULT_WINDOW_WIDTH = 1280;
-export const DEFAULT_WINDOW_HEIGHT = 800;
+const WINDOW_STATE_FILE = "window-state.json";
+const DEFAULT_WINDOW_WIDTH = 1280;
+const DEFAULT_WINDOW_HEIGHT = 800;
 
 const MIN_WINDOW_WIDTH = 400;
 const MIN_WINDOW_HEIGHT = 320;
@@ -19,14 +19,14 @@ export interface WindowState {
   maximized: boolean;
 }
 
-export interface DisplayWorkArea {
+interface DisplayWorkArea {
   x: number;
   y: number;
   width: number;
   height: number;
 }
 
-export function windowStateFilePath(userDataDir: string): string {
+function windowStateFilePath(userDataDir: string): string {
   return resolve(userDataDir, WINDOW_STATE_FILE);
 }
 
@@ -34,7 +34,7 @@ function isFiniteNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
 }
 
-export function parseWindowState(text: string): WindowState | null {
+function parseWindowState(text: string): WindowState | null {
   try {
     const parsed: unknown = JSON.parse(text);
     if (typeof parsed !== "object" || parsed === null) {

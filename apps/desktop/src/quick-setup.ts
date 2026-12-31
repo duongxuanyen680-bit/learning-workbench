@@ -6,7 +6,7 @@ import { KAOYAN_BUILDER_RELATIVE, kaoyanConfigPath, validateKaoyanConfig, type K
 import type { SuggestedPaths } from "./mcp-channel";
 import type { KaoyanService } from "./kaoyan-api";
 
-export interface SearchLocations {
+interface SearchLocations {
   dataDir: string;
   home: string;
   documents: string;

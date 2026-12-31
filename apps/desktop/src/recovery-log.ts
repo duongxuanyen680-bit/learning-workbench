@@ -3,7 +3,7 @@ import { mkdir, open } from "node:fs/promises";
 import { resolve } from "node:path";
 import { replaceFile } from "@workbench/local-runtime/workspace-files";
 
-export const RECOVERY_LOG_FILE = "workbench-recovery.log";
+const RECOVERY_LOG_FILE = "workbench-recovery.log";
 const MAX_BYTES = 64 * 1024;
 let pendingWrite = Promise.resolve();
 

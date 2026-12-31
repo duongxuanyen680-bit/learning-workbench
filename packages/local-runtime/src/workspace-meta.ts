@@ -5,7 +5,7 @@ import { hasCode, lstatIfPresent, MIRROR_MANIFEST_FILE, writeAtomic } from "./wo
 import { WORKSPACE_LOCK_FILE } from "./workspace-lock";
 
 export const WORKSPACE_META_FILE = "workbench-workspace.json";
-export const WORKSPACE_META_VERSION = 1;
+const WORKSPACE_META_VERSION = 1;
 
 export class WorkspaceVersionTooNewError extends Error {
   readonly code = "VERSION_TOO_NEW";
@@ -18,7 +18,7 @@ export class WorkspaceVersionTooNewError extends Error {
   }
 }
 
-export interface WorkspaceMetadata {
+interface WorkspaceMetadata {
   version: 1;
   workspaceId: string;
   createdAt: string;

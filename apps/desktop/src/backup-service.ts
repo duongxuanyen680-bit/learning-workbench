@@ -10,12 +10,12 @@ import { isAbsolute, join } from "node:path";
 import { htmlRegistryPath, normalizeComparePath, readHtmlRegistry, writeHtmlRegistry } from "./html-registry";
 import { kaoyanConfigPath } from "./kaoyan-config";
 
-export const BACKUP_SETTINGS_FILE = "backup-settings.json";
+const BACKUP_SETTINGS_FILE = "backup-settings.json";
 
 const CHECK_DELAY_MS = 60_000;
 const CHECK_INTERVAL_MS = 60 * 60 * 1000;
 
-export interface LastRestore {
+interface LastRestore {
   at: string;
   backupId: string;
   targetDir: string;
@@ -46,7 +46,7 @@ export type BackupActionResult =
   | { status: "cancelled" }
   | { status: "rejected"; message: string };
 
-export interface BackupHost {
+interface BackupHost {
   userDataDir(): string;
   /** 当前工作区。恢复模式下为 null。 */
   active(): { runtime: LocalRuntime; dataDir: string } | null;

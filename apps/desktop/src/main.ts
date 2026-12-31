@@ -72,7 +72,7 @@ if (process.platform === "win32") app.setAppUserModelId("io.github.duongxuanyen6
 
 protocol.registerSchemesAsPrivileged([WORKBENCH_SCHEME_PRIVILEGE, LOCAL_HTML_SCHEME_PRIVILEGE]);
 
-export type RecoveryReason =
+type RecoveryReason =
   | "missing-offline"
   | "permission-denied"
   | "locked"
@@ -81,7 +81,7 @@ export type RecoveryReason =
   | "corrupt-settings"
   | "open-failed";
 
-export type StartupState =
+type StartupState =
   | { mode: "ready"; dataDir: string; configured: boolean; workspaceId: string; directoryOwnership: string }
   | {
       mode: "recovery";
@@ -100,20 +100,20 @@ export type StartupState =
 type RecoveryState = Extract<StartupState, { mode: "recovery" }>;
 type Failure = Pick<RecoveryState, "reason" | "title" | "message" | "lockHolder" | "unknownMigrations" | "foundVersion">;
 
-export type PickDataDirResult =
+type PickDataDirResult =
   | { status: "switched"; dataDir: string }
   | { status: "cancelled" }
   | { status: "rejected"; message: string };
 
-export type PickHtmlPathResult =
+type PickHtmlPathResult =
   | { status: "picked"; path: string }
   | { status: "cancelled" };
 
-export type RevealHtmlResult =
+type RevealHtmlResult =
   | { status: "revealed"; path: string }
   | { status: "not-found" };
 
-export type SaveKaoyanConfigResult =
+type SaveKaoyanConfigResult =
   | { status: "saved"; config: KaoyanConfig }
   | { status: "rejected"; message: string };
 

@@ -3,10 +3,10 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, relative, resolve, sep } from "node:path";
 
-export const HTML_REGISTRY_FILE = "html-registry.json";
+const HTML_REGISTRY_FILE = "html-registry.json";
 
 export type HtmlEntryKind = "file" | "directory";
-export type HtmlAuthMode = "file-only" | "companion-assets" | "directory";
+type HtmlAuthMode = "file-only" | "companion-assets" | "directory";
 
 export interface HtmlEntry {
   id: string;
@@ -23,7 +23,7 @@ export interface HtmlEntry {
   legacyAuthPending: boolean;
 }
 
-export interface HtmlAuthorizationPatch {
+interface HtmlAuthorizationPatch {
   mode?: "file-only" | "companion-assets";
   allowedFiles?: string[];
   assetsDir?: string | null;
@@ -32,7 +32,7 @@ export interface HtmlAuthorizationPatch {
   confirmLegacy?: boolean;
 }
 
-export interface HtmlRelocateInput {
+interface HtmlRelocateInput {
   path: string;
   trustConfirmed: boolean;
 }
@@ -46,12 +46,12 @@ export interface HtmlEntryView extends HtmlEntry {
   missing: boolean;
 }
 
-export interface HtmlRegistryReadResult {
+interface HtmlRegistryReadResult {
   entries: HtmlEntry[];
   error: string | null;
 }
 
-export interface ValidatedEntryPath {
+interface ValidatedEntryPath {
   kind: HtmlEntryKind;
   path: string;
   defaultTitle: string;
@@ -63,13 +63,9 @@ export function htmlRegistryPath(dataDir: string): string {
   return resolve(dataDir, HTML_REGISTRY_FILE);
 }
 
-export function isHtmlFileName(name: string): boolean {
+function isHtmlFileName(name: string): boolean {
   const ext = extname(name).toLowerCase();
   return ext === ".html" || ext === ".htm";
-}
-
-export function whitelistRootOf(entry: HtmlEntry): string {
-  return entry.path;
 }
 
 export function isFilesystemRoot(dirPath: string): boolean {
@@ -91,7 +87,7 @@ function isAbsolutePath(value: unknown): value is string {
   return typeof value === "string" && value.trim() !== "" && isAbsolute(value);
 }
 
-export async function validateEntryPath(
+async function validateEntryPath(
   candidate: unknown,
   expectedKind?: HtmlEntryKind,
 ): Promise<ValidatedEntryPath | null> {
@@ -274,7 +270,7 @@ async function scanDirectoryHtmlFiles(
   }
 }
 
-export async function describeHtmlEntry(entry: HtmlEntry): Promise<HtmlEntryView> {
+async function describeHtmlEntry(entry: HtmlEntry): Promise<HtmlEntryView> {
   if (entry.kind === "file") {
     try {
       const info = await stat(entry.path);

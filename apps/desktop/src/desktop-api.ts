@@ -3,7 +3,7 @@ import { jsonError, type MirrorStatus } from "@workbench/local-runtime";
 import { isHtmlAuthorizationPatch, type HtmlEntryKind, type HtmlEntryView, type HtmlRegistryStore } from "./html-registry";
 import { emptySummary, type HtmlBlockedTracker } from "./local-html-protocol";
 
-export interface DesktopWorkspaceApi {
+interface DesktopWorkspaceApi {
   getStatus(): {
     dataDir: string;
     configured: boolean;

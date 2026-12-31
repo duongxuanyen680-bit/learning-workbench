@@ -303,7 +303,7 @@ export async function loadAllTrash(): Promise<{ pages: TrashPage[]; blocks: Tras
 
 const PAGES_EVENT = "workbench-pages";
 
-export function notifyPagesChanged(): void {
+function notifyPagesChanged(): void {
   window.dispatchEvent(new Event(PAGES_EVENT));
 }
 
@@ -1329,7 +1329,7 @@ export type TemplateSummary = {
   databaseId: string | null;
 };
 
-export type TemplateCreated = TemplateSummary & { pageId: string };
+type TemplateCreated = TemplateSummary & { pageId: string };
 
 export type Backlink = { pageId: string; title: string; snippet: string };
 
@@ -1339,7 +1339,7 @@ export type SnapshotHead = {
   source: "auto" | "manual";
 };
 
-export type SnapshotSaved = SnapshotHead & { saved: boolean };
+type SnapshotSaved = SnapshotHead & { saved: boolean };
 
 export type SnapshotDetail = SnapshotHead & {
   title: string | null;

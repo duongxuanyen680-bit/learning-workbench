@@ -10,7 +10,7 @@ import { hasCode, lstatIfPresent, writeAtomic } from "./workspace-files";
 
 export const WORKSPACE_LOCK_FILE = ".workbench.lock";
 
-export interface WorkspaceLockInfo {
+interface WorkspaceLockInfo {
   version: 1;
   pid: number;
   instanceId: string;
@@ -28,7 +28,7 @@ export interface WorkspaceLockHandle {
   release(): Promise<void>;
 }
 
-export type AcquireWorkspaceLockResult =
+type AcquireWorkspaceLockResult =
   | { ok: true; handle: WorkspaceLockHandle }
   | { ok: false; reason: "locked"; holder: WorkspaceLockInfo | null; canonicalDir: string };
 
@@ -43,7 +43,7 @@ export function canonicalDataDir(dir: string): Promise<string> {
   return realpath(resolve(dir));
 }
 
-export function isPidAlive(pid: number): boolean {
+function isPidAlive(pid: number): boolean {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
     process.kill(pid, 0);

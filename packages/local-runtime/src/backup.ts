@@ -15,11 +15,11 @@ import {
 import { acquireWorkspaceLock, normalizeCompareKey, type WorkspaceLockHandle } from "./workspace-lock";
 import { inspectWorkspaceDirectory, WORKSPACE_META_FILE } from "./workspace-meta";
 
-export const BACKUP_MANIFEST_FILE = "manifest.json";
-export const RESTORE_RECORD_FILE = "workbench-restore.json";
-export const RESTORE_REPORT_FILE = "restore-report.md";
-export const DAILY_KEEP = 7;
-export const WEEKLY_KEEP = 4;
+const BACKUP_MANIFEST_FILE = "manifest.json";
+const RESTORE_RECORD_FILE = "workbench-restore.json";
+const RESTORE_REPORT_FILE = "restore-report.md";
+const DAILY_KEEP = 7;
+const WEEKLY_KEEP = 4;
 
 const FORMAT = "learning-workbench-backup";
 const VERSION = 1;
@@ -34,22 +34,22 @@ const CONFIG_FILES = [WORKSPACE_META_FILE, HTML_REGISTRY, KAOYAN_CONFIG, KAOYAN_
 
 export type BackupKind = "manual" | "daily" | "upgrade";
 
-export type CoverageStatus = "included" | "rebuild" | "reference" | "unsupported" | "failed";
+type CoverageStatus = "included" | "rebuild" | "reference" | "unsupported" | "failed";
 
-export interface CoverageItem {
+interface CoverageItem {
   status: CoverageStatus;
   label: string;
   detail: string;
   path?: string;
 }
 
-export interface AttachmentProblem {
+interface AttachmentProblem {
   id: string;
   name: string;
   reason: "missing" | "size-mismatch" | "unreadable";
 }
 
-export interface BackupManifest {
+interface BackupManifest {
   format: typeof FORMAT;
   version: typeof VERSION;
   id: string;
@@ -287,7 +287,7 @@ function safeBackupPath(path: unknown): path is string {
     path.split("/").every((part) => part !== "" && part !== "." && part !== "..");
 }
 
-export async function readBackupManifest(dir: string): Promise<BackupManifest> {
+async function readBackupManifest(dir: string): Promise<BackupManifest> {
   let sealed: { digest?: unknown; manifest?: BackupManifest };
   try {
     sealed = JSON.parse(await readFile(join(dir, BACKUP_MANIFEST_FILE), "utf8"));

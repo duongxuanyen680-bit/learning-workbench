@@ -17,10 +17,6 @@ function num(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) ? value : 0;
 }
 
-function bool(value: unknown): boolean {
-  return value === true;
-}
-
 function list(value: unknown): unknown[] {
   return Array.isArray(value) ? value : [];
 }
@@ -29,7 +25,7 @@ function strings(value: unknown): string[] {
   return list(value).filter((item): item is string => typeof item === "string");
 }
 
-export type KaoyanBinding = {
+type KaoyanBinding = {
   id: string;
   writable: boolean;
   pending: string;
@@ -79,7 +75,7 @@ export type KaoyanTask = {
   done: boolean | null;
 };
 
-export type KaoyanRadar = { subject: string; label: string; count: number; unit: string; members: string[] };
+type KaoyanRadar = { subject: string; label: string; count: number; unit: string; members: string[] };
 
 export type KaoyanCard = {
   subject: string;
@@ -118,7 +114,7 @@ export type KaoyanTrendSubject = {
   scores: { date: string; text: string }[];
 };
 
-export type KaoyanWeaknessBar = {
+type KaoyanWeaknessBar = {
   label: string;
   count: number;
   denominator: number;
@@ -127,13 +123,13 @@ export type KaoyanWeaknessBar = {
   members: string[];
 };
 
-export type KaoyanWeakness = {
+type KaoyanWeakness = {
   subject: string;
   label: string;
   groups: { title: string; note: string; bars: KaoyanWeaknessBar[] }[];
 };
 
-export type KaoyanWeeklySheet = {
+type KaoyanWeeklySheet = {
   id: string;
   date: string;
   total: number;
@@ -143,10 +139,10 @@ export type KaoyanWeeklySheet = {
 };
 
 /** 首轮没掌握、还没回炉的词。session 是那一轮的编号，续做时沿用。 */
-export type KaoyanRepair = { session: string; date: string };
+type KaoyanRepair = { session: string; date: string };
 
 /** 当前卷种的统计。只有题库混有其他卷种时才有。 */
-export type KaoyanExamScope = {
+type KaoyanExamScope = {
   exams: Record<string, string>;
   excluded: Record<string, number>;
   members: Record<string, string[]>;
@@ -365,7 +361,7 @@ function readExamScope(value: unknown, enabled: string[], labels: Record<string,
 }
 
 /** 边界解析：把 /api/kaoyan/model 的 JSON 收窄为视图使用的类型。 */
-export function readKaoyanModel(value: unknown): KaoyanModel {
+function readKaoyanModel(value: unknown): KaoyanModel {
   const body = rec(value);
   const enabled = strings(body.enabled_subjects);
   const meta = rec(body.subject_meta);
@@ -483,7 +479,7 @@ function loadFromBody(status: number, body: unknown): KaoyanLoad {
   return { kind: "ready", model: readKaoyanModel(body) };
 }
 
-export type KaoyanRefreshLoad = KaoyanLoad | { kind: "unchanged" };
+type KaoyanRefreshLoad = KaoyanLoad | { kind: "unchanged" };
 
 export async function fetchKaoyanModel(refresh = false): Promise<KaoyanLoad> {
   try {
@@ -568,7 +564,7 @@ function draft(type: string, props: Record<string, unknown>, content: unknown, c
 }
 
 /** 把题目 Markdown 转成舱 1 的 BlockNote 块草稿（公式保留为 mathBlock / mathInline）。 */
-export function markdownToNoteDrafts(markdown: string): Draft[] {
+function markdownToNoteDrafts(markdown: string): Draft[] {
   const lines = markdown.replace(/\r\n?/g, "\n").split("\n");
   const out: Draft[] = [];
   let i = 0;
@@ -688,7 +684,7 @@ function flattenDrafts(drafts: Draft[], parentBlockId: string | null, out: Upser
   }
 }
 
-export type KaoyanNoteSource = { title: string; markdown: string };
+type KaoyanNoteSource = { title: string; markdown: string };
 
 /**
  * 单向复制：在舱 1 新建一页并写入块（触发 mirror/ 同步）。
@@ -714,7 +710,7 @@ export async function copyKaoyanItemToNote(source: KaoyanNoteSource): Promise<{ 
 
 // ---------- 受控写回（M3） ----------
 
-export type KaoyanActionId =
+type KaoyanActionId =
   | "vocab-grade"
   | "vocab-upsert"
   | "major-feedback"
@@ -725,7 +721,7 @@ export type KaoyanActionId =
 
 export type VocabResult = "mastered" | "uncertain" | "missed";
 
-export type KaoyanActionBody = {
+type KaoyanActionBody = {
   "vocab-grade": {
     records: {
       word: string;
@@ -759,9 +755,9 @@ export type KaoyanActionBody = {
   "weekly-build": { now?: string };
 };
 
-export type KaoyanCli = { exitCode: number; stdout: string; stderr: string };
+type KaoyanCli = { exitCode: number; stdout: string; stderr: string };
 
-export type KaoyanActionResult =
+type KaoyanActionResult =
   | { ok: true; model: KaoyanModel; already: boolean }
   | { ok: false; status: number; code: string; message: string; cli: KaoyanCli | null };
 

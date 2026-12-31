@@ -19,7 +19,7 @@ export interface WorkspaceInfo {
   examDate: string | null;
 }
 
-export interface Evidence {
+interface Evidence {
   matched: boolean;
   missing?: boolean;
   counts?: number[];
@@ -30,13 +30,13 @@ export type KaoyanBridgeResult =
   | { state: "python-missing"; message: string }
   | { state: "error"; message: string };
 
-export interface KaoyanBridgeRequestOptions {
+interface KaoyanBridgeRequestOptions {
   knownHash?: string;
   backup?: string;
   check?: { action: string; body: Record<string, unknown> };
 }
 
-export interface KaoyanBridgeOptions {
+interface KaoyanBridgeOptions {
   /** Python 可执行文件，默认走 resolvePythonLaunch。测试可用不存在的路径模拟未安装。 */
   pythonBin?: string;
   /** 桥接脚本路径，默认与本模块同目录的 kaoyan-bridge.py（构建后位于 dist/）。 */

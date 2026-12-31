@@ -65,7 +65,7 @@ async function yieldToMain(): Promise<void> {
   });
 }
 
-export async function extractPdfText(doc: PDFDocumentProxy): Promise<string> {
+async function extractPdfText(doc: PDFDocumentProxy): Promise<string> {
   const pages: string[] = [];
   for (let number = 1; number <= doc.numPages; number += 1) {
     const page = await doc.getPage(number);

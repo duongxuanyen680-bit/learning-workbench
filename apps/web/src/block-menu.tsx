@@ -34,7 +34,7 @@ type Extra = {
   at?: number;
 };
 
-export type EditorSessionApi = {
+type EditorSessionApi = {
   undo: () => boolean;
   redo: () => boolean;
   push: (entry: Extra) => void;
@@ -143,7 +143,7 @@ function textOf(content: unknown): string {
   return text;
 }
 
-export function measureText(value: string): { words: number; chars: number } {
+function measureText(value: string): { words: number; chars: number } {
   const chars = Array.from(value);
   return { words: chars.filter((ch) => !/\s/u.test(ch)).length, chars: chars.length };
 }
@@ -1198,7 +1198,7 @@ export function PageBlockMenu({
   );
 }
 
-export function usePageFoot(page: LivePage, open: boolean): string {
+function usePageFoot(page: LivePage, open: boolean): string {
   const [foot, setFoot] = useState(() => pageFoot(page, pageLabel(page.title)));
   useEffect(() => {
     if (!open) {

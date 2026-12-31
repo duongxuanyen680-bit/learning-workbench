@@ -40,11 +40,11 @@ export function stopTree(child: ChildProcess): void {
   }
 }
 
-export type PythonLaunch =
+type PythonLaunch =
   | { ok: true; command: string; prefixArgs: readonly string[] }
   | { ok: false; message: string };
 
-export interface ResolvePythonOptions {
+interface ResolvePythonOptions {
   explicit?: string;
   configuredPath?: string;
   platform?: NodeJS.Platform;
@@ -92,7 +92,7 @@ export async function isExecutableCandidate(filePath: string, platform: NodeJS.P
   }
 }
 
-export function probePython(
+function probePython(
   command: string,
   prefixArgs: readonly string[],
   env: NodeJS.ProcessEnv,

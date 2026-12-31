@@ -9,7 +9,7 @@ export type PageIndex = {
   roots: string[];
 };
 
-export type VisibleRow = {
+type VisibleRow = {
   id: string;
   depth: number;
   parentId: string | null;
@@ -85,7 +85,7 @@ export function ancestorPages(index: PageIndex, id: string): LivePage[] {
   return chain;
 }
 
-export type MovePlan =
+type MovePlan =
   | { ok: true; parentId: string | null; beforeId: string | null; changed: boolean }
   | { ok: false; reason: "cycle" | "missing" };
 

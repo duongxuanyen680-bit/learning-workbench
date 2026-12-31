@@ -103,6 +103,16 @@ export function declaredNames(source) {
   return names;
 }
 
+function exportedNames(source) {
+  return source.ast.statements
+    .filter((statement) => statement.modifiers?.some((item) => item.kind === ts.SyntaxKind.ExportKeyword))
+    .flatMap((statement) =>
+      ts.isVariableStatement(statement)
+        ? statement.declarationList.declarations.map((declaration) => declaration.name.getText())
+        : (statement.name?.text ?? "default"),
+    );
+}
+
 /** 包名（含子路径）到入口源文件的绝对路径，以各包 package.json 的 exports 为准。 */
 const packageEntries = new Map(PACKAGE_DIRS.flatMap((dir) => {
   const manifest = JSON.parse(readFileSync(path.join(root, dir, "package.json"), "utf8"));
@@ -141,4 +151,56 @@ export function runtimeGraph(entry) {
     }
   }
   return [...seen];
+}
+
+/**
+ * 没有其他源文件引用、测试和脚本里也没有出现的导出。
+ * 包入口的转出不算使用，要有人从包名引用才算。
+ */
+export function unusedExports(outsideText) {
+  const sources = PACKAGE_DIRS.flatMap((dir) => sourcesOf(dir));
+  const byFull = new Map(sources.map((source) => [source.full, source]));
+  const targetOf = (source, node) => byFull.get(resolveImport(source.full, node.text));
+  const used = new Set();
+  const markAll = (source) => source && exportedNames(source).forEach((name) => mark(source, name));
+  const mark = (source, name) => {
+    if (!source || used.has(`${source.file}: ${name}`)) {
+      return;
+    }
+    used.add(`${source.file}: ${name}`);
+    for (const statement of source.ast.statements) {
+      if (!ts.isExportDeclaration(statement) || !statement.moduleSpecifier) {
+        continue;
+      }
+      const target = targetOf(source, statement.moduleSpecifier);
+      const picked = statement.exportClause?.elements?.find((item) => item.name.text === name);
+      if (!statement.exportClause) {
+        mark(target, name);
+      } else if (picked) {
+        mark(target, (picked.propertyName ?? picked.name).text);
+      }
+    }
+    // 先 import 再 export { name } 的写法已经由 import 语句计入。
+  };
+  for (const source of sources) {
+    for (const statement of source.ast.statements) {
+      if (!ts.isImportDeclaration(statement) || !statement.importClause) {
+        continue;
+      }
+      const target = targetOf(source, statement.moduleSpecifier);
+      const bindings = statement.importClause.namedBindings;
+      if (bindings && ts.isNamedImports(bindings)) {
+        bindings.elements.forEach((item) => mark(target, (item.propertyName ?? item.name).text));
+      } else if (bindings) {
+        markAll(target);
+      }
+    }
+    for (const match of source.text.matchAll(/\bimport\(\s*"([^"]+)"\s*\)/g)) {
+      markAll(targetOf(source, { text: match[1] }));
+    }
+  }
+  const outside = new Set(outsideText.match(/\w+/g));
+  return sources.flatMap((source) =>
+    exportedNames(source).filter((name) => !used.has(`${source.file}: ${name}`) && !outside.has(name)).map((name) => `${source.file}: ${name}`),
+  );
 }

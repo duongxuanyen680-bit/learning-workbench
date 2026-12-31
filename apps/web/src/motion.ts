@@ -2,7 +2,7 @@
 // 交给 Web Animations 在合成线程上播放，所以主线程忙的时候也不掉帧。
 import { useCallback, useLayoutEffect, useReducer, useRef, type RefObject } from "react";
 
-export type Spring = { response: number; damping: number };
+type Spring = { response: number; damping: number };
 
 export const SMOOTH: Spring = { response: 0.36, damping: 1 };
 export const SNAPPY: Spring = { response: 0.32, damping: 0.84 };

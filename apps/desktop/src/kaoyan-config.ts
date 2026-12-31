@@ -4,7 +4,7 @@ import { stat, readFile, rm } from "node:fs/promises";
 import { isExecutableCandidate, isWindowsBatch } from "./kaoyan-process";
 import { replaceFile, serializeFile } from "@workbench/local-runtime/workspace-files";
 
-export const KAOYAN_CONFIG_FILE = "kaoyan-config.json";
+const KAOYAN_CONFIG_FILE = "kaoyan-config.json";
 export const KAOYAN_BUILDER_RELATIVE = join("skills", "kaoyan-dashboard", "scripts", "dashboard_core", "builder.py");
 
 export interface KaoyanConfig {
@@ -87,7 +87,7 @@ export async function validateKaoyanConfig(input: unknown): Promise<{ config: Ka
   return { config };
 }
 
-export async function readKaoyanConfig(dataDir: string): Promise<KaoyanConfigLoad> {
+async function readKaoyanConfig(dataDir: string): Promise<KaoyanConfigLoad> {
   let text: string;
   try {
     text = await readFile(kaoyanConfigPath(dataDir), "utf8");
@@ -116,7 +116,7 @@ export async function writeKaoyanConfig(dataDir: string, config: KaoyanConfig): 
   await replaceFile(target, JSON.stringify(config, null, 2) + "\n");
 }
 
-export async function clearKaoyanConfig(dataDir: string): Promise<void> {
+async function clearKaoyanConfig(dataDir: string): Promise<void> {
   const target = kaoyanConfigPath(dataDir);
   await serializeFile(target, () => rm(target, { force: true }));
 }

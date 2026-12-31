@@ -56,7 +56,7 @@ export interface CliInvocation {
   stderr: string;
 }
 
-export type ParsedAction =
+type ParsedAction =
   | { ok: true; action: KaoyanActionId; body: Record<string, unknown> }
   | { ok: false; status: number; code: string; message: string };
 

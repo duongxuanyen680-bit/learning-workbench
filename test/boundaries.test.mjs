@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { PACKAGE_DIRS, declaredNames, importCycles, root, sourcesOf } from "./helpers/sources.mjs";
+import { PACKAGE_DIRS, declaredNames, importCycles, root, sourcesOf, unusedExports } from "./helpers/sources.mjs";
 import { DUPLICATE_NAMES } from "./helpers/duplicate-names.mjs";
 
 const allSources = PACKAGE_DIRS.flatMap((dir) => sourcesOf(dir));
@@ -81,4 +81,11 @@ test("同名的顶层声明只有一份，例外都写明原因", () => {
   assert.deepEqual(unexplained, [], "复用已有实现，或者换一个能区分含义的名字");
   const stale = Object.keys(DUPLICATE_NAMES).filter((name) => (owners.get(name) ?? []).length < 2);
   assert.deepEqual(stale, [], "已经不重复，从 duplicate-names.mjs 删掉");
+});
+
+test("导出都有其他文件、测试或脚本在用", () => {
+  const outside = ["test", "scripts", "apps/desktop/scripts"]
+    .flatMap((dir) => readdirSync(path.join(root, dir)).filter((name) => name.endsWith(".mjs")).map((name) => path.join(root, dir, name)))
+    .map((file) => readFileSync(file, "utf8"));
+  assert.deepEqual(unusedExports(outside.join("\n")), [], "只在本文件用就去掉 export，没人用就删除");
 });

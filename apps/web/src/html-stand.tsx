@@ -1,27 +1,27 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { EmptyState } from "./empty-state";
 
-export type HtmlBlockReason =
+type HtmlBlockReason =
   | "external-network"
   | "unauthorized-sibling"
   | "disallowed-extension"
   | "path-escape"
   | "method-not-allowed";
 
-export interface HtmlBlockedEvent {
+interface HtmlBlockedEvent {
   target: string;
   reason: HtmlBlockReason;
   status: number | null;
   at: string;
 }
 
-export interface HtmlBlockedSummary {
+interface HtmlBlockedSummary {
   total: number;
   counts: Record<HtmlBlockReason, number>;
   recent: HtmlBlockedEvent[];
 }
 
-export interface HtmlStandEntry {
+interface HtmlStandEntry {
   id: string;
   kind: "file" | "directory";
   path: string;
