@@ -89,7 +89,8 @@
 | 加一个桌面能力 | 先在 `desktop-contract` 写通道和类型，再写主进程和网页两端 |
 | 加一个数据库列类型 | `domain/properties.ts` 加类型和可用的筛选，`cells.ts` 加值的校验，`database-rows.ts` 加排序和比较，`web/database` 加单元格 |
 | 改视图能存什么、筛选怎样分组 | `domain/views.ts` |
-| 加一个公式函数 | `domain/formula-syntax.ts` 登记参数，`formula.ts` 写计算 |
+| 加一个公式函数 | `domain/formula-functions.ts` 写名字、参数个数和算法，`web/database/database-columns.tsx` 选它在说明里的分组，漏了编译不过 |
+| 加一科考研写回 | `desktop-contract` 登记动作，`desktop/kaoyan-actions.ts` 写脚本和参数检查，`kaoyan_verify.py` 写怎样回读核对，`web/kaoyan/kaoyan-writeback.tsx` 加表单。提交过程在 `use-writeback.tsx`，不用重写 |
 | 加一个页面 | 新建或选定功能目录，在 `platform/nav.ts` 登记地址，在 `App.tsx` 的 `PageView` 接上 |
 
 ## 机器检查的规则
