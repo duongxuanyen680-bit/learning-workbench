@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { test } from "node:test";
 import { paragraph, USER_B, USER_HEADER } from "../helpers/records.mjs";
@@ -1328,7 +1329,6 @@ test("06 冲突后重开只能比较、另存或保留，不能覆盖其他版�
     assert.match(versions, /已变更/);
     const download = page.waitForEvent("download");
     await page.getByRole("button", { name: "另存草稿" }).click();
-    const { readFile } = await import("node:fs/promises");
     assert.match(await readFile(await (await download).path(), "utf8"), /本地末字/);
     assert.doesNotMatch(JSON.stringify(await getBlocks(first.id)), /本地末字/);
   } finally {

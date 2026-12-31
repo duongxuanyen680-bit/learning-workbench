@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -96,7 +96,6 @@ test("桌面窗口：笔记与数据库 2 秒内镜像到 mirror/，再编辑自
 });
 
 test("04 正文已保存时单独显示镜像故障，修复后解除提示，日志预览不含正文和目录", async () => {
-  const { writeFile } = await import("node:fs/promises");
   const userDataDir = await mkdtemp(path.join(os.tmpdir(), "workbench-mirror-failure-"));
   const target = path.join(userDataDir, "mirror");
   const privateText = "private-note-7712";
@@ -141,7 +140,6 @@ test("04 正文已保存时单独显示镜像故障，修复后解除提示，�
 });
 
 test("06 快速关窗、重载和强制终止后重开，已确认的正文和待恢复的草稿分开处理", { timeout: 95000 }, async () => {
-  const { writeFile } = await import("node:fs/promises");
   const userDataDir = await mkdtemp(path.join(os.tmpdir(), "workbench-editor-save-"));
   const otherDir = await mkdtemp(path.join(os.tmpdir(), "workbench-editor-other-"));
   let session;

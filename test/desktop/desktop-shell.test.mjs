@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { desktopLaunch, launchDesktopSession, probeProductListeningPorts } from "../../scripts/desktop-session.mjs";
 import { TEXT_WORD, textPdf } from "../../scripts/pdf-text-fixture.mjs";
@@ -269,10 +273,6 @@ test("非 Playwright 产品启动不监听任何业务 TCP 端口（ss -ltnp 零
 });
 
 test("B1.2 单实例锁：同一 --user-data-dir 的第二实例快速退出且主实例存活，不同 --user-data-dir 可并行", async (t) => {
-  const { spawn } = await import("node:child_process");
-  const { mkdtemp, rm } = await import("node:fs/promises");
-  const os = await import("node:os");
-  const { DatabaseSync } = await import("node:sqlite");
   const tmp = await mkdtemp(path.join(os.tmpdir(), "workbench-single-instance-"));
   const dirA = path.join(tmp, "user-a");
   const dirB = path.join(tmp, "user-b");
@@ -368,9 +368,7 @@ test("B1.2 单实例锁：同一 --user-data-dir 的第二实例快速退出且�
 });
 
 test("04 无响应可继续等待，渲染进程崩溃可重载；关闭中重复启动只排一次重启并释放写锁", async () => {
-  const { mkdtemp, rm } = await import("node:fs/promises");
-  const { tmpdir } = await import("node:os");
-  const userDataDir = await mkdtemp(path.join(tmpdir(), "workbench-health-"));
+  const userDataDir = await mkdtemp(path.join(os.tmpdir(), "workbench-health-"));
   let session;
   try {
     session = await launchDesktopSession({ userDataDir });

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { launchDesktopSession } from "../../scripts/desktop-session.mjs";
 import { startLocalWorker } from "../../scripts/local-worker.mjs";
@@ -271,7 +272,6 @@ test("浏览器模式（HTTP 本地壳）设置页不渲染数据目录控件", 
 });
 
 test("A1 脱机恢复、损坏库与高版本库：保留原指针打开恢复窗口，恢复后可重试进入", async () => {
-  const { DatabaseSync } = await import("node:sqlite");
   const tmp = await mkdtemp(path.join(realTmpdir(), "workbench-a1-recovery-"));
   const userData = path.join(tmp, "user");
   const dataDir = path.join(tmp, "data");
