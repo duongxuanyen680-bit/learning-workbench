@@ -1,18 +1,19 @@
 import { desktopBridge } from "./desktop";
 import { EmptyState } from "./empty-state";
 import { useEffect, useRef, useState, type ChangeEvent, type DragEvent as ReactDragEvent } from "react";
-import { deleteStoredFile, loadAllFiles, type StoredFile } from "./api";
+import { deleteStoredFile, fileContentPath, loadAllFiles, type LibraryFile } from "./api/files";
+import { ApiError } from "./api/http";
 import { filesFileId } from "./nav";
 import { editedLabel } from "./page-tree";
-import { UploadJobList, fileContentPath, fileKindLabel, filesFromTransfer, formatBytes, useUploadQueue } from "./uploads";
+import { UploadJobList, fileKindLabel, filesFromTransfer, formatBytes, useUploadQueue } from "./uploads";
 import { Dialog, DialogCancel } from "./dialog";
 
 export function FilesPage({ hash }: { hash: string }) {
   const currentId = filesFileId(hash);
-  const [rows, setRows] = useState<StoredFile[] | null>(null);
+  const [rows, setRows] = useState<LibraryFile[] | null>(null);
   const [failed, setFailed] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [pending, setPending] = useState<StoredFile | null>(null);
+  const [pending, setPending] = useState<LibraryFile | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const listGen = useRef(0);
@@ -93,14 +94,14 @@ export function FilesPage({ hash }: { hash: string }) {
     event.target.value = "";
   }
 
-  async function onDelete(file: StoredFile) {
+  async function onDelete(file: LibraryFile) {
     setBusyId(file.id);
     setActionError(null);
     setPending(null);
     try {
       await deleteStoredFile(file.id);
     } catch (error) {
-      setActionError(error instanceof Error && error.message === "protected" ? "页面、历史版本或数据库仍在使用这个文件，已暂停删除。" : "没能删除");
+      setActionError(error instanceof ApiError && error.status === 409 ? "页面、历史版本或数据库仍在使用这个文件，已暂停删除。" : "没能删除");
       setBusyId(null);
       return;
     }

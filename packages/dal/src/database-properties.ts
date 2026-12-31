@@ -1,4 +1,5 @@
 import {
+  REFUSALS,
   ValidationError,
   formulaPropIds,
   MAX_FORMULA_HOPS,
@@ -182,14 +183,14 @@ async function assertNoCycle(db: D1Database, userId: UserId, databaseId: string,
   }
   await fill(databaseId, changed, 0);
   if (formulaHasCycle(changed.id, deps)) {
-    throw new ValidationError("Cycle");
+    throw new ValidationError(REFUSALS.formulaCycle);
   }
 }
 
 async function assertRollup(db: D1Database, userId: UserId, databaseId: string, properties: readonly DatabaseProperty[], rollup: RollupConfig) {
   const relation = properties.find((item) => item.id === rollup.relationPropertyId);
   if (!relation || relation.type !== "relation" || !relation.relation) {
-    throw new ValidationError("Invalid property");
+    throw new ValidationError(REFUSALS.property);
   }
   if (rollup.fn === "count") {
     return;
@@ -198,15 +199,15 @@ async function assertRollup(db: D1Database, userId: UserId, databaseId: string, 
     relation.relation.targetDatabaseId === databaseId ? properties : await propertyRows(db, userId, relation.relation.targetDatabaseId);
   const target = targetProperties.find((item) => item.id === rollup.targetPropertyId);
   if (!target) {
-    throw new ValidationError("Invalid property");
+    throw new ValidationError(REFUSALS.property);
   }
   const numeric = target.type === "number" || target.type === "formula" || target.type === "rollup";
   const ordered = numeric || target.type === "date";
   if ((rollup.fn === "sum" || rollup.fn === "average") && !numeric) {
-    throw new ValidationError("Invalid property");
+    throw new ValidationError(REFUSALS.property);
   }
   if ((rollup.fn === "min" || rollup.fn === "max") && !ordered) {
-    throw new ValidationError("Invalid property");
+    throw new ValidationError(REFUSALS.property);
   }
 }
 

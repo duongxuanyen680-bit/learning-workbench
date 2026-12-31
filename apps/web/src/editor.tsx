@@ -1,12 +1,5 @@
 import { SchemeContext } from "./appearance";
-import {
-  BLOCK_TYPES,
-  MAX_LOCAL_BLOCK_OPS,
-  MAX_RECORD_JSON_BYTES,
-  ROW_ID_PATTERN,
-  sortKeyBetween,
-  type LivePage,
-} from "@workbench/domain";
+import { BLOCK_TYPES, MAX_LOCAL_BLOCK_OPS, MAX_RECORD_JSON_BYTES, REFUSALS, ROW_ID_PATTERN, sortKeyBetween, type LivePage, type PageBlock } from "@workbench/domain";
 import {
   BlockNoteSchema,
   createExtension,
@@ -40,7 +33,10 @@ import katex from "katex";
 import { redoDepth, undoDepth } from "prosemirror-history";
 import { Plugin, PluginKey, TextSelection } from "prosemirror-state";
 import { Component, createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type ReactNode } from "react";
-import { BlockSaveError, createDatabase, createSnapshot, loadPageBlocks, putBlockDiff, type ServerBlock } from "./api";
+import { loadPageBlocks, putBlockDiff } from "./api/blocks";
+import { createDatabase } from "./api/databases";
+import { ApiError } from "./api/http";
+import { createSnapshot } from "./api/snapshots";
 import { downloadDraft, draftPrefix, readDrafts, registerEditor, removeDraft, requireSaved, undoDraft, writeDraft, type Draft } from "./editor-save";
 import { Backlinks } from "./backlinks";
 import { bindEditorSession, BlockDragHandle, duplicateBlock, EditorPageContext, moveBlockTo, PagePicker, sessionOf } from "./block-menu";
@@ -777,7 +773,7 @@ function inlineOk(value: unknown): boolean {
   return true;
 }
 
-function contentShapeOk(block: ServerBlock): boolean {
+function contentShapeOk(block: PageBlock): boolean {
   if (block.type === "heading" && "level" in block.props) {
     const level = block.props.level;
     if (level !== 1 && level !== 2 && level !== 3) {
@@ -812,7 +808,7 @@ function contentShapeOk(block: ServerBlock): boolean {
   return false;
 }
 
-function readable(blocks: readonly ServerBlock[]): boolean {
+function readable(blocks: readonly PageBlock[]): boolean {
   const ids = new Set<string>();
   for (const block of blocks) {
     if (!ROW_ID_PATTERN.test(block.id) || ids.has(block.id) || !BLOCK_TYPES_SET.has(block.type)) {
@@ -892,7 +888,7 @@ function asBlocks(value: unknown): EditorNode[] {
   return Array.isArray(value) ? (value as EditorNode[]) : [];
 }
 
-function serverRows(blocks: readonly ServerBlock[]): Map<string, Snap> {
+function serverRows(blocks: readonly PageBlock[]): Map<string, Snap> {
   const map = new Map<string, Snap>();
   for (const block of blocks) {
     map.set(block.id, {
@@ -936,12 +932,12 @@ function baseline(rows: ReadonlyMap<string, Snap>) {
   return JSON.stringify([...rows.values()].filter((row) => row.loaded).map((row) => [row.id, row.version]).sort());
 }
 
-function draftBlocks(rows: Snap[]): ServerBlock[] {
+function draftBlocks(rows: Snap[]): PageBlock[] {
   return rows.map((row) => ({ ...row, version: row.version ?? 0, updatedAt: "" }));
 }
 
-function Compare({ saved, local }: { saved: ServerBlock[]; local: Snap[] }) {
-  const render = (rows: ServerBlock[]) => orderServer(rows).map((row) => {
+function Compare({ saved, local }: { saved: PageBlock[]; local: Snap[] }) {
+  const render = (rows: PageBlock[]) => orderServer(rows).map((row) => {
     const text = plainToString(row.content);
     return text || JSON.stringify([row.type, row.props, row.content]);
   }).join("\n");
@@ -967,8 +963,8 @@ function userEdited(saved: Snap, row: Snap): boolean {
     || canon(saved.content) !== canon(row.content);
 }
 
-function orderServer(blocks: readonly ServerBlock[]): ServerBlock[] {
-  const groups = new Map<string | null, ServerBlock[]>();
+function orderServer(blocks: readonly PageBlock[]): PageBlock[] {
+  const groups = new Map<string | null, PageBlock[]>();
   for (const block of blocks) {
     const list = groups.get(block.parentBlockId) ?? [];
     list.push(block);
@@ -977,7 +973,7 @@ function orderServer(blocks: readonly ServerBlock[]): ServerBlock[] {
   for (const list of groups.values()) {
     list.sort((a, b) => (a.sortKey < b.sortKey ? -1 : a.sortKey > b.sortKey ? 1 : a.id < b.id ? -1 : 1));
   }
-  const out: ServerBlock[] = [];
+  const out: PageBlock[] = [];
   function walk(parent: string | null) {
     for (const block of groups.get(parent) ?? []) {
       out.push(block);
@@ -998,7 +994,7 @@ function visibleProps(type: string, props: Record<string, unknown>) {
   return canon(result);
 }
 
-function sameVisible(server: readonly ServerBlock[], local: readonly Snap[]): boolean {
+function sameVisible(server: readonly PageBlock[], local: readonly Snap[]): boolean {
   const filtered = local.filter((row) => !emptyUnsaved(row, local));
   const ordered = orderServer(server);
   if (ordered.length !== filtered.length) {
@@ -1061,8 +1057,8 @@ function recordBytes(props: unknown, content: unknown): number {
   return new TextEncoder().encode(JSON.stringify({ props, content })).length;
 }
 
-function toInitial(blocks: readonly ServerBlock[]): EditorNode[] {
-  const groups = new Map<string | null, ServerBlock[]>();
+function toInitial(blocks: readonly PageBlock[]): EditorNode[] {
+  const groups = new Map<string | null, PageBlock[]>();
   for (const block of blocks) {
     const list = groups.get(block.parentBlockId) ?? [];
     list.push(block);
@@ -1071,7 +1067,7 @@ function toInitial(blocks: readonly ServerBlock[]): EditorNode[] {
   for (const list of groups.values()) {
     list.sort((a, b) => (a.sortKey < b.sortKey ? -1 : a.sortKey > b.sortKey ? 1 : a.id < b.id ? -1 : 1));
   }
-  function contentOf(block: ServerBlock): unknown {
+  function contentOf(block: PageBlock): unknown {
     if (PLAIN_TYPES.has(block.type)) {
       return plainToString(block.content);
     }
@@ -1327,7 +1323,7 @@ function EditorSession({
   onTemplate,
 }: {
   pageId: string;
-  blocks: ServerBlock[];
+  blocks: PageBlock[];
   draftKey: string;
   recovery: Draft<Snap[]> | null;
   onTemplate?: (blockId: string) => void;
@@ -1370,7 +1366,7 @@ function EditorSession({
   const leaveWithDraft = useRef(false);
   const [durable, setDurable] = useState<boolean | null>(recovery ? true : null);
   const [dirty, setDirty] = useState(Boolean(recovery));
-  const [comparison, setComparison] = useState<ServerBlock[] | null>(null);
+  const [comparison, setComparison] = useState<PageBlock[] | null>(null);
   const [cached, setCached] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const pickRef = useRef<HTMLInputElement>(null);
@@ -1736,8 +1732,8 @@ function EditorSession({
         }));
       } catch (error) {
         if (!alive.current) return false;
-        const message = error instanceof BlockSaveError ? error.message : "";
-        if (error instanceof BlockSaveError && (error.status === 409 || message === "Block version conflict")) {
+        const message = error instanceof ApiError ? error.message : "";
+        if (error instanceof ApiError && error.status === 409) {
           const server = await loadPageBlocks(pageId);
           if (!sameVisible(server, sent) && !sameVisible(server, currentRows())) {
             setAlert(CONFLICT);
@@ -1747,9 +1743,9 @@ function EditorSession({
         } else {
           if (serial !== revision.current) continue;
           const pending = change.upserts.find((item) => item.type === "databaseBlock" && item.baseVersion === null);
-          if (message === "Block is larger than 32KB") setAlert(TOO_BIG);
-          else if (message === "Block diff is too large") setAlert(TOO_MANY);
-          else if (message === "Column layout is not allowed") setAlert("分栏要有两栏或三栏，栏里不能再放分栏");
+          if (message === REFUSALS.blockTooLarge) setAlert(TOO_BIG);
+          else if (message === REFUSALS.blockDiffTooLarge) setAlert(TOO_MANY);
+          else if (message === REFUSALS.columnLayout) setAlert("分栏要有两栏或三栏，栏里不能再放分栏");
           else if (pending && typeof pending.props.databaseId === "string") {
             setAttach({ databaseId: pending.props.databaseId });
             setAlert("数据库已建，页面没保存");
@@ -1924,7 +1920,7 @@ export function PageEditor({
   const [recovery, setRecovery] = useState<Draft<Snap[]> | null>(null);
   const [drafts, setDrafts] = useState<Draft<Snap[]>[]>([]);
   const [compare, setCompare] = useState(false);
-  const [state, setState] = useState<{ kind: "loading" | "error" | "bad" | "ready"; blocks: ServerBlock[] }>({
+  const [state, setState] = useState<{ kind: "loading" | "error" | "bad" | "ready"; blocks: PageBlock[] }>({
     kind: "loading",
     blocks: [],
   });

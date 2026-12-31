@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { PDFDocumentProxy } from "pdfjs-dist";
-import { fileContentPath } from "./api";
-import { indexPdfDocument, loadPdfDocument, readPdfTextState, reportPdfTextFailed } from "./pdf-text";
+import { fileContentPath, loadFileBytes, loadFileTextState } from "./api/files";
+import { indexPdfDocument, loadPdfDocument, reportPdfTextFailed } from "./pdf-text";
 
 type Load =
   | { kind: "loading" }
@@ -44,34 +44,22 @@ export function PdfView({ fileId, name }: { fileId: string; name: string }) {
     setPageNumber(1);
     (async () => {
       try {
-        const response = await fetch(fileContentPath(fileId));
+        const bytes = await loadFileBytes(fileId);
         if (cancelled) {
           return;
         }
-        if (response.status === 404) {
-          await response.body?.cancel();
+        if (bytes === null) {
           setLoad({ kind: "missing" });
           return;
         }
-        if (!response.ok) {
-          await response.body?.cancel();
-          setLoad({ kind: "error" });
-          setTextPhase("failed");
-          void reportPdfTextFailed(fileId);
-          return;
-        }
-        const data = new Uint8Array(await response.arrayBuffer());
-        if (cancelled) {
-          return;
-        }
-        const task = await loadPdfDocument(data);
+        const task = await loadPdfDocument(new Uint8Array(bytes));
         holder.destroy = () => task.destroy();
         const doc = await task.promise;
         if (cancelled) {
           await task.destroy();
           return;
         }
-        const state = await readPdfTextState(fileId);
+        const state = await loadFileTextState(fileId);
         if (cancelled) {
           await task.destroy();
           return;
@@ -93,7 +81,7 @@ export function PdfView({ fileId, name }: { fileId: string; name: string }) {
         if (cancelled) {
           return;
         }
-        const next = await readPdfTextState(fileId);
+        const next = await loadFileTextState(fileId);
         if (cancelled) {
           return;
         }

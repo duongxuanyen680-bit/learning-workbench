@@ -11,11 +11,9 @@ import {
   lockKaoyanModel,
   postKaoyanAction,
   refreshKaoyanModelIfChanged,
-  type KaoyanItem,
   type KaoyanLoad,
-  type KaoyanModel,
-  type KaoyanStatus,
-} from "./kaoyan-api";
+} from "./api/kaoyan";
+import type { KaoyanItem, KaoyanModel, KaoyanStatus } from "./api/kaoyan-model";
 import { entryFromItem, KaoyanDrawer, type KaoyanDrawerEntry, type KaoyanWriteContext } from "./kaoyan-drawer";
 import { examOf, labelOf, membersFromHash, skillsHref, toneOf } from "./kaoyan-navigation";
 import { currentExamModel, ExamScopeSwitch, useExamScope } from "./kaoyan-scope";

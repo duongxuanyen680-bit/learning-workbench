@@ -1,4 +1,5 @@
 import {
+  REFUSALS,
   displayFormula,
   isPropertyType,
   readPropertyConfig,
@@ -157,7 +158,7 @@ export function databaseMethods(db: D1Database, userId: UserId, now: () => numbe
         return null;
       }
       if (pageHostBlocked(host, input.placement)) {
-        throw new ValidationError("Page is not empty");
+        throw new ValidationError(REFUSALS.pageNotEmpty);
       }
       const id = crypto.randomUUID();
       const viewId = crypto.randomUUID();
@@ -212,7 +213,7 @@ export function databaseMethods(db: D1Database, userId: UserId, now: () => numbe
           return null;
         }
         if (pageHostBlocked(again, input.placement)) {
-          throw new ValidationError("Page is not empty");
+          throw new ValidationError(REFUSALS.pageNotEmpty);
         }
         throw error;
       }

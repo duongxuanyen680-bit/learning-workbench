@@ -13,7 +13,7 @@ import {
 import { CSS } from "@dnd-kit/utilities";
 import type { DatabaseDetail, DatabaseProperty, DatabaseQueryRow, PublicCell, ViewConfig, ViewType } from "@workbench/domain";
 import { useCallback, useRef, useState, type ReactNode } from "react";
-import { fileContentPath } from "./api";
+import { fileContentPath } from "./api/files";
 import { pageLabel } from "./page-tree";
 import { PromptKeyboardSensor } from "./prompt-keyboard-sensor";
 import { DialogCancel, Modal } from "./dialog";

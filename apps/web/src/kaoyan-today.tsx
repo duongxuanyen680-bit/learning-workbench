@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Activity, Sparkline } from "./activity";
 import { Icon } from "./icon";
-import type { KaoyanCard, KaoyanModel, KaoyanTask } from "./kaoyan-api";
+import type { KaoyanCard, KaoyanModel, KaoyanTask } from "./api/kaoyan-model";
 import { examOf, labelOf, skillsHref, toneOf } from "./kaoyan-navigation";
 import { ExamScopeSwitch } from "./kaoyan-scope";
 

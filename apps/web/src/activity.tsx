@@ -1,5 +1,5 @@
 import { useId, useRef, useState, type CSSProperties } from "react";
-import type { KaoyanHeatCell, KaoyanModel, KaoyanTrendSubject } from "./kaoyan-api";
+import type { KaoyanHeatCell, KaoyanModel, KaoyanTrendSubject } from "./api/kaoyan-model";
 import { labelOf, toneOf } from "./kaoyan-navigation";
 import { Icon } from "./icon";
 import { useThumb } from "./motion";

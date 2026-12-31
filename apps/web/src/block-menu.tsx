@@ -3,23 +3,15 @@ import { afterSaved } from "./editor-save";
 import type { BlockNoteEditor } from "@blocknote/core";
 import { SideMenuExtension } from "@blocknote/core/extensions";
 import { useBlockNoteEditor, useExtension, useExtensionState } from "@blocknote/react";
-import { sortKeyBetween, type LivePage } from "@workbench/domain";
+import { sortKeyBetween, type LivePage, type TemplateSummary } from "@workbench/domain";
 import { closeHistory, undoDepth } from "prosemirror-history";
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import {
-  claimIntent,
-  downloadName,
-  downloadText,
-  insertPageTemplate,
-  listTemplates,
-  loadPageBlocks,
-  loadPageMarkdown,
-  putBlockDiff,
-  savePageAsTemplate,
-  settleIntent,
-  type TemplateSummary,
-} from "./api";
+import { loadPageBlocks, putBlockDiff } from "./api/blocks";
+import { loadPageMarkdown } from "./api/pages";
+import { insertPageTemplate, listTemplates, savePageAsTemplate } from "./api/templates";
+import { downloadName, downloadText } from "./download";
+import { claimIntent, failIntent, finishIntent } from "./intents";
 import { deletedClock, pageLabel } from "./page-tree";
 import { Dialog, DialogCancel } from "./dialog";
 
@@ -990,7 +982,7 @@ export function TemplateInsertMenu({
     }
   }
   function choose(templateId: string) {
-    if (busy) {
+    if (busy || gate.current) {
       onResult({ role: "alert", text: "正在插入，稍等一下" });
       return;
     }
@@ -1000,24 +992,19 @@ export function TemplateInsertMenu({
       onResult({ role: "alert", text: "上一次还在处理，稍后再试" });
       return;
     }
-    if (gate.current) {
-      settleIntent(intentId, false);
-      onResult({ role: "alert", text: "正在插入，稍等一下" });
-      return;
-    }
     gate.current = true;
     setBusy(true);
     void afterSaved(() => insertPageTemplate(pageId, templateId, afterBlockId, key)).then(
       () => {
-        settleIntent(intentId, true);
+        finishIntent(intentId);
         onResult({
           role: "status",
           text: afterBlockId === null ? "已插入模板，加在页面末尾" : "已插入模板",
         });
         onClose();
       },
-      () => {
-        settleIntent(intentId, false);
+      (error) => {
+        failIntent(intentId, error);
         gate.current = false;
         setBusy(false);
         onResult({ role: "alert", text: "没能插入模板" });
@@ -1111,11 +1098,11 @@ export function PageBlockMenu({
         }
         void afterSaved(() => savePageAsTemplate(page.id, key)).then(
           () => {
-            settleIntent(intentId, true);
+            finishIntent(intentId);
             setStatus({ role: "status", text: "已存成模板" });
           },
-          () => {
-            settleIntent(intentId, false);
+          (error) => {
+            failIntent(intentId, error);
             setStatus({ role: "alert", text: "没能存成模板" });
           },
         );

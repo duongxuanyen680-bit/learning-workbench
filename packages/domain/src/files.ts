@@ -1,4 +1,4 @@
-import { ValidationError } from "./errors";
+import { REFUSALS, ValidationError } from "./errors";
 import { parseRowId } from "./ids";
 import { codePointLength, hasControlCharacter, isRecord, readRecord } from "./values";
 
@@ -156,7 +156,7 @@ function parseFileName(value: unknown): string {
 
 function declaredFileType(value: unknown): string {
   if (typeof value !== "string" || !RULE_BY_TYPE.has(value)) {
-    throw new ValidationError("File type is not allowed");
+    throw new ValidationError(REFUSALS.fileType);
   }
   return value;
 }
@@ -263,13 +263,13 @@ export function fileBlockProps(props: Record<string, unknown>, content: unknown)
 
 function parseFileByteCount(value: unknown): number {
   if (typeof value !== "number" || !Number.isSafeInteger(value)) {
-    throw new ValidationError("byteCount must be an integer from 1 to 100MB");
+    throw new ValidationError(REFUSALS.fileSize);
   }
   if (value > MAX_FILE_BYTES) {
-    throw new ValidationError("File is larger than 100MB");
+    throw new ValidationError(REFUSALS.fileTooLarge);
   }
   if (value < 1) {
-    throw new ValidationError("byteCount must be an integer from 1 to 100MB");
+    throw new ValidationError(REFUSALS.fileSize);
   }
   return value;
 }

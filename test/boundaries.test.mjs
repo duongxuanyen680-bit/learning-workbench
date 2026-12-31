@@ -69,6 +69,11 @@ test("SQL 只写在数据层和运行时的数据库入口", () => {
   assert.deepEqual(used.sort(), SQL_FILES);
 });
 
+test("页面只在 api 目录里发请求", () => {
+  const used = sourcesOf("apps/web").filter((source) => /\bfetch\(|XMLHttpRequest\(/.test(source.text)).map((source) => source.file);
+  assert.deepEqual(used.sort(), ["apps/web/src/api/files.ts", "apps/web/src/api/http.ts"], "在 apps/web/src/api 里按业务加函数，页面调用它");
+});
+
 test("页面与桌面主进程只通过约定包往来", () => {
   const channels = sourcesOf("apps/desktop").filter((source) => /["'`]workbench:[a-z]/.test(source.text));
   assert.deepEqual(channels.map((source) => source.file), [], "通道名由 packages/desktop-contract 给出，不要手写");

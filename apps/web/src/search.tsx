@@ -2,10 +2,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Icon } from "./icon";
 import { useSheet } from "./motion";
 import { desktopLabel, hrefFor, pages, personalPages, studyPages } from "./nav";
-import { searchWorkbench, type SearchHitView } from "./api";
+import { searchWorkbench } from "./api/search";
+import type { SearchHit } from "@workbench/domain";
 import { PDF_TEXT_INDEXED } from "./pdf-text";
 
-function resultHref(hit: SearchHitView): string {
+function resultHref(hit: SearchHit): string {
   if (hit.kind === "file") {
     return `#/files/${encodeURIComponent(hit.id)}`;
   }
@@ -13,7 +14,7 @@ function resultHref(hit: SearchHitView): string {
   return pageId ? `#/library/${encodeURIComponent(pageId)}` : "#/library";
 }
 
-function resultLabel(hit: SearchHitView): string {
+function resultLabel(hit: SearchHit): string {
   if (hit.title.trim() !== "") {
     return hit.title;
   }
@@ -23,7 +24,7 @@ function resultLabel(hit: SearchHitView): string {
   return "无标题";
 }
 
-function foldPageHits(hits: readonly SearchHitView[]): SearchHitView[] {
+function foldPageHits(hits: readonly SearchHit[]): SearchHit[] {
   const pagesWithBody = new Set<string>();
   for (const hit of hits) {
     if (hit.kind === "block" && hit.pageId) {
@@ -95,7 +96,7 @@ function SearchDialog({ desktop, back, onClose }: { desktop: boolean; back: HTML
   const sheet = useSheet(dialogRef);
   const inputRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
-  const [hits, setHits] = useState<SearchHitView[]>([]);
+  const [hits, setHits] = useState<SearchHit[]>([]);
   const [phase, setPhase] = useState<"idle" | "loading" | "ready" | "empty" | "error">("idle");
   const [active, setActive] = useState(0);
   const [revision, setRevision] = useState(0);

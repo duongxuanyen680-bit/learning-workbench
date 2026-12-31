@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { fileContentPath } from "./api";
+import { fileContentExists, fileContentPath, fileExists } from "./api/files";
 import { PdfView } from "./pdf-view";
 import type { FileBlockType } from "./uploads";
 
@@ -18,16 +18,11 @@ export function StoredFileBlock({ blockType, fileId, name }: { blockType: FileBl
     }
     let alive = true;
     setView("loading");
-    fetch(`/api/files/${encodeURIComponent(fileId)}`).then(
-      (response) => {
-        if (!alive) {
-          return;
+    fileExists(fileId).then(
+      (exists) => {
+        if (alive) {
+          setView(exists ? "ready" : "missing");
         }
-        if (response.status === 404) {
-          setView("missing");
-          return;
-        }
-        setView(response.ok ? "ready" : "error");
       },
       () => {
         if (alive) {
@@ -58,13 +53,11 @@ export function StoredFileBlock({ blockType, fileId, name }: { blockType: FileBl
           alt={name || "图片"}
           onError={() => {
             const requested = fileRef.current;
-            fetch(fileContentPath(requested)).then(
-              (response) => {
-                void response.body?.cancel();
-                if (fileRef.current !== requested) {
-                  return;
+            fileContentExists(requested).then(
+              (exists) => {
+                if (fileRef.current === requested) {
+                  setView(exists ? "error" : "missing");
                 }
-                setView(response.status === 404 ? "missing" : "error");
               },
               () => {
                 if (fileRef.current === requested) {

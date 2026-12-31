@@ -1,7 +1,9 @@
 import { READING_STATUSES } from "@workbench/desktop-contract";
 import { Icon } from "./icon";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { copyKaoyanItemToNote, lockKaoyanModel, postKaoyanAction, type KaoyanItem, type KaoyanModel, type VocabResult } from "./kaoyan-api";
+import { lockKaoyanModel, postKaoyanAction, type VocabResult } from "./api/kaoyan";
+import type { KaoyanItem, KaoyanModel } from "./api/kaoyan-model";
+import { copyKaoyanItemToNote } from "./kaoyan-note";
 import { renderKaoyanMarkdown } from "./kaoyan-markdown";
 import { useLeave, useThumb } from "./motion";
 

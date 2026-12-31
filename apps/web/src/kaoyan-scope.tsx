@@ -1,5 +1,5 @@
 import { useRef, useSyncExternalStore } from "react";
-import type { KaoyanModel } from "./kaoyan-api";
+import type { KaoyanModel } from "./api/kaoyan-model";
 import { useThumb } from "./motion";
 
 type Scope = "all" | "current";

@@ -1,4 +1,4 @@
-import type { KaoyanItem, KaoyanModel } from "./kaoyan-api";
+import type { KaoyanItem, KaoyanModel } from "./api/kaoyan-model";
 
 const TONES = ["brown", "blue", "green", "orange", "yellow", "red"] as const;
 

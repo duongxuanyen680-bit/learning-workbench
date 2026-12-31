@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { listBacklinks, onPagesChanged, type Backlink } from "./api";
+import { listBacklinks, onPagesChanged } from "./api/pages";
+import type { Backlink } from "@workbench/domain";
 import { pageLabel } from "./page-tree";
 
 function pageHref(id: string): string {

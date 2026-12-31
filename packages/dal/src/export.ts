@@ -1,4 +1,5 @@
 import {
+  REFUSALS,
   ROW_ID_PATTERN,
   ValidationError,
   CSV_EXPORT_NOTE,
@@ -60,7 +61,7 @@ export function exportMethods(db: D1Database, userId: UserId, now: () => number)
       const filesN = includeFiles ? asInt(fileCount?.n) : 0;
       const fileBytes = includeFiles ? asInt(fileCount?.bytes) : 0;
       if (pagesN + databasesN + filesN + 1 > 200 || fileBytes > 20 * 1024 * 1024) {
-        throw new ValidationError("Export is too large");
+        throw new ValidationError(REFUSALS.exportTooLarge);
       }
 
       const pageRows = await db
@@ -99,7 +100,7 @@ export function exportMethods(db: D1Database, userId: UserId, now: () => number)
             .all<Row>()
         : { results: [] as Row[] };
       if (pageRows.results.length + databaseRows.results.length + fileRows.results.length + 1 > 200) {
-        throw new ValidationError("Export is too large");
+        throw new ValidationError(REFUSALS.exportTooLarge);
       }
 
       const parts: WorkspaceExportPart[] = [{ name: "导出说明.txt", text: CSV_EXPORT_NOTE }];

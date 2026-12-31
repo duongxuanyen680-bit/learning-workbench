@@ -1,4 +1,4 @@
-import { MAX_BLOCK_DIFF_BYTES, parseBlockDiff, type UserData } from "@workbench/domain";
+import { MAX_BLOCK_DIFF_BYTES, REFUSALS, parseBlockDiff, type UserData } from "@workbench/domain";
 import { jsonError, listQuery, notFound, parsePathId, readJson } from "./http";
 
 /** 本机整页原子保存的请求上限。 */
@@ -26,7 +26,7 @@ export async function routeBlocks(request: Request, url: URL, data: UserData, lo
     const atomic = local && request.headers.get("x-workbench-atomic") === "1";
     const body = await readJson(request, {
       limit: atomic ? MAX_ATOMIC_DIFF_BYTES : MAX_BLOCK_DIFF_BYTES,
-      tooLarge: "Block diff is too large",
+      tooLarge: REFUSALS.blockDiffTooLarge,
       invalid: "Block diff must be JSON",
     });
     const diff = parseBlockDiff(body, atomic);

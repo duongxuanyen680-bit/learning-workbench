@@ -4,7 +4,8 @@ import { flushEditors, hasPendingEdits } from "./editor-save";
 import { APP_NAME } from "@workbench/domain";
 import { Component, Fragment, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { ACCENT_PRESETS, paintAccent } from "./accent";
-import { clearAccent, loadAccent, loadModules, saveAccent, setModuleEnabled, type ModuleView } from "./api";
+import { loadWorkspaceStatus, rebuildMirror, switchMirrorDir } from "./api/desktop-workspace";
+import { loadAccent, loadModules, saveAccent, setModuleEnabled, type ModuleView } from "./api/settings";
 import { QuickSetup } from "./quick-setup";
 import { BackupPanel } from "./backup";
 import { FilesPage } from "./files";
@@ -279,9 +280,7 @@ function MirrorNotice({ bridge }: { bridge: DesktopBridge }) {
     async function refresh() {
       const ticket = ++sequence;
       try {
-        const response = await fetch("/api/desktop/workspace/status");
-        if (!response.ok) return;
-        const { mirror } = await response.json() as WorkspaceStatus;
+        const { mirror } = await loadWorkspaceStatus();
         if (ticket !== sequence) return;
         setMessage(mirror?.bodyPending ? "正文已保存，镜像待更新。" :
           mirror?.lastError || mirror?.conflicts.length ? "镜像待更新。" : "");
@@ -334,6 +333,9 @@ function Diagnostics({ bridge }: { bridge: DesktopBridge }) {
   );
 }
 
+/** 原镜像目录里有陌生文件时改用的目录名。 */
+const SPARE_MIRROR_DIR = "mirror-workbench";
+
 function DataDirSettings() {
   const bridge = desktopBridge();
   const [dataDir, setDataDir] = useState<string | null>(null);
@@ -342,16 +344,14 @@ function DataDirSettings() {
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  async function loadWorkspaceStatus(aliveRef?: { current: boolean }): Promise<void> {
+  async function refreshStatus(aliveRef?: { current: boolean }): Promise<void> {
     try {
-      const response = await fetch("/api/desktop/workspace/status");
-      if (!response.ok) return;
-      const body = (await response.json()) as WorkspaceStatus;
+      const status = await loadWorkspaceStatus();
       if (!aliveRef || aliveRef.current) {
-        setWorkspaceStatus(body);
+        setWorkspaceStatus(status);
       }
     } catch {
-      // ignore transient status fetch error in settings card
+      // 读取失败时保留上一次的状态。
     }
   }
 
@@ -368,8 +368,8 @@ function DataDirSettings() {
         if (aliveRef.current) setFailed("没能读取数据目录");
       },
     );
-    const unsubscribe = bridge.onMirrorChange(() => { void loadWorkspaceStatus(aliveRef); });
-    void loadWorkspaceStatus(aliveRef);
+    const unsubscribe = bridge.onMirrorChange(() => { void refreshStatus(aliveRef); });
+    void refreshStatus(aliveRef);
     return () => {
       unsubscribe();
       aliveRef.current = false;
@@ -389,7 +389,7 @@ function DataDirSettings() {
       const result = migrate ? await bridge.pickDataDir({ migrate: true }) : await bridge.pickDataDir();
       if (result.status === "switched") {
         setDataDir(result.dataDir);
-        void loadWorkspaceStatus();
+        void refreshStatus();
       } else if (result.status === "rejected") {
         setFailed(result.message);
       }
@@ -400,55 +400,18 @@ function DataDirSettings() {
     }
   }
 
-  async function rebuildMirror() {
+  async function updateMirror(run: () => Promise<MirrorStatus | null>, text: { done: string; pending: string; failed: string }) {
     if (busy) return;
     setFailed(null);
     setNotice(null);
     setBusy(true);
     try {
-      const response = await fetch("/api/desktop/workspace/mirror/rebuild", { method: "POST" });
-      if (!response.ok) {
-        setFailed("没能重建镜像");
-        return;
-      }
-      const body = (await response.json()) as { mirror: MirrorStatus | null };
-      setWorkspaceStatus((current) => current ? { ...current, mirror: body.mirror } : current);
-      if (!body.mirror || body.mirror.lastError || body.mirror.conflicts.length) {
-        setFailed("镜像仍待更新。请检查目录或被保留的文件后重试。");
-      } else {
-        setNotice("已完成镜像检查与更新。");
-      }
+      const mirror = await run();
+      setWorkspaceStatus((current) => current ? { ...current, mirror } : current);
+      if (!mirror || mirror.lastError || mirror.conflicts.length) setFailed(text.pending);
+      else setNotice(text.done);
     } catch {
-      setFailed("没能重建镜像");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function switchMirrorDir() {
-    if (busy) return;
-    setFailed(null);
-    setNotice(null);
-    setBusy(true);
-    try {
-      const response = await fetch("/api/desktop/workspace/mirror/alternate", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ mirrorDirName: "mirror-workbench" }),
-      });
-      if (!response.ok) {
-        setFailed("没能另建镜像目录");
-        return;
-      }
-      const body = (await response.json()) as { mirror: MirrorStatus | null };
-      setWorkspaceStatus((current) => current ? { ...current, mirror: body.mirror } : current);
-      if (!body.mirror || body.mirror.lastError || body.mirror.conflicts.length) {
-        setFailed("已切换目录，镜像仍待更新。请检查新目录后重试。");
-      } else {
-        setNotice("已切换到新的镜像目录 mirror-workbench，原有目录内容已保留。");
-      }
-    } catch {
-      setFailed("没能另建镜像目录");
+      setFailed(text.failed);
     } finally {
       setBusy(false);
     }
@@ -506,11 +469,19 @@ function DataDirSettings() {
           <button type="button" className="ghost hit" disabled={busy} onClick={() => void change(true)}>
             迁移并更换目录
           </button>
-          <button type="button" className="ghost hit" disabled={busy} onClick={() => void rebuildMirror()}>
+          <button type="button" className="ghost hit" disabled={busy} onClick={() => void updateMirror(rebuildMirror, {
+            done: "已完成镜像检查与更新。",
+            pending: "镜像仍待更新。请检查目录或被保留的文件后重试。",
+            failed: "没能重建镜像",
+          })}>
             重建镜像
           </button>
-          {hasMirrorIssues && mirror?.mirrorDirName !== "mirror-workbench" ? (
-            <button type="button" className="ghost hit" disabled={busy} onClick={() => void switchMirrorDir()}>
+          {hasMirrorIssues && mirror?.mirrorDirName !== SPARE_MIRROR_DIR ? (
+            <button type="button" className="ghost hit" disabled={busy} onClick={() => void updateMirror(() => switchMirrorDir(SPARE_MIRROR_DIR), {
+              done: `已切换到新的镜像目录 ${SPARE_MIRROR_DIR}，原有目录内容已保留。`,
+              pending: "已切换目录，镜像仍待更新。请检查新目录后重试。",
+              failed: "没能另建镜像目录",
+            })}>
               另建镜像目录
             </button>
           ) : null}
@@ -896,7 +867,7 @@ function WorkbenchShell({ hash, onScheme }: { hash: string; onScheme: () => void
       return;
     }
     try {
-      const saved = hex === null ? await clearAccent() : await saveAccent(hex);
+      const saved = await saveAccent(hex);
       acknowledgedAccent.current = saved;
       if (desiredAccent.current !== hex) {
         await persistLatestAccent();

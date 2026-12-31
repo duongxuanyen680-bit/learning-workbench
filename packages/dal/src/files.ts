@@ -1,5 +1,6 @@
 import {
   PENDING_FILE_MS,
+  REFUSALS,
   fileObjectKey,
   MAX_USER_FILE_BYTES,
   ValidationError,
@@ -112,7 +113,7 @@ export function fileMethods(db: D1Database, userId: UserId, objects: ObjectStore
         }
       }
       if ((results[2]?.meta?.changes ?? 0) < 1) {
-        throw new ValidationError("Storage quota exceeded");
+        throw new ValidationError(REFUSALS.storageQuota);
       }
       return { id, byteCount: input.byteCount, expiresAt };
     },

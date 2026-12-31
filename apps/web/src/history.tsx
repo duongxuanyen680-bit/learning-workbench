@@ -1,15 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import {
-  createSnapshot,
-  listSnapshots,
-  loadSnapshot,
-  onPagesChanged,
-  restoreSnapshot,
-  type ServerBlock,
-  type SnapshotDetail,
-  type SnapshotHead,
-} from "./api";
+import { ApiError } from "./api/http";
+import { onPagesChanged } from "./api/pages";
+import { createSnapshot, listSnapshots, loadSnapshot, restoreSnapshot } from "./api/snapshots";
+import type { PageBlock, SnapshotDetail, SnapshotHead } from "@workbench/domain";
 import { iconLabel, PageMark } from "./block-menu";
 import { pageLabel, taipeiMinute } from "./page-tree";
 import { DialogCancel, Modal } from "./dialog";
@@ -41,7 +35,7 @@ function collectText(value: unknown): string {
   return text + (record.content !== undefined ? collectText(record.content) : "");
 }
 
-function blockText(block: ServerBlock): string {
+function blockText(block: PageBlock): string {
   if (block.type === "databaseBlock") {
     return "数据库";
   }
@@ -237,7 +231,7 @@ function HistoryDialog({
       setRows(next.snapshots);
       setNextCursor(next.nextCursor);
     } catch (error) {
-      setProblem(error instanceof Error && error.message === "protected" ? "内联库或附件与当前页面不一致，已暂停恢复。" : "没能恢复");
+      setProblem(error instanceof ApiError && error.status === 409 ? "内联库或附件与当前页面不一致，已暂停恢复。" : "没能恢复");
     } finally {
       setBusy(false);
     }

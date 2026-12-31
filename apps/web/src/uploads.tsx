@@ -1,6 +1,7 @@
-import { MAX_FILE_BYTES } from "@workbench/domain";
+import { MAX_FILE_BYTES, REFUSALS } from "@workbench/domain";
 import { useCallback, useRef, useState } from "react";
-import { ReserveError, fileContentPath, reserveFile } from "./api";
+import { uploadFile } from "./api/files";
+import { ApiError } from "./api/http";
 import { indexPdfBytes } from "./pdf-text";
 
 const TYPE_REJECT = "不支持这种文件。PDF、图片、Office、Markdown 和 txt 可以上传。";
@@ -135,103 +136,21 @@ function classifyFile(file: File): ClassifiedFile | { message: string } {
   };
 }
 
-function messageForUploadFailure(status: number, message: string): string {
-  if (message === "Storage quota exceeded") {
-    return QUOTA_REJECT;
-  }
-  if (message === "File is larger than 100MB") {
-    return SIZE_REJECT;
-  }
-  if (message === "File type is not allowed") {
-    return TYPE_REJECT;
-  }
-  if (message === "File contents do not match its type") {
-    return MAGIC_REJECT;
-  }
-  if (message === "byteCount must be an integer from 1 to 100MB") {
-    return EMPTY_REJECT;
-  }
-  if (status === 0 || status >= 500 || message === "network") {
-    return NETWORK_REJECT;
-  }
-  return NETWORK_REJECT;
-}
+/** 服务拒绝上传的原因和给人看的说明，其余失败都提示可以重试。 */
+const REJECTIONS: Record<string, string> = {
+  [REFUSALS.storageQuota]: QUOTA_REJECT,
+  [REFUSALS.fileTooLarge]: SIZE_REJECT,
+  [REFUSALS.fileType]: TYPE_REJECT,
+  [REFUSALS.fileContents]: MAGIC_REJECT,
+  [REFUSALS.fileSize]: EMPTY_REJECT,
+};
 
-function readXhrMessage(xhr: XMLHttpRequest): string {
+async function upload(file: File, { blockType, ...kind }: ClassifiedFile, pageId: string | null, onProgress: (value: number) => void): Promise<ReadyUpload> {
   try {
-    const body: unknown = JSON.parse(xhr.responseText);
-    if (typeof body === "object" && body !== null && "error" in body) {
-      const detail = body.error;
-      if (typeof detail === "object" && detail !== null && "message" in detail && typeof detail.message === "string") {
-        return detail.message;
-      }
-    }
-  } catch {
-    return "";
-  }
-  return "";
-}
-
-function putBytes(path: string, file: File, onProgress: (value: number) => void): Promise<unknown> {
-  return new Promise((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open("PUT", path);
-    xhr.upload.onprogress = (event) => {
-      if (event.lengthComputable && event.total > 0) {
-        onProgress(Math.min(100, Math.round((event.loaded / event.total) * 100)));
-      }
-    };
-    xhr.onload = () => {
-      if (xhr.status >= 200 && xhr.status < 300) {
-        onProgress(100);
-        try {
-          resolve(xhr.responseText ? JSON.parse(xhr.responseText) : null);
-        } catch {
-          resolve(null);
-        }
-        return;
-      }
-      reject({ status: xhr.status, message: readXhrMessage(xhr) });
-    };
-    xhr.onerror = () => reject({ status: 0, message: "network" });
-    xhr.send(file);
-  });
-}
-
-async function uploadFile(file: File, classified: ClassifiedFile, pageId: string | null, onProgress: (value: number) => void): Promise<ReadyUpload> {
-  let reserved: { uploadPath: string };
-  try {
-    reserved = await reserveFile({
-      name: classified.name,
-      contentType: classified.contentType,
-      byteCount: file.size,
-      pageId,
-    });
+    return { ...await uploadFile(file, { ...kind, pageId }, onProgress), blockType };
   } catch (error) {
-    const status = error instanceof ReserveError ? error.status : 0;
-    const message = error instanceof ReserveError ? error.serverMessage : "network";
-    throw new Error(messageForUploadFailure(status, message));
+    throw new Error((error instanceof ApiError && REJECTIONS[error.message]) || NETWORK_REJECT);
   }
-  onProgress(0);
-  let saved: unknown;
-  try {
-    saved = await putBytes(reserved.uploadPath, file, onProgress);
-  } catch (error) {
-    const status = typeof error === "object" && error !== null && "status" in error && typeof error.status === "number" ? error.status : 0;
-    const message = typeof error === "object" && error !== null && "message" in error && typeof error.message === "string" ? error.message : "network";
-    throw new Error(messageForUploadFailure(status, message));
-  }
-  const record = typeof saved === "object" && saved !== null ? (saved as Record<string, unknown>) : {};
-  const id = typeof record.id === "string" ? record.id : "";
-  if (id === "") {
-    throw new Error(NETWORK_REJECT);
-  }
-  return {
-    id,
-    name: typeof record.name === "string" ? record.name : classified.name,
-    contentType: typeof record.contentType === "string" ? record.contentType : classified.contentType,
-    blockType: classified.blockType,
-  };
 }
 
 export function filesFromTransfer(data: DataTransfer | null): File[] {
@@ -287,7 +206,7 @@ export function useUploadQueue(pageId: string | null, onReady: (file: ReadyUploa
       const run = async () => {
         setJobs((current) => current.map((job) => (job.id === localId ? { ...job, phase: "uploading", progress: 0 } : job)));
         try {
-          const saved = await uploadFile(file, chosen, pageRef.current, (progress) => {
+          const saved = await upload(file, chosen, pageRef.current, (progress) => {
             setJobs((current) => current.map((job) => (job.id === localId ? { ...job, progress } : job)));
           });
           setJobs((current) => current.filter((job) => job.id !== localId));
@@ -338,5 +257,3 @@ export function UploadJobList({ jobs }: { jobs: readonly UploadJob[] }) {
     </div>
   );
 }
-
-export { fileContentPath };

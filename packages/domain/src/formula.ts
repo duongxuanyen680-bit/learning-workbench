@@ -1,5 +1,5 @@
 import { isCalendarDate, todayTaipei } from "./dates";
-import { ValidationError } from "./errors";
+import { REFUSALS, ValidationError } from "./errors";
 import { codePointLength } from "./values";
 import type { DatabaseProperty, PublicCell, PublicOption, RelationLink } from "./databases";
 
@@ -9,8 +9,6 @@ const MAX_FORMULA_NESTING = 8;
 const MAX_FORMULA_STRING = 500;
 export const MAX_FORMULA_HOPS = 8;
 const STORED_FORMULA_LIMIT = 4096;
-
-const FORMULA_ERROR = "Invalid formula";
 
 type Ast =
   | { k: "num"; v: number }
@@ -152,20 +150,20 @@ function tokenize(source: string): Token[] {
         if (next === "\\") {
           const escaped = source[index + 1];
           if (escaped !== "\\" && escaped !== '"') {
-            fail(FORMULA_ERROR);
+            fail(REFUSALS.formulaSyntax);
           }
           value += escaped;
           index += 2;
           continue;
         }
         if (next === "\n" || next === "\r") {
-          fail(FORMULA_ERROR);
+          fail(REFUSALS.formulaSyntax);
         }
         value += next;
         index += 1;
       }
       if (!closed || codePointLength(value) > MAX_FORMULA_STRING) {
-        fail(FORMULA_ERROR);
+        fail(REFUSALS.formulaSyntax);
       }
       tokens.push({ t: "str", v: value, start, end: index });
       continue;
@@ -178,7 +176,7 @@ function tokenize(source: string): Token[] {
       if (source[end] === ".") {
         const frac = end + 1;
         if (frac >= source.length || source[frac]! < "0" || source[frac]! > "9") {
-          fail(FORMULA_ERROR);
+          fail(REFUSALS.formulaSyntax);
         }
         end = frac + 1;
         while (end < source.length && source[end]! >= "0" && source[end]! <= "9") {
@@ -188,7 +186,7 @@ function tokenize(source: string): Token[] {
       const text = source.slice(index, end);
       const value = Number(text);
       if (!Number.isFinite(value)) {
-        fail(FORMULA_ERROR);
+        fail(REFUSALS.formulaSyntax);
       }
       tokens.push({ t: "num", v: value });
       index = end;
@@ -209,14 +207,14 @@ function tokenize(source: string): Token[] {
       index = end;
       continue;
     }
-    fail(FORMULA_ERROR);
+    fail(REFUSALS.formulaSyntax);
   }
   return tokens;
 }
 
 function parseSource(source: string, maxCodePoints = MAX_FORMULA_SOURCE): Ast {
   if (codePointLength(source) < 1 || codePointLength(source) > maxCodePoints) {
-    fail(FORMULA_ERROR);
+    fail(REFUSALS.formulaSyntax);
   }
   const tokens = tokenize(source);
   let cursor = 0;
@@ -224,7 +222,7 @@ function parseSource(source: string, maxCodePoints = MAX_FORMULA_SOURCE): Ast {
   function node<T extends Ast>(value: T): T {
     nodes += 1;
     if (nodes > MAX_FORMULA_NODES) {
-      fail(FORMULA_ERROR);
+      fail(REFUSALS.formulaSyntax);
     }
     return value;
   }
@@ -234,18 +232,18 @@ function parseSource(source: string, maxCodePoints = MAX_FORMULA_SOURCE): Ast {
   function eat(): Token {
     const token = tokens[cursor];
     if (!token) {
-      fail(FORMULA_ERROR);
+      fail(REFUSALS.formulaSyntax);
     }
     cursor += 1;
     return token;
   }
   function parseCall(name: string, depth: number): Ast {
     if (depth > MAX_FORMULA_NESTING) {
-      fail(FORMULA_ERROR);
+      fail(REFUSALS.formulaSyntax);
     }
     const spec = FUNCTIONS[name];
     if (!spec) {
-      fail(FORMULA_ERROR);
+      fail(REFUSALS.formulaSyntax);
     }
     eat();
     const args: Ast[] = [];
@@ -257,14 +255,14 @@ function parseSource(source: string, maxCodePoints = MAX_FORMULA_SOURCE): Ast {
       }
     }
     if (eat().t !== "rp" || args.length < spec.min || args.length > spec.max) {
-      fail(FORMULA_ERROR);
+      fail(REFUSALS.formulaSyntax);
     }
     return node({ k: "call", name, args });
   }
   function parsePrimary(depth: number): Ast {
     const token = peek();
     if (!token) {
-      fail(FORMULA_ERROR);
+      fail(REFUSALS.formulaSyntax);
     }
     if (token.t === "num") {
       eat();
@@ -278,24 +276,24 @@ function parseSource(source: string, maxCodePoints = MAX_FORMULA_SOURCE): Ast {
       eat();
       if (token.v === "true" || token.v === "false") {
         if (peek()?.t === "lp") {
-          fail(FORMULA_ERROR);
+          fail(REFUSALS.formulaSyntax);
         }
         return node({ k: "bool", v: token.v === "true" });
       }
       if (peek()?.t === "lp") {
         return parseCall(token.v, depth + 1);
       }
-      fail(FORMULA_ERROR);
+      fail(REFUSALS.formulaSyntax);
     }
     if (token.t === "lp") {
       eat();
       const inner = parseOr(depth);
       if (eat().t !== "rp") {
-        fail(FORMULA_ERROR);
+        fail(REFUSALS.formulaSyntax);
       }
       return inner;
     }
-    fail(FORMULA_ERROR);
+    fail(REFUSALS.formulaSyntax);
   }
   function parseUnary(depth: number): Ast {
     const token = peek();
@@ -334,7 +332,7 @@ function parseSource(source: string, maxCodePoints = MAX_FORMULA_SOURCE): Ast {
   }
   const ast = parseOr(0);
   if (cursor !== tokens.length) {
-    fail(FORMULA_ERROR);
+    fail(REFUSALS.formulaSyntax);
   }
   return ast;
 }
@@ -370,14 +368,14 @@ export function compileFormula(source: string, propertyId: (name: string) => str
     (name) => {
       const id = propertyId(name);
       if (id === null) {
-        fail(FORMULA_ERROR);
+        fail(REFUSALS.formulaSyntax);
       }
       return id;
     },
     MAX_FORMULA_SOURCE,
   );
   if (codePointLength(stored) > STORED_FORMULA_LIMIT) {
-    fail(FORMULA_ERROR);
+    fail(REFUSALS.formulaSyntax);
   }
   return stored;
 }

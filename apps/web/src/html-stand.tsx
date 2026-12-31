@@ -1,16 +1,12 @@
-import type { HtmlBlockedSummary, HtmlBlockReason, HtmlStandEntry } from "@workbench/desktop-contract";
+import type { HtmlAuthorizationPatch, HtmlBlockedSummary, HtmlBlockReason, HtmlStandEntry } from "@workbench/desktop-contract";
 import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  authorizeStandEntry, clearStandBlocked, loadStandBlocked, loadStandEntries, registerStandEntry, relocateStandEntry,
+  removeStandEntry, updateStandEntry,
+} from "./api/html-stand";
+import { failureText } from "./api/http";
 import { desktopBridge } from "./desktop";
 import { EmptyState } from "./empty-state";
-
-interface RegistryResponse {
-  entries: HtmlStandEntry[];
-  error: string | null;
-}
-
-interface EntryResponse {
-  entry: HtmlStandEntry;
-}
 
 const BLOCK_REASON_LABELS: Record<HtmlBlockReason, string> = {
   "external-network": "外网或 CDN 请求",
@@ -57,18 +53,6 @@ function dedupePaths(paths: readonly string[]): string[] {
   return out;
 }
 
-async function readErrorMessage(response: Response, fallback: string): Promise<string> {
-  try {
-    const body = (await response.json()) as { error?: { message?: string } };
-    if (typeof body.error?.message === "string" && body.error.message.trim() !== "") {
-      return body.error.message;
-    }
-  } catch {
-    // ignore non-JSON body
-  }
-  return fallback;
-}
-
 export function HtmlStandPage() {
   const bridge = desktopBridge();
   const [entries, setEntries] = useState<HtmlStandEntry[]>([]);
@@ -92,37 +76,24 @@ export function HtmlStandPage() {
 
   async function refreshBlocked(entryId: string): Promise<void> {
     try {
-      const response = await fetch(`/api/desktop/html-registry/entries/${encodeURIComponent(entryId)}/blocked`);
-      if (!response.ok) return;
-      const summary = (await response.json()) as HtmlBlockedSummary;
-      mergeBlocked(entryId, summary);
+      mergeBlocked(entryId, await loadStandBlocked(entryId));
     } catch {
-      // ignore transient telemetry fetch error
+      // 拦截记录只作提示，读取失败时保留上一次的。
     }
   }
 
   async function clearBlocked(entryId: string): Promise<void> {
     try {
-      const response = await fetch(`/api/desktop/html-registry/entries/${encodeURIComponent(entryId)}/blocked/clear`, {
-        method: "POST",
-      });
-      if (!response.ok) return;
-      const data = (await response.json()) as { blocked: HtmlBlockedSummary };
-      mergeBlocked(entryId, data.blocked);
+      mergeBlocked(entryId, await clearStandBlocked(entryId));
     } catch {
-      // ignore
+      // 同上。
     }
   }
 
   async function refreshList(preferredId?: string | null): Promise<void> {
     setLoading(true);
     try {
-      const response = await fetch("/api/desktop/html-registry");
-      if (!response.ok) {
-        setError(await readErrorMessage(response, "没能读取展台清单"));
-        return;
-      }
-      const data = (await response.json()) as RegistryResponse;
+      const data = await loadStandEntries();
       setEntries(data.entries);
       setBlockedById((prev) => {
         const next = { ...prev };
@@ -142,8 +113,8 @@ export function HtmlStandPage() {
         }
         return matched.files[0] ?? null;
       });
-    } catch {
-      setError("没能读取展台清单");
+    } catch (failure) {
+      setError(failureText(failure, "没能读取展台清单"));
     } finally {
       setLoading(false);
     }
@@ -249,6 +220,15 @@ export function HtmlStandPage() {
     });
   }
 
+  async function change(failed: string, run: () => Promise<void>): Promise<void> {
+    setError(null);
+    try {
+      await run();
+    } catch (failure) {
+      setError(failureText(failure, failed));
+    }
+  }
+
   async function registerPath(kind: "file" | "directory"): Promise<void> {
     if (!bridge) return;
     setError(null);
@@ -256,61 +236,26 @@ export function HtmlStandPage() {
     if (picked.status !== "picked") {
       return;
     }
-    const response = await fetch("/api/desktop/html-registry/entries", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ path: picked.path, kind }),
+    await change("登记失败", async () => {
+      const entry = await registerStandEntry(picked.path, kind);
+      await refreshList(entry.id);
+      setSelectedFile(entry.files[0] ?? null);
     });
-    if (!response.ok) {
-      setError(await readErrorMessage(response, "登记失败"));
-      return;
-    }
-    const data = (await response.json()) as EntryResponse;
-    await refreshList(data.entry.id);
-    setSelectedFile(data.entry.files[0] ?? null);
   }
 
   async function patchSelected(patch: { group?: string; favorite?: boolean; title?: string }): Promise<void> {
     if (!selected) return;
-    setError(null);
-    const response = await fetch(`/api/desktop/html-registry/entries/${encodeURIComponent(selected.id)}`, {
-      method: "PATCH",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(patch),
-    });
-    if (!response.ok) {
-      setError(await readErrorMessage(response, "更新失败"));
-      return;
-    }
-    const data = (await response.json()) as EntryResponse;
-    applyUpdatedEntry(data.entry);
+    const { id } = selected;
+    await change("更新失败", async () => applyUpdatedEntry(await updateStandEntry(id, patch)));
   }
 
-  async function patchAuthorization(patch: {
-    mode?: "file-only" | "companion-assets";
-    allowedFiles?: string[];
-    assetsDir?: string | null;
-    allowDataAssets?: boolean;
-    allowForms?: boolean;
-    confirmLegacy?: boolean;
-  }): Promise<void> {
+  async function patchAuthorization(patch: HtmlAuthorizationPatch): Promise<void> {
     if (!selected) return;
-    setError(null);
-    const response = await fetch(
-      `/api/desktop/html-registry/entries/${encodeURIComponent(selected.id)}/authorization`,
-      {
-        method: "PATCH",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(patch),
-      },
-    );
-    if (!response.ok) {
-      setError(await readErrorMessage(response, "更新授权失败"));
-      return;
-    }
-    const data = (await response.json()) as EntryResponse;
-    applyUpdatedEntry(data.entry);
-    setReloadNonce((n) => n + 1);
+    const { id } = selected;
+    await change("更新授权失败", async () => {
+      applyUpdatedEntry(await authorizeStandEntry(id, patch));
+      setReloadNonce((n) => n + 1);
+    });
   }
 
   async function grantAssetFiles(): Promise<void> {
@@ -340,23 +285,13 @@ export function HtmlStandPage() {
 
   async function confirmRelocate(): Promise<void> {
     if (!selected || !relocateTarget || relocateTarget.entryId !== selected.id) return;
-    setError(null);
-    const response = await fetch(
-      `/api/desktop/html-registry/entries/${encodeURIComponent(selected.id)}/relocate`,
-      {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ path: relocateTarget.newPath, trustConfirmed: true }),
-      },
-    );
-    if (!response.ok) {
-      setError(await readErrorMessage(response, "重定位失败"));
-      return;
-    }
-    const data = (await response.json()) as EntryResponse;
-    setRelocateTarget(null);
-    applyUpdatedEntry(data.entry);
-    setReloadNonce((n) => n + 1);
+    const { entryId, newPath } = relocateTarget;
+    await change("重定位失败", async () => {
+      const entry = await relocateStandEntry(entryId, newPath);
+      setRelocateTarget(null);
+      applyUpdatedEntry(entry);
+      setReloadNonce((n) => n + 1);
+    });
   }
 
   async function reloadFrame(): Promise<void> {
@@ -368,17 +303,12 @@ export function HtmlStandPage() {
 
   async function removeSelected(): Promise<void> {
     if (!selected) return;
-    setError(null);
-    const targetId = selected.id;
-    const response = await fetch(`/api/desktop/html-registry/entries/${encodeURIComponent(targetId)}`, {
-      method: "DELETE",
+    const { id } = selected;
+    await change("移除失败", async () => {
+      await removeStandEntry(id);
+      setFullscreen(false);
+      await refreshList(null);
     });
-    if (!response.ok) {
-      setError(await readErrorMessage(response, "移除失败"));
-      return;
-    }
-    setFullscreen(false);
-    await refreshList(null);
   }
 
   async function revealSelected(): Promise<void> {

@@ -1,5 +1,5 @@
 import { fileBlockProps, isFileBlockType } from "./files";
-import { ConflictError, ValidationError } from "./errors";
+import { REFUSALS, ConflictError, ValidationError } from "./errors";
 import { parseRowId } from "./ids";
 import { isSortKey } from "./sort-key";
 import { MAX_RECORD_JSON_BYTES, isRecord, readRecord, utf8ByteLength } from "./values";
@@ -128,7 +128,7 @@ function storedBlockJson(props: Record<string, unknown>, content: unknown): stri
     throw new ValidationError("Block content must be JSON");
   }
   if (utf8ByteLength(text) > MAX_RECORD_JSON_BYTES) {
-    throw new ValidationError("Block is larger than 32KB");
+    throw new ValidationError(REFUSALS.blockTooLarge);
   }
   return text;
 }
@@ -185,7 +185,7 @@ function parseUpsert(value: unknown): BlockUpsert {
   }
   if (body.type === "columnList" || body.type === "column") {
     if (body.content !== null || Object.keys(rawProps).length !== 0) {
-      throw new ValidationError("Column layout is not allowed");
+      throw new ValidationError(REFUSALS.columnLayout);
     }
     props = {};
     content = null;
@@ -333,12 +333,12 @@ function assertColumnTree(next: ReadonlyMap<string, string | null>, typeOf: Read
       continue;
     }
     if (type === "column" && (parent === null || typeOf.get(parent) !== "columnList")) {
-      throw new ValidationError("Column layout is not allowed");
+      throw new ValidationError(REFUSALS.columnLayout);
     }
     if (type === "columnList") {
       const kids = children.get(id) ?? [];
       if (kids.length < 2 || kids.length > 3 || kids.some((kid) => typeOf.get(kid) !== "column")) {
-        throw new ValidationError("Column layout is not allowed");
+        throw new ValidationError(REFUSALS.columnLayout);
       }
     }
     let cursor = parent;
@@ -346,7 +346,7 @@ function assertColumnTree(next: ReadonlyMap<string, string | null>, typeOf: Read
     while (cursor !== null && !seen.has(cursor)) {
       seen.add(cursor);
       if (type === "columnList" && typeOf.get(cursor) === "column") {
-        throw new ValidationError("Column layout is not allowed");
+        throw new ValidationError(REFUSALS.columnLayout);
       }
       cursor = next.get(cursor) ?? null;
     }

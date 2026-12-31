@@ -23,6 +23,11 @@ export {
 export {
   MAX_PROPERTIES,
   MAX_RELATION_LINKS,
+  PLACEMENTS,
+  PROPERTY_TYPES,
+  ROLLUP_FNS,
+  STATUS_GROUPS,
+  VIEW_TYPES,
   appendViewFilter,
   cellFromJson,
   encodeCell,
@@ -71,7 +76,7 @@ export {
   type ViewType,
 } from "./databases";
 export { dayNumber, todayTaipei, type TaipeiDate } from "./dates";
-export { ConflictError, ModuleDisabledError, ValidationError, type ApiErrorBody } from "./errors";
+export { ConflictError, ModuleDisabledError, REFUSALS, ValidationError, type ApiErrorBody } from "./errors";
 export {
   MAX_FILE_BYTES,
   MAX_FILE_TEXT_BYTES,
@@ -193,14 +198,19 @@ export {
 } from "./review";
 export { sortKeyBetween } from "./sort-key";
 export {
+  MANUAL_SWATCHES,
+  SUBJECT_COLOR_KEYS,
   nameOf,
   parseGoal,
   parseSubjectCreate,
   parseSubjectPatch,
   presentSubject,
+  swatchFor,
+  type GoalRecord,
   type StoredSubject,
   type SubjectList,
-  swatchFor,
+  type SubjectPaint,
+  type SubjectPublic,
 } from "./subjects";
 export {
   parseChangesSince,

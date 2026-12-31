@@ -2,12 +2,12 @@ import { isCalendarDate, type TaipeiDate } from "./dates";
 import { ValidationError } from "./errors";
 import { codePointLength, hasControlCharacter, readRecord } from "./values";
 
-const SUBJECT_COLOR_KEYS = ["brown", "red", "orange", "yellow", "green", "blue"] as const;
+export const SUBJECT_COLOR_KEYS = ["brown", "red", "orange", "yellow", "green", "blue"] as const;
 type SubjectColorKey = (typeof SUBJECT_COLOR_KEYS)[number];
-const MANUAL_SWATCHES = [...SUBJECT_COLOR_KEYS, "gray"] as const;
+export const MANUAL_SWATCHES = [...SUBJECT_COLOR_KEYS, "gray"] as const;
 type ManualSwatch = (typeof MANUAL_SWATCHES)[number];
 
-type SubjectPaint =
+export type SubjectPaint =
   | { mode: "auto"; swatch: SubjectColorKey }
   | { mode: "manual"; swatch: ManualSwatch }
   | { mode: "default" };
@@ -27,7 +27,7 @@ export type SubjectList = {
   uncategorizedCount: number;
 };
 
-type SubjectPublic = {
+export type SubjectPublic = {
   id: string;
   name: string;
   colorSeq: number;

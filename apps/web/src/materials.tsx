@@ -19,7 +19,7 @@ import {
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { TRASH_RETENTION_MS, type LivePage, type PageDatabaseLink, type TrashBlock, type TrashPage } from "@workbench/domain";
+import { REFUSALS, TRASH_RETENTION_MS, type LivePage, type PageDatabaseLink, type TrashBlock, type TrashPage, type TemplateSummary } from "@workbench/domain";
 import {
   createContext,
   useCallback,
@@ -34,34 +34,26 @@ import {
   type Ref,
   type RefObject,
 } from "react";
+import { loadPageBlocks } from "./api/blocks";
+import { createDatabase, loadPageDatabaseLink } from "./api/databases";
+import { ApiError } from "./api/http";
 import {
-  claimIntent,
-  CreateError,
-  createDatabase,
   createPage,
-  createTemplate,
-  exportWorkspace,
+  duplicatePage as copyPage,
   favoritePage,
   importPageMarkdown,
   loadAllFavorites,
   loadAllPages,
-  loadAllTrash,
   loadPage,
-  loadPageBlocks,
-  loadPageDatabaseLink,
-  listTemplates,
   movePage,
-  purgePage,
-  purgeTrashBlock,
-  duplicatePage as copyPage,
-  renamePage,
-  restorePage,
-  settleIntent,
-  restoreTrashBlock,
   trashPage,
-  updatePage,
-  type TemplateSummary,
-} from "./api";
+  updatePage, type PageTemplate,
+} from "./api/pages";
+import { exportWorkspace } from "./api/settings";
+import { createTemplate, listTemplates } from "./api/templates";
+import { loadAllTrash, purgePage, purgeTrashBlock, restorePage, restoreTrashBlock } from "./api/trash";
+import { downloadBlob } from "./download";
+import { claimIntent, failIntent, finishIntent } from "./intents";
 import { PageBlockMenu, PageMark, PagePicker, TemplateInsertMenu } from "./block-menu";
 import { DatabaseTable } from "./database-table";
 import { PageEditor } from "./editor";
@@ -130,7 +122,7 @@ type PageStore = {
   favorites: LivePage[];
   index: PageIndex;
   refresh: () => Promise<void>;
-  create: (parentId: string | null, focusTitle?: boolean, templateId?: string, idempotencyKey?: string) => Promise<LivePage>;
+  create: (parentId: string | null, focusTitle?: boolean, from?: PageTemplate) => Promise<LivePage>;
   rename: (id: string, title: string) => Promise<void>;
   move: (id: string, parentId: string | null, beforeId: string | null) => Promise<"ok" | "cycle">;
   setFavorite: (id: string, favorite: boolean) => Promise<void>;
@@ -289,8 +281,8 @@ export function PageProvider({ children }: { children: ReactNode }) {
       favorites,
       index,
       refresh,
-      async create(parentId, focusTitle, templateId, idempotencyKey) {
-        const created = await createPage(parentId, templateId, idempotencyKey);
+      async create(parentId, focusTitle, from) {
+        const created = await createPage(parentId, from);
         if (focusTitle) {
           pendingTitle.current = created.id;
         }
@@ -302,7 +294,7 @@ export function PageProvider({ children }: { children: ReactNode }) {
         return created;
       },
       async rename(id, title) {
-        const renamed = await renamePage(id, title);
+        const renamed = await updatePage(id, { title });
         try {
           await refresh();
         } catch {
@@ -965,11 +957,11 @@ function MarkdownImportDialog({ onClose }: { onClose: () => void }) {
       const picked = fileRef.current?.files?.[0];
       const text = picked ? await picked.text() : paste;
       const page = await importPageMarkdown(text, null, key);
-      settleIntent(intentId, true);
+      finishIntent(intentId);
       setSource(text);
       setCreated(page);
-    } catch {
-      settleIntent(intentId, false);
+    } catch (error) {
+      failIntent(intentId, error);
       setFailed("没能导入");
     } finally {
       setBusy(false);
@@ -1133,13 +1125,12 @@ function LibraryList() {
     setBusy(true);
     setTemplateAlert(null);
     try {
-      const created = await store.create(null, true, templateId, key);
-      settleIntent(intentId, true);
+      const created = await store.create(null, true, { templateId, idempotencyKey: key });
+      finishIntent(intentId);
       setTemplateOpen(false);
       window.location.hash = pageHref(created.id);
     } catch (error) {
-      const status = error instanceof CreateError ? error.status : null;
-      settleIntent(intentId, false, status === 400 || status === 404);
+      failIntent(intentId, error);
       setTemplateAlert("没建成");
     } finally {
       setBusy(false);
@@ -1161,12 +1152,11 @@ function LibraryList() {
     setTemplateAlert(null);
     try {
       const created = await createTemplate({ kind: "page", title: "", databaseId: null }, key);
-      settleIntent(intentId, true);
+      finishIntent(intentId);
       setTemplateOpen(false);
       window.location.hash = pageHref(created.pageId);
     } catch (error) {
-      const status = error instanceof CreateError ? error.status : null;
-      settleIntent(intentId, false, status === 400 || status === 404);
+      failIntent(intentId, error);
       setTemplateAlert("没能新建模板");
     } finally {
       setBusy(false);
@@ -1182,8 +1172,9 @@ function LibraryList() {
       setExportProblem(null);
     }
     try {
-      const result = await exportWorkspace(includeFiles);
-      setExportProblem(result === "too-large" ? "too-large" : null);
+      const archive = await exportWorkspace(includeFiles);
+      if (archive !== "too-large") downloadBlob("workbench.zip", archive);
+      setExportProblem(archive === "too-large" ? "too-large" : null);
     } catch {
       setExportProblem("failed");
     } finally {
@@ -1418,8 +1409,7 @@ function PageSurface({
       const created = await createDatabase(page.id, "page");
       setLink({ role: "host", id: created.id, pageId: created.pageId, placement: "page" });
     } catch (error) {
-      const message = error instanceof Error ? error.message : "";
-      setProblem(message === "Page is not empty" ? "这一页已经有内容，不能变成数据库" : "没能变成数据库");
+      setProblem(error instanceof ApiError && error.message === REFUSALS.pageNotEmpty ? "这一页已经有内容，不能变成数据库" : "没能变成数据库");
     } finally {
       setBusy(false);
     }
@@ -2210,7 +2200,7 @@ export function TrashPage() {
       await (pending?.kind === "block" ? purgeTrashBlock(id) : purgePage(id));
       await reload();
     } catch (error) {
-      setActionError(error instanceof Error && error.message === "protected" ? "仍有关联的内联库、历史版本或附件，已暂停彻底删除。" : "没能彻底删除");
+      setActionError(error instanceof ApiError && error.status === 409 ? "仍有关联的内联库、历史版本或附件，已暂停彻底删除。" : "没能彻底删除");
     } finally {
       setBusyId(null);
     }

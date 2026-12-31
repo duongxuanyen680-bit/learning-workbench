@@ -1,5 +1,5 @@
 import { isCalendarDate } from "./dates";
-import { ValidationError } from "./errors";
+import { REFUSALS, ValidationError } from "./errors";
 import { ROW_ID_PATTERN, parseRowId } from "./ids";
 import { parsePageTitle } from "./pages";
 import { codePointLength, hasControlCharacter, isRecord, readRecord, utf8ByteLength } from "./values";
@@ -8,7 +8,7 @@ declare const URL: {
   new (url: string): { protocol: string; username: string; password: string };
 };
 
-const PROPERTY_TYPES = [
+export const PROPERTY_TYPES = [
   "text",
   "number",
   "select",
@@ -27,17 +27,17 @@ const PROPERTY_TYPES = [
   "formula",
 ] as const;
 
-const ROLLUP_FNS = ["count", "sum", "average", "min", "max", "percent"] as const;
+export const ROLLUP_FNS = ["count", "sum", "average", "min", "max", "percent"] as const;
 export type RollupFn = (typeof ROLLUP_FNS)[number];
 
 const ROLLUP_FN_SET = new Set<string>(ROLLUP_FNS);
 
 export type PropertyType = (typeof PROPERTY_TYPES)[number];
 
-const PLACEMENTS = ["page", "inline"] as const;
+export const PLACEMENTS = ["page", "inline"] as const;
 export type Placement = (typeof PLACEMENTS)[number];
 
-const STATUS_GROUPS = ["todo", "doing", "done"] as const;
+export const STATUS_GROUPS = ["todo", "doing", "done"] as const;
 type StatusGroup = (typeof STATUS_GROUPS)[number];
 
 export const MAX_PROPERTIES = 40;
@@ -216,7 +216,7 @@ export type ViewSort = {
   direction: "asc" | "desc";
 };
 
-const VIEW_TYPES = ["table", "board", "list", "gallery", "calendar"] as const;
+export const VIEW_TYPES = ["table", "board", "list", "gallery", "calendar"] as const;
 export type ViewType = (typeof VIEW_TYPES)[number];
 
 const VIEW_TYPE_SET = new Set<string>(VIEW_TYPES);
@@ -477,47 +477,47 @@ function parseDrafts(type: PropertyType, value: unknown, creating: boolean): Opt
 function onlyKeys(body: Record<string, unknown>, allowed: readonly string[]): void {
   for (const key of Object.keys(body)) {
     if (!allowed.includes(key)) {
-      invalid("Invalid property");
+      invalid(REFUSALS.property);
     }
   }
 }
 
 function rowIdOrInvalid(value: unknown): string {
   if (typeof value !== "string" || !ROW_ID_PATTERN.test(value)) {
-    invalid("Invalid property");
+    invalid(REFUSALS.property);
   }
   return value;
 }
 
 function parseRelationCreate(value: unknown): { targetDatabaseId: string; twoWay: boolean } {
-  const body = readRecord(value, "Invalid property");
+  const body = readRecord(value, REFUSALS.property);
   if (typeof body.twoWay !== "boolean") {
-    invalid("Invalid property");
+    invalid(REFUSALS.property);
   }
   onlyKeys(body, ["targetDatabaseId", "twoWay"]);
   return { targetDatabaseId: rowIdOrInvalid(body.targetDatabaseId), twoWay: body.twoWay };
 }
 
 function parseRelationPatch(value: unknown): { twoWay: boolean } {
-  const body = readRecord(value, "Invalid property");
+  const body = readRecord(value, REFUSALS.property);
   if (typeof body.twoWay !== "boolean") {
-    invalid("Invalid property");
+    invalid(REFUSALS.property);
   }
   onlyKeys(body, ["twoWay"]);
   return { twoWay: body.twoWay };
 }
 
 function parseRollupBody(value: unknown): RollupConfig {
-  const body = readRecord(value, "Invalid property");
+  const body = readRecord(value, REFUSALS.property);
   if (typeof body.fn !== "string" || !ROLLUP_FN_SET.has(body.fn)) {
-    invalid("Invalid property");
+    invalid(REFUSALS.property);
   }
   onlyKeys(body, ["relationPropertyId", "targetPropertyId", "fn"]);
   const relationPropertyId = rowIdOrInvalid(body.relationPropertyId);
   const fn = body.fn as RollupFn;
   if (fn === "count") {
     if (body.targetPropertyId !== null) {
-      invalid("Invalid property");
+      invalid(REFUSALS.property);
     }
     return { relationPropertyId, targetPropertyId: null, fn };
   }
@@ -525,9 +525,9 @@ function parseRollupBody(value: unknown): RollupConfig {
 }
 
 function parseFormulaBody(value: unknown): FormulaConfig {
-  const body = readRecord(value, "Invalid property");
+  const body = readRecord(value, REFUSALS.property);
   if (typeof body.source !== "string") {
-    invalid("Invalid property");
+    invalid(REFUSALS.property);
   }
   onlyKeys(body, ["source"]);
   return { source: body.source };
@@ -544,36 +544,36 @@ export function parsePropertyCreate(value: unknown): PropertyCreate {
   const formula = "formula" in body ? body.formula : undefined;
   const present = [relation, rollup, formula].filter((item) => item !== undefined);
   if (present.length > 1) {
-    invalid("Invalid property");
+    invalid(REFUSALS.property);
   }
   const options = parseDrafts(type, "options" in body ? body.options : undefined, true);
   const name = parseName(body.name, "Invalid property name");
   if (type === "relation") {
     if (relation === undefined) {
-      invalid("Invalid property");
+      invalid(REFUSALS.property);
     }
     return { name, type, options, relation: parseRelationCreate(relation), rollup: null, formula: null };
   }
   if (type === "rollup") {
     if (rollup === undefined) {
-      invalid("Invalid property");
+      invalid(REFUSALS.property);
     }
     return { name, type, options, relation: null, rollup: parseRollupBody(rollup), formula: null };
   }
   if (type === "formula") {
     if (formula === undefined) {
-      invalid("Invalid property");
+      invalid(REFUSALS.property);
     }
     return { name, type, options, relation: null, rollup: null, formula: parseFormulaBody(formula) };
   }
   if (present.length > 0) {
-    invalid("Invalid property");
+    invalid(REFUSALS.property);
   }
   return { name, type, options, relation: null, rollup: null, formula: null };
 }
 
 export function parsePropertyPatch(type: PropertyType, value: unknown): PropertyPatch {
-  const body = readRecord(value, "Invalid property");
+  const body = readRecord(value, REFUSALS.property);
   const name = "name" in body ? parseName(body.name, "Invalid property name") : null;
   const options = "options" in body ? parseDrafts(type, body.options, false) : null;
   let relation: { twoWay: boolean } | null = null;
@@ -581,24 +581,24 @@ export function parsePropertyPatch(type: PropertyType, value: unknown): Property
   let formula: FormulaConfig | null = null;
   if ("relation" in body) {
     if (type !== "relation") {
-      invalid("Invalid property");
+      invalid(REFUSALS.property);
     }
     relation = parseRelationPatch(body.relation);
   }
   if ("rollup" in body) {
     if (type !== "rollup") {
-      invalid("Invalid property");
+      invalid(REFUSALS.property);
     }
     rollup = parseRollupBody(body.rollup);
   }
   if ("formula" in body) {
     if (type !== "formula") {
-      invalid("Invalid property");
+      invalid(REFUSALS.property);
     }
     formula = parseFormulaBody(body.formula);
   }
   if (name === null && options === null && relation === null && rollup === null && formula === null) {
-    invalid("Invalid property");
+    invalid(REFUSALS.property);
   }
   return { name, options, relation, rollup, formula };
 }

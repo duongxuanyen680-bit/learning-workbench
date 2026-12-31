@@ -1,5 +1,7 @@
 import { useLeave } from "./motion";
 import {
+  REFUSALS,
+  ROLLUP_FNS,
   compileFormula,
   evaluateFormula,
   propertyWritable,
@@ -13,25 +15,24 @@ import {
 } from "@workbench/domain";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type UIEvent } from "react";
 import {
-  claimIntent,
   createDatabaseProperty,
   createDatabaseRow,
   deleteDatabaseProperty,
   deleteDatabaseRow,
-  downloadText,
   importDatabaseCsv,
-  loadAllFiles,
   loadDatabase,
   loadDatabaseCsv,
   loadDatabaseRows,
   loadVisibleDatabases,
   saveDatabaseCell,
   saveDatabaseView,
-  settleIntent,
   updateDatabaseProperty,
   type PropertyWrite,
-  type StoredFile,
-} from "./api";
+} from "./api/databases";
+import { loadAllFiles, type LibraryFile } from "./api/files";
+import { downloadText } from "./download";
+import { ApiError } from "./api/http";
+import { claimIntent, failIntent, finishIntent } from "./intents";
 import { RecordViews, ViewBar, applyView, mergeConfig, viewPayload } from "./database-views";
 import { deletedClock, pageLabel } from "./page-tree";
 import { FilterControls } from "./view-filters";
@@ -101,14 +102,14 @@ const FORMULA_ERROR_TEXT = {
   syntax: "公式写错了",
 } as const;
 
-const ROLLUP_FNS = [
-  ["count", "计数"],
-  ["sum", "求和"],
-  ["average", "平均"],
-  ["min", "最小"],
-  ["max", "最大"],
-  ["percent", "百分比"],
-] as const satisfies readonly (readonly [RollupFn, string])[];
+const ROLLUP_LABEL: Record<RollupFn, string> = {
+  count: "计数",
+  sum: "求和",
+  average: "平均",
+  min: "最小",
+  max: "最大",
+  percent: "百分比",
+};
 
 const FORMULA_GROUPS = [
   { label: "算术", note: "对数字取绝对值、四舍五入、最大最小和余数。", fns: ["abs", "round", "min", "max", "mod"] },
@@ -192,11 +193,11 @@ function formulaAlertText(failed: string | null, formula: boolean): string | nul
 }
 
 function formulaFailureText(error: unknown): string {
-  const message = error instanceof Error ? error.message : "";
-  if (message === "Cycle") {
+  const message = error instanceof ApiError ? error.message : "";
+  if (message === REFUSALS.formulaCycle) {
     return FORMULA_ERROR_TEXT.cycle;
   }
-  if (message === "Invalid formula" || message === "Invalid property") {
+  if (message === REFUSALS.formulaSyntax || message === REFUSALS.property) {
     return FORMULA_ERROR_TEXT.syntax;
   }
   return "没能保存公式";
@@ -585,15 +586,15 @@ function RollupFields({
           aria-label="计算方式"
           value={fn}
           onChange={(event) => {
-            const next = ROLLUP_FNS.find((item) => item[0] === event.currentTarget.value);
+            const next = ROLLUP_FNS.find((item) => item === event.currentTarget.value);
             if (next) {
-              onFn(next[0]);
+              onFn(next);
             }
           }}
         >
           {ROLLUP_FNS.map((item) => (
-            <option key={item[0]} value={item[0]}>
-              {item[1]}
+            <option key={item} value={item}>
+              {ROLLUP_LABEL[item]}
             </option>
           ))}
         </select>
@@ -1132,7 +1133,7 @@ function ChoiceDialog({
 }
 
 function FileDialog({ onClose, onSave }: { onClose: () => void; onSave: (fileId: string | null) => Promise<void> }) {
-  const [files, setFiles] = useState<StoredFile[] | null>(null);
+  const [files, setFiles] = useState<LibraryFile[] | null>(null);
   const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
@@ -1377,10 +1378,10 @@ function CsvImportDialog({
       const picked = fileRef.current?.files?.[0];
       const text = picked ? await picked.text() : paste;
       await importDatabaseCsv(databaseId, text, key);
-      settleIntent(intentId, true);
+      finishIntent(intentId);
       await onImported();
-    } catch {
-      settleIntent(intentId, false);
+    } catch (error) {
+      failIntent(intentId, error);
       setFailed("没能导入");
       setBusy(false);
     }
@@ -1972,7 +1973,7 @@ export function DatabaseTable({ databaseId, variant }: { databaseId: string; var
               className="ghost"
               onClick={() => {
                 void loadDatabaseCsv(databaseId).then(
-                  (stored) => downloadText("数据库.csv", stored.csv, "text/csv;charset=utf-8"),
+                  (csv) => downloadText("数据库.csv", csv, "text/csv;charset=utf-8"),
                   () => setNotice("没能导出"),
                 );
               }}

@@ -1,39 +1,16 @@
-import { isRecord } from "@workbench/domain";
+import { MANUAL_SWATCHES, swatchFor, type SubjectPaint, type SubjectPublic } from "@workbench/domain";
+import { ApiError } from "./api/http";
+import { loadGoal, saveGoal } from "./api/settings";
+import {
+  createSubject, deleteSubject, loadReviewRows, loadSubjects, setReviewSubject, updateSubject,
+  type ReviewRow, type SubjectListing,
+} from "./api/subjects";
 import { desktopBridge } from "./desktop";
 import { useLeave } from "./motion";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Dialog, DialogCancel } from "./dialog";
 
-type Paint = { mode: "auto"; swatch: string } | { mode: "manual"; swatch: string } | { mode: "default" };
-
-type SubjectRow = {
-  id: string;
-  name: string;
-  colorSeq: number;
-  paint: Paint;
-  itemCount: number;
-};
-
-type Listed = {
-  subjects: SubjectRow[];
-  uncategorizedCount: number;
-};
-
-type ReviewRow = {
-  id: string;
-  source: string | null;
-  subjectId: string | null;
-};
-
-type GoalFields = {
-  name: string;
-  on: string;
-};
-
-const COLOR_KEYS = ["brown", "red", "orange", "yellow", "green", "blue"] as const;
-const MANUAL = [...COLOR_KEYS, "gray"] as const;
-
-const COLOR_LABEL: Record<(typeof MANUAL)[number], string> = {
+const COLOR_LABEL: Record<(typeof MANUAL_SWATCHES)[number], string> = {
   brown: "棕色",
   red: "红色",
   orange: "橙色",
@@ -43,170 +20,27 @@ const COLOR_LABEL: Record<(typeof MANUAL)[number], string> = {
   gray: "灰色",
 };
 
-function isManual(value: string): value is (typeof MANUAL)[number] {
-  return MANUAL.some((key) => key === value);
+function paintClass(paint: SubjectPaint): string {
+  return `subject-swatch subject-${paint.mode === "default" ? "default" : paint.swatch}`;
 }
 
-function autoKey(seq: number): (typeof COLOR_KEYS)[number] {
-  const index = ((seq % 6) + 6) % 6;
-  return COLOR_KEYS[index] ?? "brown";
-}
+const SUBJECT_PROBLEMS: Record<string, string> = {
+  name_invalid_chars: "名称里不能有换行或控制字符",
+  name_too_long: "名称最多 40 个字",
+  name_required: "名称不能为空",
+  CONFLICT: "已经有同名科目",
+  color_invalid: "这个颜色不能用",
+};
 
-function chipClass(swatch: string): string {
-  if (isManual(swatch)) {
-    return `subject-swatch subject-${swatch}`;
-  }
-  return "subject-swatch subject-default";
-}
+const GOAL_PROBLEMS: Record<string, string> = {
+  goal_incomplete: "名称和日期要一起填写，或一起留空",
+  goal_date_invalid: "日期无效",
+  name_invalid_chars: SUBJECT_PROBLEMS.name_invalid_chars,
+  name_too_long: SUBJECT_PROBLEMS.name_too_long,
+};
 
-function paintClass(paint: Paint, seq: number): string {
-  if (paint.mode === "default") {
-    return "subject-swatch subject-default";
-  }
-  return chipClass(paint.swatch === "" ? autoKey(seq) : paint.mode === "auto" ? autoKey(seq) : paint.swatch);
-}
-
-function readPaint(value: unknown): Paint | null {
-  if (!isRecord(value) || typeof value.mode !== "string") {
-    return null;
-  }
-  if (value.mode === "default") {
-    return { mode: "default" };
-  }
-  if ((value.mode === "auto" || value.mode === "manual") && typeof value.swatch === "string") {
-    return { mode: value.mode, swatch: value.swatch };
-  }
-  return null;
-}
-
-function readSubject(value: unknown): SubjectRow | null {
-  if (!isRecord(value)) {
-    return null;
-  }
-  const paint = readPaint(value.paint);
-  if (
-    typeof value.id !== "string" ||
-    typeof value.name !== "string" ||
-    typeof value.colorSeq !== "number" ||
-    typeof value.itemCount !== "number" ||
-    paint === null
-  ) {
-    return null;
-  }
-  return { id: value.id, name: value.name, colorSeq: value.colorSeq, paint, itemCount: value.itemCount };
-}
-
-function readListed(value: unknown): Listed | null {
-  if (!isRecord(value) || !Array.isArray(value.subjects) || typeof value.uncategorizedCount !== "number") {
-    return null;
-  }
-  const subjects: SubjectRow[] = [];
-  for (const item of value.subjects) {
-    const row = readSubject(item);
-    if (row === null) {
-      return null;
-    }
-    subjects.push(row);
-  }
-  return { subjects, uncategorizedCount: value.uncategorizedCount };
-}
-
-function readReview(value: unknown): ReviewRow[] | null {
-  if (!isRecord(value) || !Array.isArray(value.items)) {
-    return null;
-  }
-  const items: ReviewRow[] = [];
-  for (const item of value.items) {
-    if (!isRecord(item) || typeof item.id !== "string") {
-      return null;
-    }
-    const source = item.source;
-    const subjectId = item.subjectId;
-    if ((source !== null && typeof source !== "string") || (subjectId !== null && typeof subjectId !== "string")) {
-      return null;
-    }
-    items.push({
-      id: item.id,
-      source,
-      subjectId,
-    });
-  }
-  return items;
-}
-
-function readGoal(value: unknown): GoalFields | null | undefined {
-  if (!isRecord(value) || !("goal" in value)) {
-    return undefined;
-  }
-  if (value.goal === null) {
-    return null;
-  }
-  if (!isRecord(value.goal) || typeof value.goal.name !== "string" || typeof value.goal.on !== "string") {
-    return undefined;
-  }
-  return { name: value.goal.name, on: value.goal.on };
-}
-
-function readMoved(value: unknown): number | null {
-  if (!isRecord(value) || typeof value.movedCount !== "number") {
-    return null;
-  }
-  return value.movedCount;
-}
-
-async function readCode(response: Response): Promise<string> {
-  const body: unknown = await response.json();
-  if (!isRecord(body) || !isRecord(body.error) || typeof body.error.code !== "string") {
-    return "";
-  }
-  return body.error.code;
-}
-
-function subjectMessage(code: string): string {
-  if (code === "name_invalid_chars") {
-    return "名称里不能有换行或控制字符";
-  }
-  if (code === "name_too_long") {
-    return "名称最多 40 个字";
-  }
-  if (code === "name_required") {
-    return "名称不能为空";
-  }
-  if (code === "CONFLICT") {
-    return "已经有同名科目";
-  }
-  if (code === "color_invalid") {
-    return "这个颜色不能用";
-  }
-  return "没能保存科目";
-}
-
-function goalMessage(code: string): string {
-  if (code === "goal_incomplete") {
-    return "名称和日期要一起填写，或一起留空";
-  }
-  if (code === "goal_date_invalid") {
-    return "日期无效";
-  }
-  if (code === "name_invalid_chars") {
-    return "名称里不能有换行或控制字符";
-  }
-  if (code === "name_too_long") {
-    return "名称最多 40 个字";
-  }
-  return "没能保存目标日期";
-}
-
-async function loadSubjects(): Promise<Listed> {
-  const response = await fetch("/api/review/subjects");
-  if (!response.ok) {
-    throw new Error("load");
-  }
-  const listed = readListed(await response.json());
-  if (listed === null) {
-    throw new Error("load");
-  }
-  return listed;
+function problemText(error: unknown, known: Record<string, string>, fallback: string): string {
+  return (error instanceof ApiError && known[error.code]) || fallback;
 }
 
 function DeleteDialog({
@@ -214,31 +48,19 @@ function DeleteDialog({
   onClose,
   onFinished,
 }: {
-  subject: SubjectRow;
+  subject: SubjectPublic;
   onClose: () => void;
   onFinished: (notice: string | null) => void;
 }) {
   const filled = subject.itemCount > 0;
 
   async function confirm() {
-    const path = filled
-      ? `/api/review/subjects/${encodeURIComponent(subject.id)}?moveTo=none`
-      : `/api/review/subjects/${encodeURIComponent(subject.id)}`;
-    const response = await fetch(path, { method: "DELETE" });
-    if (response.status === 404) {
+    try {
+      const moved = await deleteSubject(subject.id, filled);
+      onFinished(moved === 0 ? "科目已删除，没有需要移动的复习行" : `已将 ${moved} 条复习行移到不归类`);
+    } catch {
       onFinished(null);
-      return;
     }
-    if (!response.ok) {
-      onFinished(null);
-      return;
-    }
-    const moved = readMoved(await response.json());
-    if (moved === null) {
-      onFinished(null);
-      return;
-    }
-    onFinished(moved === 0 ? "科目已删除，没有需要移动的复习行" : `已将 ${moved} 条复习行移到不归类`);
   }
 
   return (
@@ -273,10 +95,10 @@ function SubjectLine({
   onError,
   onDelete,
 }: {
-  row: SubjectRow;
+  row: SubjectPublic;
   onChanged: () => void;
-  onError: (code: string) => void;
-  onDelete: (row: SubjectRow) => void;
+  onError: (error: unknown) => void;
+  onDelete: (row: SubjectPublic) => void;
 }) {
   const [editing, setEditing] = useState(false);
   const [menu, setMenu] = useState(false);
@@ -300,36 +122,28 @@ function SubjectLine({
   async function rename(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const name = String(new FormData(event.currentTarget).get("name") ?? "");
-    const response = await fetch(`/api/review/subjects/${encodeURIComponent(row.id)}`, {
-      method: "PATCH",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ name }),
-    });
-    if (!response.ok) {
-      onError(await readCode(response));
-      return;
+    try {
+      await updateSubject(row.id, { name });
+      setEditing(false);
+      onChanged();
+    } catch (error) {
+      onError(error);
     }
-    setEditing(false);
-    onChanged();
   }
 
   async function paint(color: string | null) {
-    const response = await fetch(`/api/review/subjects/${encodeURIComponent(row.id)}`, {
-      method: "PATCH",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ color }),
-    });
-    if (!response.ok) {
-      onError(await readCode(response));
-      return;
+    try {
+      await updateSubject(row.id, { color });
+      setMenu(false);
+      onChanged();
+    } catch (error) {
+      onError(error);
     }
-    setMenu(false);
-    onChanged();
   }
 
   return (
     <div className="subject-line" ref={rootRef}>
-      <span className={paintClass(row.paint, row.colorSeq)} aria-hidden="true" />
+      <span className={paintClass(row.paint)} aria-hidden="true" />
       {editing ? (
         <form onSubmit={(event) => void rename(event)}>
           <textarea aria-label={`新名称 ${row.name}`} defaultValue={row.name} name="name" rows={1} />
@@ -355,19 +169,15 @@ function SubjectLine({
       {menu ? (
         <div ref={popover} className="db-pop subject-pop" role="menu" aria-label="改色">
           <button type="button" role="menuitem" onClick={() => void paint(null)}>
-            <span className={chipClass(autoKey(row.colorSeq))} aria-hidden="true" />
+            <span className={paintClass(swatchFor(row.colorSeq, null))} aria-hidden="true" />
             恢复自动
           </button>
-          {COLOR_KEYS.map((key) => (
+          {MANUAL_SWATCHES.map((key) => (
             <button key={key} type="button" role="menuitem" onClick={() => void paint(key)}>
-              <span className={chipClass(key)} aria-hidden="true" />
+              <span className={`subject-swatch subject-${key}`} aria-hidden="true" />
               {COLOR_LABEL[key]}
             </button>
           ))}
-          <button type="button" role="menuitem" onClick={() => void paint("gray")}>
-            <span className="subject-swatch subject-gray" aria-hidden="true" />
-            灰色
-          </button>
         </div>
       ) : null}
     </div>
@@ -375,10 +185,10 @@ function SubjectLine({
 }
 
 export function SubjectLibrary() {
-  const [listed, setListed] = useState<Listed | null>(null);
+  const [listed, setListed] = useState<SubjectListing | null>(null);
   const [failure, setFailure] = useState("");
   const [notice, setNotice] = useState("");
-  const [pending, setPending] = useState<SubjectRow | null>(null);
+  const [pending, setPending] = useState<SubjectPublic | null>(null);
   const deleteTrigger = useRef<HTMLButtonElement | null>(null);
 
   function reload() {
@@ -399,14 +209,11 @@ export function SubjectLibrary() {
     event.preventDefault();
     const form = event.currentTarget;
     const name = String(new FormData(form).get("name") ?? "");
-    const response = await fetch("/api/review/subjects", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ name }),
-    });
-    if (!response.ok) {
+    try {
+      await createSubject(name);
+    } catch (error) {
       setNotice("");
-      setFailure(subjectMessage(await readCode(response)));
+      setFailure(problemText(error, SUBJECT_PROBLEMS, "没能保存科目"));
       return;
     }
     form.reset();
@@ -435,9 +242,9 @@ export function SubjectLibrary() {
           key={row.id}
           row={row}
           onChanged={reload}
-          onError={(code) => {
+          onError={(error) => {
             setNotice("");
-            setFailure(subjectMessage(code));
+            setFailure(problemText(error, SUBJECT_PROBLEMS, "没能保存科目"));
           }}
           onDelete={(target) => {
             deleteTrigger.current = document.activeElement instanceof HTMLButtonElement ? document.activeElement : null;
@@ -471,7 +278,7 @@ function SubjectPicker({
   onChanged,
 }: {
   item: ReviewRow;
-  subjects: SubjectRow[];
+  subjects: SubjectPublic[];
   onChanged: () => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -496,13 +303,9 @@ function SubjectPicker({
   }, [open]);
 
   async function choose(subjectId: string | null) {
-    const response = await fetch(`/api/review/items/${encodeURIComponent(item.id)}`, {
-      method: "PATCH",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ subjectId }),
-    });
+    const saved = await setReviewSubject(item.id, subjectId).then(() => true, () => false);
     setOpen(false);
-    if (response.ok) {
+    if (saved) {
       onChanged();
     }
   }
@@ -534,7 +337,7 @@ function SubjectPicker({
               aria-selected={known?.id === row.id}
               onClick={() => void choose(row.id)}
             >
-              <span className={paintClass(row.paint, row.colorSeq)} aria-hidden="true" />
+              <span className={paintClass(row.paint)} aria-hidden="true" />
               {row.name}
             </button>
           ))}
@@ -546,26 +349,18 @@ function SubjectPicker({
 
 export function ReviewRows({ filter }: { filter: "none" | null }) {
   const [items, setItems] = useState<ReviewRow[] | null>(null);
-  const [subjects, setSubjects] = useState<SubjectRow[]>([]);
+  const [subjects, setSubjects] = useState<SubjectPublic[]>([]);
   const [failure, setFailure] = useState("");
 
   function reload() {
-    const query = filter === "none" ? "/api/review/items?subject=none" : "/api/review/items";
-    Promise.all([fetch(query), fetch("/api/review/subjects")])
-      .then(async ([itemResponse, subjectResponse]) => {
-        if (!itemResponse.ok || !subjectResponse.ok) {
-          throw new Error("load");
-        }
-        const nextItems = readReview(await itemResponse.json());
-        const listed = readListed(await subjectResponse.json());
-        if (nextItems === null || listed === null) {
-          throw new Error("load");
-        }
+    Promise.all([loadReviewRows(filter), loadSubjects()]).then(
+      ([nextItems, listed]) => {
         setItems(nextItems);
         setSubjects(listed.subjects);
         setFailure("");
-      })
-      .catch(() => setFailure("没能读取复习行"));
+      },
+      () => setFailure("没能读取复习行"),
+    );
   }
 
   useEffect(() => {
@@ -596,13 +391,9 @@ export function GoalSettings() {
 
   useEffect(() => {
     let alive = true;
-    fetch("/api/settings/goal")
-      .then(async (response) => {
-        if (!response.ok) {
-          throw new Error("load");
-        }
-        const goal = readGoal(await response.json());
-        if (!alive || goal === undefined) {
+    loadGoal().then(
+      (goal) => {
+        if (!alive) {
           return;
         }
         if (nameRef.current && nameRef.current.value === "") {
@@ -611,34 +402,30 @@ export function GoalSettings() {
         if (dateRef.current && dateRef.current.value === "") {
           dateRef.current.value = goal?.on ?? "";
         }
-      })
-      .catch(() => {
+      },
+      () => {
         if (alive) {
           setFailure("没能读取目标日期");
         }
-      });
+      },
+    );
     return () => {
       alive = false;
     };
   }, []);
 
-  async function save(goalName: string, goalOn: string) {
-    const response = await fetch("/api/settings/goal", {
-      method: "PUT",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ goal_name: goalName, goal_on: goalOn }),
-    });
-    if (!response.ok) {
-      setFailure(goalMessage(await readCode(response)));
-      return;
-    }
-    setFailure("");
-    const goal = readGoal(await response.json());
-    if (nameRef.current) {
-      nameRef.current.value = goal?.name ?? "";
-    }
-    if (dateRef.current) {
-      dateRef.current.value = goal?.on ?? "";
+  async function save(name: string, on: string) {
+    try {
+      const goal = await saveGoal({ name, on });
+      setFailure("");
+      if (nameRef.current) {
+        nameRef.current.value = goal?.name ?? "";
+      }
+      if (dateRef.current) {
+        dateRef.current.value = goal?.on ?? "";
+      }
+    } catch (error) {
+      setFailure(problemText(error, GOAL_PROBLEMS, "没能保存目标日期"));
     }
   }
 

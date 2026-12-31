@@ -1,5 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import {
+  REFUSALS,
   ConflictError,
   MAX_FILE_TEXT_BYTES,
   ValidationError,
@@ -251,7 +252,7 @@ async function putContent(
     if (!current || current.state !== "ready") {
       await objects.delete(key);
     }
-    throw new ValidationError("File contents do not match its type");
+    throw new ValidationError(REFUSALS.fileContents);
   }
   const file = await data.markFileReady(id, sniffed);
   if (!file) {

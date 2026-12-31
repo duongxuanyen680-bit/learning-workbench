@@ -1,4 +1,5 @@
 import {
+  REFUSALS,
   pageToMarkdown,
   markdownToPage,
   ValidationError,
@@ -218,7 +219,7 @@ function storedTree(blocks: readonly StoredBlock[]): CompareNode[] {
 function blockContentJson(props: Record<string, unknown>, content: unknown): string {
   const text = JSON.stringify({ props, content });
   if (text === undefined || new TextEncoder().encode(text).byteLength > MAX_RECORD_JSON_BYTES) {
-    throw new ValidationError("Block is larger than 32KB");
+    throw new ValidationError(REFUSALS.blockTooLarge);
   }
   return text;
 }
