@@ -76,8 +76,7 @@ describe("pdf text", { concurrency: false }, () => {
     assert.equal(await stateOf(USER_A, pdf.id), "done");
     const found = fileHits(await searchHits(USER_A, WORD), pdf.id);
     assert.equal(found.length, 1);
-    assert.equal(found[0].title.includes(WORD), true);
-    assert.equal(found[0].title.includes(NAME), true);
+    assert.equal(found[0].title, NAME);
     const byName = fileHits(await searchHits(USER_A, NAME), pdf.id);
     assert.equal(byName.length, 1);
 
@@ -140,8 +139,7 @@ describe("pdf text", { concurrency: false }, () => {
     assert.equal(restored.status, 200, restored.text);
     const found = fileHits(await searchHits(USER_A, WORD), pdf.id);
     assert.equal(found.length, 1);
-    assert.equal(found[0].title.includes(WORD), true);
-    assert.equal(found[0].title.includes("restore-ore.pdf"), true);
+    assert.equal(found[0].title, "restore-ore.pdf");
   });
 
   test("仓库和构建产物没有外部抽文本服务，Worker 不向外 fetch", () => {

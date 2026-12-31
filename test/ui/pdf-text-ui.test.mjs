@@ -141,6 +141,8 @@ describe("pdf text ui", { concurrency: false }, () => {
       await option.waitFor();
       const href = await option.getAttribute("href");
       assert.ok(href && href.startsWith("#/files/"));
+      assert.equal(await option.locator(".palette-label > span").first().innerText(), "青石.pdf");
+      assert.equal((await option.locator(".search-snippet").innerText()).includes(TEXT_WORD), true);
       await shot(page, "pdf-search-1280.png");
       await page.emulateMedia({ colorScheme: "dark" });
       await shot(page, "pdf-search-dark.png");
@@ -319,7 +321,8 @@ describe("pdf text ui", { concurrency: false }, () => {
       const found = await api(`/api/search?q=${encodeURIComponent(TEXT_WORD)}`);
       const hit = found.body.results.find((item) => item.kind === "file" && item.id === fileId);
       assert.ok(hit);
-      assert.equal(hit.title.includes(TEXT_WORD), true);
+      assert.equal(hit.title, "二十页.pdf");
+      assert.equal(hit.snippet.includes(TEXT_WORD), true);
       assert.deepEqual(session.leaked, []);
     } finally {
       await session.close();
