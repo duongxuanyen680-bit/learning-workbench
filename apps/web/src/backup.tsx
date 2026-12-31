@@ -1,72 +1,9 @@
+import type {
+  BackupActionResult, BackupKind, BackupStatus, CoverageItem, CoverageStatus, DesktopBridge, ExternalKind, PickDataDirResult, RestoreReport,
+} from "@workbench/desktop-contract";
 import { useCallback, useEffect, useState } from "react";
 
-type CoverageStatus = "included" | "rebuild" | "reference" | "unsupported" | "failed";
-
-interface CoverageItem {
-  status: CoverageStatus;
-  label: string;
-  detail: string;
-  path?: string;
-}
-
-interface BackupSummary {
-  id: string;
-  state: "ok" | "damaged";
-  kind?: "manual" | "daily" | "upgrade";
-  createdAt?: string;
-  workspaceId?: string;
-  bytes?: number;
-  attachments?: number;
-  problems?: number;
-  coverage?: CoverageItem[];
-}
-
-interface RestoreReport {
-  restoredAt: string;
-  durationMs: number;
-  targetDir: string;
-  backup: { id: string; createdAt: string };
-  files: number;
-  tables: { name: string; rows: number }[];
-  foreignKeyIssues: number;
-  attachments: { checked: number; problems: { id: string }[] };
-  coverage: CoverageItem[];
-}
-
-type ExternalKind = "html" | "kaoyan";
-
-interface BackupStatus {
-  root: string;
-  isDefault: boolean;
-  location: "same" | "other" | "unknown";
-  workspaceId: string | null;
-  backups: BackupSummary[];
-  listFailed: boolean;
-  lastRestore: { at: string; backupId: string; targetDir: string } | null;
-  lastError: string | null;
-  job: { kind: "backup" | "restore"; done: number; total: number } | null;
-  restored: { report: RestoreReport; pending: ExternalKind[] } | null;
-}
-
-type ActionResult =
-  | { status: "created" | "unchanged" }
-  | { status: "restored"; report: RestoreReport }
-  | { status: "switched"; dataDir: string }
-  | { status: "done" }
-  | { status: "cancelled" }
-  | { status: "rejected"; message: string };
-
-export interface BackupDesktopBridge {
-  getBackupStatus(): Promise<BackupStatus>;
-  createBackup(): Promise<ActionResult>;
-  pickBackupDir(): Promise<ActionResult>;
-  openBackupDir(): Promise<ActionResult>;
-  restoreBackup(id: string | null): Promise<ActionResult>;
-  openRestored(): Promise<ActionResult>;
-  confirmRestoredExternal(kind: ExternalKind, enable: boolean): Promise<ActionResult>;
-}
-
-const KINDS = { manual: "手动", daily: "每日", upgrade: "升级前" };
+const KINDS: Record<BackupKind, string> = { manual: "手动", daily: "每日", upgrade: "升级前" };
 const COVERAGE: Record<CoverageStatus, string> = {
   included: "已包含", rebuild: "恢复后重建", reference: "仅记录路径", unsupported: "不支持", failed: "失败",
 };
@@ -126,7 +63,7 @@ function ReportView({ report }: { report: RestoreReport }) {
 }
 
 export function BackupPanel({ bridge, recovery = false, onOpened }: {
-  bridge: BackupDesktopBridge;
+  bridge: DesktopBridge;
   recovery?: boolean;
   onOpened?: () => void | Promise<void>;
 }) {
@@ -143,7 +80,7 @@ export function BackupPanel({ bridge, recovery = false, onOpened }: {
     () => setLoadFailed(true),
   ), [bridge]);
 
-  useEffect(() => window.workbenchDesktop?.onSetupChange?.(() => { void refresh(); }), [refresh]);
+  useEffect(() => bridge.onSetupChange(() => { void refresh(); }), [bridge, refresh]);
 
   const working = busy || !!status?.job;
   useEffect(() => {
@@ -152,7 +89,7 @@ export function BackupPanel({ bridge, recovery = false, onOpened }: {
     return () => window.clearInterval(timer);
   }, [refresh, working]);
 
-  async function run(action: () => Promise<ActionResult>) {
+  async function run(action: () => Promise<BackupActionResult | PickDataDirResult>) {
     if (busy) return;
     setBusy(true);
     setFailed(null);

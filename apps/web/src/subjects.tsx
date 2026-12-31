@@ -1,4 +1,5 @@
 import { isRecord } from "@workbench/domain";
+import { desktopBridge } from "./desktop";
 import { useLeave } from "./motion";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Dialog, DialogCancel } from "./dialog";
@@ -661,7 +662,7 @@ export function GoalSettings() {
         </label>
         {failure ? <p role="alert">{failure}</p> : null}
         <div className="dialog-actions">
-          <button type="submit" className={window.workbenchDesktop?.quickSetup ? "ghost hit" : "primary"}>
+          <button type="submit" className={desktopBridge() ? "ghost hit" : "primary"}>
             设定
           </button>
           <button

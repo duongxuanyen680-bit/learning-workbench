@@ -8,6 +8,7 @@ export const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "
 /** 各包目录，路径相对仓库根。 */
 export const PACKAGE_DIRS = [
   "packages/domain",
+  "packages/desktop-contract",
   "packages/modules",
   "packages/dal",
   "worker",

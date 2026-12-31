@@ -10,12 +10,13 @@ const allSources = PACKAGE_DIRS.flatMap((dir) => sourcesOf(dir));
 /** 每个包可以引用的工作区包。箭头只能朝下。 */
 const LAYERS = {
   "packages/domain": [],
+  "packages/desktop-contract": [],
   "packages/modules": ["@workbench/domain"],
   "packages/dal": ["@workbench/domain"],
   worker: ["@workbench/domain", "@workbench/dal", "@workbench/modules"],
-  "packages/local-runtime": ["@workbench/domain", "@workbench/dal", "@workbench/worker"],
-  "apps/web": ["@workbench/domain"],
-  "apps/desktop": ["@workbench/domain", "@workbench/local-runtime"],
+  "packages/local-runtime": ["@workbench/desktop-contract", "@workbench/domain", "@workbench/dal", "@workbench/worker"],
+  "apps/web": ["@workbench/desktop-contract", "@workbench/domain"],
+  "apps/desktop": ["@workbench/desktop-contract", "@workbench/domain", "@workbench/local-runtime"],
 };
 
 /** 直接写 SQL 的文件。 */
@@ -66,6 +67,13 @@ test("包内文件直接引用所属文件，不绕回自己的 index", () => {
 test("SQL 只写在数据层和运行时的数据库入口", () => {
   const used = allSources.filter((source) => !source.file.startsWith("packages/dal/src/") && source.text.includes(".prepare(")).map((source) => source.file);
   assert.deepEqual(used.sort(), SQL_FILES);
+});
+
+test("页面与桌面主进程只通过约定包往来", () => {
+  const channels = sourcesOf("apps/desktop").filter((source) => /["'`]workbench:[a-z]/.test(source.text));
+  assert.deepEqual(channels.map((source) => source.file), [], "通道名由 packages/desktop-contract 给出，不要手写");
+  const bridges = sourcesOf("apps/web").filter((source) => source.text.includes("workbenchDesktop"));
+  assert.deepEqual(bridges.map((source) => source.file), ["apps/web/src/desktop.ts"], "页面用 desktopBridge() 取得桌面能力");
 });
 
 test("同名的顶层声明只有一份，例外都写明原因", () => {

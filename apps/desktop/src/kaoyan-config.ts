@@ -1,3 +1,4 @@
+import type { KaoyanConfig, KaoyanConfigLoad } from "@workbench/desktop-contract";
 import { isRecord } from "@workbench/domain";
 import { join, resolve, isAbsolute } from "node:path";
 import { stat, readFile, rm } from "node:fs/promises";
@@ -6,18 +7,6 @@ import { replaceFile, serializeFile } from "@workbench/local-runtime/workspace-f
 
 const KAOYAN_CONFIG_FILE = "kaoyan-config.json";
 export const KAOYAN_BUILDER_RELATIVE = join("skills", "kaoyan-dashboard", "scripts", "dashboard_core", "builder.py");
-
-export interface KaoyanConfig {
-  profilePath: string;
-  skillsRoot: string;
-  pythonPath?: string;
-}
-
-/** 读盘结果：文件不存在是 unconfigured，文件损坏或路径失效是 invalid。 */
-export type KaoyanConfigLoad =
-  | { kind: "unconfigured" }
-  | { kind: "invalid"; message: string }
-  | { kind: "configured"; config: KaoyanConfig };
 
 export function kaoyanConfigPath(dataDir: string): string {
   return resolve(dataDir, KAOYAN_CONFIG_FILE);

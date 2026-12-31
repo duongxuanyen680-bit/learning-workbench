@@ -1,16 +1,11 @@
+import type { HtmlEntryKind, HtmlEntryView, HtmlStandEntry, MirrorStatus, WorkspaceStatus } from "@workbench/desktop-contract";
 import { isRecord } from "@workbench/domain";
-import { jsonError, type MirrorStatus } from "@workbench/local-runtime";
-import { isHtmlAuthorizationPatch, type HtmlEntryKind, type HtmlEntryView, type HtmlRegistryStore } from "./html-registry";
+import { jsonError } from "@workbench/local-runtime";
+import { isHtmlAuthorizationPatch, type HtmlRegistryStore } from "./html-registry";
 import { emptySummary, type HtmlBlockedTracker } from "./local-html-protocol";
 
 interface DesktopWorkspaceApi {
-  getStatus(): {
-    dataDir: string;
-    configured: boolean;
-    workspaceId: string;
-    directoryOwnership: string;
-    mirror: MirrorStatus | null;
-  } | null;
+  getStatus(): WorkspaceStatus | null;
   rebuildMirror(): Promise<MirrorStatus | null>;
   switchMirrorDir(mirrorDirName: string): Promise<MirrorStatus | null>;
 }
@@ -33,7 +28,7 @@ export function createDesktopApiHandler(
   blocked?: HtmlBlockedTracker,
 ): (request: Request) => Promise<Response> {
   const summary = (id: string) => blocked?.getSummary(id) ?? emptySummary();
-  const withBlocked = (entry: HtmlEntryView) => ({ ...entry, blocked: summary(entry.id) });
+  const withBlocked = (entry: HtmlEntryView): HtmlStandEntry => ({ ...entry, blocked: summary(entry.id) });
   return async (request: Request): Promise<Response> => {
     const url = new URL(request.url);
     const { pathname } = url;

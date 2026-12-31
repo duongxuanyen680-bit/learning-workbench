@@ -1,7 +1,10 @@
+import type {
+  BackupActionResult, BackupKind, BackupProgress, BackupStatus, ExternalKind, LastRestore,
+} from "@workbench/desktop-contract";
 import {
   BackupDamagedError, configFingerprint, hasDailyBackupOn, isInside, listBackups, pruneDailyBackups, readRestoreRecord,
   restoreWorkspace, sameVolume, SchemaVersionTooNewError, writeRestoreRecord,
-  type BackupKind, type BackupProgress, type BackupSummary, type ExternalKind, type LocalRuntime, type RestoreReport,
+  type LocalRuntime,
 } from "@workbench/local-runtime";
 import { replaceFile } from "@workbench/local-runtime/workspace-files";
 import { access, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
@@ -15,36 +18,10 @@ const BACKUP_SETTINGS_FILE = "backup-settings.json";
 const CHECK_DELAY_MS = 60_000;
 const CHECK_INTERVAL_MS = 60 * 60 * 1000;
 
-interface LastRestore {
-  at: string;
-  backupId: string;
-  targetDir: string;
-}
-
 interface BackupSettings {
   root?: string;
   lastRestore?: LastRestore;
 }
-
-export interface BackupStatus {
-  root: string;
-  isDefault: boolean;
-  location: "same" | "other" | "unknown";
-  workspaceId: string | null;
-  backups: BackupSummary[];
-  listFailed: boolean;
-  lastRestore: LastRestore | null;
-  lastError: string | null;
-  job: (BackupProgress & { kind: "backup" | "restore" }) | null;
-  restored: { report: RestoreReport; pending: ExternalKind[] } | null;
-}
-
-export type BackupActionResult =
-  | { status: "created" | "unchanged"; backup: BackupSummary }
-  | { status: "restored"; report: RestoreReport }
-  | { status: "done" }
-  | { status: "cancelled" }
-  | { status: "rejected"; message: string };
 
 interface BackupHost {
   userDataDir(): string;

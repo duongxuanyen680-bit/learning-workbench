@@ -1,3 +1,4 @@
+import { desktopBridge } from "./desktop";
 type Participant = {
   pending(): boolean;
   flush(): Promise<boolean>;
@@ -66,9 +67,9 @@ async function transaction<T>(mode: IDBTransactionMode, action: (store: IDBObjec
 }
 
 export async function draftPrefix(page: string, field: "body" | "title") {
-  const bridge = window.workbenchDesktop;
-  const state = bridge?.available ? await bridge.getStartupState() : null;
-  if ((bridge?.available && !state) || state?.mode === "recovery") throw new Error("工作区不可用");
+  const bridge = desktopBridge();
+  const state = bridge ? await bridge.getStartupState() : null;
+  if ((bridge && !state) || state?.mode === "recovery") throw new Error("工作区不可用");
   return JSON.stringify([state?.workspaceId, state?.dataDir, page, field]) + "/";
 }
 

@@ -1,4 +1,13 @@
 import {
+  DESKTOP_CHANNELS,
+  type DataDirState,
+  type PickDataDirResult,
+  type PickPathResult,
+  type RecoveryState,
+  type StartupState,
+} from "@workbench/desktop-contract";
+import { isRecord } from "@workbench/domain";
+import {
   app,
   BrowserWindow,
   dialog,
@@ -31,13 +40,14 @@ import {
   type WorkspaceLockHandle,
 } from "@workbench/local-runtime";
 import { createAssistant } from "./assistant";
-import { BackupService, type BackupActionResult, type BackupStatus } from "./backup-service";
-import { inspectDataDir, migrateDataDir, validateDataDir, writeDataDir, type DataDirState } from "./data-dir";
+import { BackupService } from "./backup-service";
+import { inspectDataDir, migrateDataDir, validateDataDir, writeDataDir } from "./data-dir";
 import { createDesktopApiHandler } from "./desktop-api";
+import { isTrustedSender, openDialog, serveDesktopCalls, type DesktopHandlers } from "./desktop-ipc";
 import { HtmlRegistryStore } from "./html-registry";
 import { createKaoyanApiHandler, KaoyanService } from "./kaoyan-api";
 import { KaoyanBridge } from "./kaoyan-bridge";
-import { KaoyanConfigStore, validateKaoyanConfig, type KaoyanConfig, type KaoyanConfigLoad } from "./kaoyan-config";
+import { KaoyanConfigStore, validateKaoyanConfig } from "./kaoyan-config";
 import {
   HtmlBlockedTracker,
   LOCAL_HTML_SCHEME_PRIVILEGE,
@@ -72,50 +82,7 @@ if (process.platform === "win32") app.setAppUserModelId("io.github.duongxuanyen6
 
 protocol.registerSchemesAsPrivileged([WORKBENCH_SCHEME_PRIVILEGE, LOCAL_HTML_SCHEME_PRIVILEGE]);
 
-type RecoveryReason =
-  | "missing-offline"
-  | "permission-denied"
-  | "locked"
-  | "corrupt-db"
-  | "version-too-new"
-  | "corrupt-settings"
-  | "open-failed";
-
-type StartupState =
-  | { mode: "ready"; dataDir: string; configured: boolean; workspaceId: string; directoryOwnership: string }
-  | {
-      mode: "recovery";
-      reason: RecoveryReason;
-      title: string;
-      message: string;
-      configuredPath: string | null;
-      pointerPreserved: boolean;
-      lockHolder?: { pid: number; hostname: string; startedAt: string; userDataDir?: string } | null;
-      unknownMigrations?: string[];
-      foundVersion?: number;
-      logPath: string;
-      recentLogLines: string[];
-    };
-
-type RecoveryState = Extract<StartupState, { mode: "recovery" }>;
 type Failure = Pick<RecoveryState, "reason" | "title" | "message" | "lockHolder" | "unknownMigrations" | "foundVersion">;
-
-type PickDataDirResult =
-  | { status: "switched"; dataDir: string }
-  | { status: "cancelled" }
-  | { status: "rejected"; message: string };
-
-type PickHtmlPathResult =
-  | { status: "picked"; path: string }
-  | { status: "cancelled" };
-
-type RevealHtmlResult =
-  | { status: "revealed"; path: string }
-  | { status: "not-found" };
-
-type SaveKaoyanConfigResult =
-  | { status: "saved"; config: KaoyanConfig }
-  | { status: "rejected"; message: string };
 
 let runtime: LocalRuntime | null = null;
 let assistant: ReturnType<typeof createAssistant>;
@@ -233,7 +200,7 @@ async function openRuntime(dataDir: string, lock: WorkspaceLockHandle): Promise<
       }
       if (activeWorkspaceLock === lock && mainWindow && !mainWindow.isDestroyed() &&
           !mainWindow.webContents.isDestroyed() && !mainWindow.webContents.isCrashed()) {
-        mainWindow.webContents.send("workbench:mirror:changed");
+        mainWindow.webContents.send(DESKTOP_CHANNELS.mirrorChanged);
       }
     },
     lock,
@@ -720,7 +687,7 @@ function resetSaveClient(win: BrowserWindow) {
 }
 
 function resumeEditor() {
-  if (saveClient && !saveClient.isDestroyed()) saveClient.webContents.send("workbench:resume");
+  if (saveClient && !saveClient.isDestroyed()) saveClient.webContents.send(DESKTOP_CHANNELS.resume);
 }
 
 // Switches and reloads run on the same queue. Quit waits for the queue before issuing its own request.
@@ -739,7 +706,7 @@ function saveBeforeLeaving(): Promise<boolean> {
     const timer = setTimeout(() => finish(false), 30_000);
     request = { nonce, finish };
     try {
-      win.webContents.send("workbench:save", nonce);
+      win.webContents.send(DESKTOP_CHANNELS.save, nonce);
     } catch {
       finish(false);
     }
@@ -753,20 +720,6 @@ function reloadAfterSave() {
     const target = mainWindow ?? recoveryWindow;
     if (target && !target.isDestroyed()) target.webContents.reload();
   });
-}
-
-function isTrustedSender(event: IpcMainInvokeEvent): boolean {
-  const frame = event.senderFrame;
-  if (frame === null || frame.parent !== null) {
-    return false;
-  }
-  // 自定义协议在 Node 的 URL.origin 里是 "null"，所以按协议与主机判断。
-  try {
-    const url = new URL(frame.url);
-    return url.protocol === "workbench:" && url.host === "app";
-  } catch {
-    return false;
-  }
 }
 
 /** 串行执行切换，避免并发切换交错关闭或打开 runtime。 */
@@ -869,15 +822,11 @@ async function pickRecoveryDirectory(event: IpcMainInvokeEvent, create: boolean)
   if (previous?.mode !== "recovery") {
     return { status: "rejected", message: "当前不在恢复模式" };
   }
-  const sender = BrowserWindow.fromWebContents(event.sender);
-  const options = { properties: create ? ["openDirectory" as const, "createDirectory" as const] : ["openDirectory" as const] };
-  const picked = sender === null
-    ? await dialog.showOpenDialog(options)
-    : await dialog.showOpenDialog(sender, options);
-  if (picked.canceled || picked.filePaths[0] === undefined || quitting) {
+  const [chosen] = await openDialog(event, { properties: create ? ["openDirectory", "createDirectory"] : ["openDirectory"] });
+  if (chosen === undefined || quitting) {
     return { status: "cancelled" };
   }
-  const valid = await validateDataDir(picked.filePaths[0]);
+  const valid = await validateDataDir(chosen);
   if (valid === null) {
     return { status: "rejected", message: "所选位置不是可用的目录" };
   }
@@ -921,73 +870,87 @@ async function openFromRecovery(valid: string, previous: RecoveryState): Promise
   return { status: "switched", dataDir: valid };
 }
 
-async function pickKaoyanPath(
-  event: IpcMainInvokeEvent,
-  kind: "profile" | "skills-root" | "python",
-): Promise<PickHtmlPathResult> {
-  const sender = BrowserWindow.fromWebContents(event.sender);
-  const options =
-    kind === "profile"
-      ? {
-          properties: ["openFile" as const],
-          filters: [{ name: "profile.json", extensions: ["json"] }],
-        }
-      : kind === "python"
-        ? {
-            properties: ["openFile" as const],
-            ...(process.platform === "win32"
-              ? {
-                  filters: [
-                    { name: "Python", extensions: ["exe"] },
-                    { name: "All Files", extensions: ["*"] },
-                  ],
-                }
-              : {}),
-          }
-        : { properties: ["openDirectory" as const] };
-  const picked = sender === null
-    ? await dialog.showOpenDialog(options)
-    : await dialog.showOpenDialog(sender, options);
-  const chosen = picked.filePaths[0];
-  if (picked.canceled || chosen === undefined) {
-    return { status: "cancelled" };
-  }
-  return { status: "picked", path: chosen };
+async function pickPath(event: IpcMainInvokeEvent, options: OpenDialogOptions): Promise<PickPathResult> {
+  const [path] = await openDialog(event, options);
+  return path === undefined ? { status: "cancelled" } : { status: "picked", path };
 }
 
 async function pickDirectory(event: IpcMainInvokeEvent, title: string, create: boolean): Promise<string | null> {
-  const sender = BrowserWindow.fromWebContents(event.sender);
-  const options: OpenDialogOptions = { title, properties: create ? ["openDirectory", "createDirectory"] : ["openDirectory"] };
-  const picked = sender === null ? await dialog.showOpenDialog(options) : await dialog.showOpenDialog(sender, options);
-  return picked.canceled || quitting ? null : picked.filePaths[0] ?? null;
+  const [path] = await openDialog(event, { title, properties: create ? ["openDirectory", "createDirectory"] : ["openDirectory"] });
+  return quitting ? null : path ?? null;
 }
 
-function registerBackupIpc(): void {
-  const handle = <T>(name: string, run: (event: IpcMainInvokeEvent, ...args: unknown[]) => Promise<T>) => {
-    ipcMain.handle("workbench:backup:" + name, (event, ...args: unknown[]) => {
-      if (!isTrustedSender(event)) throw new Error("Forbidden sender");
-      return run(event, ...args);
+/** 快速设置和 Agent 授权只能从主窗口发起，恢复窗口不行。 */
+function requireMainWindow(event: IpcMainInvokeEvent): void {
+  if (event.sender !== mainWindow?.webContents) throw new Error("Forbidden sender");
+}
+
+const desktopHandlers: DesktopHandlers = {
+  quickSetup(event) {
+    requireMainWindow(event);
+    return assistant.setup();
+  },
+  agentAccess(event, action) {
+    requireMainWindow(event);
+    const active = runtime;
+    return enqueueSwitch(async () => {
+      if (!active || active !== runtime) throw new Error("当前工作区不可用");
+      return assistant.access(action);
     });
-  };
-  handle("status", (): Promise<BackupStatus> => backups.status());
-  handle("create", () => backups.create("manual"));
-  handle("pick-dir", async (event): Promise<BackupActionResult> => {
+  },
+  async readDiagnostics() {
+    return (await readRecentRecoveryLog(userDataDir)).lines;
+  },
+
+  async getStartupState() {
+    await switching;
+    const state = startupState;
+    if (state?.mode !== "recovery") return state;
+    const { lines } = await readRecentRecoveryLog(userDataDir);
+    return { ...state, recentLogLines: lines };
+  },
+  recoveryRetry: () => enqueueSwitch(async () => {
+    if (startupState?.mode === "ready") {
+      return { status: "ready", state: startupState };
+    }
+    const state = await resolveInitialStartup();
+    if (state.mode === "ready") enterMainWindowFromRecovery();
+    return { status: state.mode, state };
+  }),
+  recoveryRelocate: (event) => enqueueSwitch(() => pickRecoveryDirectory(event, false)),
+  recoveryCreateNew(event, options) {
+    if (!isRecord(options) || options.confirmed !== true) {
+      return { status: "rejected", message: "请先确认创建或切换新目录" };
+    }
+    return enqueueSwitch(() => pickRecoveryDirectory(event, true));
+  },
+  async recoveryOpenLogDir() {
+    await mkdir(userDataDir, { recursive: true });
+    const logPath = recoveryLogPath(userDataDir);
+    const target = await access(logPath).then(() => logPath, () => userDataDir);
+    shell.showItemInFolder(target);
+    return { ok: true, logPath };
+  },
+
+  getBackupStatus: () => backups.status(),
+  createBackup: () => backups.create("manual"),
+  async pickBackupDir(event) {
     const chosen = await pickDirectory(event, "选择备份位置", true);
     return chosen === null ? { status: "cancelled" } : backups.setRoot(chosen);
-  });
-  handle("open-dir", async (): Promise<BackupActionResult> => {
+  },
+  async openBackupDir() {
     const message = await shell.openPath(await backups.root());
     return message ? { status: "rejected", message: "备份位置还不存在或暂时无法打开" } : { status: "done" };
-  });
-  handle("restore", async (event, id): Promise<BackupActionResult> => {
+  },
+  async restoreBackup(event, id) {
     const source = id === null
       ? await pickDirectory(event, "选择一份备份（包含 manifest.json 的文件夹）", false)
       : await backups.findBackup(id);
     if (source === null) return id === null ? { status: "cancelled" } : { status: "rejected", message: "这份备份已不存在" };
     const target = await pickDirectory(event, "选择用于恢复的空文件夹", true);
     return target === null ? { status: "cancelled" } : backups.restore(source, target);
-  });
-  handle("open-restored", (event): Promise<PickDataDirResult> => enqueueSwitch(async () => {
+  },
+  openRestored: (event) => enqueueSwitch(async () => {
     const target = await backups.restoredDir();
     const valid = target === null ? null : await validateDataDir(target);
     if (valid === null) return { status: "rejected", message: "恢复目录已不可用" };
@@ -998,201 +961,24 @@ function registerBackupIpc(): void {
     } catch (error) {
       return { status: "rejected", message: error instanceof Error ? error.message : "没能打开恢复目录" };
     }
-  }));
-  handle("external", async (_event, kind, enable): Promise<BackupActionResult> => {
+  }),
+  confirmRestoredExternal(_event, kind, enable) {
     if ((kind !== "html" && kind !== "kaoyan") || typeof enable !== "boolean") {
       return { status: "rejected", message: "无效的外部资料设置" };
     }
     return backups.confirmExternal(kind, enable);
-  });
-}
+  },
 
-function registerDesktopIpc(): void {
-  registerBackupIpc();
-  ipcMain.handle("workbench:quick-setup", (event) => {
-    if (!isTrustedSender(event) || event.sender !== mainWindow?.webContents) throw new Error("Forbidden sender");
-    return assistant.setup();
-  });
-  ipcMain.handle("workbench:agent", (event, action: unknown) => {
-    if (!isTrustedSender(event) || event.sender !== mainWindow?.webContents) throw new Error("Forbidden sender");
-    const active = runtime;
-    return enqueueSwitch(async () => {
-      if (!active || active !== runtime) throw new Error("当前工作区不可用");
-      return assistant.access(action);
-    });
-  });
-  ipcMain.handle("workbench:save:ready", (event) => {
-    if (isTrustedSender(event) && event.sender === mainWindow?.webContents) saveClient = mainWindow;
-  });
-  ipcMain.handle("workbench:save:result", (event, nonce, ok) => {
-    if (isTrustedSender(event) && event.sender === saveClient?.webContents && request && nonce === request.nonce) {
-      request.finish(ok === true);
-    }
-  });
-  ipcMain.handle("workbench:diagnostics:read", async (event) => {
-    if (!isTrustedSender(event)) throw new Error("Forbidden sender");
-    return (await readRecentRecoveryLog(userDataDir)).lines;
-  });
-
-  ipcMain.handle("workbench:startup:get", async (event): Promise<StartupState | null> => {
-    if (!isTrustedSender(event)) {
-      throw new Error("Forbidden sender");
-    }
-    await switching;
-    const state = startupState;
-    if (state?.mode !== "recovery") return state;
-    const { lines } = await readRecentRecoveryLog(userDataDir);
-    return { ...state, recentLogLines: lines };
-  });
-
-  ipcMain.handle("workbench:recovery:retry", (event) => {
-    if (!isTrustedSender(event)) {
-      throw new Error("Forbidden sender");
-    }
-    return enqueueSwitch(async () => {
-      if (startupState?.mode === "ready") {
-        return { status: "ready", state: startupState };
-      }
-      const state = await resolveInitialStartup();
-      if (state.mode === "ready") enterMainWindowFromRecovery();
-      return { status: state.mode, state };
-    });
-  });
-
-  ipcMain.handle("workbench:recovery:relocate", (event) => {
-    if (!isTrustedSender(event)) {
-      throw new Error("Forbidden sender");
-    }
-    return enqueueSwitch(() => pickRecoveryDirectory(event, false));
-  });
-
-  ipcMain.handle("workbench:recovery:create-new", (event, options?: { confirmed?: unknown }) => {
-    if (!isTrustedSender(event)) {
-      throw new Error("Forbidden sender");
-    }
-    if (options?.confirmed !== true) {
-      return { status: "rejected", message: "请先确认创建或切换新目录" };
-    }
-    return enqueueSwitch(() => pickRecoveryDirectory(event, true));
-  });
-
-  ipcMain.handle("workbench:recovery:open-log-dir", async (event) => {
-    if (!isTrustedSender(event)) {
-      throw new Error("Forbidden sender");
-    }
-    await mkdir(userDataDir, { recursive: true });
-    const logPath = recoveryLogPath(userDataDir);
-    const target = await access(logPath).then(() => logPath, () => userDataDir);
-    shell.showItemInFolder(target);
-    return { ok: true, logPath };
-  });
-
-  ipcMain.handle("workbench:kaoyan:pick-profile", (event): Promise<PickHtmlPathResult> => {
-    if (!isTrustedSender(event)) {
-      throw new Error("Forbidden sender");
-    }
-    return pickKaoyanPath(event, "profile");
-  });
-
-  ipcMain.handle("workbench:kaoyan:pick-skills-root", (event): Promise<PickHtmlPathResult> => {
-    if (!isTrustedSender(event)) {
-      throw new Error("Forbidden sender");
-    }
-    return pickKaoyanPath(event, "skills-root");
-  });
-
-  ipcMain.handle("workbench:kaoyan:pick-python", (event): Promise<PickHtmlPathResult> => {
-    if (!isTrustedSender(event)) {
-      throw new Error("Forbidden sender");
-    }
-    return pickKaoyanPath(event, "python");
-  });
-
-  ipcMain.handle("workbench:kaoyan:config:get", (event): KaoyanConfigLoad => {
-    if (!isTrustedSender(event)) {
-      throw new Error("Forbidden sender");
-    }
-    return kaoyan.config.state;
-  });
-
-  ipcMain.handle("workbench:kaoyan:config:preview", (event, input: unknown) => {
-    if (!isTrustedSender(event)) throw new Error("Forbidden sender");
-    return enqueueSwitch(async () => {
-      if (!runtime) return { message: "当前工作区不可用" };
-      const valid = await validateKaoyanConfig(input);
-      if ("message" in valid) return valid;
-      const preview = new KaoyanBridge();
-      try {
-        const result = await preview.request("inspect", valid.config);
-        return result.state === "ok" ? { paths: result.workspace.paths } : { message: result.message };
-      } finally {
-        await preview.close();
-      }
-    });
-  });
-
-  // 保存即用户确认：校验通过后写入当前数据目录，并结束旧桥，下次请求按新配置启动。
-  ipcMain.handle("workbench:kaoyan:config:save", (event, input: unknown): Promise<SaveKaoyanConfigResult> => {
-    if (!isTrustedSender(event)) {
-      throw new Error("Forbidden sender");
-    }
-    const active = runtime;
-    return enqueueSwitch(async () => {
-      if (!runtime || active !== runtime) return { status: "rejected", message: "当前工作区不可用" };
-      const saved = await kaoyan.saveConfig(input).catch((error) => ({
-        ok: false as const, message: "考研配置未保存。" + writeFailure("kaoyan-config", error),
-      }));
-      if (!saved.ok) {
-        return { status: "rejected", message: saved.message };
-      }
-      return { status: "saved", config: saved.config };
-    });
-  });
-
-  ipcMain.handle("workbench:kaoyan:config:clear", (event): Promise<{ status: "cleared" }> => {
-    if (!isTrustedSender(event)) {
-      throw new Error("Forbidden sender");
-    }
-    const active = runtime;
-    return enqueueSwitch(async () => {
-      if (!runtime || active !== runtime) throw new Error("当前工作区不可用");
-      await kaoyan.clearConfig().catch((error) => {
-        throw new Error("未清除考研配置。" + writeFailure("kaoyan-config", error));
-      });
-      return { status: "cleared" };
-    });
-  });
-
-  ipcMain.handle("workbench:data-dir:get", (event): DataDirState => {
-    if (!isTrustedSender(event)) {
-      throw new Error("Forbidden sender");
-    }
-    return dataDirState;
-  });
-
-  ipcMain.handle("workbench:data-dir:default", (event): Promise<DataDirState> => {
-    if (!isTrustedSender(event)) {
-      throw new Error("Forbidden sender");
-    }
+  getDataDir: () => dataDirState,
+  confirmDefaultDataDir(event) {
     const sender = BrowserWindow.fromWebContents(event.sender);
     return enqueueSwitch(() => switchDataDir(resolve(userDataDir), sender));
-  });
-
-  ipcMain.handle("workbench:data-dir:pick", async (event, rawOptions?: unknown): Promise<PickDataDirResult> => {
-    if (!isTrustedSender(event)) {
-      throw new Error("Forbidden sender");
-    }
-    const migrate =
-      typeof rawOptions === "object" &&
-      rawOptions !== null &&
-      (rawOptions as { migrate?: unknown }).migrate === true;
+  },
+  async pickDataDir(event, options) {
+    const migrate = isRecord(options) && options.migrate === true;
     const sender = BrowserWindow.fromWebContents(event.sender);
-    const options = { properties: ["openDirectory" as const, "createDirectory" as const] };
-    const picked = sender === null
-      ? await dialog.showOpenDialog(options)
-      : await dialog.showOpenDialog(sender, options);
-    const chosen = picked.filePaths[0];
-    if (picked.canceled || chosen === undefined) {
+    const [chosen] = await openDialog(event, { properties: ["openDirectory", "createDirectory"] });
+    if (chosen === undefined) {
       return { status: "cancelled" };
     }
     const valid = await validateDataDir(chosen);
@@ -1210,70 +996,86 @@ function registerDesktopIpc(): void {
           : "没能更换数据目录";
       return { status: "rejected", message };
     }
-  });
+  },
 
-  ipcMain.handle("workbench:html:pick-file", async (event): Promise<PickHtmlPathResult> => {
-    if (!isTrustedSender(event)) {
-      throw new Error("Forbidden sender");
-    }
-    const sender = BrowserWindow.fromWebContents(event.sender);
-    const options = {
-      properties: ["openFile" as const],
-      filters: [{ name: "HTML 文件", extensions: ["html", "htm"] }],
-    };
-    const picked = sender === null
-      ? await dialog.showOpenDialog(options)
-      : await dialog.showOpenDialog(sender, options);
-    const chosen = picked.filePaths[0];
-    if (picked.canceled || chosen === undefined) {
-      return { status: "cancelled" };
-    }
-    return { status: "picked", path: chosen };
-  });
-
-  ipcMain.handle("workbench:html:pick-asset-files", async (event) => {
-    if (!isTrustedSender(event)) {
-      throw new Error("Forbidden sender");
-    }
-    const sender = BrowserWindow.fromWebContents(event.sender);
-    const options: OpenDialogOptions = { properties: ["openFile", "multiSelections"] };
-    const picked = sender === null
-      ? await dialog.showOpenDialog(options)
-      : await dialog.showOpenDialog(sender, options);
-    return picked.canceled || picked.filePaths.length === 0
-      ? { status: "cancelled" }
-      : { status: "picked", paths: picked.filePaths };
-  });
-
-  ipcMain.handle("workbench:html:pick-dir", async (event): Promise<PickHtmlPathResult> => {
-    if (!isTrustedSender(event)) {
-      throw new Error("Forbidden sender");
-    }
-    const sender = BrowserWindow.fromWebContents(event.sender);
-    const options = { properties: ["openDirectory" as const] };
-    const picked = sender === null
-      ? await dialog.showOpenDialog(options)
-      : await dialog.showOpenDialog(sender, options);
-    const chosen = picked.filePaths[0];
-    if (picked.canceled || chosen === undefined) {
-      return { status: "cancelled" };
-    }
-    return { status: "picked", path: chosen };
-  });
-
-  ipcMain.handle("workbench:html:reveal", (event, rawId: unknown): RevealHtmlResult => {
-    if (!isTrustedSender(event)) {
-      throw new Error("Forbidden sender");
-    }
-    if (typeof rawId !== "string" || rawId.trim() === "") {
-      return { status: "not-found" };
-    }
-    const entry = htmlRegistry.get(rawId);
+  pickHtmlFile: (event) => pickPath(event, {
+    properties: ["openFile"],
+    filters: [{ name: "HTML 文件", extensions: ["html", "htm"] }],
+  }),
+  async pickHtmlAssetFiles(event) {
+    const paths = await openDialog(event, { properties: ["openFile", "multiSelections"] });
+    return paths.length === 0 ? { status: "cancelled" } : { status: "picked", paths };
+  },
+  pickHtmlDirectory: (event) => pickPath(event, { properties: ["openDirectory"] }),
+  revealHtmlEntry(_event, id) {
+    const entry = typeof id === "string" && id.trim() !== "" ? htmlRegistry.get(id) : null;
     if (entry === null) {
       return { status: "not-found" };
     }
     shell.showItemInFolder(entry.path);
     return { status: "revealed", path: entry.path };
+  },
+
+  pickKaoyanProfile: (event) => pickPath(event, {
+    properties: ["openFile"],
+    filters: [{ name: "profile.json", extensions: ["json"] }],
+  }),
+  pickKaoyanSkillsRoot: (event) => pickPath(event, { properties: ["openDirectory"] }),
+  pickKaoyanPython: (event) => pickPath(event, {
+    properties: ["openFile"],
+    ...(process.platform === "win32"
+      ? { filters: [{ name: "Python", extensions: ["exe"] }, { name: "All Files", extensions: ["*"] }] }
+      : {}),
+  }),
+  getKaoyanConfig: () => kaoyan.config.state,
+  previewKaoyanConfig: (_event, input) => enqueueSwitch(async () => {
+    if (!runtime) return { message: "当前工作区不可用" };
+    const valid = await validateKaoyanConfig(input);
+    if ("message" in valid) return valid;
+    const preview = new KaoyanBridge();
+    try {
+      const result = await preview.request("inspect", valid.config);
+      return result.state === "ok" ? { paths: result.workspace.paths } : { message: result.message };
+    } finally {
+      await preview.close();
+    }
+  }),
+  // 保存即用户确认：校验通过后写入当前数据目录，并结束旧桥，下次请求按新配置启动。
+  saveKaoyanConfig(_event, input) {
+    const active = runtime;
+    return enqueueSwitch(async () => {
+      if (!runtime || active !== runtime) return { status: "rejected", message: "当前工作区不可用" };
+      const saved = await kaoyan.saveConfig(input).catch((error) => ({
+        ok: false as const, message: "考研配置未保存。" + writeFailure("kaoyan-config", error),
+      }));
+      if (!saved.ok) {
+        return { status: "rejected", message: saved.message };
+      }
+      return { status: "saved", config: saved.config };
+    });
+  },
+  clearKaoyanConfig() {
+    const active = runtime;
+    return enqueueSwitch(async () => {
+      if (!runtime || active !== runtime) throw new Error("当前工作区不可用");
+      await kaoyan.clearConfig().catch((error) => {
+        throw new Error("未清除考研配置。" + writeFailure("kaoyan-config", error));
+      });
+      return { status: "cleared" };
+    });
+  },
+};
+
+function registerDesktopIpc(): void {
+  serveDesktopCalls(desktopHandlers);
+  // 离开前保存的往返。其他窗口发来的消息直接忽略。
+  ipcMain.handle(DESKTOP_CHANNELS.saveReady, (event) => {
+    if (isTrustedSender(event) && event.sender === mainWindow?.webContents) saveClient = mainWindow;
+  });
+  ipcMain.handle(DESKTOP_CHANNELS.saveResult, (event, nonce, ok) => {
+    if (isTrustedSender(event) && event.sender === saveClient?.webContents && request && nonce === request.nonce) {
+      request.finish(ok === true);
+    }
   });
 }
 

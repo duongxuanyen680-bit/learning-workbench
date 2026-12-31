@@ -1,10 +1,10 @@
+import type { KaoyanConfig, KaoyanInspect } from "@workbench/desktop-contract";
 import { isRecord } from "@workbench/domain";
 import { randomUUID } from "node:crypto";
 import { pythonEnv, pythonProcess, stopTree, resolvePythonLaunch } from "./kaoyan-process";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { KaoyanConfig } from "./kaoyan-config";
 
 export type KaoyanBridgeMethod = "inspect" | "model" | "refresh";
 
@@ -375,15 +375,4 @@ async function settledWithin(promise: Promise<void>, ms: number): Promise<boolea
   const result = await Promise.race([promise.then(() => true), timeout]);
   clearTimeout(timer);
   return result;
-}
-
-export interface KaoyanInspect {
-  workspace: string;
-  as_of: string;
-  enabled_subjects: string[];
-  subject_status: Record<string, string>;
-  counts: Record<string, number>;
-  weekly_sheets: number;
-  quality_warnings: string[];
-  input_hash: string;
 }

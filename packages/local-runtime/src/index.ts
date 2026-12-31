@@ -1,3 +1,4 @@
+import type { MirrorStatus } from "@workbench/desktop-contract";
 import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
@@ -13,7 +14,7 @@ import {
   createBackup, holdableObjects, readRestoreRecord, restoreBackup, UpgradeBackupError, writeRestoreRecord,
   type BackupOptions, type BackupResult, type BackupSource, type RestoreOptions, type RestoreRecord,
 } from "./backup";
-import { createMirrorWriter, type MirrorStatus } from "./mirror";
+import { createMirrorWriter } from "./mirror";
 import { acquireWorkspaceLock, canonicalDataDir, normalizeCompareKey, type WorkspaceLockHandle } from "./workspace-lock";
 import {
   ensureWorkspaceMetadata, inspectWorkspaceDirectory, isValidMirrorDirName, setWorkspaceMirrorDir,
@@ -38,15 +39,10 @@ export {
   UpgradeBackupError,
   verifyBackup,
   writeRestoreRecord,
-  type BackupKind,
   type BackupOptions,
-  type BackupProgress,
   type BackupResult,
-  type BackupSummary,
-  type ExternalKind,
   type RestoreOptions,
   type RestoreRecord,
-  type RestoreReport,
 } from "./backup";
 export * from "./workspace-lock";
 export * from "./workspace-meta";
@@ -55,7 +51,7 @@ export { createAssetsFetcher };
 export { startHttpServer, type FetchHandler, type LocalHttpServer, type StartHttpServerOptions };
 export { jsonError } from "@workbench/worker";
 
-export { createMirrorWriter, MIRROR_MANIFEST_FILE, type MirrorWriter, type MirrorStatus } from "./mirror";
+export { createMirrorWriter, MIRROR_MANIFEST_FILE, type MirrorWriter } from "./mirror";
 
 const WRITE_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 

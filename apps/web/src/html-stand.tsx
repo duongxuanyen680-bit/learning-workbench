@@ -1,43 +1,7 @@
+import type { HtmlBlockedSummary, HtmlBlockReason, HtmlStandEntry } from "@workbench/desktop-contract";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { desktopBridge } from "./desktop";
 import { EmptyState } from "./empty-state";
-
-type HtmlBlockReason =
-  | "external-network"
-  | "unauthorized-sibling"
-  | "disallowed-extension"
-  | "path-escape"
-  | "method-not-allowed";
-
-interface HtmlBlockedEvent {
-  target: string;
-  reason: HtmlBlockReason;
-  status: number | null;
-  at: string;
-}
-
-interface HtmlBlockedSummary {
-  total: number;
-  counts: Record<HtmlBlockReason, number>;
-  recent: HtmlBlockedEvent[];
-}
-
-interface HtmlStandEntry {
-  id: string;
-  kind: "file" | "directory";
-  path: string;
-  title: string;
-  group: string;
-  favorite: boolean;
-  authMode: "file-only" | "companion-assets" | "directory";
-  allowedFiles: string[];
-  assetsDir: string | null;
-  allowDataAssets: boolean;
-  allowForms: boolean;
-  legacyAuthPending: boolean;
-  files: string[];
-  missing: boolean;
-  blocked?: HtmlBlockedSummary;
-}
 
 interface RegistryResponse {
   entries: HtmlStandEntry[];
@@ -106,7 +70,7 @@ async function readErrorMessage(response: Response, fallback: string): Promise<s
 }
 
 export function HtmlStandPage() {
-  const bridge = window.workbenchDesktop?.available === true ? window.workbenchDesktop : null;
+  const bridge = desktopBridge();
   const [entries, setEntries] = useState<HtmlStandEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);

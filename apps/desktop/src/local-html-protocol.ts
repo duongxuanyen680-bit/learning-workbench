@@ -1,7 +1,8 @@
+import type { HtmlBlockedEvent, HtmlBlockedSummary, HtmlBlockReason, HtmlEntry } from "@workbench/desktop-contract";
 import type { CustomScheme, Protocol } from "electron";
 import { open, readFile, realpath, stat } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
-import { escapesRoot, isFilesystemRoot, normalizeComparePath, type HtmlEntry } from "./html-registry";
+import { escapesRoot, isFilesystemRoot, normalizeComparePath } from "./html-registry";
 
 const LOCAL_HTML_SCHEME = "local-html";
 
@@ -31,26 +32,6 @@ const LOCAL_HTML_CSP = [
   "base-uri 'self'",
   "form-action 'self'",
 ].join("; ");
-
-type HtmlBlockReason =
-  | "external-network"
-  | "unauthorized-sibling"
-  | "disallowed-extension"
-  | "path-escape"
-  | "method-not-allowed";
-
-interface HtmlBlockedEvent {
-  target: string;
-  reason: HtmlBlockReason;
-  status: number | null;
-  at: string;
-}
-
-interface HtmlBlockedSummary {
-  total: number;
-  counts: Record<HtmlBlockReason, number>;
-  recent: HtmlBlockedEvent[];
-}
 
 type BlockInput = Pick<HtmlBlockedEvent, "target" | "reason"> & Partial<Pick<HtmlBlockedEvent, "status" | "at">>;
 type BlockListener = (entryId: string, event: BlockInput) => void;

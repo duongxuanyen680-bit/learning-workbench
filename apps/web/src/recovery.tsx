@@ -1,59 +1,6 @@
+import type { DesktopBridge, RecoveryReason, RecoveryState, StartupState } from "@workbench/desktop-contract";
 import { useEffect, useState } from "react";
-import { BackupPanel, type BackupDesktopBridge } from "./backup";
-
-type RecoveryReason =
-  | "missing-offline"
-  | "permission-denied"
-  | "locked"
-  | "corrupt-db"
-  | "version-too-new"
-  | "corrupt-settings"
-  | "open-failed";
-
-interface RecoveryLockHolder {
-  pid: number;
-  hostname: string;
-  startedAt: string;
-  userDataDir?: string;
-}
-
-export type DesktopStartupState =
-  | {
-      mode: "ready";
-      dataDir: string;
-      configured: boolean;
-      workspaceId: string;
-      directoryOwnership: string;
-    }
-  | {
-      mode: "recovery";
-      reason: RecoveryReason;
-      title: string;
-      message: string;
-      configuredPath: string | null;
-      pointerPreserved: boolean;
-      lockHolder?: RecoveryLockHolder | null;
-      unknownMigrations?: string[];
-      foundVersion?: number;
-      logPath: string;
-      recentLogLines: string[];
-    };
-
-export interface RecoveryDesktopBridge extends BackupDesktopBridge {
-  getStartupState(): Promise<DesktopStartupState | null>;
-  recoveryRetry(): Promise<{ status: "ready" | "recovery"; state: DesktopStartupState }>;
-  recoveryRelocate(): Promise<
-    | { status: "switched"; dataDir: string }
-    | { status: "cancelled" }
-    | { status: "rejected"; message: string }
-  >;
-  recoveryCreateNew(options: { confirmed: boolean }): Promise<
-    | { status: "switched"; dataDir: string }
-    | { status: "cancelled" }
-    | { status: "rejected"; message: string }
-  >;
-  recoveryOpenLogDir(): Promise<{ ok: boolean; logPath: string }>;
-}
+import { BackupPanel } from "./backup";
 
 export function DiagnosticPreview({ lines }: { lines: string[] }) {
   if (!lines.length) return <p className="note">暂无日志记录。</p>;
@@ -84,9 +31,9 @@ export function RecoveryScreen({
   initialState,
   onRecovered,
 }: {
-  bridge: RecoveryDesktopBridge;
-  initialState: Extract<DesktopStartupState, { mode: "recovery" }>;
-  onRecovered: (state: Extract<DesktopStartupState, { mode: "ready" }>) => void;
+  bridge: DesktopBridge;
+  initialState: RecoveryState;
+  onRecovered: (state: Extract<StartupState, { mode: "ready" }>) => void;
 }) {
   const [state, setState] = useState(initialState);
   const [busy, setBusy] = useState(false);

@@ -1,3 +1,4 @@
+import type { MirrorConflict, MirrorLegacyPreviewItem, MirrorStatus } from "@workbench/desktop-contract";
 import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, rm, rmdir } from "node:fs/promises";
 import { join } from "node:path";
@@ -7,35 +8,6 @@ import { isValidMirrorDirName } from "./workspace-meta";
 
 export { MIRROR_MANIFEST_FILE };
 const MIRROR_MANIFEST_VERSION = 1;
-
-type MirrorConflictReason = "unmanaged-existing" | "externally-modified" | "path-type-conflict";
-
-interface MirrorConflict {
-  relativePath: string;
-  reason: MirrorConflictReason;
-  action: "preserved";
-  detail: string;
-}
-
-interface MirrorLegacyPreviewItem {
-  relativePath: string;
-  status: "same" | "different" | "extra";
-}
-
-export interface MirrorStatus {
-  mirrorDirName: string;
-  rootPath: string;
-  lastSyncedAt: string | null;
-  lastError: string | null;
-  errorCode: string | null;
-  bodyPending: boolean;
-  conflicts: MirrorConflict[];
-  legacyDetected: boolean;
-  legacyPreview: MirrorLegacyPreviewItem[];
-  writtenCount: number;
-  skippedCount: number;
-  removedCount: number;
-}
 
 export interface MirrorWriter {
   schedule(bodySaved?: boolean): void;
@@ -218,7 +190,7 @@ function parseManifest(text: string): MirrorManifest {
   return value;
 }
 
-function conflict(status: MirrorStatus, relativePath: string, reason: MirrorConflictReason): void {
+function conflict(status: MirrorStatus, relativePath: string, reason: MirrorConflict["reason"]): void {
   const details = {
     "unmanaged-existing": "文件或目录不在镜像清单中",
     "externally-modified": "文件内容与上次导出记录不符",

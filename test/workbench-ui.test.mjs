@@ -44,7 +44,10 @@ async function workbench(t, initial) {
       getStartupState: async () => ({ mode: "ready", workspaceId: "test", dataDir: "test" }),
       getDataDir: async () => ({ configured: true }),
       onSaveRequest: () => () => {},
+      onSetupChange: () => () => {},
       onMirrorChange: () => () => {},
+      agentAccess: async () => ({ enabled: false }),
+      getKaoyanConfig: async () => ({ kind: "unconfigured" }),
       readDiagnostics: async () => [],
       getBackupStatus: async () => ({
         root: "backup", isDefault: true, location: "same", workspaceId: "test", backups: [], listFailed: false,

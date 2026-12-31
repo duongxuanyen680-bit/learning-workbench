@@ -1,3 +1,4 @@
+import { READING_STATUSES } from "@workbench/desktop-contract";
 import { Icon } from "./icon";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { copyKaoyanItemToNote, lockKaoyanModel, postKaoyanAction, type KaoyanItem, type KaoyanModel, type VocabResult } from "./kaoyan-api";
@@ -44,7 +45,6 @@ const VOCAB_GRADES: { label: string; result: VocabResult }[] = [
 ];
 const VOCAB_ERROR_TYPES = ["", "形近词", "义近混淆", "一词多义", "熟词僻义", "搭配", "发音"];
 const MAJOR_RATINGS = ["熟练", "模糊", "有问题", "忘记"];
-const READING_STATUSES = ["重做已对", "重做仍错", "未重做"];
 
 function newId(prefix: string): string {
   return prefix + "-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8);

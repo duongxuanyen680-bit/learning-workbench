@@ -8,11 +8,6 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 const DESKTOP_SETTINGS_FILE = "desktop-settings.json";
 
-export interface DataDirState {
-  dataDir: string;
-  configured: boolean;
-}
-
 type DataDirInspection =
   | { status: "first-launch"; dataDir: string; configured: false; configuredPath: null }
   | { status: "ready"; dataDir: string; configured: true; configuredPath: string }

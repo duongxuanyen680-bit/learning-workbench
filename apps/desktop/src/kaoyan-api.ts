@@ -1,8 +1,9 @@
+import type { KaoyanConfig, KaoyanInspect } from "@workbench/desktop-contract";
 import { isRecord } from "@workbench/domain";
 import { jsonError } from "@workbench/local-runtime";
 import { KaoyanWriteback } from "./kaoyan-writeback";
-import type { KaoyanConfig, KaoyanConfigStore } from "./kaoyan-config";
-import type { KaoyanBridge, KaoyanBridgeMethod, KaoyanBridgeResult, KaoyanInspect, WorkspaceInfo } from "./kaoyan-bridge";
+import type { KaoyanConfigStore } from "./kaoyan-config";
+import type { KaoyanBridge, KaoyanBridgeMethod, KaoyanBridgeResult, WorkspaceInfo } from "./kaoyan-bridge";
 import { invalidatePythonLaunchCache } from "./kaoyan-process";
 import { parseActionRequest } from "./kaoyan-actions";
 

@@ -1,36 +1,10 @@
+import type { HtmlAuthMode, HtmlAuthorizationPatch, HtmlEntry, HtmlEntryKind, HtmlEntryView } from "@workbench/desktop-contract";
 import { replaceFile } from "@workbench/local-runtime/workspace-files";
 import { randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, relative, resolve, sep } from "node:path";
 
 const HTML_REGISTRY_FILE = "html-registry.json";
-
-export type HtmlEntryKind = "file" | "directory";
-type HtmlAuthMode = "file-only" | "companion-assets" | "directory";
-
-export interface HtmlEntry {
-  id: string;
-  kind: HtmlEntryKind;
-  path: string;
-  title: string;
-  group: string;
-  favorite: boolean;
-  authMode: HtmlAuthMode;
-  allowedFiles: string[];
-  assetsDir: string | null;
-  allowDataAssets: boolean;
-  allowForms: boolean;
-  legacyAuthPending: boolean;
-}
-
-interface HtmlAuthorizationPatch {
-  mode?: "file-only" | "companion-assets";
-  allowedFiles?: string[];
-  assetsDir?: string | null;
-  allowDataAssets?: boolean;
-  allowForms?: boolean;
-  confirmLegacy?: boolean;
-}
 
 interface HtmlRelocateInput {
   path: string;
@@ -40,11 +14,6 @@ interface HtmlRelocateInput {
 type EntryChangeResult<Code extends string> =
   | { ok: true; entry: HtmlEntryView }
   | { ok: false; code: "NOT_FOUND" | "INVALID_PATH" | Code; message: string };
-
-export interface HtmlEntryView extends HtmlEntry {
-  files: string[];
-  missing: boolean;
-}
 
 interface HtmlRegistryReadResult {
   entries: HtmlEntry[];

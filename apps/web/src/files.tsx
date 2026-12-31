@@ -1,3 +1,4 @@
+import { desktopBridge } from "./desktop";
 import { EmptyState } from "./empty-state";
 import { useEffect, useRef, useState, type ChangeEvent, type DragEvent as ReactDragEvent } from "react";
 import { deleteStoredFile, loadAllFiles, type StoredFile } from "./api";
@@ -124,7 +125,7 @@ export function FilesPage({ hash }: { hash: string }) {
   return (
     <div className="sheet library-sheet" onDragOver={onDragOver} onDrop={onDrop}>
       <div className="library-head">
-        <h1>{window.workbenchDesktop?.available ? "文件库" : "资料库"}</h1>
+        <h1>{desktopBridge() ? "文件库" : "资料库"}</h1>
         {rows !== null && rows.length > 0 ? uploadButton : null}
       </div>
       <UploadJobList jobs={queue.jobs} />

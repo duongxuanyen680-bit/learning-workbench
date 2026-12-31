@@ -1,13 +1,15 @@
+import type { DesktopBridge, MirrorStatus, StartupState, WorkspaceStatus } from "@workbench/desktop-contract";
+import { desktopBridge } from "./desktop";
 import { flushEditors, hasPendingEdits } from "./editor-save";
 import { APP_NAME } from "@workbench/domain";
 import { Component, Fragment, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { ACCENT_PRESETS, paintAccent } from "./accent";
 import { clearAccent, loadAccent, loadModules, saveAccent, setModuleEnabled, type ModuleView } from "./api";
-import { QuickSetup, type SetupBridge } from "./quick-setup";
+import { QuickSetup } from "./quick-setup";
 import { BackupPanel } from "./backup";
 import { FilesPage } from "./files";
 import { HtmlStandPage } from "./html-stand";
-import { DiagnosticPreview, RecoveryScreen, type DesktopStartupState, type RecoveryDesktopBridge } from "./recovery";
+import { DiagnosticPreview, RecoveryScreen } from "./recovery";
 import { LibraryPage, PageProvider, RecentPages, SidebarPages, TrashPage } from "./materials";
 import { useKaoyanData, type KaoyanData, KaoyanSettingsCard, KaoyanSkillsPage, KaoyanTodayPage, KaoyanTrendsPage, KaoyanWeaknessPage } from "./kaoyan-views";
 import { desktopLabel, hrefFor, libraryPageId, pageFromHash, pages, personalPages, reviewSubjectFilter, studyPages, type ShellPage } from "./nav";
@@ -80,12 +82,12 @@ function useHash(): string {
       void flushEditors().then((ok) => { if (ok) window.location.reload(); });
     };
     const guard = (event: BeforeUnloadEvent) => {
-      if (hasPendingEdits() && window.workbenchDesktop?.available) {
+      if (hasPendingEdits() && desktopBridge()) {
         event.preventDefault();
         event.returnValue = true;
       }
     };
-    const unsubscribe = window.workbenchDesktop?.onSaveRequest?.(async () => {
+    const unsubscribe = desktopBridge()?.onSaveRequest(async () => {
       document.body.inert = true;
       const ok = await flushEditors();
       if (!ok) document.body.inert = false;
@@ -199,53 +201,6 @@ function Board({ label }: { label: string }) {
   );
 }
 
-type DesktopPickResult =
-  | { status: "switched"; dataDir: string }
-  | { status: "cancelled" }
-  | { status: "rejected"; message: string };
-
-interface DesktopDataDirState {
-  dataDir: string;
-  configured: boolean;
-}
-
-type DesktopPickHtmlResult =
-  | { status: "picked"; path: string }
-  | { status: "cancelled" };
-
-type DesktopPickHtmlFilesResult =
-  | { status: "picked"; paths: string[] }
-  | { status: "cancelled" };
-
-type DesktopRevealHtmlResult =
-  | { status: "revealed"; path: string }
-  | { status: "not-found" };
-
-interface DesktopBridge extends RecoveryDesktopBridge, SetupBridge {
-  available: true;
-  readDiagnostics(): Promise<string[]>;
-  onSaveRequest(save: () => Promise<boolean>, resume: () => void): () => void;
-  onMirrorChange(callback: () => void): () => void;
-  getDataDir(): Promise<DesktopDataDirState>;
-  confirmDefaultDataDir(): Promise<DesktopDataDirState>;
-  pickDataDir(options?: { migrate?: boolean }): Promise<DesktopPickResult>;
-  pickHtmlFile(): Promise<DesktopPickHtmlResult>;
-  pickHtmlAssetFiles(): Promise<DesktopPickHtmlFilesResult>;
-  pickHtmlDirectory(): Promise<DesktopPickHtmlResult>;
-  revealHtmlEntry(id: string): Promise<DesktopRevealHtmlResult>;
-}
-
-declare global {
-  interface Window {
-    workbenchDesktop?: DesktopBridge;
-  }
-}
-
-function desktopBridge(): DesktopBridge | null {
-  const bridge = window.workbenchDesktop;
-  return bridge?.available === true ? bridge : null;
-}
-
 function DataDirFirstLaunch() {
   const bridge = desktopBridge();
   const [pending, setPending] = useState(false);
@@ -317,35 +272,6 @@ function DataDirFirstLaunch() {
   );
 }
 
-interface WorkspaceMirrorConflict {
-  relativePath: string;
-  reason: "unmanaged-existing" | "externally-modified" | "path-type-conflict";
-  action: "preserved";
-  detail: string;
-}
-
-interface WorkspaceMirrorStatus {
-  mirrorDirName: string;
-  rootPath: string;
-  lastSyncedAt: string | null;
-  lastError: string | null;
-  bodyPending: boolean;
-  conflicts: WorkspaceMirrorConflict[];
-  legacyDetected: boolean;
-  legacyPreview: { relativePath: string; status: "same" | "different" | "extra" }[];
-  writtenCount: number;
-  skippedCount: number;
-  removedCount: number;
-}
-
-interface WorkspaceStatusResponse {
-  dataDir: string;
-  configured: boolean;
-  workspaceId: string;
-  directoryOwnership: string;
-  mirror: WorkspaceMirrorStatus | null;
-}
-
 function MirrorNotice({ bridge }: { bridge: DesktopBridge }) {
   const [message, setMessage] = useState("");
   useEffect(() => {
@@ -355,7 +281,7 @@ function MirrorNotice({ bridge }: { bridge: DesktopBridge }) {
       try {
         const response = await fetch("/api/desktop/workspace/status");
         if (!response.ok) return;
-        const { mirror } = await response.json() as WorkspaceStatusResponse;
+        const { mirror } = await response.json() as WorkspaceStatus;
         if (ticket !== sequence) return;
         setMessage(mirror?.bodyPending ? "正文已保存，镜像待更新。" :
           mirror?.lastError || mirror?.conflicts.length ? "镜像待更新。" : "");
@@ -411,7 +337,7 @@ function Diagnostics({ bridge }: { bridge: DesktopBridge }) {
 function DataDirSettings() {
   const bridge = desktopBridge();
   const [dataDir, setDataDir] = useState<string | null>(null);
-  const [workspaceStatus, setWorkspaceStatus] = useState<WorkspaceStatusResponse | null>(null);
+  const [workspaceStatus, setWorkspaceStatus] = useState<WorkspaceStatus | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -420,7 +346,7 @@ function DataDirSettings() {
     try {
       const response = await fetch("/api/desktop/workspace/status");
       if (!response.ok) return;
-      const body = (await response.json()) as WorkspaceStatusResponse;
+      const body = (await response.json()) as WorkspaceStatus;
       if (!aliveRef || aliveRef.current) {
         setWorkspaceStatus(body);
       }
@@ -485,7 +411,7 @@ function DataDirSettings() {
         setFailed("没能重建镜像");
         return;
       }
-      const body = (await response.json()) as { mirror: WorkspaceMirrorStatus | null };
+      const body = (await response.json()) as { mirror: MirrorStatus | null };
       setWorkspaceStatus((current) => current ? { ...current, mirror: body.mirror } : current);
       if (!body.mirror || body.mirror.lastError || body.mirror.conflicts.length) {
         setFailed("镜像仍待更新。请检查目录或被保留的文件后重试。");
@@ -514,7 +440,7 @@ function DataDirSettings() {
         setFailed("没能另建镜像目录");
         return;
       }
-      const body = (await response.json()) as { mirror: WorkspaceMirrorStatus | null };
+      const body = (await response.json()) as { mirror: MirrorStatus | null };
       setWorkspaceStatus((current) => current ? { ...current, mirror: body.mirror } : current);
       if (!body.mirror || body.mirror.lastError || body.mirror.conflicts.length) {
         setFailed("已切换目录，镜像仍待更新。请检查新目录后重试。");
@@ -673,12 +599,13 @@ function Settings({
     });
   }
 
+  const bridge = desktopBridge();
   return (
     <div className="sheet settings-sheet">
       <h1>{label}</h1>
       <div className="stack">
-      {window.workbenchDesktop?.quickSetup && <QuickSetup bridge={window.workbenchDesktop} />}
-      {desktopBridge() ? <KaoyanSettingsCard /> : null}
+      {bridge ? <QuickSetup bridge={bridge} /> : null}
+      {bridge ? <KaoyanSettingsCard /> : null}
       {modules === null && !loadFailed ? <p role="status" className="loading">正在读取</p> : null}
       {loadFailed ? <p role="alert">没能读取模块</p> : null}
       {saveFailed ? <p role="alert">没能保存开关</p> : null}
@@ -752,13 +679,13 @@ function Settings({
       ) : null}
       <GoalSettings />
       <DataDirSettings />
-      {window.workbenchDesktop?.available ? (
+      {bridge ? (
         <div className="card" data-backup-settings>
           <h2>备份与恢复</h2>
-          <BackupPanel bridge={window.workbenchDesktop} />
+          <BackupPanel bridge={bridge} />
         </div>
       ) : null}
-      {window.workbenchDesktop?.available ? <Diagnostics bridge={window.workbenchDesktop} /> : null}
+      {bridge ? <Diagnostics bridge={bridge} /> : null}
       </div>
     </div>
   );
@@ -847,7 +774,7 @@ function Workspace({ onScheme }: { onScheme: () => void }) {
   const hash = useHash();
   const bridge = desktopBridge();
   const isRecoveryRoute = hash.startsWith("#/recovery");
-  const [startupState, setStartupState] = useState<DesktopStartupState | null>(null);
+  const [startupState, setStartupState] = useState<StartupState | null>(null);
 
   useEffect(() => {
     if (!bridge) {
@@ -898,7 +825,8 @@ function Workspace({ onScheme }: { onScheme: () => void }) {
 function WorkbenchShell({ hash, onScheme }: { hash: string; onScheme: () => void }) {
   const scheme = useContext(SchemeContext);
   const route = pageFromHash(hash);
-  const desktop = desktopBridge() !== null;
+  const bridge = desktopBridge();
+  const desktop = bridge !== null;
   const landing = desktop && route?.id === "home" && !showDemoCards();
   const study = landing || studyPages.some((id) => id === route?.id);
   const data = useKaoyanData(desktop && study && route ? route.id : null);
@@ -1280,7 +1208,7 @@ function WorkbenchShell({ hash, onScheme }: { hash: string; onScheme: () => void
           {narrow ? <div className="edge-grab" data-edge-grab aria-hidden="true" /> : null}
           <main id="content" tabIndex={-1}>
             <div ref={viewRef} className="view">
-            {window.workbenchDesktop?.available ? <MirrorNotice bridge={window.workbenchDesktop} /> : null}
+            {bridge ? <MirrorNotice bridge={bridge} /> : null}
             <PageBoundary key={page?.id ?? "missing"}>
               <PageView
                 data={data}

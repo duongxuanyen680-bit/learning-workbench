@@ -1,7 +1,8 @@
+import type { AgentAction, AgentState, DesktopBridge, KaoyanConnection, SetupReport } from "@workbench/desktop-contract";
 import { useEffect, useState } from "react";
 import { Icon } from "./icon";
 
-const connections = {
+const connections: Record<KaoyanConnection, string> = {
   connected: "考研题库已连接。现在可以只读浏览。",
   existing: "已保留当前考研连接。",
   "missing-profile": "没找到个人题库。可以让 Agent 帮你准备，或手动选择已有题库。",
@@ -13,21 +14,6 @@ const connections = {
   cancelled: "已跳过考研连接，笔记和文件库可以照常使用。",
   failed: "考研配置未完成。请检查目录权限后重试。",
 };
-
-type SetupReport = {
-  backup: "ready" | "busy" | "attention" | "none";
-  mirror: "ready" | "pending" | "attention";
-  kaoyan: keyof typeof connections;
-  sameVolume: boolean;
-};
-type AgentAction = "status" | "copy" | "codex" | "prompt" | "disable";
-type AgentState = { enabled: boolean; message?: string; error?: string };
-
-export interface SetupBridge {
-  quickSetup(): Promise<SetupReport | { error: string }>;
-  agentAccess(action: AgentAction): Promise<AgentState>;
-  onSetupChange(callback: (report: SetupReport) => void): () => void;
-}
 
 function SetupResult({ report }: { report: SetupReport }) {
   const linked = report.kaoyan === "connected" || report.kaoyan === "existing";
@@ -45,7 +31,7 @@ function SetupResult({ report }: { report: SetupReport }) {
   );
 }
 
-export function QuickSetup({ bridge }: { bridge: SetupBridge }) {
+export function QuickSetup({ bridge }: { bridge: DesktopBridge }) {
   const [busy, setBusy] = useState(false);
   const [report, setReport] = useState<SetupReport | null>(null);
   const [failed, setFailed] = useState("");

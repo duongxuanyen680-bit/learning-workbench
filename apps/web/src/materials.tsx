@@ -1,3 +1,4 @@
+import { desktopBridge } from "./desktop";
 import { useFlip, useLeave, useThumb } from "./motion";
 import { downloadDraft, draftPrefix, flushEditors, readDrafts, registerEditor, removeDraft, requireSaved, writeDraft, type Draft } from "./editor-save";
 import { EmptyState } from "./empty-state";
@@ -1205,7 +1206,7 @@ function LibraryList() {
   return (
     <div className="sheet library-sheet">
       <div className="library-head">
-        <h1>{window.workbenchDesktop?.available ? "我的笔记" : "资料"}</h1>
+        <h1>{desktopBridge() ? "我的笔记" : "资料"}</h1>
         <div className="library-create" ref={templateRef}>
           <button type="button" className="primary" disabled={busy} onClick={() => void onCreate()}>
             新建页面
@@ -1831,10 +1832,10 @@ function PageDetail({ id }: { id: string }) {
   return (
     <div className="sheet library-sheet">
       <nav className="crumb" aria-label="面包屑">
-        {window.workbenchDesktop?.available && window.history.state?.fromSkills ? (
+        {desktopBridge() && window.history.state?.fromSkills ? (
           <button type="button" className="ghost hit" onClick={() => window.history.back()}>返回题库</button>
         ) : null}
-        <a href="#/library">{window.workbenchDesktop?.available ? "我的笔记" : "资料"}</a>
+        <a href="#/library">{desktopBridge() ? "我的笔记" : "资料"}</a>
         {ancestors.map((item) => (
           <span key={item.id}>
             <span aria-hidden="true">/</span>

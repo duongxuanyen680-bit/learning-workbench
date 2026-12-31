@@ -1,3 +1,6 @@
+import type {
+  AttachmentProblem, BackupKind, BackupProgress, BackupSummary, CoverageItem, CoverageStatus, RestoreReport,
+} from "@workbench/desktop-contract";
 import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, readdir, readFile, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative } from "node:path";
@@ -32,23 +35,6 @@ const KAOYAN_CONFIG = "kaoyan-config.json";
 const KAOYAN_PENDING = "kaoyan-pending.json";
 const CONFIG_FILES = [WORKSPACE_META_FILE, HTML_REGISTRY, KAOYAN_CONFIG, KAOYAN_PENDING, RESTORE_RECORD_FILE];
 
-export type BackupKind = "manual" | "daily" | "upgrade";
-
-type CoverageStatus = "included" | "rebuild" | "reference" | "unsupported" | "failed";
-
-interface CoverageItem {
-  status: CoverageStatus;
-  label: string;
-  detail: string;
-  path?: string;
-}
-
-interface AttachmentProblem {
-  id: string;
-  name: string;
-  reason: "missing" | "size-mismatch" | "unreadable";
-}
-
 interface BackupManifest {
   format: typeof FORMAT;
   version: typeof VERSION;
@@ -62,24 +48,6 @@ interface BackupManifest {
   attachments: { ready: number; problems: AttachmentProblem[] };
   coverage: CoverageItem[];
   files: (FileDigest & { path: string })[];
-}
-
-export interface BackupSummary {
-  id: string;
-  path: string;
-  state: "ok" | "damaged";
-  kind?: BackupKind;
-  createdAt?: string;
-  workspaceId?: string;
-  bytes?: number;
-  attachments?: number;
-  problems?: number;
-  coverage?: CoverageItem[];
-}
-
-export interface BackupProgress {
-  done: number;
-  total: number;
 }
 
 export interface BackupOptions {
@@ -521,23 +489,6 @@ export function hasDailyBackupOn(backups: BackupSummary[], workspaceId: string, 
   return backups.some((item) => item.state === "ok" && item.kind === "daily" && item.workspaceId === workspaceId &&
     localDay(new Date(item.createdAt!)) === localDay(now));
 }
-
-export interface RestoreReport {
-  restoredAt: string;
-  durationMs: number;
-  targetDir: string;
-  backup: { id: string; kind: BackupKind; createdAt: string; appVersion: string; workspaceId: string };
-  files: number;
-  bytes: number;
-  tables: { name: string; rows: number }[];
-  foreignKeyIssues: number;
-  attachments: { checked: number; problems: AttachmentProblem[] };
-  coverage: CoverageItem[];
-  /** 恢复后的目录是否已由当前程序实际打开并读取。 */
-  opened: boolean;
-}
-
-export type ExternalKind = "html" | "kaoyan";
 
 /** 外部登记原文。确认前不写回原配置文件名，恢复后的库因此不会连接原资料。 */
 export interface RestoreRecord {

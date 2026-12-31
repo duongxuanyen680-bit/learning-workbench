@@ -13,6 +13,7 @@
   "dependencies": {
     "@cloudflare/workers-types": "4.20250718.0",
     "@workbench/dal": "*",
+    "@workbench/desktop-contract": "*",
     "@workbench/domain": "*",
     "@workbench/worker": "*"
   }

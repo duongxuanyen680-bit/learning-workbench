@@ -1,3 +1,4 @@
+import { READING_STATUSES, VOCAB_ENTRY_LIMIT, type KaoyanActionId } from "@workbench/desktop-contract";
 import { isRecord } from "@workbench/domain";
 import { join, resolve, relative, isAbsolute, sep } from "node:path";
 import { realpath, stat, mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
@@ -11,15 +12,6 @@ import { createHash } from "node:crypto";
  * 舱 2 受控写回：7 个动作各自对应一个白名单内的 skill 原生 CLI。
  * Node 只在 os.tmpdir() 下写临时输入文件，用户工作区的 CSV/JSON/MD 只由这些 CLI 修改。
  */
-
-export type KaoyanActionId =
-  | "vocab-grade"
-  | "vocab-upsert"
-  | "major-feedback"
-  | "reading-redo"
-  | "politics-upsert"
-  | "math-manifest"
-  | "weekly-build";
 
 type Subject = "vocab" | "major" | "reading" | "politics" | "math";
 
@@ -43,10 +35,8 @@ const ACTIONS: Record<KaoyanActionId, ActionSpec> = {
 const VOCAB_FIELDS = ["word", "result", "session_id", "phase", "quiz_type", "answer", "expected", "error_type"];
 // 只录词条本身。掌握等级、次数和复习日期由官方脚本决定。
 const VOCAB_ENTRY_FIELDS = ["word", "meaning", "pos", "source"];
-const VOCAB_ENTRY_LIMIT = 500;
 const READING_EXAMS = ["en1", "en2", "待确认"];
 const READING_MODULES = ["阅读", "完型", "新题型", "翻译"];
-const READING_STATUSES = ["未重做", "重做已对", "重做仍错"];
 const CLI_TIMEOUT_MS = 120_000;
 
 export interface CliInvocation {

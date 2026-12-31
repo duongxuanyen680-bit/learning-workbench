@@ -1,5 +1,6 @@
 // 舱 2 前端客户端：只读 GET /api/kaoyan/status、GET /api/kaoyan/model、POST /api/kaoyan/refresh，
 // 以及单向「复制到我的笔记」（只调用舱 1 现有接口，从不写 kaoyan-skills）。
+import type { KaoyanActionId, KaoyanInspect } from "@workbench/desktop-contract";
 import { sortKeyBetween } from "@workbench/domain";
 import { createPage, loadPageBlocks, putBlockDiff, renamePage, trashPage } from "./api";
 
@@ -54,16 +55,7 @@ export type KaoyanStatus =
   | {
       state: "ready";
       binding: KaoyanBinding;
-      inspect: {
-        workspace: string;
-        as_of: string;
-        enabled_subjects: string[];
-        subject_status: Record<string, string>;
-        counts: Record<string, number>;
-        weekly_sheets: number;
-        quality_warnings: string[];
-        input_hash: string;
-      };
+      inspect: KaoyanInspect;
     };
 
 export type KaoyanTask = {
@@ -709,15 +701,6 @@ export async function copyKaoyanItemToNote(source: KaoyanNoteSource): Promise<{ 
 }
 
 // ---------- 受控写回（M3） ----------
-
-type KaoyanActionId =
-  | "vocab-grade"
-  | "vocab-upsert"
-  | "major-feedback"
-  | "reading-redo"
-  | "politics-upsert"
-  | "math-manifest"
-  | "weekly-build";
 
 export type VocabResult = "mastered" | "uncertain" | "missed";
 

@@ -14,7 +14,7 @@
   ],
   "scripts": {
     "build": "npm run typecheck && npm run build -w @workbench/web && npm run build -w @workbench/desktop",
-    "typecheck": "tsc -p packages/domain --noEmit && tsc -p packages/dal --noEmit && tsc -p packages/modules --noEmit && tsc -p packages/local-runtime --noEmit && tsc -p apps/web --noEmit && tsc -p apps/desktop --noEmit && tsc -p worker --noEmit",
+    "typecheck": "tsc -p packages/domain --noEmit && tsc -p packages/desktop-contract --noEmit && tsc -p packages/dal --noEmit && tsc -p packages/modules --noEmit && tsc -p packages/local-runtime --noEmit && tsc -p apps/web --noEmit && tsc -p apps/desktop --noEmit && tsc -p worker --noEmit",
     "desktop": "npm run build -w @workbench/web && npm run build -w @workbench/desktop && npm run start -w @workbench/desktop",
     "test": "node scripts/check-repo-hygiene.mjs && node scripts/check-licenses.mjs && npm run build -w @workbench/web && npm run build -w @workbench/desktop && node --test --test-concurrency=1 test/*.test.mjs",
     "test:unit": "node --test --test-concurrency=1 test/backup-restore.test.mjs test/boundaries.test.mjs test/bundle.test.mjs test/fs-object-store.test.mjs test/http-node.test.mjs test/licenses.test.mjs test/mirror.test.mjs test/repo-hygiene.test.mjs test/review-queue.test.mjs test/safe-writes.test.mjs test/sqlite-d1.test.mjs",

@@ -1,4 +1,6 @@
+import { VOCAB_ENTRY_LIMIT } from "@workbench/desktop-contract";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { desktopBridge } from "./desktop";
 import { QuickSetup } from "./quick-setup";
 import { Activity } from "./activity";
 import { Icon } from "./icon";
@@ -20,34 +22,6 @@ import { currentExamModel, ExamScopeSwitch, useExamScope } from "./kaoyan-scope"
 import { StudyDate, TodayView } from "./kaoyan-today";
 import { normalizeWord, parseVocabLines } from "./kaoyan-vocab-entry";
 import { useThumb } from "./motion";
-
-type Picked = { status: "picked"; path: string } | { status: "cancelled" };
-interface KaoyanConfigPayload {
-  profilePath: string;
-  skillsRoot: string;
-  pythonPath?: string;
-}
-type ConfigLoad =
-  | { kind: "unconfigured" }
-  | { kind: "invalid"; message: string }
-  | { kind: "configured"; config: KaoyanConfigPayload };
-type SaveResult = { status: "saved"; config: KaoyanConfigPayload } | { status: "rejected"; message: string };
-
-interface KaoyanDesktopBridge {
-  pickKaoyanProfile(): Promise<Picked>;
-  pickKaoyanSkillsRoot(): Promise<Picked>;
-  pickKaoyanPython(): Promise<Picked>;
-  getKaoyanConfig(): Promise<ConfigLoad>;
-  previewKaoyanConfig(config: KaoyanConfigPayload): Promise<{ paths: Record<string, string> } | { message: string }>;
-  saveKaoyanConfig(config: KaoyanConfigPayload): Promise<SaveResult>;
-  clearKaoyanConfig(): Promise<{ status: "cleared" }>;
-}
-
-function kaoyanBridge(): KaoyanDesktopBridge | null {
-  const bridge = window.workbenchDesktop as unknown;
-  if (typeof bridge !== "object" || bridge === null || !("pickKaoyanProfile" in bridge)) return null;
-  return bridge as KaoyanDesktopBridge;
-}
 
 const SUBJECTS: Record<string, string> = {
   vocab: "难词", reading: "阅读", writing: "写作", math: "数学", politics: "政治", major: "专业课", weekly: "周练",
@@ -101,7 +75,7 @@ export function useKaoyanData(view: string | null): KaoyanData {
       return;
     }
     void reload();
-    const unsubscribe = window.workbenchDesktop?.onSetupChange?.((result) => {
+    const unsubscribe = desktopBridge()?.onSetupChange((result) => {
       if (result.kaoyan === "connected") void reload();
     });
     return () => {
@@ -161,7 +135,7 @@ export function useKaoyanData(view: string | null): KaoyanData {
 // ---------- 配置引导与设置卡片 ----------
 
 function KaoyanConfigForm({ onSaved }: { onSaved: () => void }) {
-  const bridge = kaoyanBridge();
+  const bridge = desktopBridge();
   const [candidate, setCandidate] = useState<Record<string, string> | null>(null);
   const [changed, setChanged] = useState(false);
   const [profilePath, setProfilePath] = useState("");
@@ -309,6 +283,7 @@ function SetupGuide({ load, onSaved }: { load: Exclude<KaoyanLoad, { kind: "read
     load.kind === "unconfigured"
       ? "连接后即可查看今天的计划和复习任务。首次连接为只读。"
       : load.message;
+  const bridge = desktopBridge();
   return (
     <section className="ky-setup" data-ky-state={load.kind}>
       <h2>{title}</h2>
@@ -318,7 +293,7 @@ function SetupGuide({ load, onSaved }: { load: Exclude<KaoyanLoad, { kind: "read
           重新读取
         </button>
       ) : null}
-      {window.workbenchDesktop?.quickSetup && <QuickSetup bridge={window.workbenchDesktop} />}
+      {bridge && <QuickSetup bridge={bridge} />}
       <details className="settings-more">
         <summary>手动配置</summary>
         <KaoyanConfigForm onSaved={onSaved} />
@@ -328,7 +303,7 @@ function SetupGuide({ load, onSaved }: { load: Exclude<KaoyanLoad, { kind: "read
 }
 
 export function KaoyanSettingsCard() {
-  const bridge = kaoyanBridge();
+  const bridge = desktopBridge();
   const [status, setStatus] = useState<KaoyanStatus | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
@@ -340,7 +315,7 @@ export function KaoyanSettingsCard() {
 
   useEffect(() => {
     void read();
-    return window.workbenchDesktop?.onSetupChange?.(() => { void read(); });
+    return desktopBridge()?.onSetupChange(() => { void read(); });
   }, [read]);
 
   if (!bridge) return null;
@@ -1157,7 +1132,6 @@ const POLITICS_FIELDS: { key: string; label: string; options?: string[]; type?: 
   { key: "evidence_paths", label: "证据路径 evidence_paths" },
 ];
 
-const VOCAB_ENTRY_LIMIT = 500;
 
 function VocabEntryForm({ model, onModel }: { model: KaoyanModel; onModel: (model: KaoyanModel) => void }) {
   const [text, setText] = useState("");
