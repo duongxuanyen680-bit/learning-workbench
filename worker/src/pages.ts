@@ -1,6 +1,5 @@
 import {
   MAX_MARKDOWN_REQUEST_BYTES,
-  fileDisposition,
   parseFavoritePlace,
   parseIdempotencyKey,
   parseInsertTemplate,
@@ -14,30 +13,7 @@ import {
   ValidationError,
   type UserData,
 } from "@workbench/domain";
-import { jsonError, pageSizeOf, parsePathId, readBoundedText, readJson, readJsonOrEmpty } from "./http";
-
-function listQuery(url: URL) {
-  return {
-    cursor: url.searchParams.get("cursor"),
-    pageSize: pageSizeOf(url),
-  };
-}
-
-function missing(): Response {
-  return jsonError(404, "NOT_FOUND", "Not found");
-}
-
-function markdownDisposition(name: string): string {
-  let cleaned = "";
-  for (const char of name) {
-    const code = char.codePointAt(0) ?? 0;
-    if (code !== 0x0d && code !== 0x0a && code !== 0x22) {
-      cleaned += char;
-    }
-  }
-  const encoded = encodeURIComponent(cleaned).replace(/['()*]/g, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
-  return `${fileDisposition("text/markdown")}; filename*=UTF-8''${encoded}`;
-}
+import { contentDisposition, listQuery, notFound, parsePathId, readJson, readJsonOrEmpty } from "./http";
 
 function templateFilter(url: URL): { kind: "page" } | { databaseId: string } {
   const kind = url.searchParams.get("kind");
@@ -63,7 +39,7 @@ export async function routePages(request: Request, url: URL, data: UserData): Pr
       parseTemplateCreate(await readJson(request)),
       parseIdempotencyKey(request.headers.get("Idempotency-Key")),
     );
-    return created ? Response.json(created, { status: 201 }) : missing();
+    return created ? Response.json(created, { status: 201 }) : notFound();
   }
   if (request.method === "GET" && path === "/api/templates") {
     const page = await data.listTemplates(templateFilter(url), listQuery(url));
@@ -80,21 +56,16 @@ export async function routePages(request: Request, url: URL, data: UserData): Pr
       input.templateId === null ? null : parseIdempotencyKey(request.headers.get("Idempotency-Key")),
     );
     if (!created) {
-      return missing();
+      return notFound();
     }
     return Response.json(created, { status: 201 });
   }
   if (request.method === "POST" && path === "/api/pages/import") {
-    const text = await readBoundedText(request, MAX_MARKDOWN_REQUEST_BYTES);
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(text);
-    } catch {
-      throw new ValidationError("Record body must be JSON");
-    }
-    const input = parseMarkdownImport(parsed);
+    const input = parseMarkdownImport(
+      await readJson(request, { limit: MAX_MARKDOWN_REQUEST_BYTES, tooLarge: "Import is too large" }),
+    );
     const created = await data.importMarkdown(input.markdown, input.parentId, parseIdempotencyKey(request.headers.get("Idempotency-Key")));
-    return created ? Response.json(created, { status: 201 }) : missing();
+    return created ? Response.json(created, { status: 201 }) : notFound();
   }
   if (request.method === "GET" && path === "/api/favorites") {
     const page = await data.listFavoritePages(listQuery(url));
@@ -109,32 +80,32 @@ export async function routePages(request: Request, url: URL, data: UserData): Pr
   const duplicate = path.match(/^\/api\/pages\/([^/]+)\/duplicate$/);
   if (duplicate && request.method === "POST") {
     const created = await data.duplicatePage(parsePathId(duplicate[1] ?? ""));
-    return created ? Response.json(created, { status: 201 }) : missing();
+    return created ? Response.json(created, { status: 201 }) : notFound();
   }
 
   const blockRestore = path.match(/^\/api\/trash\/blocks\/([^/]+)\/restore$/);
   if (blockRestore && request.method === "POST") {
     const stored = await data.restoreTrashBlock(parsePathId(blockRestore[1] ?? ""));
-    return stored ? Response.json(stored) : missing();
+    return stored ? Response.json(stored) : notFound();
   }
 
   const blockPurge = path.match(/^\/api\/trash\/blocks\/([^/]+)$/);
   if (blockPurge && request.method === "DELETE") {
     const id = parsePathId(blockPurge[1] ?? "");
     const removed = await data.purgeTrashBlock(id);
-    return removed ? Response.json({ id, deleted: true }) : missing();
+    return removed ? Response.json({ id, deleted: true }) : notFound();
   }
 
   const pageDatabase = path.match(/^\/api\/pages\/([^/]+)\/database$/);
   if (pageDatabase && request.method === "GET") {
     const link = await data.pageDatabaseLink(parsePathId(pageDatabase[1] ?? ""));
-    return link ? Response.json(link) : missing();
+    return link ? Response.json(link) : notFound();
   }
 
   const move = path.match(/^\/api\/pages\/([^/]+)\/move$/);
   if (move && request.method === "POST") {
     const page = await data.movePage(parsePathId(move[1] ?? ""), parsePageMove(await readJson(request)));
-    return page ? Response.json(page) : missing();
+    return page ? Response.json(page) : notFound();
   }
 
   const favorite = path.match(/^\/api\/pages\/([^/]+)\/favorite$/);
@@ -143,25 +114,25 @@ export async function routePages(request: Request, url: URL, data: UserData): Pr
     if (request.method === "POST") {
       const place = parseFavoritePlace(await readJsonOrEmpty(request));
       const page = await data.favoritePage(id, place.beforeId);
-      return page ? Response.json(page) : missing();
+      return page ? Response.json(page) : notFound();
     }
     if (request.method === "DELETE") {
       const page = await data.unfavoritePage(id);
-      return page ? Response.json(page) : missing();
+      return page ? Response.json(page) : notFound();
     }
   }
 
   const restoreSnapshot = path.match(/^\/api\/pages\/([^/]+)\/snapshots\/([^/]+)\/restore$/);
   if (restoreSnapshot && request.method === "POST") {
     const restored = await data.restoreSnapshot(parsePathId(restoreSnapshot[1] ?? ""), parsePathId(restoreSnapshot[2] ?? ""));
-    return restored ? Response.json({ restored: true }) : missing();
+    return restored ? Response.json({ restored: true }) : notFound();
   }
 
   const snapshot = path.match(/^\/api\/pages\/([^/]+)\/snapshots\/([^/]+)$/);
   if (snapshot && request.method === "GET") {
     const stored = await data.getSnapshot(parsePathId(snapshot[1] ?? ""), parsePathId(snapshot[2] ?? ""), listQuery(url));
     if (!stored) {
-      return missing();
+      return notFound();
     }
     return Response.json({
       id: stored.id,
@@ -179,11 +150,11 @@ export async function routePages(request: Request, url: URL, data: UserData): Pr
     const pageId = parsePathId(snapshots[1] ?? "");
     if (request.method === "GET") {
       const page = await data.listSnapshots(pageId, listQuery(url));
-      return page ? Response.json({ snapshots: page.items, nextCursor: page.nextCursor }) : missing();
+      return page ? Response.json({ snapshots: page.items, nextCursor: page.nextCursor }) : notFound();
     }
     if (request.method === "POST") {
       const saved = await data.createSnapshot(pageId, parseSnapshotSource(await readJson(request)));
-      return saved ? Response.json(saved) : missing();
+      return saved ? Response.json(saved) : notFound();
     }
   }
 
@@ -193,13 +164,13 @@ export async function routePages(request: Request, url: URL, data: UserData): Pr
       parsePathId(asTemplate[1] ?? ""),
       parseIdempotencyKey(request.headers.get("Idempotency-Key")),
     );
-    return created ? Response.json(created, { status: 201 }) : missing();
+    return created ? Response.json(created, { status: 201 }) : notFound();
   }
 
   const backlinks = path.match(/^\/api\/pages\/([^/]+)\/backlinks$/);
   if (backlinks && request.method === "GET") {
     const page = await data.listBacklinks(parsePathId(backlinks[1] ?? ""), listQuery(url));
-    return page ? Response.json({ backlinks: page.items, nextCursor: page.nextCursor }) : missing();
+    return page ? Response.json({ backlinks: page.items, nextCursor: page.nextCursor }) : notFound();
   }
 
   const insertTemplate = path.match(/^\/api\/pages\/([^/]+)\/insert-template$/);
@@ -215,19 +186,19 @@ export async function routePages(request: Request, url: URL, data: UserData): Pr
       input.afterBlockId,
       key,
     );
-    return inserted ? Response.json({ blockIds: inserted.blockIds }, { status: 201 }) : missing();
+    return inserted ? Response.json({ blockIds: inserted.blockIds }, { status: 201 }) : notFound();
   }
 
   const markdown = path.match(/^\/api\/pages\/([^/]+)\/markdown$/);
   if (markdown && request.method === "GET") {
     const stored = await data.pageMarkdown(parsePathId(markdown[1] ?? ""));
     if (!stored) {
-      return missing();
+      return notFound();
     }
     return new Response(stored.markdown, {
       headers: {
         "content-type": "text/markdown; charset=utf-8",
-        "content-disposition": markdownDisposition(stored.filename),
+        "content-disposition": contentDisposition("text/markdown", stored.filename),
       },
     });
   }
@@ -237,29 +208,29 @@ export async function routePages(request: Request, url: URL, data: UserData): Pr
     const id = parsePathId(page[1] ?? "");
     if (request.method === "GET") {
       const stored = await data.getPage(id);
-      return stored ? Response.json(stored) : missing();
+      return stored ? Response.json(stored) : notFound();
     }
     if (request.method === "PATCH") {
       const stored = await data.updatePage(id, parsePagePatch(await readJson(request)));
-      return stored ? Response.json(stored) : missing();
+      return stored ? Response.json(stored) : notFound();
     }
     if (request.method === "DELETE") {
       const removed = await data.trashPage(id);
-      return removed ? Response.json({ id, deleted: true }) : missing();
+      return removed ? Response.json({ id, deleted: true }) : notFound();
     }
   }
 
   const restore = path.match(/^\/api\/trash\/([^/]+)\/restore$/);
   if (restore && request.method === "POST") {
     const stored = await data.restorePage(parsePathId(restore[1] ?? ""));
-    return stored ? Response.json(stored) : missing();
+    return stored ? Response.json(stored) : notFound();
   }
 
   const purge = path.match(/^\/api\/trash\/([^/]+)$/);
   if (purge && request.method === "DELETE") {
     const id = parsePathId(purge[1] ?? "");
     const removed = await data.purgePage(id);
-    return removed ? Response.json({ id, deleted: true }) : missing();
+    return removed ? Response.json({ id, deleted: true }) : notFound();
   }
 
   return null;

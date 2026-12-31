@@ -102,3 +102,43 @@ export function declaredNames(source) {
   }
   return names;
 }
+
+/** 包名（含子路径）到入口源文件的绝对路径，以各包 package.json 的 exports 为准。 */
+const packageEntries = new Map(PACKAGE_DIRS.flatMap((dir) => {
+  const manifest = JSON.parse(readFileSync(path.join(root, dir, "package.json"), "utf8"));
+  return Object.entries(manifest.exports ?? {}).map(([key, file]) => [path.posix.join(manifest.name, key), path.join(root, dir, file)]);
+}));
+
+/** 工作区内的导入解析到源文件；第三方包返回 null。 */
+function resolveImport(from, specifier) {
+  if (!specifier.startsWith(".")) {
+    return packageEntries.get(specifier) ?? null;
+  }
+  const target = resolveRelative(from, specifier);
+  if (!target) {
+    throw new Error(`cannot resolve ${specifier} from ${path.relative(root, from)}`);
+  }
+  return target;
+}
+
+/** 从入口出发、编译后仍会加载的全部源文件。`import type` 会被擦除，不计入。 */
+export function runtimeGraph(entry) {
+  const seen = new Set();
+  const queue = [path.join(root, entry)];
+  while (queue.length > 0) {
+    const file = queue.pop();
+    if (seen.has(file)) {
+      continue;
+    }
+    seen.add(file);
+    const ast = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest);
+    for (const statement of ast.statements) {
+      const typeOnly = statement.isTypeOnly || statement.importClause?.isTypeOnly;
+      const target = statement.moduleSpecifier && !typeOnly ? resolveImport(file, statement.moduleSpecifier.text) : null;
+      if (target) {
+        queue.push(target);
+      }
+    }
+  }
+  return [...seen];
+}

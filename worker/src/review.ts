@@ -10,11 +10,7 @@ import {
   presentSubject,
   type UserData,
 } from "@workbench/domain";
-import { jsonError, parsePathId, readJson } from "./http";
-
-function missing(): Response {
-  return jsonError(404, "NOT_FOUND", "Not found");
-}
+import { jsonError, notFound, parsePathId, readJson } from "./http";
 
 export async function routeReview(request: Request, url: URL, data: UserData): Promise<Response | null> {
   const path = url.pathname;
@@ -35,11 +31,11 @@ export async function routeReview(request: Request, url: URL, data: UserData): P
     }
     if (method === "GET") {
       const library = await data.getReviewLibrary();
-      return library ? Response.json(library) : missing();
+      return library ? Response.json(library) : notFound();
     }
     if (method === "PATCH") {
       const library = await data.patchReviewLibrary(parseLibraryPatch(await readJson(request)));
-      return library ? Response.json(library) : missing();
+      return library ? Response.json(library) : notFound();
     }
   }
 
@@ -57,11 +53,11 @@ export async function routeReview(request: Request, url: URL, data: UserData): P
   const subject = path.match(/^\/api\/review\/subjects\/([^/]+)$/);
   if (subject && method === "GET") {
     const stored = await data.getSubject(parsePathId(subject[1] ?? ""));
-    return stored ? Response.json(presentSubject(stored)) : missing();
+    return stored ? Response.json(presentSubject(stored)) : notFound();
   }
   if (subject && method === "PATCH") {
     const stored = await data.patchSubject(parsePathId(subject[1] ?? ""), parseSubjectPatch(await readJson(request)));
-    return stored ? Response.json(presentSubject(stored)) : missing();
+    return stored ? Response.json(presentSubject(stored)) : notFound();
   }
   if (subject && method === "DELETE") {
     const moveTo = url.searchParams.get("moveTo");
@@ -70,7 +66,7 @@ export async function routeReview(request: Request, url: URL, data: UserData): P
     }
     const removed = await data.deleteSubject(parsePathId(subject[1] ?? ""), moveTo === "none");
     if (!removed) {
-      return missing();
+      return notFound();
     }
     if ("itemCount" in removed) {
       return Response.json(
@@ -86,7 +82,7 @@ export async function routeReview(request: Request, url: URL, data: UserData): P
 
   if (path === "/api/review/items" && method === "POST") {
     const created = await data.createReviewItem(parseReviewCreate(await readJson(request)));
-    return created ? Response.json(created, { status: 201 }) : missing();
+    return created ? Response.json(created, { status: 201 }) : notFound();
   }
   if (path === "/api/review/items" && method === "GET") {
     const filter = url.searchParams.get("subject");
@@ -102,35 +98,35 @@ export async function routeReview(request: Request, url: URL, data: UserData): P
   const answer = path.match(/^\/api\/review\/items\/([^/]+)\/answer$/);
   if (answer && method === "POST") {
     const stored = await data.answerReviewItem(parsePathId(answer[1] ?? ""), parseAnswer(await readJson(request)));
-    return stored ? Response.json(stored) : missing();
+    return stored ? Response.json(stored) : notFound();
   }
   const trash = path.match(/^\/api\/review\/items\/([^/]+)\/trash$/);
   if (trash && method === "POST") {
     const stored = await data.trashReviewItem(parsePathId(trash[1] ?? ""));
-    return stored ? Response.json(stored) : missing();
+    return stored ? Response.json(stored) : notFound();
   }
   const restore = path.match(/^\/api\/review\/items\/([^/]+)\/restore$/);
   if (restore && method === "POST") {
     const stored = await data.restoreReviewItem(parsePathId(restore[1] ?? ""));
-    return stored ? Response.json(stored) : missing();
+    return stored ? Response.json(stored) : notFound();
   }
   const rejoin = path.match(/^\/api\/review\/items\/([^/]+)\/rejoin$/);
   if (rejoin && method === "POST") {
     const stored = await data.rejoinReviewItem(parsePathId(rejoin[1] ?? ""));
-    return stored ? Response.json(stored) : missing();
+    return stored ? Response.json(stored) : notFound();
   }
   const item = path.match(/^\/api\/review\/items\/([^/]+)$/);
   if (item && method === "GET") {
     const stored = await data.getReviewItem(parsePathId(item[1] ?? ""));
-    return stored ? Response.json(stored) : missing();
+    return stored ? Response.json(stored) : notFound();
   }
   if (item && method === "PATCH") {
     const stored = await data.patchReviewSubject(parsePathId(item[1] ?? ""), parseReviewSubject(await readJson(request)));
-    return stored ? Response.json(stored) : missing();
+    return stored ? Response.json(stored) : notFound();
   }
   if (item && method === "DELETE") {
     const removed = await data.purgeReviewItem(parsePathId(item[1] ?? ""));
-    return removed ? Response.json({ deleted: true }) : missing();
+    return removed ? Response.json({ deleted: true }) : notFound();
   }
 
   if (path === "/api/review/session" && method === "POST") {
@@ -141,15 +137,15 @@ export async function routeReview(request: Request, url: URL, data: UserData): P
   }
   if (path === "/api/review/queue" && method === "GET") {
     const queue = await data.reviewQueue();
-    return queue ? Response.json(queue) : missing();
+    return queue ? Response.json(queue) : notFound();
   }
   if (path === "/api/review/due" && method === "GET") {
     const due = await data.reviewDue();
-    return due ? Response.json({ items: due }) : missing();
+    return due ? Response.json({ items: due }) : notFound();
   }
   if (path === "/api/review/summary" && method === "GET") {
     const summary = await data.reviewSummary();
-    return summary ? Response.json(summary) : missing();
+    return summary ? Response.json(summary) : notFound();
   }
   if (path === "/api/review/undo" && method === "POST") {
     const body = parseUndo(await readJson(request));

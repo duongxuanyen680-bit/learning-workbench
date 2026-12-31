@@ -24,7 +24,7 @@ const SQL_FILES = [
   "packages/dal/src/pages.ts",
   "packages/local-runtime/src/migrate.ts",
   "packages/local-runtime/src/sqlite-d1.ts",
-  "worker/src/test-identity.ts",
+  "packages/local-runtime/src/test-identity.ts",
 ];
 
 test("包只引用允许的下层包，并在自己的 package.json 里声明", () => {
@@ -39,6 +39,12 @@ test("包只引用允许的下层包，并在自己的 package.json 里声明", 
           problems.push(`${source.file} 不能引用 ${specifier}`);
         } else if (name && declared[name] === undefined) {
           problems.push(`${dir}/package.json 没有声明 ${name}`);
+        }
+        if (specifier.startsWith(".")) {
+          const target = path.relative(root, path.resolve(path.dirname(source.full), specifier)).replaceAll(path.sep, "/");
+          if (!target.startsWith(`${dir}/`)) {
+            problems.push(`${source.file} 用相对路径越过了包边界：${specifier}`);
+          }
         }
       }
     }

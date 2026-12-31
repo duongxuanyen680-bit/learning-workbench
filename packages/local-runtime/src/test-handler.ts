@@ -1,16 +1,15 @@
 import { forUser, purgeExpiredPages } from "@workbench/dal";
 import type { ObjectStore, UserId } from "@workbench/domain";
-import { handle } from "../../../worker/src/handler";
-import { jsonError, mapError, pageSizeOf } from "../../../worker/src/http";
+import { handle, jsonError, listQuery, mapError, notFound } from "@workbench/worker";
+import type { FetchHandler } from "./http-node";
+import { buildReviewSeed } from "./review-seed";
 import {
   dangleReviewSubject,
   ensureTestUser,
   resetReviewFixture,
   resolveTestIdentity,
   resolveTestNow,
-} from "../../../worker/src/test-identity";
-import type { FetchHandler } from "./http-node";
-import { buildReviewSeed } from "./review-seed";
+} from "./test-identity";
 
 const TEST_WORKSPACE = "/api/x-workbench-test-workspace";
 
@@ -25,12 +24,9 @@ async function workspace(request: Request, deps: LocalHandlerDeps, userId: UserI
   const data = forUser(deps.db, userId, deps.objects);
   const databaseId = url.searchParams.get("databaseId");
   if (databaseId !== null) {
-    const page = await data.queryDatabase(databaseId, {
-      cursor: url.searchParams.get("cursor"),
-      pageSize: pageSizeOf(url),
-    });
+    const page = await data.queryDatabase(databaseId, listQuery(url));
     if (!page) {
-      return jsonError(404, "NOT_FOUND", "Not found");
+      return notFound();
     }
     return Response.json({ rows: page.items, nextCursor: page.nextCursor });
   }
@@ -84,7 +80,7 @@ export function createTestHandler(deps: LocalHandlerDeps): FetchHandler {
           return jsonError(400, "VALIDATION_ERROR", "Invalid dangle");
         }
         const ok = await dangleReviewSubject(deps.db, userId, itemId, subjectId);
-        return ok ? Response.json({ dangled: true }) : jsonError(404, "NOT_FOUND", "Not found");
+        return ok ? Response.json({ dangled: true }) : notFound();
       }
       if (pathname === TEST_WORKSPACE) {
         return await workspace(request, deps, userId);

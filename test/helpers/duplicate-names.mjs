@@ -58,8 +58,6 @@ export const DUPLICATE_NAMES = {
   isRecord: "待收敛",
   jsonError: "待收敛",
   linkedDatabaseId: "待收敛",
-  listQuery: "待收敛",
-  missing: "待收敛",
   notFound: "待收敛",
   num: "待收敛",
   optionName: "待收敛",

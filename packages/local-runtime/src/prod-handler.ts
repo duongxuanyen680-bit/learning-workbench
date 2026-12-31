@@ -1,6 +1,6 @@
 import { forUser, purgeExpiredPages } from "@workbench/dal";
-import { handle } from "../../../worker/src/handler";
-import { resolveIdentity } from "../../../worker/src/identity";
+import { DEFAULT_USER_ID } from "@workbench/domain";
+import { handle } from "@workbench/worker";
 import type { FetchHandler } from "./http-node";
 import type { LocalHandlerDeps } from "./test-handler";
 
@@ -12,12 +12,11 @@ export interface ProdHandler {
 export function createProdHandler(deps: LocalHandlerDeps): ProdHandler {
   return {
     async fetch(request: Request): Promise<Response> {
-      const userId = resolveIdentity(request);
       return handle(
         request,
         deps.assets,
-        userId,
-        forUser(deps.db, userId, deps.objects),
+        DEFAULT_USER_ID,
+        forUser(deps.db, DEFAULT_USER_ID, deps.objects),
         deps.objects,
         { localAtomic: true },
       );

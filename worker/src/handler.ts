@@ -14,17 +14,9 @@ import { manifestById, registry } from "@workbench/modules";
 import { routeBlocks } from "./blocks";
 import { routeDatabases } from "./databases";
 import { routeFiles } from "./files";
-import { jsonError, mapError, pageSizeOf, parsePathId, readJson } from "./http";
+import { listQuery, mapError, notFound, parsePathId, readJson } from "./http";
 import { routePages } from "./pages";
 import { routeReview } from "./review";
-
-const PLANNED = [
-  /^\/api\/auth\/register$/,
-  /^\/api\/auth\/login$/,
-  /^\/api\/auth\/logout$/,
-  /^\/api\/account\/delete$/,
-  /^\/api\/layout$/,
-];
 
 function readAccent(value: unknown) {
   if (typeof value !== "object" || value === null || Array.isArray(value) || !("accent" in value)) {
@@ -44,9 +36,6 @@ export async function handle(
   const url = new URL(request.url);
   const path = url.pathname;
   try {
-    if (PLANNED.some((pattern) => pattern.test(path))) {
-      return jsonError(404, "NOT_FOUND", "Not found");
-    }
     if (request.method === "POST" && path === "/api/account/export") {
       const includeFiles = parseWorkspaceExport(await readJson(request));
       const parts = await data.exportWorkspace(includeFiles);
@@ -87,10 +76,7 @@ export async function handle(
     }
     if (request.method === "GET" && path === "/api/changes") {
       const since = parseChangesSince(url.searchParams.get("since"));
-      const page = await data.listChanges(since, {
-        cursor: url.searchParams.get("cursor"),
-        pageSize: pageSizeOf(url),
-      });
+      const page = await data.listChanges(since, listQuery(url));
       return Response.json({ changes: page.items, nextCursor: page.nextCursor });
     }
     if (path === "/api/preferences") {
@@ -121,7 +107,7 @@ export async function handle(
     if (enable && request.method === "POST") {
       const manifest = manifestById(enable[1] ?? "");
       if (!manifest) {
-        return jsonError(404, "NOT_FOUND", "Not found");
+        return notFound();
       }
       const status = await data.enable(manifest.id, manifest.version);
       return Response.json({ id: manifest.id, status });
@@ -131,7 +117,7 @@ export async function handle(
     if (disable && request.method === "POST") {
       const manifest = manifestById(disable[1] ?? "");
       if (!manifest) {
-        return jsonError(404, "NOT_FOUND", "Not found");
+        return notFound();
       }
       const status = await data.disable(manifest.id);
       return Response.json({ id: manifest.id, status });
@@ -141,25 +127,22 @@ export async function handle(
     if (records) {
       const manifest = manifestById(records[1] ?? "");
       if (!manifest) {
-        return jsonError(404, "NOT_FOUND", "Not found");
+        return notFound();
       }
       const handleRecords = data.records(manifest.id);
       const recordId = records[2];
       if (request.method === "GET" && recordId === undefined) {
-        const page = await handleRecords.list({
-          cursor: url.searchParams.get("cursor"),
-          pageSize: pageSizeOf(url),
-        });
+        const page = await handleRecords.list(listQuery(url));
         return Response.json({ records: page.items, nextCursor: page.nextCursor });
       }
       if (recordId === undefined) {
-        return jsonError(404, "NOT_FOUND", "Not found");
+        return notFound();
       }
       const id = parsePathId(recordId);
       if (request.method === "GET") {
         const record = await handleRecords.get(id);
         if (!record) {
-          return jsonError(404, "NOT_FOUND", "Not found");
+          return notFound();
         }
         return Response.json(record);
       }
@@ -173,33 +156,20 @@ export async function handle(
       if (request.method === "DELETE") {
         const removed = await handleRecords.remove(id);
         if (!removed) {
-          return jsonError(404, "NOT_FOUND", "Not found");
+          return notFound();
         }
         return Response.json({ id, deleted: true });
       }
     }
 
-    const review = await routeReview(request, url, data);
-    if (review) {
-      return review;
-    }
-    const databases = await routeDatabases(request, url, data);
-    if (databases) {
-      return databases;
-    }
-    const files = await routeFiles(request, url, userId, data, objects);
-    if (files) {
-      return files;
-    }
-    const blocks = await routeBlocks(request, url, data, options.localAtomic);
-    if (blocks) {
-      return blocks;
-    }
-    const pages = await routePages(request, url, data);
-    if (pages) {
-      return pages;
-    }
-    return jsonError(404, "NOT_FOUND", "Not found");
+    return (
+      (await routeReview(request, url, data)) ??
+      (await routeDatabases(request, url, data)) ??
+      (await routeFiles(request, url, userId, data, objects)) ??
+      (await routeBlocks(request, url, data, options.localAtomic)) ??
+      (await routePages(request, url, data)) ??
+      notFound()
+    );
   } catch (error) {
     return mapError(error);
   }

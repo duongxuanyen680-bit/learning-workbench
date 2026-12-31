@@ -9,25 +9,13 @@ import {
   parseRowCreate,
   type UserData,
 } from "@workbench/domain";
-import { jsonError, pageSizeOf, parsePathId, readBoundedText, readJson } from "./http";
-
-function missing(): Response {
-  return jsonError(404, "NOT_FOUND", "Not found");
-}
-
-function listQuery(url: URL) {
-  return {
-    cursor: url.searchParams.get("cursor"),
-    pageSize: pageSizeOf(url),
-    unfiltered: url.searchParams.get("unfiltered") === "1",
-  };
-}
+import { listQuery, notFound, parsePathId, readJson, readText } from "./http";
 
 export async function routeDatabases(request: Request, url: URL, data: UserData): Promise<Response | null> {
   const path = url.pathname;
   if (request.method === "POST" && path === "/api/databases") {
     const created = await data.createDatabase(parseDatabaseCreate(await readJson(request)));
-    return created ? Response.json(created, { status: 201 }) : missing();
+    return created ? Response.json(created, { status: 201 }) : notFound();
   }
   if (request.method === "GET" && path === "/api/databases") {
     const page = await data.listVisibleDatabases(listQuery(url));
@@ -37,7 +25,7 @@ export async function routeDatabases(request: Request, url: URL, data: UserData)
   const view = path.match(/^\/api\/databases\/([^/]+)\/view$/);
   if (view && request.method === "PUT") {
     const stored = await data.replaceDatabaseView(parsePathId(view[1] ?? ""), await readJson(request));
-    return stored ? Response.json(stored) : missing();
+    return stored ? Response.json(stored) : notFound();
   }
 
   const properties = path.match(/^\/api\/databases\/([^/]+)\/properties$/);
@@ -46,7 +34,7 @@ export async function routeDatabases(request: Request, url: URL, data: UserData)
       parsePathId(properties[1] ?? ""),
       parsePropertyCreate(await readJson(request)),
     );
-    return created ? Response.json(created, { status: 201 }) : missing();
+    return created ? Response.json(created, { status: 201 }) : notFound();
   }
 
   const property = path.match(/^\/api\/databases\/([^/]+)\/properties\/([^/]+)$/);
@@ -57,14 +45,14 @@ export async function routeDatabases(request: Request, url: URL, data: UserData)
       const current = await data.getDatabase(databaseId);
       const stored = current?.properties.find((item) => item.id === propertyId);
       if (!current || !stored) {
-        return missing();
+        return notFound();
       }
       const updated = await data.updateDatabaseProperty(databaseId, propertyId, parsePropertyPatch(stored.type, await readJson(request)));
-      return updated ? Response.json(updated) : missing();
+      return updated ? Response.json(updated) : notFound();
     }
     if (request.method === "DELETE") {
       const removed = await data.deleteDatabaseProperty(databaseId, propertyId);
-      return removed ? Response.json({ id: propertyId, deleted: true }) : missing();
+      return removed ? Response.json({ id: propertyId, deleted: true }) : notFound();
     }
   }
 
@@ -75,7 +63,7 @@ export async function routeDatabases(request: Request, url: URL, data: UserData)
       parsePathId(cells[2] ?? ""),
       parseCellRequest(await readJson(request)),
     );
-    return row ? Response.json(row) : missing();
+    return row ? Response.json(row) : notFound();
   }
 
   const row = path.match(/^\/api\/databases\/([^/]+)\/rows\/([^/]+)$/);
@@ -83,15 +71,18 @@ export async function routeDatabases(request: Request, url: URL, data: UserData)
     const databaseId = parsePathId(row[1] ?? "");
     const pageId = parsePathId(row[2] ?? "");
     const removed = await data.trashDatabaseRow(databaseId, pageId);
-    return removed ? Response.json({ id: pageId, deleted: true }) : missing();
+    return removed ? Response.json({ id: pageId, deleted: true }) : notFound();
   }
 
   const rows = path.match(/^\/api\/databases\/([^/]+)\/rows$/);
   if (rows) {
     const databaseId = parsePathId(rows[1] ?? "");
     if (request.method === "GET") {
-      const page = await data.queryDatabase(databaseId, listQuery(url));
-      return page ? Response.json({ rows: page.items, nextCursor: page.nextCursor }) : missing();
+      const page = await data.queryDatabase(databaseId, {
+        ...listQuery(url),
+        unfiltered: url.searchParams.get("unfiltered") === "1",
+      });
+      return page ? Response.json({ rows: page.items, nextCursor: page.nextCursor }) : notFound();
     }
     if (request.method === "POST") {
       const row = parseRowCreate(await readJson(request));
@@ -101,7 +92,7 @@ export async function routeDatabases(request: Request, url: URL, data: UserData)
         parseIdempotencyKey(request.headers.get("Idempotency-Key")),
         row.templateId,
       );
-      return created ? Response.json(created, { status: 201 }) : missing();
+      return created ? Response.json(created, { status: 201 }) : notFound();
     }
   }
 
@@ -111,7 +102,7 @@ export async function routeDatabases(request: Request, url: URL, data: UserData)
     if (request.method === "GET") {
       const stored = await data.databaseCsv(databaseId);
       if (!stored) {
-        return missing();
+        return notFound();
       }
       return new Response(stored.csv, {
         headers: {
@@ -129,16 +120,16 @@ export async function routeDatabases(request: Request, url: URL, data: UserData)
       if (key === null) {
         throw new ValidationError("Idempotency key is required");
       }
-      const text = await readBoundedText(request, MAX_IMPORT_TEXT_BYTES);
+      const text = await readText(request, MAX_IMPORT_TEXT_BYTES, "Import is too large");
       const stored = await data.importDatabaseCsv(databaseId, text, key);
-      return stored ? Response.json({ rowIds: stored.rowIds }, { status: 201 }) : missing();
+      return stored ? Response.json({ rowIds: stored.rowIds }, { status: 201 }) : notFound();
     }
   }
 
   const database = path.match(/^\/api\/databases\/([^/]+)$/);
   if (database && request.method === "GET") {
     const stored = await data.getDatabase(parsePathId(database[1] ?? ""));
-    return stored ? Response.json(stored) : missing();
+    return stored ? Response.json(stored) : notFound();
   }
 
   return null;
