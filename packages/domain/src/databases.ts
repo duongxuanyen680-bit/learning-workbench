@@ -396,7 +396,7 @@ function parseFiniteNumber(value: unknown): number {
   return value;
 }
 
-function storedJson(value: unknown): string {
+function limitedJson(value: unknown): string {
   const json = JSON.stringify(value);
   if (json === undefined || utf8ByteLength(json) > MAX_VALUE_JSON_BYTES) {
     invalid("Invalid property value");
@@ -629,7 +629,7 @@ export function encodeCell(property: DatabaseProperty, value: unknown): EncodedC
       if (length < 1 || length > MAX_TEXT_VALUE) {
         invalid("Invalid property value");
       }
-      return { clear: false, json: storedJson(text), fileId: null };
+      return { clear: false, json: limitedJson(text), fileId: null };
     }
     if (property.type === "url") {
       if (codePointLength(value) > MAX_URL_LENGTH || hasControlCharacter(value)) {
@@ -644,7 +644,7 @@ export function encodeCell(property: DatabaseProperty, value: unknown): EncodedC
       if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || parsed.username !== "" || parsed.password !== "") {
         invalid("Invalid property value");
       }
-      return { clear: false, json: storedJson(value), fileId: null };
+      return { clear: false, json: limitedJson(value), fileId: null };
     }
     if (property.type === "email") {
       if (codePointLength(value) > MAX_EMAIL_LENGTH || /\s/.test(value)) {
@@ -654,30 +654,30 @@ export function encodeCell(property: DatabaseProperty, value: unknown): EncodedC
       if (parts.length !== 2 || parts[0] === "" || parts[1] === "") {
         invalid("Invalid property value");
       }
-      return { clear: false, json: storedJson(value), fileId: null };
+      return { clear: false, json: limitedJson(value), fileId: null };
     }
     if (codePointLength(value) < 1 || codePointLength(value) > MAX_PHONE_LENGTH || !PHONE_PATTERN.test(value)) {
       invalid("Invalid property value");
     }
-    return { clear: false, json: storedJson(value), fileId: null };
+    return { clear: false, json: limitedJson(value), fileId: null };
   }
   if (property.type === "number") {
-    return { clear: false, json: storedJson(parseFiniteNumber(value)), fileId: null };
+    return { clear: false, json: limitedJson(parseFiniteNumber(value)), fileId: null };
   }
   if (property.type === "date") {
-    return { clear: false, json: storedJson(parseDate(value)), fileId: null };
+    return { clear: false, json: limitedJson(parseDate(value)), fileId: null };
   }
   if (property.type === "checkbox") {
     if (typeof value !== "boolean") {
       invalid("Invalid property value");
     }
-    return { clear: false, json: storedJson(value), fileId: null };
+    return { clear: false, json: limitedJson(value), fileId: null };
   }
   if (property.type === "select" || property.type === "status") {
     if (typeof value !== "string" || !optionIdOk(property.options, value)) {
       invalid("Invalid property value");
     }
-    return { clear: false, json: storedJson(value), fileId: null };
+    return { clear: false, json: limitedJson(value), fileId: null };
   }
   if (property.type === "multi_select") {
     if (!Array.isArray(value) || value.length > MAX_OPTIONS) {
@@ -695,7 +695,7 @@ export function encodeCell(property: DatabaseProperty, value: unknown): EncodedC
       seen.add(item);
       ids.push(item);
     }
-    return { clear: false, json: storedJson(ids), fileId: null };
+    return { clear: false, json: limitedJson(ids), fileId: null };
   }
   if (property.type === "relation") {
     if (!Array.isArray(value) || value.length > MAX_RELATION_LINKS) {
@@ -713,10 +713,10 @@ export function encodeCell(property: DatabaseProperty, value: unknown): EncodedC
       seen.add(item);
       ids.push(item);
     }
-    return { clear: false, json: storedJson(ids), fileId: null };
+    return { clear: false, json: limitedJson(ids), fileId: null };
   }
   const fileId = parseRowId(value);
-  return { clear: false, json: storedJson({ fileId }), fileId };
+  return { clear: false, json: limitedJson({ fileId }), fileId };
 }
 
 function filterValue(kind: ValueKind, value: unknown, property: DatabaseProperty): string | number | boolean {
@@ -1251,8 +1251,8 @@ export function cellFromJson(type: PropertyType, valueJson: string): CellValue |
   }
 }
 
-function optionName(property: DatabaseProperty, id: string): string {
-  return property.options.find((option) => option.id === id)?.name ?? id;
+export function propertyOption(property: DatabaseProperty, id: unknown): PublicOption | undefined {
+  return property.options.find((option) => option.id === id);
 }
 
 function isEmpty(row: LoadedRow, property: DatabaseProperty): boolean {
@@ -1320,7 +1320,7 @@ function utcDay(ms: number): string {
   return new Date(ms).toISOString().slice(0, 10);
 }
 
-function dayOf(row: LoadedRow, property: DatabaseProperty): string | null {
+function rowDay(row: LoadedRow, property: DatabaseProperty): string | null {
   if (property.type === "created_time") {
     return utcDay(row.createdAtMs);
   }
@@ -1360,7 +1360,7 @@ function matches(
     return checked(row, property) === filter.value;
   }
   if (kind === "date") {
-    const day = dayOf(row, property);
+    const day = rowDay(row, property);
     if (day === null || typeof filter.value !== "string") {
       return false;
     }
@@ -1466,10 +1466,10 @@ function sortToken(row: LoadedRow, property: DatabaseProperty, computed?: Readon
     return { empty: false, kind: "text", text: cell.kind === "text" ? cell.text : cell.date };
   }
   if (cell.kind === "option") {
-    return { empty: false, kind: "text", text: optionName(property, cell.optionId) };
+    return { empty: false, kind: "text", text: propertyOption(property, cell.optionId)?.name ?? cell.optionId };
   }
   if (cell.kind === "options") {
-    return { empty: false, kind: "text", text: cell.optionIds.map((id) => optionName(property, id)).join(",") };
+    return { empty: false, kind: "text", text: cell.optionIds.map((id) => propertyOption(property, id)?.name ?? id).join(",") };
   }
   if (cell.kind === "file") {
     return { empty: false, kind: "text", text: cell.name ?? cell.fileId };

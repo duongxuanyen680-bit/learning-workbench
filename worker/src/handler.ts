@@ -19,7 +19,7 @@ import { listQuery, mapError, notFound, parsePathId, readJson } from "./http";
 import { routePages } from "./pages";
 import { routeReview } from "./review";
 
-function readAccent(value: unknown) {
+function accentFrom(value: unknown) {
   if (!isRecord(value) || !("accent" in value)) {
     throw new ValidationError("Accent must be #rrggbb");
   }
@@ -85,7 +85,7 @@ export async function handle(
         return Response.json(await data.preference());
       }
       if (request.method === "PUT") {
-        return Response.json(await data.setAccent(readAccent(await readJson(request))));
+        return Response.json(await data.setAccent(accentFrom(await readJson(request))));
       }
       if (request.method === "DELETE") {
         return Response.json(await data.setAccent(null));

@@ -1,5 +1,6 @@
 import { READING_STATUSES } from "@workbench/desktop-contract";
 import { Icon } from "./icon";
+import { pageHref } from "./nav";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { lockKaoyanModel, postKaoyanAction, type VocabResult } from "./api/kaoyan";
 import type { KaoyanItem, KaoyanModel } from "./api/kaoyan-model";
@@ -500,7 +501,7 @@ function DrawerContent({ entry, onClose, write, guided, onBusy, busy,
         </div>
         {copy.kind === "done" ? (
           <p role="status" data-ky-copy-done>
-            已复制到我的笔记 <a href={"#/library/" + encodeURIComponent(copy.id)} onClick={(event) => {
+            已复制到我的笔记 <a href={pageHref(copy.id)} onClick={(event) => {
               if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
               event.preventDefault();
               onOpenNote(event.currentTarget.hash);

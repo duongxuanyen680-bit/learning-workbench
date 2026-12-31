@@ -1,17 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Icon } from "./icon";
+import { Icon, type IconId } from "./icon";
 import { useSheet } from "./motion";
-import { desktopLabel, hrefFor, pages, personalPages, studyPages } from "./nav";
+import { desktopLabel, fileHref, hrefFor, pageHref, pages, personalPages, studyPages } from "./nav";
 import { searchWorkbench } from "./api/search";
 import type { SearchHit } from "@workbench/domain";
 import { PDF_TEXT_INDEXED } from "./pdf-text";
 
 function resultHref(hit: SearchHit): string {
   if (hit.kind === "file") {
-    return `#/files/${encodeURIComponent(hit.id)}`;
+    return fileHref(hit.id);
   }
   const pageId = hit.pageId ?? (hit.kind === "page" ? hit.id : "");
-  return pageId ? `#/library/${encodeURIComponent(pageId)}` : "#/library";
+  return pageId ? pageHref(pageId) : "#/library";
 }
 
 function resultLabel(hit: SearchHit): string {
@@ -40,7 +40,9 @@ function foldPageHits(hits: readonly SearchHit[]): SearchHit[] {
   });
 }
 
-const destinations = [...studyPages, ...personalPages, "subjects", "trash", "settings"].flatMap((id) => {
+type SearchEntry = { href: string; label: string; icon: IconId; snippet: string; kind: "跳转" | "文件" | "笔记" };
+
+const destinations: SearchEntry[] = ([...studyPages, ...personalPages, "subjects", "trash", "settings"] as const).flatMap((id): SearchEntry[] => {
   const page = pages.find((candidate) => candidate.id === id);
   return page ? [{ href: hrefFor(page), label: desktopLabel(page), icon: id, snippet: "", kind: "跳转" }] : [];
 });
@@ -104,7 +106,7 @@ function SearchDialog({ desktop, back, onClose }: { desktop: boolean; back: HTML
   const shortcuts = desktop ? destinations.filter((item) => needle
     ? item.label.toLocaleLowerCase().includes(needle)
     : item.icon !== "subjects" && item.icon !== "trash" && item.icon !== "settings") : [];
-  const results = foldPageHits(hits).map((hit) => ({
+  const results = foldPageHits(hits).map((hit): SearchEntry => ({
     href: resultHref(hit), label: resultLabel(hit), snippet: hit.snippet,
     icon: hit.kind === "file" ? "files" : "page", kind: hit.kind === "file" ? "文件" : "笔记",
   }));

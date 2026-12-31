@@ -1,4 +1,7 @@
 import { desktopBridge } from "./desktop";
+import { downloadText } from "./download";
+import { localStore } from "./local-store";
+
 type Participant = {
   pending(): boolean;
   flush(): Promise<boolean>;
@@ -46,18 +49,10 @@ export interface Draft<T> {
   value: T;
 }
 
-let storage: Promise<IDBDatabase> | undefined;
-function database() {
-  return storage ??= new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open("workbench-editor", 1);
-    request.onupgradeneeded = () => request.result.createObjectStore("drafts", { keyPath: "key" });
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
-  });
-}
+const openDrafts = localStore("workbench-editor", "drafts", { keyPath: "key" });
 
 async function transaction<T>(mode: IDBTransactionMode, action: (store: IDBObjectStore) => IDBRequest<T>) {
-  const db = await database();
+  const db = await openDrafts();
   return new Promise<T>((resolve, reject) => {
     const tx = db.transaction("drafts", mode, { durability: "strict" });
     const request = action(tx.objectStore("drafts"));
@@ -128,10 +123,5 @@ export async function removeDraft(key: string, expected?: Draft<unknown>) {
 }
 
 export function downloadDraft(page: string, value: unknown) {
-  const url = URL.createObjectURL(new Blob([JSON.stringify(value, null, 2)], { type: "application/json" }));
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = `草稿-${page}.json`;
-  link.click();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  downloadText(`草稿-${page}.json`, JSON.stringify(value, null, 2), "application/json");
 }

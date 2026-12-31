@@ -1,5 +1,5 @@
 import { fileBlockProps, isFileBlockType } from "./files";
-import { REFUSALS, ConflictError, ValidationError } from "./errors";
+import { ConflictError, REFUSALS, ValidationError } from "./errors";
 import { parseRowId } from "./ids";
 import { isSortKey } from "./sort-key";
 import { MAX_RECORD_JSON_BYTES, isRecord, readRecord, utf8ByteLength } from "./values";

@@ -1,5 +1,5 @@
 import { SchemeContext } from "./appearance";
-import { BLOCK_TYPES, MAX_LOCAL_BLOCK_OPS, MAX_RECORD_JSON_BYTES, REFUSALS, ROW_ID_PATTERN, sortKeyBetween, type LivePage, type PageBlock } from "@workbench/domain";
+import { BLOCK_TYPES, MAX_LOCAL_BLOCK_OPS, MAX_RECORD_JSON_BYTES, REFUSALS, ROW_ID_PATTERN, isFileBlockType, siblingsOf, sortKeyBetween, type FileBlockType, type LivePage, type PageBlock, type PlacedBlock } from "@workbench/domain";
 import {
   BlockNoteSchema,
   createExtension,
@@ -29,11 +29,11 @@ import {
   type SideMenuProps,
 } from "@blocknote/react";
 import { BlockNoteView } from "@blocknote/ariakit";
-import katex from "katex";
 import { redoDepth, undoDepth } from "prosemirror-history";
 import { Plugin, PluginKey, TextSelection } from "prosemirror-state";
 import { Component, createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type ReactNode } from "react";
-import { loadPageBlocks, putBlockDiff } from "./api/blocks";
+import { loadPageBlocks, putBlockDiff, type BlockChanges } from "./api/blocks";
+import { mathHtml } from "./math";
 import { createDatabase } from "./api/databases";
 import { ApiError } from "./api/http";
 import { createSnapshot } from "./api/snapshots";
@@ -43,7 +43,7 @@ import { bindEditorSession, BlockDragHandle, duplicateBlock, EditorPageContext, 
 import { DatabaseTable } from "./database-table";
 import { StoredFileBlock } from "./file-block";
 import { pageLabel } from "./page-tree";
-import { filesFromTransfer, UploadJobList, useUploadQueue, type FileBlockType, type ReadyUpload } from "./uploads";
+import { fileAccept, filesFromTransfer, UploadJobList, useUploadQueue, type ReadyUpload } from "./uploads";
 
 const UNREADABLE = "这一页有一块读不出来，没有打开编辑器，也没有保存。";
 const OFFLINE = "没能保存正文。这段还在页面上，恢复网络后再试。";
@@ -70,12 +70,6 @@ const INLINE_TYPES = new Set([
 ]);
 const PLAIN_TYPES = new Set(["codeBlock", "mathBlock"]);
 const NONE_TYPES = new Set(["divider", "databaseBlock", "columnList", "column"]);
-const FILE_TYPES = new Set(["imageBlock", "fileBlock", "pdfBlock"]);
-const FILE_ACCEPT: Record<FileBlockType, string> = {
-  imageBlock: ".png,.jpg,.jpeg,.gif,.webp,image/png,image/jpeg,image/gif,image/webp",
-  pdfBlock: ".pdf,application/pdf",
-  fileBlock: ".png,.jpg,.jpeg,.gif,.webp,.pdf,.docx,.pptx,.xlsx,.md,.markdown,.txt",
-};
 const STYLE_KEYS = new Set(["bold", "italic", "underline", "strike", "code"]);
 const SLASH_KEYS = new Set([
   "paragraph",
@@ -102,42 +96,20 @@ type EditorNode = {
   children?: EditorNode[];
 };
 
-type Snap = {
-  id: string;
-  parentBlockId: string | null;
-  sortKey: string;
-  type: string;
-  props: Record<string, unknown>;
-  content: unknown;
-  version: number | null;
-  loaded: boolean;
-};
+type Snap = PlacedBlock & { version: number | null; loaded: boolean };
 
-function renderMath(source: string, displayMode: boolean): { html: string } | { error: true } | { empty: true } {
+type RenderedMath = { html: string } | { error: true } | { empty: true };
+
+function renderFormula(source: string, displayMode: boolean): RenderedMath {
   if (source.trim() === "") {
     return { empty: true };
   }
-  if (source.length > FORMULA_CAP) {
-    return { error: true };
-  }
-  try {
-    return {
-      html: katex.renderToString(source, {
-        throwOnError: true,
-        displayMode,
-        trust: false,
-        maxExpand: 100,
-        maxSize: 10,
-        output: "htmlAndMathml",
-      }),
-    };
-  } catch {
-    return { error: true };
-  }
+  const html = source.length > FORMULA_CAP ? null : mathHtml(source, displayMode);
+  return html === null ? { error: true } : { html };
 }
 
 function MathHtml({ source, displayMode }: { source: string; displayMode: boolean }) {
-  const rendered = renderMath(source, displayMode);
+  const rendered = renderFormula(source, displayMode);
   if (!("html" in rendered)) {
     return null;
   }
@@ -161,7 +133,7 @@ function MathInlineView(props: {
   const [draft, setDraft] = useState(formula);
   const inputRef = useRef<HTMLInputElement>(null);
   const done = useRef(false);
-  const rendered = renderMath(formula, false);
+  const rendered = renderFormula(formula, false);
 
   useLayoutEffect(() => {
     if (editing) {
@@ -261,7 +233,7 @@ const mathBlockSpec = createReactBlockSpec(
     meta: { hasPreview: true },
     render: (props) => {
       const source = plainToString(props.block.content);
-      const rendered = renderMath(source, true);
+      const rendered = renderFormula(source, true);
       return (
         <SourceBlockWithPreview
           block={props.block}
@@ -702,7 +674,7 @@ function storedProps(type: string, props: Record<string, unknown>): Record<strin
   if (type === "databaseBlock") {
     return { databaseId: typeof props.databaseId === "string" ? props.databaseId : "" };
   }
-  if (!FILE_TYPES.has(type)) {
+  if (!isFileBlockType(type)) {
     return props;
   }
   return {
@@ -716,7 +688,7 @@ function canonicalContent(type: string, content: unknown): unknown {
   if (PLAIN_TYPES.has(type)) {
     return plainToString(content);
   }
-  if (NONE_TYPES.has(type) || FILE_TYPES.has(type)) {
+  if (NONE_TYPES.has(type) || isFileBlockType(type)) {
     return null;
   }
   if (INLINE_TYPES.has(type)) {
@@ -795,7 +767,7 @@ function contentShapeOk(block: PageBlock): boolean {
   if (NONE_TYPES.has(block.type)) {
     return block.content == null;
   }
-  if (FILE_TYPES.has(block.type)) {
+  if (isFileBlockType(block.type)) {
     if (block.content != null) {
       return false;
     }
@@ -964,18 +936,10 @@ function userEdited(saved: Snap, row: Snap): boolean {
 }
 
 function orderServer(blocks: readonly PageBlock[]): PageBlock[] {
-  const groups = new Map<string | null, PageBlock[]>();
-  for (const block of blocks) {
-    const list = groups.get(block.parentBlockId) ?? [];
-    list.push(block);
-    groups.set(block.parentBlockId, list);
-  }
-  for (const list of groups.values()) {
-    list.sort((a, b) => (a.sortKey < b.sortKey ? -1 : a.sortKey > b.sortKey ? 1 : a.id < b.id ? -1 : 1));
-  }
+  const childrenOf = siblingsOf(blocks);
   const out: PageBlock[] = [];
   function walk(parent: string | null) {
-    for (const block of groups.get(parent) ?? []) {
+    for (const block of childrenOf(parent)) {
       out.push(block);
       walk(block.id);
     }
@@ -1014,18 +978,8 @@ function sameVisible(server: readonly PageBlock[], local: readonly Snap[]): bool
   return true;
 }
 
-type DiffRow = {
-  id: string;
-  parentBlockId: string | null;
-  sortKey: string;
-  type: string;
-  props: Record<string, unknown>;
-  content: unknown;
-  baseVersion: number | null;
-};
-
-function diffRows(current: readonly Snap[], previous: ReadonlyMap<string, Snap>): { upserts: DiffRow[]; deletes: { id: string; baseVersion: number }[] } {
-  const upserts: DiffRow[] = [];
+function diffRows(current: readonly Snap[], previous: ReadonlyMap<string, Snap>): BlockChanges {
+  const upserts: BlockChanges["upserts"] = [];
   const seen = new Set<string>();
   for (const row of current) {
     seen.add(row.id);
@@ -1044,7 +998,7 @@ function diffRows(current: readonly Snap[], previous: ReadonlyMap<string, Snap>)
       baseVersion: prev?.version ?? null,
     });
   }
-  const deletes: { id: string; baseVersion: number }[] = [];
+  const deletes: BlockChanges["deletes"] = [];
   for (const [id, prev] of previous) {
     if (prev.loaded && !seen.has(id) && prev.version !== null) {
       deletes.push({ id, baseVersion: prev.version });
@@ -1058,20 +1012,12 @@ function recordBytes(props: unknown, content: unknown): number {
 }
 
 function toInitial(blocks: readonly PageBlock[]): EditorNode[] {
-  const groups = new Map<string | null, PageBlock[]>();
-  for (const block of blocks) {
-    const list = groups.get(block.parentBlockId) ?? [];
-    list.push(block);
-    groups.set(block.parentBlockId, list);
-  }
-  for (const list of groups.values()) {
-    list.sort((a, b) => (a.sortKey < b.sortKey ? -1 : a.sortKey > b.sortKey ? 1 : a.id < b.id ? -1 : 1));
-  }
+  const childrenOf = siblingsOf(blocks);
   function contentOf(block: PageBlock): unknown {
     if (PLAIN_TYPES.has(block.type)) {
       return plainToString(block.content);
     }
-    if (NONE_TYPES.has(block.type) || FILE_TYPES.has(block.type)) {
+    if (NONE_TYPES.has(block.type) || isFileBlockType(block.type)) {
       return undefined;
     }
     if (block.content == null && INLINE_TYPES.has(block.type)) {
@@ -1080,7 +1026,7 @@ function toInitial(blocks: readonly PageBlock[]): EditorNode[] {
     return block.content;
   }
   function walk(parent: string | null): EditorNode[] {
-    return (groups.get(parent) ?? []).map((block) => {
+    return childrenOf(parent).map((block) => {
       const node: EditorNode = {
         id: block.id,
         type: block.type,
@@ -1559,7 +1505,7 @@ function EditorSession({
     }
     replaceRef.current = editor.getTextCursorPosition().block.id;
     pickKind.current = blockType;
-    input.accept = FILE_ACCEPT[blockType];
+    input.accept = fileAccept(blockType);
     input.value = "";
     input.click();
   }

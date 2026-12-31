@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { desktopBridge } from "./desktop";
-import { Icon } from "./icon";
+import { Icon, type IconId } from "./icon";
 import { RecentPages, usePages } from "./materials";
+import { pageHref, type ShellPage } from "./nav";
 
 export function PersonalStart() {
   const store = usePages();
@@ -11,11 +12,18 @@ export function PersonalStart() {
     setState("creating");
     try {
       const page = await store.create(null, true);
-      window.location.hash = "#/library/" + encodeURIComponent(page.id);
+      window.location.hash = pageHref(page.id);
     } catch {
       setState("failed");
     }
   }
+
+  const routes: [ShellPage["id"] & IconId, string, string][] = [
+    ["files", "文件库", "上传文件或阅读 PDF"],
+    ["html", "网页展台", "打开本地 HTML 资料"],
+    ["today", "连接考研数据", "连接后，直接从今天的复习任务开始"],
+  ];
+  if (desktopBridge()) routes.push(["settings", "快速设置", "一键检查备份和题库，或连接 Agent"]);
 
   return (
     <div className="sheet personal-start">
@@ -33,12 +41,7 @@ export function PersonalStart() {
           {state === "failed" ? <p role="alert">没能新建笔记，请重试</p> : null}
         </div>
       </section>
-      {[
-        ["files", "文件库", "上传文件或阅读 PDF"],
-        ["html", "网页展台", "打开本地 HTML 资料"],
-        ["today", "连接考研数据", "连接后，直接从今天的复习任务开始"],
-        ...(desktopBridge() ? [["settings", "快速设置", "一键检查备份和题库，或连接 Agent"]] : []),
-      ].map(([route, label, detail]) => (
+      {routes.map(([route, label, detail]) => (
         <a className="study-row" key={route} href={"#/" + route}>
           <Icon id={route} size={20} />
           <span>{label}<small>{detail}</small></span>

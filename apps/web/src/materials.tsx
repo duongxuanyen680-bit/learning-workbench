@@ -19,7 +19,7 @@ import {
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { REFUSALS, TRASH_RETENTION_MS, type LivePage, type PageDatabaseLink, type TrashBlock, type TrashPage, type TemplateSummary } from "@workbench/domain";
+import { REFUSALS, TRASH_RETENTION_DAYS, type LivePage, type PageDatabaseLink, type TrashBlock, type TrashPage, type TemplateSummary } from "@workbench/domain";
 import {
   createContext,
   useCallback,
@@ -54,11 +54,13 @@ import { createTemplate, listTemplates } from "./api/templates";
 import { loadAllTrash, purgePage, purgeTrashBlock, restorePage, restoreTrashBlock } from "./api/trash";
 import { downloadBlob } from "./download";
 import { claimIntent, failIntent, finishIntent } from "./intents";
-import { PageBlockMenu, PageMark, PagePicker, TemplateInsertMenu } from "./block-menu";
+import { PageBlockMenu, PagePicker, TemplateInsertMenu } from "./block-menu";
+import { Dots, Grip, Icon } from "./icon";
+import { PageIcon } from "./page-icon";
 import { DatabaseTable } from "./database-table";
 import { PageEditor } from "./editor";
 import { HistoryButton } from "./history";
-import { libraryPageId } from "./nav";
+import { libraryPageId, pageHref } from "./nav";
 import { dropId } from "./prompt-keyboard-sensor";
 import {
   INDENT,
@@ -372,58 +374,6 @@ export function PageProvider({ children }: { children: ReactNode }) {
   return <PageContext.Provider value={store}>{children}</PageContext.Provider>;
 }
 
-function PageGlyph() {
-  return (
-    <svg className="icon" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
-      <path d="M7 3.5h7l5 5V20a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1Z" />
-      <path d="M14 3.5V9h5" />
-    </svg>
-  );
-}
-
-function Chevron() {
-  return (
-    <svg className="icon" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
-      <path d="M9 6l6 6-6 6" />
-    </svg>
-  );
-}
-
-function PlusIcon() {
-  return (
-    <svg className="icon" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
-      <path d="M12 6v12M6 12h12" />
-    </svg>
-  );
-}
-
-function DotsIcon() {
-  return (
-    <svg className="grip" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
-      <circle cx="6" cy="12" r="1.3" />
-      <circle cx="12" cy="12" r="1.3" />
-      <circle cx="18" cy="12" r="1.3" />
-    </svg>
-  );
-}
-
-function GripIcon() {
-  return (
-    <svg className="grip" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
-      <circle cx="9" cy="8" r="1.2" />
-      <circle cx="15" cy="8" r="1.2" />
-      <circle cx="9" cy="12" r="1.2" />
-      <circle cx="15" cy="12" r="1.2" />
-      <circle cx="9" cy="16" r="1.2" />
-      <circle cx="15" cy="16" r="1.2" />
-    </svg>
-  );
-}
-
-function pageHref(id: string): string {
-  return `#/library/${encodeURIComponent(id)}`;
-}
-
 export function SidebarPages({ hash, showTree = true, renderGroup }: {
   hash: string;
   showTree?: boolean;
@@ -695,7 +645,7 @@ export function SidebarPages({ hash, showTree = true, renderGroup }: {
   ) : null;
   const favoriteLinks = favorites.map((page) => (
     <a key={page.id} href={pageHref(page.id)} aria-label={pageLabel(page.title)} aria-current={page.id === currentId ? "page" : undefined}>
-      <PageGlyph />
+      <Icon id="note" />
       <span className="side-title" data-label={pageLabel(page.title)} />
     </a>
   ));
@@ -773,7 +723,7 @@ function TreeBranch(props: {
             aria-label={expanded ? `折叠${label}` : `展开${label}`}
             onClick={() => props.toggle(page.id)}
           >
-            <Chevron />
+            <Icon id="right" size={14} />
           </button>
         ) : (
           <span className="twist-spacer" aria-hidden="true" />
@@ -805,7 +755,7 @@ function TreeBranch(props: {
           />
         ) : (
           <a className="tree-link" href={pageHref(page.id)} aria-label={label}>
-            <PageGlyph />
+            <Icon id="note" />
             <span className="side-title" data-label={label} />
           </a>
         )}
@@ -824,10 +774,10 @@ function TreeBranch(props: {
               }
             }}
           >
-            <GripIcon />
+            <Grip size="row" />
           </button>
           <button type="button" className="icon-btn" aria-label={`在${label}下新建子页面`} onClick={() => props.onCreateChild(page.id)}>
-            <PlusIcon />
+            <Icon id="plus" size={14} />
           </button>
           <button
             type="button"
@@ -838,7 +788,7 @@ function TreeBranch(props: {
             aria-haspopup="menu"
             onClick={() => props.setMenuId(props.menuId === page.id ? null : page.id)}
           >
-            <DotsIcon />
+            <Dots />
           </button>
         </span>
       </div>
@@ -914,7 +864,7 @@ export function RecentPages({ empty }: { empty: ReactNode }) {
           const path = ancestorPages(store.index, page.id).map((item) => pageLabel(item.title)).join(" / ");
           return (
             <a key={page.id} className="card recent-card" href={pageHref(page.id)}>
-              <PageMark name={page.icon} />
+              <PageIcon name={page.icon} />
               <span className="recent-name">{pageLabel(page.title)}</span>
               <span className="recent-meta">{path === "" ? editedLabel(page.updatedAt, now) : `${path}，${editedLabel(page.updatedAt, now)}`}</span>
             </a>
@@ -1216,7 +1166,7 @@ function LibraryList() {
             }}
           >
             <span className="twist open">
-              <Chevron />
+              <Icon id="right" size={14} />
             </span>
           </button>
           {templateOpen ? (
@@ -1317,13 +1267,13 @@ function LibraryList() {
                           });
                         }}
                       >
-                        <Chevron />
+                        <Icon id="right" size={14} />
                       </button>
                     ) : (
                       <span className="twist-spacer" aria-hidden="true" />
                     )}
                     <a href={pageHref(page.id)}>
-                      <PageGlyph />
+                      <Icon id="note" />
                       {label}
                     </a>
                     </div>
@@ -1868,7 +1818,7 @@ function PageDetail({ id }: { id: string }) {
       </p> : null}
       {menuError ? <p role="alert">{menuError}</p> : null}
       <div className="title-row">
-        <PageMark name={page.icon} />
+        <PageIcon name={page.icon} />
         <PageBlockMenu
           label={pageLabel(draft)}
           page={page}
@@ -2022,7 +1972,7 @@ function PageChildRow({
   }, [child.title]);
   return (
     <li className="page-child">
-      <PageMark name={child.icon} />
+      <PageIcon name={child.icon} />
       <PageBlockMenu
         label={label}
         page={child}
@@ -2144,7 +2094,7 @@ function trashEntries(loaded: { pages: TrashPage[]; blocks: TrashBlock[] }): Tra
   });
 }
 
-export function TrashPage() {
+export function TrashView() {
   const store = usePages();
   const [rows, setRows] = useState<TrashEntry[] | null>(null);
   const [failed, setFailed] = useState(false);
@@ -2209,7 +2159,7 @@ export function TrashPage() {
   return (
     <div className="sheet library-sheet">
       <h1>垃圾箱</h1>
-      <p className="note trash-note">超过 {TRASH_RETENTION_MS / (24 * 60 * 60 * 1000)} 天会自动彻底删除</p>
+      <p className="note trash-note">超过 {TRASH_RETENTION_DAYS} 天会自动彻底删除</p>
       {rows === null && !failed ? <p role="status" className="loading">正在读取</p> : null}
       {failed ? <p role="alert">没能读取垃圾箱</p> : null}
       {actionError ? <p role="alert">{actionError}</p> : null}

@@ -1,4 +1,15 @@
-import { MAX_FILE_BYTES, REFUSALS } from "@workbench/domain";
+import {
+  MAX_FILE_BYTES,
+  MAX_FILE_NAME_LENGTH,
+  REFUSALS,
+  contentTypesFor,
+  fileBlockTypeOf,
+  fileExtensions,
+  fileReferenceAllowed,
+  hasControlCharacter,
+  uploadContentType,
+  type FileBlockType,
+} from "@workbench/domain";
 import { useCallback, useRef, useState } from "react";
 import { uploadFile } from "./api/files";
 import { ApiError } from "./api/http";
@@ -11,44 +22,14 @@ const MAGIC_REJECT = "文件内容和类型对不上，没有上传。";
 const NETWORK_REJECT = "没能上传。文件还在你这边，可以再试。";
 const EMPTY_REJECT = "这个文件是空的，没有上传。";
 
-export type FileBlockType = "imageBlock" | "pdfBlock" | "fileBlock";
-
-type Kind = {
-  extensions: readonly string[];
-  contentType: string;
-  blockType: FileBlockType;
-  label: string;
+const KIND_LABELS: Record<string, string> = {
+  "application/pdf": "PDF",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "Word",
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation": "演示",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "表格",
+  "text/markdown": "Markdown",
+  "text/plain": "文本",
 };
-
-const KINDS: readonly Kind[] = [
-  { extensions: ["png"], contentType: "image/png", blockType: "imageBlock", label: "图片" },
-  { extensions: ["jpg", "jpeg"], contentType: "image/jpeg", blockType: "imageBlock", label: "图片" },
-  { extensions: ["gif"], contentType: "image/gif", blockType: "imageBlock", label: "图片" },
-  { extensions: ["webp"], contentType: "image/webp", blockType: "imageBlock", label: "图片" },
-  { extensions: ["pdf"], contentType: "application/pdf", blockType: "pdfBlock", label: "PDF" },
-  {
-    extensions: ["docx"],
-    contentType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    blockType: "fileBlock",
-    label: "Word",
-  },
-  {
-    extensions: ["pptx"],
-    contentType: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-    blockType: "fileBlock",
-    label: "演示",
-  },
-  {
-    extensions: ["xlsx"],
-    contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    blockType: "fileBlock",
-    label: "表格",
-  },
-  { extensions: ["md", "markdown"], contentType: "text/markdown", blockType: "fileBlock", label: "Markdown" },
-  { extensions: ["txt"], contentType: "text/plain", blockType: "fileBlock", label: "文本" },
-];
-
-const BY_TYPE = new Map(KINDS.map((kind) => [kind.contentType, kind]));
 
 type ClassifiedFile = {
   name: string;
@@ -71,38 +52,21 @@ type UploadOptions = {
   blockType?: FileBlockType;
 };
 
-function extensionOf(name: string): string {
-  const base = name.split(/[/\\]/).pop() ?? "";
-  const dot = base.lastIndexOf(".");
-  if (dot <= 0 || dot === base.length - 1) {
-    return "";
-  }
-  return base.slice(dot + 1).toLowerCase();
+/** 文件选择框的 accept。系统会把 text/plain 对应到更多后缀，所以附件块只列后缀。 */
+export function fileAccept(blockType: FileBlockType): string {
+  const types = contentTypesFor(blockType);
+  const extensions = types.flatMap(fileExtensions).map((extension) => `.${extension}`);
+  return (blockType === "fileBlock" ? extensions : [...extensions, ...types]).join(",");
 }
 
 function cleanName(value: string, contentType: string): string {
-  let name = "";
-  for (const char of value.split(/[/\\]/).pop() ?? "") {
-    const code = char.codePointAt(0) ?? 0;
-    if (code <= 31 || code === 127 || (code >= 128 && code <= 159)) {
-      continue;
-    }
-    name += char;
-  }
-  const chars = Array.from(name);
-  if (chars.length > 200) {
-    name = chars.slice(0, 200).join("");
-  }
-  if (name.trim() === "") {
-    const kind = BY_TYPE.get(contentType);
-    const ext = kind?.extensions[0] ?? "bin";
-    return `未命名.${ext}`;
-  }
-  return name;
+  const base = value.split(/[/\\]/).pop() ?? "";
+  const name = Array.from(base).filter((char) => !hasControlCharacter(char)).slice(0, MAX_FILE_NAME_LENGTH).join("");
+  return name.trim() === "" ? `未命名.${fileExtensions(contentType)[0] ?? "bin"}` : name;
 }
 
 export function fileKindLabel(contentType: string): string {
-  return BY_TYPE.get(contentType)?.label ?? "文件";
+  return KIND_LABELS[contentType] ?? (fileBlockTypeOf(contentType) === "imageBlock" ? "图片" : "文件");
 }
 
 export function formatBytes(bytes: number): string {
@@ -124,16 +88,11 @@ function classifyFile(file: File): ClassifiedFile | { message: string } {
   if (file.size < 1) {
     return { message: EMPTY_REJECT };
   }
-  const extension = extensionOf(file.name);
-  const kind = KINDS.find((item) => item.extensions.includes(extension)) ?? BY_TYPE.get(file.type);
-  if (!kind) {
+  const contentType = uploadContentType(file.name, file.type);
+  if (contentType === null) {
     return { message: TYPE_REJECT };
   }
-  return {
-    name: cleanName(file.name, kind.contentType),
-    contentType: kind.contentType,
-    blockType: kind.blockType,
-  };
+  return { name: cleanName(file.name, contentType), contentType, blockType: fileBlockTypeOf(contentType) };
 }
 
 /** 服务拒绝上传的原因和给人看的说明，其余失败都提示可以重试。 */
@@ -192,16 +151,12 @@ export function useUploadQueue(pageId: string | null, onReady: (file: ReadyUploa
         setJobs((current) => [...current, { id: localId, name: file.name || "未命名", phase: "failed", progress: 0, message: classified.message }]);
         return;
       }
-      const forced = options?.blockType;
-      if (forced === "imageBlock" && classified.blockType !== "imageBlock") {
+      const blockType = options?.blockType ?? classified.blockType;
+      if (!fileReferenceAllowed(blockType, classified.contentType)) {
         setJobs((current) => [...current, { id: localId, name: classified.name, phase: "failed", progress: 0, message: TYPE_REJECT }]);
         return;
       }
-      if (forced === "pdfBlock" && classified.blockType !== "pdfBlock") {
-        setJobs((current) => [...current, { id: localId, name: classified.name, phase: "failed", progress: 0, message: TYPE_REJECT }]);
-        return;
-      }
-      const chosen: ClassifiedFile = forced === "fileBlock" ? { ...classified, blockType: "fileBlock" } : classified;
+      const chosen: ClassifiedFile = { ...classified, blockType };
       setJobs((current) => [...current, { id: localId, name: chosen.name, phase: "queued", progress: 0, message: null }]);
       const run = async () => {
         setJobs((current) => current.map((job) => (job.id === localId ? { ...job, phase: "uploading", progress: 0 } : job)));

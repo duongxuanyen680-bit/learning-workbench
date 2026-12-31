@@ -3,16 +3,19 @@ import {
   pageToMarkdown,
   markdownToPage,
   ValidationError,
+  placeBlocks,
+  siblingsOf,
   sortKeyBetween,
   ConflictError,
   readBlockContent,
   MAX_RECORD_JSON_BYTES,
+  fileBlockTypeOf,
   fileReferenceAllowed,
   type UserId,
   type LivePage,
   type UserData,
-  type MarkdownSourceBlock,
-  type MarkdownDraft,
+  type PlacedBlock,
+  type BlockTree,
 } from "@workbench/domain";
 import { liveBlocks, copiedBlockStatements, blockPlainText, type StoredBlock } from "./blocks";
 import { getPage, siblingKey, LIVE_COLUMNS, livePage } from "./pages";
@@ -35,7 +38,7 @@ export function markdownMethods(db: D1Database, userId: UserId, now: () => numbe
 
     async importMarkdown(markdown: string, parentId: string | null, createKey: string | null): Promise<LivePage | null> {
       const parsed = markdownToPage(markdown);
-      const resolved = await resolveMarkdownDrafts(db, userId, parsed.blocks);
+      const resolved = await resolveBlockTrees(db, userId, parsed.blocks);
       const storedKey = createKey === null ? null : `md:${createKey}`;
       if (storedKey !== null) {
         const existing = await plainPageForKey(db, userId, storedKey);
@@ -50,7 +53,7 @@ export function markdownMethods(db: D1Database, userId: UserId, now: () => numbe
       const upper = await siblingKey(db, userId, pageId, parentId, null);
       const sortKey = sortKeyBetween(upper, null);
       const timestamp = now();
-      const stored = flattenDrafts(resolved);
+      const stored = storedDrafts(resolved);
       const insertPage = db
         .prepare(
           `INSERT INTO pages (
@@ -93,14 +96,7 @@ export function markdownMethods(db: D1Database, userId: UserId, now: () => numbe
   } satisfies Partial<UserData>;
 }
 
-type CompareNode = {
-  type: string;
-  props: Record<string, unknown>;
-  content: unknown;
-  children: CompareNode[];
-};
-
-function sourceBlock(block: StoredBlock): MarkdownSourceBlock {
+function sourceBlock(block: StoredBlock): PlacedBlock {
   let props: Record<string, unknown> = {};
   let content: unknown = null;
   try {
@@ -147,7 +143,7 @@ function sameValue(left: unknown, right: unknown): boolean {
   return false;
 }
 
-function sameTree(left: readonly CompareNode[], right: readonly CompareNode[]): boolean {
+function sameTree(left: readonly BlockTree[], right: readonly BlockTree[]): boolean {
   if (left.length !== right.length) {
     return false;
   }
@@ -161,59 +157,11 @@ function sameTree(left: readonly CompareNode[], right: readonly CompareNode[]): 
   return true;
 }
 
-function draftTree(nodes: readonly MarkdownDraft[]): CompareNode[] {
-  return nodes.map((node) => ({
-    type: node.type,
-    props: node.props,
-    content: node.content,
-    children: draftTree(node.children),
-  }));
-}
-
-function storedTree(blocks: readonly StoredBlock[]): CompareNode[] {
-  const nodes = blocks.map((block) => {
-    const source = sourceBlock(block);
-    return {
-      id: source.id,
-      parentId: source.parentBlockId,
-      sortKey: source.sortKey,
-      type: source.type,
-      props: source.props,
-      content: source.content,
-    };
-  });
-  const byParent = new Map<string, typeof nodes>();
-  for (const node of nodes) {
-    const key = node.parentId ?? "";
-    const list = byParent.get(key) ?? [];
-    list.push(node);
-    byParent.set(key, list);
-  }
-  for (const list of byParent.values()) {
-    list.sort((left, right) => {
-      if (left.sortKey < right.sortKey) {
-        return -1;
-      }
-      if (left.sortKey > right.sortKey) {
-        return 1;
-      }
-      if (left.id < right.id) {
-        return -1;
-      }
-      if (left.id > right.id) {
-        return 1;
-      }
-      return 0;
-    });
-  }
-  const walk = (parentId: string | null): CompareNode[] =>
-    (byParent.get(parentId ?? "") ?? []).map((node) => ({
-      type: node.type,
-      props: node.props,
-      content: node.content,
-      children: walk(node.id),
-    }));
-  return walk(null);
+function storedTree(blocks: readonly StoredBlock[]): BlockTree[] {
+  const placedUnder = siblingsOf(blocks.map(sourceBlock));
+  const childrenOf = (parentId: string | null): BlockTree[] =>
+    placedUnder(parentId).map(({ id, type, props, content }) => ({ type, props, content, children: childrenOf(id) }));
+  return childrenOf(null);
 }
 
 function blockContentJson(props: Record<string, unknown>, content: unknown): string {
@@ -224,33 +172,15 @@ function blockContentJson(props: Record<string, unknown>, content: unknown): str
   return text;
 }
 
-function flattenDrafts(nodes: readonly MarkdownDraft[]): StoredBlock[] {
-  const stored: StoredBlock[] = [];
-  const walk = (items: readonly MarkdownDraft[], parentId: string | null): void => {
-    let previous: string | null = null;
-    for (const item of items) {
-      const id = crypto.randomUUID();
-      const sortKey = sortKeyBetween(previous, null);
-      previous = sortKey;
-      stored.push({
-        id,
-        parentBlockId: parentId,
-        sortKey,
-        type: item.type,
-        contentJson: blockContentJson(item.props, item.content),
-      });
-      walk(item.children, id);
-    }
-  };
-  walk(nodes, null);
-  return stored;
+function storedDrafts(drafts: readonly BlockTree[]): StoredBlock[] {
+  return placeBlocks(drafts).map(({ props, content, ...place }) => ({ ...place, contentJson: blockContentJson(props, content) }));
 }
 
-function textParagraph(name: string): MarkdownDraft {
+function textParagraph(name: string): BlockTree {
   return { type: "paragraph", props: {}, content: [{ type: "text", text: name, styles: {} }], children: [] };
 }
 
-function collectFileIds(nodes: readonly MarkdownDraft[], into: Set<string>): void {
+function collectFileIds(nodes: readonly BlockTree[], into: Set<string>): void {
   for (const node of nodes) {
     if (node.type === "fileLink" && typeof node.props.fileId === "string") {
       into.add(node.props.fileId);
@@ -281,7 +211,7 @@ function collectMentionIds(value: unknown, into: Set<string>): void {
   }
 }
 
-function collectDraftMentions(nodes: readonly MarkdownDraft[], into: Set<string>): void {
+function collectDraftMentions(nodes: readonly BlockTree[], into: Set<string>): void {
   for (const node of nodes) {
     collectMentionIds(node.content, into);
     collectDraftMentions(node.children, into);
@@ -310,10 +240,10 @@ function rewriteMentionContent(value: unknown, live: ReadonlySet<string>): unkno
 }
 
 function resolveDraftNode(
-  node: MarkdownDraft,
+  node: BlockTree,
   files: ReadonlyMap<string, string>,
   live: ReadonlySet<string>,
-): MarkdownDraft {
+): BlockTree {
   if (node.type === "fileLink") {
     const fileId = typeof node.props.fileId === "string" ? node.props.fileId : "";
     const name = typeof node.props.name === "string" ? node.props.name : "";
@@ -321,7 +251,7 @@ function resolveDraftNode(
     if (contentType === undefined) {
       return textParagraph(name);
     }
-    const type = contentType === "application/pdf" ? "pdfBlock" : contentType.startsWith("image/") ? "imageBlock" : "fileBlock";
+    const type = fileBlockTypeOf(contentType);
     if (!fileReferenceAllowed(type, contentType)) {
       return textParagraph(name);
     }
@@ -345,7 +275,7 @@ async function idsIn(db: D1Database, userId: UserId, sql: string, ids: readonly 
   return rows;
 }
 
-async function resolveMarkdownDrafts(db: D1Database, userId: UserId, nodes: readonly MarkdownDraft[]): Promise<MarkdownDraft[]> {
+async function resolveBlockTrees(db: D1Database, userId: UserId, nodes: readonly BlockTree[]): Promise<BlockTree[]> {
   const fileIds = new Set<string>();
   const mentionIds = new Set<string>();
   collectFileIds(nodes, fileIds);
@@ -391,7 +321,7 @@ async function markdownImportMatches(
   pageId: string,
   title: string,
   parentId: string | null,
-  drafts: readonly MarkdownDraft[],
+  drafts: readonly BlockTree[],
 ): Promise<boolean> {
   const row = await db
     .prepare(
@@ -409,5 +339,5 @@ async function markdownImportMatches(
     return false;
   }
   const blocks = await liveBlocks(db, userId, pageId);
-  return sameTree(storedTree(blocks), draftTree(drafts));
+  return sameTree(storedTree(blocks), drafts);
 }

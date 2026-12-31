@@ -1,7 +1,6 @@
-import { TRASH_RETENTION_MS, type LivePage } from "@workbench/domain";
+import { DAY_MS, TRASH_RETENTION_MS, type LivePage } from "@workbench/domain";
 
 export const INDENT = 16;
-const DAY_MS = 24 * 60 * 60 * 1000;
 
 export type PageIndex = {
   byId: Map<string, LivePage>;

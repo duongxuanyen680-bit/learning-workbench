@@ -1,6 +1,7 @@
 export const APP_NAME = "学习工作台";
 
 export { accentLineHex, onAccentHex, parseAccent, type AccentHex, type AccentPreference } from "./accent";
+export { compareSiblings, placeBlocks, siblingsOf, type BlockTree, type PlacedBlock } from "./block-tree";
 export {
   BLOCK_TYPES,
   MAX_BLOCK_DIFF_BYTES,
@@ -21,6 +22,7 @@ export {
   type CsvPlannedRow,
 } from "./csv";
 export {
+  propertyOption,
   MAX_PROPERTIES,
   MAX_RELATION_LINKS,
   PLACEMENTS,
@@ -75,7 +77,7 @@ export {
   type ViewSort,
   type ViewType,
 } from "./databases";
-export { dayNumber, todayTaipei, type TaipeiDate } from "./dates";
+export { DAY_MS, dayNumber, todayTaipei, type TaipeiDate } from "./dates";
 export { ConflictError, ModuleDisabledError, REFUSALS, ValidationError, type ApiErrorBody } from "./errors";
 export {
   MAX_FILE_BYTES,
@@ -89,12 +91,18 @@ export {
   fileReferenceAllowed,
   indexText,
   isFileBlockType,
+  MAX_FILE_NAME_LENGTH,
+  contentTypesFor,
+  fileBlockTypeOf,
+  fileExtensions,
+  uploadContentType,
   isTextFileType,
   matchStoredType,
   parseFileCreate,
   parseFileTextPost,
   parseSearchQuery,
   searchSnippet,
+  type FileBlockType,
   type FileCreate,
   type FileMeta,
   type FileTextCommand,
@@ -125,8 +133,6 @@ export {
   markdownToPage,
   pageToMarkdown,
   parseMarkdownImport,
-  type MarkdownDraft,
-  type MarkdownSourceBlock,
 } from "./markdown";
 export {
   enableWritesInstalledFirst,
@@ -137,6 +143,7 @@ export {
   type StoredRecord,
 } from "./modules";
 export {
+  TRASH_RETENTION_DAYS,
   TRASH_RETENTION_MS,
   parseFavoritePlace,
   parseInsertTemplate,
@@ -220,5 +227,5 @@ export {
   type UserData,
   type WorkspaceExportPart,
 } from "./user-data";
-export { MAX_RECORD_JSON_BYTES, isRecord } from "./values";
+export { MAX_RECORD_JSON_BYTES, hasControlCharacter, isRecord } from "./values";
 export { storeZip, zipSafeSegment } from "./zip";

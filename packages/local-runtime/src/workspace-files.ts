@@ -90,7 +90,7 @@ async function stage(handle: Awaited<ReturnType<typeof open>>, body: ObjectBody)
   }
 }
 
-async function publish(
+async function publishFile(
   target: string, bytes: ObjectBody, canReplace: (() => Promise<boolean>) | undefined,
   options: PublishOptions,
 ): Promise<boolean> {
@@ -154,7 +154,7 @@ async function publish(
 export function writeAtomic(
   target: string, text: string, canReplace?: () => Promise<boolean>, options: PublishOptions = {},
 ): Promise<boolean> {
-  return serializeFile(target, () => publish(target, new TextEncoder().encode(text), canReplace, options));
+  return serializeFile(target, () => publishFile(target, new TextEncoder().encode(text), canReplace, options));
 }
 
 // 应用拥有的目标允许替换。流只消费一次，任何错误都不会重放业务操作。
@@ -165,7 +165,7 @@ export function replaceFile(
   return serializeFile(target, async () => {
     await options.prepare?.();
     const bytes = typeof content === "string" ? new TextEncoder().encode(content) : content;
-    await publish(target, bytes, async () => {
+    await publishFile(target, bytes, async () => {
       await options.check?.();
       return true;
     }, {});

@@ -11,9 +11,11 @@ import {
   type KeyboardCoordinateGetter,
 } from "@dnd-kit/core";
 import { CSS } from "@dnd-kit/utilities";
-import type { DatabaseDetail, DatabaseProperty, DatabaseQueryRow, PublicCell, ViewConfig, ViewType } from "@workbench/domain";
+import { propertyOption, type DatabaseDetail, type DatabaseProperty, type DatabaseQueryRow, type PublicCell, type ViewConfig, type ViewType } from "@workbench/domain";
 import { useCallback, useRef, useState, type ReactNode } from "react";
 import { fileContentPath } from "./api/files";
+import { Grip } from "./icon";
+import { pageHref } from "./nav";
 import { pageLabel } from "./page-tree";
 import { PromptKeyboardSensor } from "./prompt-keyboard-sensor";
 import { DialogCancel, Modal } from "./dialog";
@@ -217,11 +219,6 @@ function takeWithPin(list: readonly DatabaseQueryRow[], budget: { left: number }
   return shown;
 }
 
-function optionName(property: DatabaseProperty, row: DatabaseQueryRow): string {
-  const current = cellString(row, property.id);
-  return property.options.find((option) => option.id === current)?.name ?? "未分组";
-}
-
 function contains(rect: Spot["rect"], point: { x: number; y: number }): boolean {
   return point.x >= rect.left && point.x <= rect.left + rect.width && point.y >= rect.top && point.y <= rect.top + rect.height;
 }
@@ -331,19 +328,6 @@ function outsideView(node: HTMLElement): boolean {
   return box.left < left - 1 || box.right > right + 1 || box.top < top - 1 || box.bottom > bottom + 1;
 }
 
-function Grip() {
-  return (
-    <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
-      <circle cx="9" cy="7" r="0.9" fill="none" stroke="currentColor" strokeWidth="1.6" />
-      <circle cx="15" cy="7" r="0.9" fill="none" stroke="currentColor" strokeWidth="1.6" />
-      <circle cx="9" cy="12" r="0.9" fill="none" stroke="currentColor" strokeWidth="1.6" />
-      <circle cx="15" cy="12" r="0.9" fill="none" stroke="currentColor" strokeWidth="1.6" />
-      <circle cx="9" cy="17" r="0.9" fill="none" stroke="currentColor" strokeWidth="1.6" />
-      <circle cx="15" cy="17" r="0.9" fill="none" stroke="currentColor" strokeWidth="1.6" />
-    </svg>
-  );
-}
-
 function MoreCards() {
   return <p role="status">还有更多，这里先显示 200 张</p>;
 }
@@ -393,10 +377,10 @@ function DragCard({
       <div className="db-card-head">
         {handle ? (
           <button type="button" className="db-grip" ref={setActivatorNodeRef} aria-label={`拖动${label}`} data-db-drag="" {...listeners} {...attributes}>
-            <Grip />
+            <Grip size="card" />
           </button>
         ) : null}
-        <a className="db-card-title" href={`#/library/${encodeURIComponent(row.id)}`}>
+        <a className="db-card-title" href={pageHref(row.id)}>
           {label}
         </a>
       </div>
@@ -414,7 +398,7 @@ function DragCard({
 function GroupButton({ row, property, onEdit }: { row: DatabaseQueryRow; property: DatabaseProperty; onEdit: (row: DatabaseQueryRow, property: DatabaseProperty) => void }) {
   return (
     <button type="button" className="ghost db-hit" aria-label={`${pageLabel(row.title)}的${property.name}`} onClick={() => onEdit(row, property)}>
-      {optionName(property, row)}
+      {propertyOption(property, cellString(row, property.id))?.name ?? "未分组"}
     </button>
   );
 }

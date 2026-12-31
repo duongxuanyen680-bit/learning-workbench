@@ -1,7 +1,7 @@
 import type { KaoyanActionId } from "@workbench/desktop-contract";
 import { ApiError, load, path } from "./http";
 import {
-  num, readBinding, readKaoyanModel, readStatus, rec, str,
+  numOrZero, readBinding, readKaoyanModel, readStatus, rec, str,
   type KaoyanBinding, type KaoyanModel, type KaoyanStatus,
 } from "./kaoyan-model";
 import { record } from "./read";
@@ -99,7 +99,7 @@ type KaoyanActionResult =
 function readCli(value: unknown): KaoyanCli | null {
   if (typeof value !== "object" || value === null) return null;
   const cli = rec(value);
-  return { exitCode: num(cli.exitCode), stdout: str(cli.stdout), stderr: str(cli.stderr) };
+  return { exitCode: numOrZero(cli.exitCode), stdout: str(cli.stdout), stderr: str(cli.stderr) };
 }
 
 /** 结果待核对时先停掉写回，看板其余数据不变。 */

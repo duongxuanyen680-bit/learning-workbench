@@ -1,29 +1,13 @@
-import { sortKeyBetween, ValidationError, displayFormula, ConflictError, type UserId } from "@workbench/domain";
+import { compareSiblings, sortKeyBetween, ValidationError, displayFormula, ConflictError, type UserId } from "@workbench/domain";
 import { linkedDatabaseId, liveBlocks, copiedBlockStatements, blockPlainText, type StoredBlock } from "./blocks";
 import { asText, parseIdList, type Row } from "./rows";
 import { searchUpsert } from "./search";
 
-function byStoredOrder(left: StoredBlock, right: StoredBlock): number {
-  if (left.sortKey < right.sortKey) {
-    return -1;
-  }
-  if (left.sortKey > right.sortKey) {
-    return 1;
-  }
-  if (left.id < right.id) {
-    return -1;
-  }
-  if (left.id > right.id) {
-    return 1;
-  }
-  return 0;
-}
-
 export function placeCopiedRoots(copied: StoredBlock[], pageBlocks: readonly StoredBlock[], afterBlockId: string | null): void {
   const anchor = afterBlockId === null ? null : (pageBlocks.find((block) => block.id === afterBlockId) ?? null);
   const parentId = anchor?.parentBlockId ?? null;
-  const siblings = pageBlocks.filter((block) => block.parentBlockId === parentId).sort(byStoredOrder);
-  const roots = copied.filter((block) => block.parentBlockId === null).sort(byStoredOrder);
+  const siblings = pageBlocks.filter((block) => block.parentBlockId === parentId).sort(compareSiblings);
+  const roots = copied.filter((block) => block.parentBlockId === null).sort(compareSiblings);
   let prev: string | null;
   let upper: string | null;
   if (anchor === null) {

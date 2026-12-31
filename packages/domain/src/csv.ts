@@ -1,4 +1,4 @@
-import { encodeCell, type DatabaseProperty, type PublicCell } from "./databases";
+import { encodeCell, propertyOption, type DatabaseProperty, type PublicCell } from "./databases";
 import { ValidationError } from "./errors";
 import { parsePageTitle } from "./pages";
 
@@ -203,23 +203,13 @@ function displayCell(property: DatabaseProperty, value: PublicCell | null): stri
     if (typeof value !== "string") {
       return "";
     }
-    return property.options.find((item) => item.id === value)?.name ?? "";
+    return propertyOption(property, value)?.name ?? "";
   }
   if (property.type === "multi_select") {
     if (!Array.isArray(value)) {
       return "";
     }
-    const names: string[] = [];
-    for (const item of value) {
-      if (typeof item !== "string") {
-        continue;
-      }
-      const name = property.options.find((option) => option.id === item)?.name;
-      if (name !== undefined) {
-        names.push(name);
-      }
-    }
-    return names.join("; ");
+    return value.flatMap((item) => propertyOption(property, item)?.name ?? []).join("; ");
   }
   if (property.type === "relation") {
     if (!Array.isArray(value)) {
@@ -291,7 +281,7 @@ function isLineBreak(char: string): boolean {
   return char === "\n" || char === "\r";
 }
 
-function fail(line: number, detail: string): never {
+function rejectLine(line: number, detail: string): never {
   throw new ValidationError(`CSV line ${line}: ${detail}`);
 }
 
@@ -359,7 +349,7 @@ function parseCsv(text: string): string[][] {
         pushRow();
         continue;
       }
-      fail(line, "unexpected character after closing quote");
+      rejectLine(line, "unexpected character after closing quote");
     }
     if (char === ",") {
       pushField();
@@ -384,14 +374,14 @@ function parseCsv(text: string): string[][] {
         index += 1;
         continue;
       }
-      fail(line, "unexpected quote");
+      rejectLine(line, "unexpected quote");
     }
     field += char;
     fieldStarted = true;
     index += 1;
   }
   if (inQuotes) {
-    fail(quoteStartLine, "unclosed quote");
+    rejectLine(quoteStartLine, "unclosed quote");
   }
   if (fieldStarted || fieldClosed || row.length > 0) {
     pushRow();

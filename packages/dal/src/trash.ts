@@ -20,7 +20,7 @@ import { resolvePage, CURSOR_TIME, CURSOR_ID, pageOf, encodeCursor } from "./pag
 import { asText, asTextOrNull, asIsoTime, asInt, parseJson, type Row } from "./rows";
 import { deleteSearchForPages, searchUpsert, rebuildSearch } from "./search";
 
-function trashPage(row: Row): TrashPage {
+function asTrashPage(row: Row): TrashPage {
   return {
     id: asText(row.id),
     parentId: asTextOrNull(row.parent_id),
@@ -299,7 +299,7 @@ export function trashMethods(db: D1Database, userId: UserId, objects: ObjectStor
           page.pageSize + 1,
         )
         .all<Row>();
-      return pageOf(result.results, page.pageSize, trashPage, (row) =>
+      return pageOf(result.results, page.pageSize, asTrashPage, (row) =>
         encodeCursor(asInt(row.deleted_at), asText(row.id)),
       );
     },

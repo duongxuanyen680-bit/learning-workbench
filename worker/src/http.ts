@@ -114,7 +114,7 @@ const RECORD_LIMITS = {
   invalid: "Record body must be JSON",
 };
 
-function parseJson(text: string, invalid: string): unknown {
+function jsonOr400(text: string, invalid: string): unknown {
   try {
     return JSON.parse(text);
   } catch {
@@ -124,11 +124,11 @@ function parseJson(text: string, invalid: string): unknown {
 
 export async function readJson(request: Request, limits: Partial<typeof RECORD_LIMITS> = {}): Promise<unknown> {
   const { limit, tooLarge, invalid } = { ...RECORD_LIMITS, ...limits };
-  return parseJson(await readText(request, limit, tooLarge), invalid);
+  return jsonOr400(await readText(request, limit, tooLarge), invalid);
 }
 
 /** 空请求体当作空对象。 */
 export async function readJsonOrEmpty(request: Request): Promise<unknown> {
   const text = await readText(request, RECORD_LIMITS.limit, RECORD_LIMITS.tooLarge);
-  return text === "" ? {} : parseJson(text, RECORD_LIMITS.invalid);
+  return text === "" ? {} : jsonOr400(text, RECORD_LIMITS.invalid);
 }

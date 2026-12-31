@@ -1,11 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { listBacklinks, onPagesChanged } from "./api/pages";
 import type { Backlink } from "@workbench/domain";
+import { pageHref } from "./nav";
 import { pageLabel } from "./page-tree";
-
-function pageHref(id: string): string {
-  return `#/library/${encodeURIComponent(id)}`;
-}
 
 export function Backlinks({ pageId }: { pageId: string }) {
   const [items, setItems] = useState<Backlink[] | null>(null);

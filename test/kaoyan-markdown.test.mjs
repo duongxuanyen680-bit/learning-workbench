@@ -10,13 +10,13 @@ const { renderKaoyanMarkdown, escapeHtml } = await import(
   pathToFileURL(path.join(root, "apps", "web", "src", "kaoyan-markdown.ts")).href
 );
 
-test("标题 1 到 4 级", () => {
+test("标题 1 到 4 级，更深的标题按 4 级显示", () => {
   const html = renderKaoyanMarkdown("# 一\n## 二\n### 三\n#### 四\n##### 五");
   assert.match(html, /<h1>一<\/h1>/);
   assert.match(html, /<h2>二<\/h2>/);
   assert.match(html, /<h3>三<\/h3>/);
   assert.match(html, /<h4>四<\/h4>/);
-  assert.doesNotMatch(html, /<h5>/);
+  assert.match(html, /<h4>五<\/h4>/);
 });
 
 test("表格、无序与有序列表、引用、围栏代码块", () => {
@@ -27,6 +27,7 @@ test("表格、无序与有序列表、引用、围栏代码块", () => {
   assert.match(renderKaoyanMarkdown("- 甲\n- 乙\n  - 乙一"), /<ul><li>甲<\/li><li>乙<ul><li>乙一<\/li><\/ul><\/li><\/ul>/);
   assert.match(renderKaoyanMarkdown("1. 甲\n2. 乙"), /<ol><li>甲<\/li><li>乙<\/li><\/ol>/);
   assert.match(renderKaoyanMarkdown("> 引用 $y$"), /<blockquote><p>引用 <span class="katex">/);
+  assert.equal(renderKaoyanMarkdown("- 甲\n- - -"), "<ul><li>甲</li></ul>\n<hr>");
   const code = renderKaoyanMarkdown("```js\nconst a = \"<b>$x$\";\n```");
   assert.equal(code, '<pre><code class="language-js">const a = &quot;&lt;b&gt;$x$&quot;;</code></pre>');
 });
@@ -38,6 +39,7 @@ test("行内 $...$ 与块级 $$...$$ 由 KaTeX 渲染", () => {
   const block = renderKaoyanMarkdown("$$\n\\int_0^1 x^2\\,dx = \\frac{1}{3}\n$$");
   assert.match(block, /<div class="ky-md-formula-block"><span class="katex-display">/);
   assert.match(renderKaoyanMarkdown("$$a+b$$"), /katex-display/);
+  assert.match(renderKaoyanMarkdown("前文\n$$a+b$$\n后文"), /^<p>前文<\/p>\n<div class="ky-md-formula-block">.*<\/div>\n<p>后文<\/p>$/s);
 });
 
 test("原始 HTML 与危险链接全部转义或去掉", () => {

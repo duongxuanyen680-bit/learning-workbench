@@ -20,11 +20,8 @@ export const pages = [
 export type ShellPage = (typeof pages)[number];
 
 export function pageFromHash(hash: string): ShellPage | null {
-  let name = hash.startsWith("#") ? hash.slice(1) : hash;
-  if (name.startsWith("/")) {
-    name = name.slice(1);
-  }
-  const head = (name.split("/")[0] ?? "").split("?")[0] ?? "";
+  const head = (pathParts(hash)[0] ?? "").split("?")[0] ?? "";
+  let name: string;
   try {
     name = decodeURIComponent(head);
   } catch {
@@ -38,6 +35,16 @@ export function pageFromHash(hash: string): ShellPage | null {
 
 export function hrefFor(page: ShellPage): string {
   return page.hash === "" ? "#/" : `#/${page.hash}`;
+}
+
+/** 资料库里一页的地址，给了 blockId 时附在后面。 */
+export function pageHref(pageId: string, blockId?: string): string {
+  const page = `#/library/${encodeURIComponent(pageId)}`;
+  return blockId ? `${page}/${encodeURIComponent(blockId)}` : page;
+}
+
+export function fileHref(fileId: string): string {
+  return `#/files/${encodeURIComponent(fileId)}`;
 }
 
 function pathParts(hash: string): string[] {

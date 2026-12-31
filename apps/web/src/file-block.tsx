@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { fileContentExists, fileContentPath, fileExists } from "./api/files";
 import { PdfView } from "./pdf-view";
-import type { FileBlockType } from "./uploads";
+import type { FileBlockType } from "@workbench/domain";
 
 type View = "loading" | "missing" | "error" | "ready";
 

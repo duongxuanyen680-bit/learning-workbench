@@ -2,6 +2,7 @@ import { useLeave } from "./motion";
 import {
   appendViewFilter,
   filterOperators,
+  propertyOption,
   removeViewFilterLeaf,
   replaceViewFilterLeaf,
   type DatabaseDetail,
@@ -201,7 +202,7 @@ function valueLabel(property: DatabaseProperty | undefined, value: ViewFilter["v
     return "";
   }
   if (property && (property.type === "select" || property.type === "multi_select" || property.type === "status")) {
-    return property.options.find((option) => option.id === value)?.name ?? String(value);
+    return propertyOption(property, value)?.name ?? String(value);
   }
   return String(value);
 }

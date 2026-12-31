@@ -9,7 +9,7 @@ const readModules = shape<{ modules: { id: string; title: string; status: boolea
   modules: listOf(shape({ id: text, title: text, status: enabled })),
 });
 const readModule = shape<{ status: boolean }>({ status: enabled });
-const readAccent = shape<{ accent: string | null }>({ accent: nullable(parseAccent) });
+const readAccentReply = shape<{ accent: string | null }>({ accent: nullable(parseAccent) });
 const readGoal = shape<{ goal: GoalRecord | null }>({ goal: nullable(shape<GoalRecord>({ name: text, on: text })) });
 
 export async function loadModules(): Promise<ModuleView[]> {
@@ -24,12 +24,12 @@ export async function setModuleEnabled(id: string, on: boolean): Promise<boolean
 }
 
 export async function loadAccent(): Promise<string | null> {
-  return (await load("/api/preferences", readAccent)).accent;
+  return (await load("/api/preferences", readAccentReply)).accent;
 }
 
 /** 传 null 恢复默认主题色。返回保存后的颜色。 */
 export async function saveAccent(accent: string | null): Promise<string | null> {
-  const saved = await load("/api/preferences", readAccent, accent === null ? { method: "DELETE" } : { method: "PUT", json: { accent } });
+  const saved = await load("/api/preferences", readAccentReply, accent === null ? { method: "DELETE" } : { method: "PUT", json: { accent } });
   return saved.accent;
 }
 

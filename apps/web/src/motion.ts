@@ -340,9 +340,9 @@ export function useThumb(ref: RefObject<HTMLElement | null>, selected: string) {
   }, [ref, place]);
 }
 
-type Spot = { x: number; y: number };
+type Point = { x: number; y: number };
 
-function pagePlace(node: HTMLElement): Spot {
+function pagePlace(node: HTMLElement): Point {
   let x = 0;
   let y = 0;
   let current: Element | null = node;
@@ -361,8 +361,8 @@ const FLIP_CAP = 300;
  * 返回的函数在拖拽松手时调用，记下手指放开的位置，卡片就从那里落下去。
  */
 export function useFlip(ref: RefObject<HTMLElement | null>, scope = ""): () => void {
-  const seen = useRef(new Map<string, Spot>());
-  const held = useRef<Map<string, Spot> | null>(null);
+  const seen = useRef(new Map<string, Point>());
+  const held = useRef<Map<string, Point> | null>(null);
   const running = useRef(new Map<string, Animation>());
   const lastScope = useRef(scope);
   const lastWidth = useRef(0);
@@ -370,7 +370,7 @@ export function useFlip(ref: RefObject<HTMLElement | null>, scope = ""): () => v
 
   const read = useCallback((visual: boolean) => {
     const root = ref.current;
-    const spots = new Map<string, { node: HTMLElement; spot: Spot }>();
+    const spots = new Map<string, { node: HTMLElement; spot: Point }>();
     if (!root) {
       return spots;
     }

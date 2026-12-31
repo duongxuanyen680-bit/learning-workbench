@@ -11,7 +11,7 @@ export const PDF_TEXT_INDEXED = "workbench:pdf-text-indexed";
 
 const inflight = new Map<string, Promise<void>>();
 
-function start(fileId: string, run: () => Promise<void>): { promise: Promise<void>; owns: boolean } {
+function startOnce(fileId: string, run: () => Promise<void>): { promise: Promise<void>; owns: boolean } {
   const existing = inflight.get(fileId);
   if (existing) {
     return { promise: existing, owns: false };
@@ -92,7 +92,7 @@ async function postDocumentText(fileId: string, doc: PDFDocumentProxy): Promise<
 }
 
 export function indexPdfBytes(fileId: string, data: ArrayBuffer): Promise<void> {
-  return start(fileId, async () => {
+  return startOnce(fileId, async () => {
     let task: PdfLoadingTask | null = null;
     try {
       task = await loadPdfDocument(new Uint8Array(data));
@@ -107,7 +107,7 @@ export function indexPdfBytes(fileId: string, data: ArrayBuffer): Promise<void> 
 }
 
 export function indexPdfDocument(fileId: string, doc: PDFDocumentProxy): { promise: Promise<void>; ownsDoc: boolean } {
-  const job = start(fileId, async () => {
+  const job = startOnce(fileId, async () => {
     try {
       await postDocumentText(fileId, doc);
     } catch {
@@ -118,5 +118,5 @@ export function indexPdfDocument(fileId: string, doc: PDFDocumentProxy): { promi
 }
 
 export function reportPdfTextFailed(fileId: string): Promise<void> {
-  return start(fileId, () => markFileTextFailed(fileId).catch(() => undefined)).promise;
+  return startOnce(fileId, () => markFileTextFailed(fileId).catch(() => undefined)).promise;
 }

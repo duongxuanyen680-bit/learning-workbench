@@ -1,8 +1,8 @@
 import type { ReactNode } from "react";
-import { Icon } from "./icon";
+import { Icon, type IconId } from "./icon";
 
 export function EmptyState({ icon, title, detail, children }: {
-  icon: string;
+  icon: IconId;
   title: string;
   detail: string;
   children?: ReactNode;

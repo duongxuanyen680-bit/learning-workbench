@@ -1,22 +1,16 @@
-import { sortKeyBetween } from "@workbench/domain";
+import { placeBlocks, type BlockTree } from "@workbench/domain";
 import { loadPageBlocks, putBlockDiff } from "./api/blocks";
 import { createPage, trashPage, updatePage } from "./api/pages";
+import { scanKaoyanBlocks, type KaoyanBlock, type KaoyanListItem } from "./kaoyan-blocks";
 
 type Inline = { type: "text"; text: string; styles: Record<string, true> } | { type: "mathInline"; props: { formula: string } };
-
-type Draft = {
-  type: string;
-  props: Record<string, unknown>;
-  content: unknown;
-  children: Draft[];
-};
 
 function textNode(text: string, styles: Record<string, true> = {}): Inline {
   return { type: "text", text, styles };
 }
 
 /** 行内：\$...\$ 变成 mathInline，**粗体** 与 `代码` 变成样式，其余按纯文本。 */
-function parseInline(source: string): Inline[] {
+function noteInline(source: string): Inline[] {
   const out: Inline[] = [];
   const pattern = /\$\$([^$\n]+?)\$\$|(^|[^\\$])\$(?!\s)((?:\\.|[^$\\\n])+?)(?<!\s)\$(?!\$)|\*\*([^*]+)\*\*|(`+)([^`]+)\5/g;
   let last = 0;
@@ -35,142 +29,58 @@ function parseInline(source: string): Inline[] {
   return out.filter((node) => node.type !== "text" || node.text !== "");
 }
 
-const HEADING = /^(#{1,6})\s+(.*?)\s*#*\s*$/;
-const FENCE = /^\s*(`{3,}|~{3,})\s*([\w+-]*)\s*$/;
-const LIST_ITEM = /^(\s*)(?:([-*+])\s+(?:\[( |x|X)\]\s+)?|(\d{1,9})[.)]\s+)(.*)$/;
-const QUOTE = /^\s{0,3}>\s?(.*)$/;
-const RULE = /^\s{0,3}([-*_])(?:\s*\1){2,}\s*$/;
-const TABLE_DIVIDER = /^\s*\|?\s*:?-{1,}:?\s*(\|\s*:?-{1,}:?\s*)*\|?\s*$/;
-
-function splitRow(line: string): string[] {
-  let row = line.trim();
-  if (row.startsWith("|")) row = row.slice(1);
-  if (row.endsWith("|") && !row.endsWith("\\|")) row = row.slice(0, -1);
-  return row.split(/(?<!\\)\|/).map((cell) => cell.trim().replaceAll("\\|", "|"));
+function draft(type: string, props: Record<string, unknown>, content: unknown): BlockTree {
+  return { type, props, content, children: [] };
 }
 
-function draft(type: string, props: Record<string, unknown>, content: unknown, children: Draft[] = []): Draft {
-  return { type, props, content, children };
+function listItemDraft(item: KaoyanListItem): BlockTree {
+  if (item.ordered) return draft("numberedListItem", {}, noteInline(item.text));
+  const [, mark, rest] = /^\[( |x|X)\]\s+(.*)$/.exec(item.text) ?? [];
+  if (mark === undefined) return draft("bulletListItem", {}, noteInline(item.text));
+  return draft("checkListItem", { checked: mark !== " " }, noteInline(rest ?? ""));
 }
 
-/** 把题目 Markdown 转成舱 1 的 BlockNote 块草稿（公式保留为 mathBlock / mathInline）。 */
-function markdownToNoteDrafts(markdown: string): Draft[] {
-  const lines = markdown.replace(/\r\n?/g, "\n").split("\n");
-  const out: Draft[] = [];
-  let i = 0;
-  while (i < lines.length) {
-    const line = lines[i] ?? "";
-    if (line.trim() === "") {
-      i += 1;
+const LIST_TYPES = new Set(["bulletListItem", "numberedListItem", "checkListItem"]);
+
+/** 题目 Markdown 转成笔记编辑器的块，公式保留为 mathBlock 和 mathInline。 */
+function noteBlocks(markdown: string): BlockTree[] {
+  const out: BlockTree[] = [];
+  for (const block of scanKaoyanBlocks(markdown)) {
+    if (block.kind !== "list") {
+      out.push(...plainBlockDrafts(block));
       continue;
     }
-    const fence = FENCE.exec(line);
-    if (fence) {
-      const marker = fence[1] ?? "```";
-      const code: string[] = [];
-      i += 1;
-      while (i < lines.length && !((lines[i] ?? "").trim().startsWith(marker))) {
-        code.push(lines[i] ?? "");
-        i += 1;
-      }
-      i += 1;
-      out.push(draft("codeBlock", fence[2] ? { language: fence[2] } : {}, code.join("\n")));
-      continue;
+    // 缩进的项都挂在前一个顶层项下，只留一层嵌套。中间隔着空行也算同一个列表。
+    for (const item of block.items) {
+      const last = out.at(-1);
+      const siblings = item.indent > 0 && last && LIST_TYPES.has(last.type) ? last.children : out;
+      siblings.push(listItemDraft(item));
     }
-    if (line.trim() === "$$") {
-      let j = i + 1;
-      const body: string[] = [];
-      while (j < lines.length && (lines[j] ?? "").trim() !== "$$") {
-        body.push(lines[j] ?? "");
-        j += 1;
-      }
-      if (j < lines.length) {
-        out.push(draft("mathBlock", {}, body.join("\n").trim()));
-        i = j + 1;
-        continue;
-      }
-    }
-    const single = /^\$\$(.+)\$\$$/.exec(line.trim());
-    if (single) {
-      out.push(draft("mathBlock", {}, (single[1] ?? "").trim()));
-      i += 1;
-      continue;
-    }
-    const heading = HEADING.exec(line);
-    if (heading) {
-      // 舱 1 编辑器只支持 1 到 3 级标题，更深的标题收敛到 3 级。
-      const level = Math.min((heading[1] ?? "#").length, 3);
-      out.push(draft("heading", { level }, parseInline(heading[2] ?? "")));
-      i += 1;
-      continue;
-    }
-    if (RULE.test(line)) {
-      out.push(draft("divider", {}, null));
-      i += 1;
-      continue;
-    }
-    const next = lines[i + 1];
-    if (line.includes("|") && next !== undefined && next.includes("-") && TABLE_DIVIDER.test(next)) {
-      const rows = [splitRow(line)];
-      i += 2;
-      while (i < lines.length && (lines[i] ?? "").includes("|") && (lines[i] ?? "").trim() !== "") {
-        rows.push(splitRow(lines[i] ?? ""));
-        i += 1;
-      }
-      const width = Math.max(...rows.map((row) => row.length));
-      out.push(
-        draft("table", {}, {
-          type: "tableContent",
-          rows: rows.map((row) => ({ cells: Array.from({ length: width }, (_v, c) => parseInline(row[c] ?? "")) })),
-        }),
-      );
-      continue;
-    }
-    const quote = QUOTE.exec(line);
-    if (quote) {
-      out.push(draft("quote", {}, parseInline(quote[1] ?? "")));
-      i += 1;
-      continue;
-    }
-    const item = LIST_ITEM.exec(line);
-    if (item) {
-      const indent = (item[1] ?? "").replaceAll("\t", "  ").length;
-      const node =
-        item[4] !== undefined
-          ? draft("numberedListItem", {}, parseInline(item[5] ?? ""))
-          : item[3] !== undefined
-            ? draft("checkListItem", { checked: item[3].toLowerCase() === "x" }, parseInline(item[5] ?? ""))
-            : draft("bulletListItem", {}, parseInline(item[5] ?? ""));
-      const parent = indent > 0 ? out[out.length - 1] : undefined;
-      if (parent && ["bulletListItem", "numberedListItem", "checkListItem"].includes(parent.type)) parent.children.push(node);
-      else out.push(node);
-      i += 1;
-      continue;
-    }
-    out.push(draft("paragraph", {}, parseInline(line.trim())));
-    i += 1;
   }
   return out;
 }
 
-type Upsert = {
-  id: string;
-  parentBlockId: string | null;
-  sortKey: string;
-  type: string;
-  props: Record<string, unknown>;
-  content: unknown;
-  baseVersion: null;
-};
-
-function flattenDrafts(drafts: Draft[], parentBlockId: string | null, out: Upsert[]): void {
-  let previous: string | null = null;
-  for (const item of drafts) {
-    const sortKey = sortKeyBetween(previous, null);
-    previous = sortKey;
-    const id = crypto.randomUUID();
-    out.push({ id, parentBlockId, sortKey, type: item.type, props: item.props, content: item.content, baseVersion: null });
-    flattenDrafts(item.children, id, out);
+function plainBlockDrafts(block: Exclude<KaoyanBlock, { kind: "list" }>): BlockTree[] {
+  switch (block.kind) {
+    case "code":
+      return [draft("codeBlock", block.language ? { language: block.language } : {}, block.text)];
+    case "math":
+      return [draft("mathBlock", {}, block.source)];
+    case "heading":
+      // 笔记编辑器只支持 1 到 3 级标题，更深的标题收敛到 3 级。
+      return [draft("heading", { level: Math.min(block.level, 3) }, noteInline(block.text))];
+    case "rule":
+      return [draft("divider", {}, null)];
+    case "table": {
+      const rows = [block.header, ...block.rows];
+      const width = Math.max(...rows.map((row) => row.length));
+      const cells = rows.map((row) => ({ cells: Array.from({ length: width }, (_v, column) => noteInline(row[column] ?? "")) }));
+      return [draft("table", {}, { type: "tableContent", rows: cells })];
+    }
+    case "quote":
+      return block.lines.map((line) => draft("quote", {}, noteInline(line)));
+    case "paragraph":
+      return block.lines.map((line) => draft("paragraph", {}, noteInline(line)));
   }
 }
 
@@ -186,8 +96,7 @@ export async function copyKaoyanItemToNote(source: KaoyanNoteSource): Promise<{ 
     const title = source.title.trim().slice(0, 200) || "考研条目";
     await updatePage(page.id, { title });
     const existing = await loadPageBlocks(page.id);
-    const upserts: Upsert[] = [];
-    flattenDrafts(markdownToNoteDrafts(source.markdown), null, upserts);
+    const upserts = placeBlocks(noteBlocks(source.markdown)).map((block) => ({ ...block, baseVersion: null }));
     const deletes = existing.map((block) => ({ id: block.id, baseVersion: block.version }));
     if (upserts.length === 0 && deletes.length === 0) return { id: page.id, title };
     await putBlockDiff(page.id, { upserts, deletes });

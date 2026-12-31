@@ -1,3 +1,4 @@
+import { DAY_MS } from "./dates";
 import { ValidationError } from "./errors";
 import { codePointLength, readRecord } from "./values";
 import type { PageBlock } from "./blocks";
@@ -5,7 +6,8 @@ import { parseRowId } from "./ids";
 
 const MAX_PAGE_TITLE_LENGTH = 2000;
 const MAX_PAGE_ICON_LENGTH = 32;
-export const TRASH_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+export const TRASH_RETENTION_DAYS = 30;
+export const TRASH_RETENTION_MS = TRASH_RETENTION_DAYS * DAY_MS;
 
 export function parsePageTitle(value: unknown): string {
   if (typeof value !== "string") {

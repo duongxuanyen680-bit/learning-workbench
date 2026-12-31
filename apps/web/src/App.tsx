@@ -11,14 +11,14 @@ import { BackupPanel } from "./backup";
 import { FilesPage } from "./files";
 import { HtmlStandPage } from "./html-stand";
 import { DiagnosticPreview, RecoveryScreen } from "./recovery";
-import { LibraryPage, PageProvider, RecentPages, SidebarPages, TrashPage } from "./materials";
+import { LibraryPage, PageProvider, RecentPages, SidebarPages, TrashView } from "./materials";
 import { useKaoyanData, type KaoyanData, KaoyanSettingsCard, KaoyanSkillsPage, KaoyanTodayPage, KaoyanTrendsPage, KaoyanWeaknessPage } from "./kaoyan-views";
 import { desktopLabel, hrefFor, libraryPageId, pageFromHash, pages, personalPages, reviewSubjectFilter, studyPages, type ShellPage } from "./nav";
 import { GoalSettings, ReviewRows, SubjectLibrary } from "./subjects";
 import { SchemeContext, useAppearance } from "./appearance";
 import { foldPlace, useDrawerSwipe, useFoldGlide, useLargeTitle, usePageMotion, useTrail, type FoldPlace } from "./chrome";
 import { Dialog } from "./dialog";
-import { Icon } from "./icon";
+import { Icon, type IconId } from "./icon";
 import { ParticleField } from "./particles";
 import { PersonalStart } from "./personal-start";
 import { useWorkbenchSearch } from "./search";
@@ -690,7 +690,7 @@ function PageView({
     return <LibraryPage hash={hash} />;
   }
   if (page.kind === "trash") {
-    return <TrashPage />;
+    return <TrashView />;
   }
   if (page.kind === "files") {
     return <FilesPage hash={hash} />;
@@ -977,7 +977,7 @@ function WorkbenchShell({ hash, onScheme }: { hash: string; onScheme: () => void
   useDrawerSwipe({ navRef, enabled: narrow && !sidebar.editing, open, onOpen: openSidebar, onClose: closeSidebar });
 
   const settings = pages.find((item) => item.id === "settings");
-  const navLink = (id: ShellPage["id"]) => {
+  const navLink = (id: ShellPage["id"] & IconId) => {
     const item = pages.find((candidate) => candidate.id === id);
     if (!item) return null;
     const current = sidebar.rail || !sidebar.visible("tree") ? item.id === page?.id : linkCurrent(item, page, hash);

@@ -47,7 +47,7 @@ type SessionRow = {
   lastLogId: ReviewLogId | null;
 };
 
-function dayOf(value: unknown): TaipeiDate {
+function asDay(value: unknown): TaipeiDate {
   if (typeof value !== "string" || !/^(\d{4})-(\d{2})-(\d{2})$/.test(value)) {
     throw new Error("Unexpected review date");
   }
@@ -98,7 +98,7 @@ function itemFrom(row: Row): ReviewItem {
     kind: kindOf(row.kind),
     source: asTextOrNull(row.source),
     subjectId: subjectOf(row.subject_id),
-    createdOn: dayOf(row.created_on),
+    createdOn: asDay(row.created_on),
     createdAt: asInt(row.created_at),
     trashed: row.trashed_at !== null,
     intervalDays: asInt(row.interval_days),
@@ -113,7 +113,7 @@ function itemFrom(row: Row): ReviewItem {
   if (row.due_on === null) {
     throw new Error("Learning review item is missing a due date");
   }
-  return { ...shared, status, dueOn: dayOf(row.due_on) };
+  return { ...shared, status, dueOn: asDay(row.due_on) };
 }
 
 function logFrom(row: Row): ReviewLog {
@@ -124,12 +124,12 @@ function logFrom(row: Row): ReviewLog {
     itemId: parseRowId(row.item_id) as ReviewItemId,
     subjectId: subjectOf(row.subject_id),
     createdAt: asInt(row.created_at),
-    taipeiOn: dayOf(row.taipei_on),
+    taipeiOn: asDay(row.taipei_on),
     intervalBefore: asInt(row.interval_before),
     intervalAfter: asInt(row.interval_after),
     statusBefore: statusOf(row.status_before),
-    dueBefore: dayOf(row.due_before),
-    dueAfter: row.due_after === null ? null : dayOf(row.due_after),
+    dueBefore: asDay(row.due_before),
+    dueAfter: row.due_after === null ? null : asDay(row.due_after),
     sessionId: parseRowId(row.session_id) as ReviewSessionId,
   };
   if (result === "remember") {

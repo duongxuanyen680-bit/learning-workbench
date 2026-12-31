@@ -15,12 +15,12 @@ const sections = { study: "考研复习", personal: "个人空间", tree: "笔�
 const extras = ["tree", "favorites", "subjects", "trash"] as const;
 type Section = keyof typeof sections;
 type Link = typeof studyPages[number] | typeof personalPages[number];
-type Item = Link | typeof extras[number];
+type SidebarItem = Link | typeof extras[number];
 type Layout = {
   collapsed: boolean;
   collapseTo: "icons" | "hidden";
   folded: Section[];
-  hidden: Item[];
+  hidden: SidebarItem[];
   study: Link[];
   personal: Link[];
 };
@@ -34,7 +34,7 @@ const defaults: Layout = {
   personal: [...personalPages],
 };
 
-function itemLabel(id: Item) {
+function itemLabel(id: SidebarItem) {
   if (id === "tree" || id === "favorites") return sections[id];
   const page = pages.find((item) => item.id === id);
   return page ? desktopLabel(page) : id;
@@ -159,11 +159,11 @@ export function useSidebar(desktop: boolean, narrow: boolean, beforeToggle: () =
   return {
     dialog, editing, compact, rail, hidden: compact && !rail, temporary,
     toggleSidebar, links, group, customize: () => setEditing(true),
-    visible: (id: Item) => !layout.hidden.includes(id),
+    visible: (id: SidebarItem) => !layout.hidden.includes(id),
   };
 }
 
-type ItemProps = { id: Item; checked: boolean; onChange: () => void };
+type ItemProps = { id: SidebarItem; checked: boolean; onChange: () => void };
 
 function Visibility({ id, checked, onChange }: ItemProps) {
   return (
@@ -194,8 +194,8 @@ function SortableLink(props: ItemProps) {
 function SortableGroup({ group, items, hidden, onChange, onSort }: {
   group: "study" | "personal";
   items: Link[];
-  hidden: Item[];
-  onChange: (id: Item) => void;
+  hidden: SidebarItem[];
+  onChange: (id: SidebarItem) => void;
   onSort: (items: Link[]) => void;
 }) {
   const sensors = useSensors(
@@ -240,7 +240,7 @@ function SidebarDialog({ initial, onSave, onCancel }: {
   const mode = useRef<HTMLDivElement>(null);
   useThumb(mode, "[aria-pressed=true]");
 
-  function changeVisibility(id: Item) {
+  function changeVisibility(id: SidebarItem) {
     setDraft((current) => ({ ...current, hidden: toggle(current.hidden, id) }));
   }
 

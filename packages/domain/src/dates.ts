@@ -6,7 +6,7 @@ declare const taipeiDateBrand: unique symbol;
 export type TaipeiDate = string & { readonly [taipeiDateBrand]: true };
 
 const TAIPEI_OFFSET_MS = 8 * 60 * 60 * 1000;
-const DAY_MS = 24 * 60 * 60 * 1000;
+export const DAY_MS = 24 * 60 * 60 * 1000;
 
 const CALENDAR_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
 

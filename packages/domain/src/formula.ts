@@ -1,7 +1,7 @@
-import { isCalendarDate, todayTaipei } from "./dates";
+import { DAY_MS, isCalendarDate, todayTaipei } from "./dates";
 import { REFUSALS, ValidationError } from "./errors";
 import { codePointLength } from "./values";
-import type { DatabaseProperty, PublicCell, PublicOption, RelationLink } from "./databases";
+import { propertyOption, type DatabaseProperty, type PublicCell, type RelationLink } from "./databases";
 
 const MAX_FORMULA_SOURCE = 1000;
 const MAX_FORMULA_NODES = 64;
@@ -87,7 +87,7 @@ const FUNCTIONS: Record<string, FnSpec> = {
   prop: { min: 1, max: 1 },
 };
 
-function fail(message: string): never {
+function rejectFormula(message: string): never {
   throw new ValidationError(message);
 }
 
@@ -150,20 +150,20 @@ function tokenize(source: string): Token[] {
         if (next === "\\") {
           const escaped = source[index + 1];
           if (escaped !== "\\" && escaped !== '"') {
-            fail(REFUSALS.formulaSyntax);
+            rejectFormula(REFUSALS.formulaSyntax);
           }
           value += escaped;
           index += 2;
           continue;
         }
         if (next === "\n" || next === "\r") {
-          fail(REFUSALS.formulaSyntax);
+          rejectFormula(REFUSALS.formulaSyntax);
         }
         value += next;
         index += 1;
       }
       if (!closed || codePointLength(value) > MAX_FORMULA_STRING) {
-        fail(REFUSALS.formulaSyntax);
+        rejectFormula(REFUSALS.formulaSyntax);
       }
       tokens.push({ t: "str", v: value, start, end: index });
       continue;
@@ -176,7 +176,7 @@ function tokenize(source: string): Token[] {
       if (source[end] === ".") {
         const frac = end + 1;
         if (frac >= source.length || source[frac]! < "0" || source[frac]! > "9") {
-          fail(REFUSALS.formulaSyntax);
+          rejectFormula(REFUSALS.formulaSyntax);
         }
         end = frac + 1;
         while (end < source.length && source[end]! >= "0" && source[end]! <= "9") {
@@ -186,7 +186,7 @@ function tokenize(source: string): Token[] {
       const text = source.slice(index, end);
       const value = Number(text);
       if (!Number.isFinite(value)) {
-        fail(REFUSALS.formulaSyntax);
+        rejectFormula(REFUSALS.formulaSyntax);
       }
       tokens.push({ t: "num", v: value });
       index = end;
@@ -207,14 +207,14 @@ function tokenize(source: string): Token[] {
       index = end;
       continue;
     }
-    fail(REFUSALS.formulaSyntax);
+    rejectFormula(REFUSALS.formulaSyntax);
   }
   return tokens;
 }
 
 function parseSource(source: string, maxCodePoints = MAX_FORMULA_SOURCE): Ast {
   if (codePointLength(source) < 1 || codePointLength(source) > maxCodePoints) {
-    fail(REFUSALS.formulaSyntax);
+    rejectFormula(REFUSALS.formulaSyntax);
   }
   const tokens = tokenize(source);
   let cursor = 0;
@@ -222,7 +222,7 @@ function parseSource(source: string, maxCodePoints = MAX_FORMULA_SOURCE): Ast {
   function node<T extends Ast>(value: T): T {
     nodes += 1;
     if (nodes > MAX_FORMULA_NODES) {
-      fail(REFUSALS.formulaSyntax);
+      rejectFormula(REFUSALS.formulaSyntax);
     }
     return value;
   }
@@ -232,18 +232,18 @@ function parseSource(source: string, maxCodePoints = MAX_FORMULA_SOURCE): Ast {
   function eat(): Token {
     const token = tokens[cursor];
     if (!token) {
-      fail(REFUSALS.formulaSyntax);
+      rejectFormula(REFUSALS.formulaSyntax);
     }
     cursor += 1;
     return token;
   }
   function parseCall(name: string, depth: number): Ast {
     if (depth > MAX_FORMULA_NESTING) {
-      fail(REFUSALS.formulaSyntax);
+      rejectFormula(REFUSALS.formulaSyntax);
     }
     const spec = FUNCTIONS[name];
     if (!spec) {
-      fail(REFUSALS.formulaSyntax);
+      rejectFormula(REFUSALS.formulaSyntax);
     }
     eat();
     const args: Ast[] = [];
@@ -255,14 +255,14 @@ function parseSource(source: string, maxCodePoints = MAX_FORMULA_SOURCE): Ast {
       }
     }
     if (eat().t !== "rp" || args.length < spec.min || args.length > spec.max) {
-      fail(REFUSALS.formulaSyntax);
+      rejectFormula(REFUSALS.formulaSyntax);
     }
     return node({ k: "call", name, args });
   }
   function parsePrimary(depth: number): Ast {
     const token = peek();
     if (!token) {
-      fail(REFUSALS.formulaSyntax);
+      rejectFormula(REFUSALS.formulaSyntax);
     }
     if (token.t === "num") {
       eat();
@@ -276,24 +276,24 @@ function parseSource(source: string, maxCodePoints = MAX_FORMULA_SOURCE): Ast {
       eat();
       if (token.v === "true" || token.v === "false") {
         if (peek()?.t === "lp") {
-          fail(REFUSALS.formulaSyntax);
+          rejectFormula(REFUSALS.formulaSyntax);
         }
         return node({ k: "bool", v: token.v === "true" });
       }
       if (peek()?.t === "lp") {
         return parseCall(token.v, depth + 1);
       }
-      fail(REFUSALS.formulaSyntax);
+      rejectFormula(REFUSALS.formulaSyntax);
     }
     if (token.t === "lp") {
       eat();
       const inner = parseOr(depth);
       if (eat().t !== "rp") {
-        fail(REFUSALS.formulaSyntax);
+        rejectFormula(REFUSALS.formulaSyntax);
       }
       return inner;
     }
-    fail(REFUSALS.formulaSyntax);
+    rejectFormula(REFUSALS.formulaSyntax);
   }
   function parseUnary(depth: number): Ast {
     const token = peek();
@@ -332,7 +332,7 @@ function parseSource(source: string, maxCodePoints = MAX_FORMULA_SOURCE): Ast {
   }
   const ast = parseOr(0);
   if (cursor !== tokens.length) {
-    fail(REFUSALS.formulaSyntax);
+    rejectFormula(REFUSALS.formulaSyntax);
   }
   return ast;
 }
@@ -368,14 +368,14 @@ export function compileFormula(source: string, propertyId: (name: string) => str
     (name) => {
       const id = propertyId(name);
       if (id === null) {
-        fail(REFUSALS.formulaSyntax);
+        rejectFormula(REFUSALS.formulaSyntax);
       }
       return id;
     },
     MAX_FORMULA_SOURCE,
   );
   if (codePointLength(stored) > STORED_FORMULA_LIMIT) {
-    fail(REFUSALS.formulaSyntax);
+    rejectFormula(REFUSALS.formulaSyntax);
   }
   return stored;
 }
@@ -457,15 +457,15 @@ function isError(value: Value): value is Extract<Value, { k: "e" }> {
   return value.k === "e";
 }
 
-function num(value: number): Value {
+function numberValue(value: number): Value {
   return { k: "n", v: value };
 }
 
-function text(value: string): Value {
+function textValue(value: string): Value {
   return { k: "s", v: value };
 }
 
-function bool(value: boolean): Value {
+function boolValue(value: boolean): Value {
   return { k: "b", v: value };
 }
 
@@ -473,14 +473,14 @@ function dateValue(value: string): Value {
   return { k: "d", v: value };
 }
 
-function asNumber(value: Value): Value | null {
+function expectNumber(value: Value): Value | null {
   if (isError(value) || value.k === "z") {
     return value;
   }
   return value.k === "n" ? value : null;
 }
 
-function asText(value: Value): Value | null {
+function expectText(value: Value): Value | null {
   if (isError(value) || value.k === "z") {
     return value;
   }
@@ -493,7 +493,7 @@ function leadingDate(value: string): string | null {
   return isCalendarDate(day) ? day : null;
 }
 
-function asDate(value: Value): Value | "bad" | null {
+function expectDate(value: Value): Value | "bad" | null {
   if (isError(value)) {
     return value;
   }
@@ -548,7 +548,7 @@ function dateParts(iso: string): { y: number; m: number; d: number } | null {
 
 function dateGap(left: string, right: string, unit: string): number | null {
   if (unit === "day") {
-    return Math.round((Date.parse(`${right}T00:00:00Z`) - Date.parse(`${left}T00:00:00Z`)) / 86400000);
+    return Math.round((Date.parse(`${right}T00:00:00Z`) - Date.parse(`${left}T00:00:00Z`)) / DAY_MS);
   }
   const a = dateParts(left);
   const b = dateParts(right);
@@ -564,7 +564,7 @@ function dateGap(left: string, right: string, unit: string): number | null {
   return null;
 }
 
-function publish(value: Value): PublicCell | null {
+function publicValue(value: Value): PublicCell | null {
   if (value.k === "z") {
     return null;
   }
@@ -587,13 +587,13 @@ type EvalCtx = {
 
 function evalAst(ast: Ast, ctx: EvalCtx): Value {
   if (ast.k === "num") {
-    return num(ast.v);
+    return numberValue(ast.v);
   }
   if (ast.k === "str") {
-    return text(ast.v);
+    return textValue(ast.v);
   }
   if (ast.k === "bool") {
-    return bool(ast.v);
+    return boolValue(ast.v);
   }
   if (ast.k === "unary") {
     const value = evalAst(ast.arg, ctx);
@@ -604,12 +604,12 @@ function evalAst(ast: Ast, ctx: EvalCtx): Value {
       if (value.k === "z") {
         return NULL_VALUE;
       }
-      return value.k === "b" ? bool(!value.v) : TYPE_ERROR;
+      return value.k === "b" ? boolValue(!value.v) : TYPE_ERROR;
     }
     if (value.k === "z") {
       return NULL_VALUE;
     }
-    return value.k === "n" ? num(-value.v) : TYPE_ERROR;
+    return value.k === "n" ? numberValue(-value.v) : TYPE_ERROR;
   }
   if (ast.k === "bin") {
     if (ast.op === "&&" || ast.op === "||") {
@@ -634,15 +634,15 @@ function evalAst(ast: Ast, ctx: EvalCtx): Value {
         return DIVIDE_ERROR;
       }
       if (ast.op === "+") {
-        return num(left.v + right.v);
+        return numberValue(left.v + right.v);
       }
       if (ast.op === "-") {
-        return num(left.v - right.v);
+        return numberValue(left.v - right.v);
       }
       if (ast.op === "*") {
-        return num(left.v * right.v);
+        return numberValue(left.v * right.v);
       }
-      return num(left.v / right.v);
+      return numberValue(left.v / right.v);
     }
     if (ast.op === "==" || ast.op === "!=") {
       let same: boolean;
@@ -661,10 +661,10 @@ function evalAst(ast: Ast, ctx: EvalCtx): Value {
       } else {
         return TYPE_ERROR;
       }
-      return bool(ast.op === "==" ? same : !same);
+      return boolValue(ast.op === "==" ? same : !same);
     }
     if (left.k === "z" || right.k === "z") {
-      return bool(false);
+      return boolValue(false);
     }
     let compared: number | null = null;
     if (left.k === "n" && right.k === "n") {
@@ -678,15 +678,15 @@ function evalAst(ast: Ast, ctx: EvalCtx): Value {
       return TYPE_ERROR;
     }
     if (ast.op === ">") {
-      return bool(compared > 0);
+      return boolValue(compared > 0);
     }
     if (ast.op === ">=") {
-      return bool(compared >= 0);
+      return boolValue(compared >= 0);
     }
     if (ast.op === "<") {
-      return bool(compared < 0);
+      return boolValue(compared < 0);
     }
-    return bool(compared <= 0);
+    return boolValue(compared <= 0);
   }
   if (ast.k === "call") {
     return evalCall(ast, ctx);
@@ -702,7 +702,7 @@ function evalAnd(args: Ast[], ctx: EvalCtx): Value {
       return value;
     }
     if (value.k === "b" && value.v === false) {
-      return bool(false);
+      return boolValue(false);
     }
     if (value.k === "z") {
       seenNull = true;
@@ -712,7 +712,7 @@ function evalAnd(args: Ast[], ctx: EvalCtx): Value {
       return TYPE_ERROR;
     }
   }
-  return seenNull ? NULL_VALUE : bool(true);
+  return seenNull ? NULL_VALUE : boolValue(true);
 }
 
 function evalOr(args: Ast[], ctx: EvalCtx): Value {
@@ -723,7 +723,7 @@ function evalOr(args: Ast[], ctx: EvalCtx): Value {
       return value;
     }
     if (value.k === "b" && value.v === true) {
-      return bool(true);
+      return boolValue(true);
     }
     if (value.k === "z") {
       seenNull = true;
@@ -733,7 +733,7 @@ function evalOr(args: Ast[], ctx: EvalCtx): Value {
       return TYPE_ERROR;
     }
   }
-  return seenNull ? NULL_VALUE : bool(false);
+  return seenNull ? NULL_VALUE : boolValue(false);
 }
 
 function evalCall(ast: Extract<Ast, { k: "call" }>, ctx: EvalCtx): Value {
@@ -775,19 +775,19 @@ function evalCall(ast: Extract<Ast, { k: "call" }>, ctx: EvalCtx): Value {
     return dateValue(todayTaipei(ctx.nowMs));
   }
   if (ast.name === "abs" || ast.name === "round") {
-    const value = asNumber(args[0]!);
+    const value = expectNumber(args[0]!);
     if (value === null) {
       return TYPE_ERROR;
     }
     if (value.k !== "n") {
       return value;
     }
-    return num(ast.name === "abs" ? Math.abs(value.v) : Math.round(value.v));
+    return numberValue(ast.name === "abs" ? Math.abs(value.v) : Math.round(value.v));
   }
   if (ast.name === "min" || ast.name === "max") {
     const numbers: number[] = [];
     for (const arg of args) {
-      const value = asNumber(arg);
+      const value = expectNumber(arg);
       if (value === null) {
         return TYPE_ERROR;
       }
@@ -799,11 +799,11 @@ function evalCall(ast: Extract<Ast, { k: "call" }>, ctx: EvalCtx): Value {
       }
       numbers.push(value.v);
     }
-    return num(ast.name === "min" ? Math.min(...numbers) : Math.max(...numbers));
+    return numberValue(ast.name === "min" ? Math.min(...numbers) : Math.max(...numbers));
   }
   if (ast.name === "mod") {
-    const left = asNumber(args[0]!);
-    const right = asNumber(args[1]!);
+    const left = expectNumber(args[0]!);
+    const right = expectNumber(args[1]!);
     if (left === null || right === null) {
       return TYPE_ERROR;
     }
@@ -816,7 +816,7 @@ function evalCall(ast: Extract<Ast, { k: "call" }>, ctx: EvalCtx): Value {
     if (right.v === 0) {
       return DIVIDE_ERROR;
     }
-    return num(left.v % right.v);
+    return numberValue(left.v % right.v);
   }
   if (ast.name === "not") {
     const value = args[0]!;
@@ -826,7 +826,7 @@ function evalCall(ast: Extract<Ast, { k: "call" }>, ctx: EvalCtx): Value {
     if (value.k === "z") {
       return NULL_VALUE;
     }
-    return value.k === "b" ? bool(!value.v) : TYPE_ERROR;
+    return value.k === "b" ? boolValue(!value.v) : TYPE_ERROR;
   }
   if (ast.name === "empty") {
     const value = args[0]!;
@@ -834,12 +834,12 @@ function evalCall(ast: Extract<Ast, { k: "call" }>, ctx: EvalCtx): Value {
       return value;
     }
     if (value.k === "z") {
-      return bool(true);
+      return boolValue(true);
     }
     if (value.k === "s") {
-      return bool(value.v === "");
+      return boolValue(value.v === "");
     }
-    return bool(false);
+    return boolValue(false);
   }
   if (ast.name === "concat") {
     let out = "";
@@ -858,23 +858,23 @@ function evalCall(ast: Extract<Ast, { k: "call" }>, ctx: EvalCtx): Value {
         out += arg.v;
       }
     }
-    return text(out);
+    return textValue(out);
   }
   if (ast.name === "length") {
-    const value = asText(args[0]!);
+    const value = expectText(args[0]!);
     if (value === null) {
       return TYPE_ERROR;
     }
     if (value.k === "z") {
-      return num(0);
+      return numberValue(0);
     }
     if (value.k !== "s") {
       return value;
     }
-    return num(codePointLength(value.v));
+    return numberValue(codePointLength(value.v));
   }
   if (ast.name === "slice") {
-    const value = asText(args[0]!);
+    const value = expectText(args[0]!);
     if (value === null) {
       return TYPE_ERROR;
     }
@@ -884,34 +884,34 @@ function evalCall(ast: Extract<Ast, { k: "call" }>, ctx: EvalCtx): Value {
     if (value.k !== "s") {
       return value;
     }
-    const start = asNumber(args[1]!);
-    const end = asNumber(args[2]!);
+    const start = expectNumber(args[1]!);
+    const end = expectNumber(args[2]!);
     if (start === null || end === null || start.k !== "n" || end.k !== "n" || start.v < 0 || end.v < 0) {
       return TYPE_ERROR;
     }
     const chars = Array.from(value.v);
     const from = Math.min(chars.length, start.v);
     const to = Math.min(chars.length, end.v);
-    return text(chars.slice(from, to).join(""));
+    return textValue(chars.slice(from, to).join(""));
   }
   if (ast.name === "contains") {
-    const value = asText(args[0]!);
-    const needle = asText(args[1]!);
+    const value = expectText(args[0]!);
+    const needle = expectText(args[1]!);
     if (value === null || needle === null) {
       return TYPE_ERROR;
     }
     if (value.k === "z" || needle.k === "z") {
-      return bool(false);
+      return boolValue(false);
     }
     if (value.k !== "s" || needle.k !== "s") {
       return value.k === "e" ? value : needle;
     }
-    return bool(value.v.includes(needle.v));
+    return boolValue(value.v.includes(needle.v));
   }
   if (ast.name === "replace") {
-    const value = asText(args[0]!);
-    const find = asText(args[1]!);
-    const replacement = asText(args[2]!);
+    const value = expectText(args[0]!);
+    const find = expectText(args[1]!);
+    const replacement = expectText(args[2]!);
     if (value === null || find === null || replacement === null) {
       return TYPE_ERROR;
     }
@@ -928,10 +928,10 @@ function evalCall(ast: Extract<Ast, { k: "call" }>, ctx: EvalCtx): Value {
     if (at < 0) {
       return value;
     }
-    return text(value.v.slice(0, at) + replacement.v + value.v.slice(at + find.v.length));
+    return textValue(value.v.slice(0, at) + replacement.v + value.v.slice(at + find.v.length));
   }
   if (ast.name === "lower" || ast.name === "upper") {
-    const value = asText(args[0]!);
+    const value = expectText(args[0]!);
     if (value === null) {
       return TYPE_ERROR;
     }
@@ -941,10 +941,10 @@ function evalCall(ast: Extract<Ast, { k: "call" }>, ctx: EvalCtx): Value {
     if (value.k !== "s") {
       return value;
     }
-    return text(ast.name === "lower" ? value.v.toLowerCase() : value.v.toUpperCase());
+    return textValue(ast.name === "lower" ? value.v.toLowerCase() : value.v.toUpperCase());
   }
   if (ast.name === "formatDate" || ast.name === "year" || ast.name === "month" || ast.name === "day") {
-    const value = asDate(args[0]!);
+    const value = expectDate(args[0]!);
     if (value === "bad") {
       return TYPE_ERROR;
     }
@@ -962,17 +962,17 @@ function evalCall(ast: Extract<Ast, { k: "call" }>, ctx: EvalCtx): Value {
       return TYPE_ERROR;
     }
     if (ast.name === "year") {
-      return num(parts.y);
+      return numberValue(parts.y);
     }
     if (ast.name === "month") {
-      return num(parts.m);
+      return numberValue(parts.m);
     }
-    return num(parts.d);
+    return numberValue(parts.d);
   }
   if (ast.name === "dateAdd" || ast.name === "dateBetween") {
-    const left = asDate(args[0]!);
-    const right = ast.name === "dateAdd" ? asNumber(args[1]!) : asDate(args[1]!);
-    const unit = asText(args[2]!);
+    const left = expectDate(args[0]!);
+    const right = ast.name === "dateAdd" ? expectNumber(args[1]!) : expectDate(args[1]!);
+    const unit = expectText(args[2]!);
     if (left === "bad" || right === "bad" || unit === null) {
       return TYPE_ERROR;
     }
@@ -1002,39 +1002,35 @@ function evalCall(ast: Extract<Ast, { k: "call" }>, ctx: EvalCtx): Value {
       return TYPE_ERROR;
     }
     const gap = dateGap(left.v, right.v, unit.v);
-    return gap === null ? TYPE_ERROR : num(gap);
+    return gap === null ? TYPE_ERROR : numberValue(gap);
   }
   return { k: "e", code: "syntax" };
 }
 
-function optionName(options: readonly PublicOption[], id: string): string | null {
-  return options.find((option) => option.id === id)?.name ?? null;
-}
-
 function joinNames(names: readonly string[]): Value {
-  return names.length === 0 ? NULL_VALUE : text(names.join("、"));
+  return names.length === 0 ? NULL_VALUE : textValue(names.join("、"));
 }
 
 function leafValue(row: FormulaRow, property: DatabaseProperty, live: ReadonlyMap<string, LinkedPage>): Value {
   if (property.type === "created_time") {
-    return text(row.createdAt);
+    return textValue(row.createdAt);
   }
   if (property.type === "edited_time") {
-    return text(row.updatedAt);
+    return textValue(row.updatedAt);
   }
   if (property.type === "checkbox") {
     const cell = row.cells.get(property.id);
-    return bool(cell?.kind === "checkbox" ? cell.checked : false);
+    return boolValue(cell?.kind === "checkbox" ? cell.checked : false);
   }
   const cell = row.cells.get(property.id);
   if (!cell) {
     return NULL_VALUE;
   }
   if (property.type === "text" || property.type === "url" || property.type === "email" || property.type === "phone") {
-    return cell.kind === "text" ? text(cell.text) : NULL_VALUE;
+    return cell.kind === "text" ? textValue(cell.text) : NULL_VALUE;
   }
   if (property.type === "number") {
-    return cell.kind === "number" ? num(cell.number) : NULL_VALUE;
+    return cell.kind === "number" ? numberValue(cell.number) : NULL_VALUE;
   }
   if (property.type === "date") {
     return cell.kind === "date" ? dateValue(cell.date) : NULL_VALUE;
@@ -1043,18 +1039,17 @@ function leafValue(row: FormulaRow, property: DatabaseProperty, live: ReadonlyMa
     if (cell.kind !== "option") {
       return NULL_VALUE;
     }
-    const name = optionName(property.options, cell.optionId);
-    return name === null ? NULL_VALUE : text(name);
+    const name = propertyOption(property, cell.optionId)?.name;
+    return name === undefined ? NULL_VALUE : textValue(name);
   }
   if (property.type === "multi_select") {
     if (cell.kind !== "options") {
       return NULL_VALUE;
     }
-    const names = cell.optionIds.map((id) => optionName(property.options, id)).filter((name): name is string => name !== null);
-    return joinNames(names);
+    return joinNames(cell.optionIds.flatMap((id) => propertyOption(property, id)?.name ?? []));
   }
   if (property.type === "file") {
-    return cell.kind === "file" && cell.name !== null && cell.name !== "" ? text(cell.name) : NULL_VALUE;
+    return cell.kind === "file" && cell.name !== null && cell.name !== "" ? textValue(cell.name) : NULL_VALUE;
   }
   if (property.type === "relation") {
     if (cell.kind !== "relation" || !property.relation) {
@@ -1201,7 +1196,7 @@ function rollupOf(
   const pageIds = relationCell?.kind === "relation" ? relationCell.pageIds : [];
   const linked = pageIds.map((id) => rows.get(id)).filter((item): item is FormulaRow => item !== undefined && item.databaseId === targetDb);
   if (rollup.fn === "count") {
-    return num(linked.length);
+    return numberValue(linked.length);
   }
   const target = rollup.targetPropertyId ? byId.get(rollup.targetPropertyId) : undefined;
   if (!target) {
@@ -1220,7 +1215,7 @@ function rollupOf(
       target.type === "checkbox"
         ? values.filter((value) => value.k === "b" && value.v).length
         : values.filter((value) => !emptyOf(value)).length;
-    return num(Math.round((hits / linked.length) * 100));
+    return numberValue(Math.round((hits / linked.length) * 100));
   }
   if (rollup.fn === "sum" || rollup.fn === "average") {
     const numbers: number[] = [];
@@ -1234,9 +1229,9 @@ function rollupOf(
       numbers.push(value.v);
     }
     if (rollup.fn === "sum") {
-      return num(numbers.reduce((total, value) => total + value, 0));
+      return numberValue(numbers.reduce((total, value) => total + value, 0));
     }
-    return numbers.length === 0 ? NULL_VALUE : num(numbers.reduce((total, value) => total + value, 0) / numbers.length);
+    return numbers.length === 0 ? NULL_VALUE : numberValue(numbers.reduce((total, value) => total + value, 0) / numbers.length);
   }
   const present = values.filter((value) => value.k !== "z");
   if (present.length === 0) {
@@ -1332,7 +1327,7 @@ export function projectComputedCells(
         if (property.type === "relation") {
           cells.set(property.id, relationLinks(row, property, live));
         } else if (property.type === "formula" || property.type === "rollup") {
-          cells.set(property.id, publish(read(row, property)));
+          cells.set(property.id, publicValue(read(row, property)));
         }
       }
       projected.set(row.id, cells);
@@ -1403,7 +1398,7 @@ export function evaluateFormula(
       return publicToValue(lookup(id), asDate);
     },
   });
-  return publish(value);
+  return publicValue(value);
 }
 
 function publicToValue(value: PublicCell | null, asDate: boolean): Value {
@@ -1411,20 +1406,20 @@ function publicToValue(value: PublicCell | null, asDate: boolean): Value {
     return NULL_VALUE;
   }
   if (typeof value === "number") {
-    return num(value);
+    return numberValue(value);
   }
   if (typeof value === "boolean") {
-    return bool(value);
+    return boolValue(value);
   }
   if (typeof value === "string") {
     if (asDate && isCalendarDate(value)) {
       return dateValue(value);
     }
-    return text(value);
+    return textValue(value);
   }
   if (Array.isArray(value)) {
     if (value.every((item) => typeof item === "string")) {
-      return value.length === 0 ? NULL_VALUE : text(value.join("、"));
+      return value.length === 0 ? NULL_VALUE : textValue(value.join("、"));
     }
     const titles = value
       .map((item) => (item && typeof item === "object" && "title" in item && typeof item.title === "string" ? item.title : ""))
@@ -1434,5 +1429,5 @@ function publicToValue(value: PublicCell | null, asDate: boolean): Value {
   if ("error" in value) {
     return { k: "e", code: value.error };
   }
-  return value.name ? text(value.name) : NULL_VALUE;
+  return value.name ? textValue(value.name) : NULL_VALUE;
 }

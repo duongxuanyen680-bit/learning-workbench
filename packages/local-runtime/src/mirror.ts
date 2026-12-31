@@ -65,7 +65,7 @@ const README_TEXT = [
   "",
 ].join("\n");
 
-interface FileMeta {
+interface MirroredFile {
   sha256: string;
   size: number;
   kind: "page" | "database-csv" | "database-row" | "index" | "readme";
@@ -75,16 +75,16 @@ interface MirrorManifest {
   version: 1;
   workspaceId: string | null;
   updatedAt: string;
-  files: Record<string, FileMeta>;
+  files: Record<string, MirroredFile>;
 }
 
-type DesiredFiles = Map<string, { text: string; meta: FileMeta }>;
+type DesiredFiles = Map<string, { text: string; meta: MirroredFile }>;
 
 function sha256(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-function matchesLayout(rel: string, kind: FileMeta["kind"]): boolean {
+function matchesLayout(rel: string, kind: MirroredFile["kind"]): boolean {
   const parts = rel.split("/");
   if (!parts.every(isValidMirrorDirName)) return false;
   switch (kind) {
@@ -138,7 +138,7 @@ async function listAllDatabaseRows(data: MirrorDataSource, databaseId: string): 
 async function collectMirrorSnapshot(data: MirrorDataSource): Promise<DesiredFiles> {
   const desired: DesiredFiles = new Map();
   const index: MirrorIndex = { pages: [], databases: [] };
-  const add = (path: string, text: string, kind: FileMeta["kind"]) => {
+  const add = (path: string, text: string, kind: MirroredFile["kind"]) => {
     if (!matchesLayout(path, kind)) throw new Error("镜像文件路径无效：" + path);
     const bytes = new TextEncoder().encode(text);
     desired.set(path, { text, meta: { sha256: sha256(bytes), size: bytes.length, kind } });

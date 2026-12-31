@@ -3,7 +3,7 @@ import { afterSaved } from "./editor-save";
 import type { BlockNoteEditor } from "@blocknote/core";
 import { SideMenuExtension } from "@blocknote/core/extensions";
 import { useBlockNoteEditor, useExtension, useExtensionState } from "@blocknote/react";
-import { sortKeyBetween, type LivePage, type TemplateSummary } from "@workbench/domain";
+import { placeBlocks, siblingsOf, type BlockTree, type LivePage, type TemplateSummary } from "@workbench/domain";
 import { closeHistory, undoDepth } from "prosemirror-history";
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react";
 import { createPortal } from "react-dom";
@@ -12,6 +12,9 @@ import { loadPageMarkdown } from "./api/pages";
 import { insertPageTemplate, listTemplates, savePageAsTemplate } from "./api/templates";
 import { downloadName, downloadText } from "./download";
 import { claimIntent, failIntent, finishIntent } from "./intents";
+import { Grip, Icon, type IconId } from "./icon";
+import { pageHref } from "./nav";
+import { PAGE_ICONS } from "./page-icon";
 import { deletedClock, pageLabel } from "./page-tree";
 import { Dialog, DialogCancel } from "./dialog";
 
@@ -77,19 +80,6 @@ const COLORS = [
   ["blue", "蓝色"],
 ] as const;
 
-const ICONS = [
-  ["bookmark", "书签"],
-  ["star", "星标"],
-  ["note", "笔记"],
-] as const;
-
-export function iconLabel(name: string | null): string {
-  if (name === null || name === "") {
-    return "没有图标";
-  }
-  return ICONS.find(([id]) => id === name)?.[1] ?? "没有图标";
-}
-
 const PLAIN = new Set(["codeBlock", "mathBlock"]);
 const NONE = new Set(["divider"]);
 const NO_COLOR = new Set(["callout", "mathBlock"]);
@@ -100,16 +90,6 @@ type LooseBlock = {
   props: Record<string, unknown>;
   content?: unknown;
   children?: LooseBlock[];
-};
-
-type Upsert = {
-  id: string;
-  parentBlockId: string | null;
-  sortKey: string;
-  type: string;
-  props: Record<string, unknown>;
-  content: unknown;
-  baseVersion: null;
 };
 
 function textOf(content: unknown): string {
@@ -180,10 +160,9 @@ function propsFor(type: string, level: number | undefined, block: LooseBlock): R
   return props;
 }
 
-function libraryHash(pageId: string, blockId?: string): string {
-  const page = encodeURIComponent(pageId);
-  const extra = blockId ? `/${encodeURIComponent(blockId)}` : "";
-  return `${location.origin}${location.pathname}${location.search}#/library/${page}${extra}`;
+/** 可以贴到别处的完整地址。 */
+function pageUrl(pageId: string, blockId?: string): string {
+  return `${location.origin}${location.pathname}${location.search}${pageHref(pageId, blockId)}`;
 }
 
 async function writeLink(url: string): Promise<void> {
@@ -191,69 +170,7 @@ async function writeLink(url: string): Promise<void> {
 }
 
 function openLibraryTab(pageId: string): void {
-  window.open(libraryHash(pageId), "_blank", "noopener");
-}
-
-function Icon({ d }: { d: string }) {
-  return (
-    <svg className="icon" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
-      <path d={d} />
-    </svg>
-  );
-}
-
-const GLYPH: Record<string, string> = {
-  convert: "M7 7h10M14 4l3 3-3 3M17 17H7M10 14l-3 3 3 3",
-  color: "M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17Z M12 3.5v17",
-  icon: "M12 3.5l2.2 4.6 5 .7-3.6 3.5.9 5.1L12 15.8 7.5 17.4l.9-5.1L4.8 8.8l5-.7L12 3.5Z",
-  star: "M12 4l2 4.4 4.8.6-3.5 3.3.9 4.8L12 15.2 7.8 17.1l.9-4.8L5.2 9l4.8-.6L12 4Z",
-  rename: "M4 20h4l10-10-4-4L4 16v4Z",
-  tab: "M6 6h8l4 4v8a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1Z",
-  preview: "M4 6h16v12H4V6Z M14 6v12",
-  link: "M10 13a4 4 0 0 0 6 0l2-2a4 4 0 0 0-6-6l-1 1 M14 11a4 4 0 0 0-6 0l-2 2a4 4 0 0 0 6 6l1-1",
-  copy: "M8 8h10v12H8V8Z M6 16H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1",
-  move: "M5 12h14M13 6l6 6-6 6",
-  trash: "M5 7h14M9 7V5h6v2M8 7l1 13h6l1-13",
-  check: "M5 12.5 9.2 17 19 7",
-  bookmark: "M7 4h10a1 1 0 0 1 1 1v15l-6-3-6 3V5a1 1 0 0 1 1-1Z",
-  note: "M7 3.5h7l5 5V20a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1Z M14 3.5V9h5",
-};
-
-export function PageMark({ name }: { name: string | null }) {
-  if (!name || !(name in GLYPH)) {
-    return null;
-  }
-  return (
-    <svg className="icon" viewBox="0 0 24 24" width="20" height="20" data-icon={name} aria-hidden="true">
-      <path d={GLYPH[name] ?? ""} />
-    </svg>
-  );
-}
-
-function Grip() {
-  return (
-    <svg className="grip" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
-      <circle cx="9" cy="8" r="1.2" />
-      <circle cx="15" cy="8" r="1.2" />
-      <circle cx="9" cy="12" r="1.2" />
-      <circle cx="15" cy="12" r="1.2" />
-      <circle cx="9" cy="16" r="1.2" />
-      <circle cx="15" cy="16" r="1.2" />
-    </svg>
-  );
-}
-
-function PageGrip() {
-  return (
-    <svg className="grip" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true">
-      <circle cx="8.5" cy="6.5" r="1.8" />
-      <circle cx="15.5" cy="6.5" r="1.8" />
-      <circle cx="8.5" cy="12" r="1.8" />
-      <circle cx="15.5" cy="12" r="1.8" />
-      <circle cx="8.5" cy="17.5" r="1.8" />
-      <circle cx="15.5" cy="17.5" r="1.8" />
-    </svg>
-  );
+  window.open(pageUrl(pageId), "_blank", "noopener");
 }
 
 type ChildItem = {
@@ -265,39 +182,19 @@ type ChildItem = {
   checked?: boolean;
 };
 
-type Item = {
+type MenuItem = {
   id: string;
   label: string;
   hint?: string;
-  icon: string;
+  icon: IconId;
   disabled?: boolean;
   children?: ChildItem[];
   run?: () => void;
 };
 
-function placeTree(block: LooseBlock, afterKey: string | null): Upsert[] {
-  const rows: Upsert[] = [];
-  function walk(nodes: LooseBlock[], parentId: string | null, firstKey: string | null) {
-    let prev: string | null = null;
-    nodes.forEach((node, index) => {
-      const key = index === 0 && firstKey ? firstKey : sortKeyBetween(prev, null);
-      prev = key;
-      const id = crypto.randomUUID();
-      rows.push({
-        id,
-        parentBlockId: parentId,
-        sortKey: key,
-        type: node.type,
-        props: { ...node.props },
-        content: node.content === undefined ? null : node.content,
-        baseVersion: null,
-      });
-      walk(node.children ?? [], id, null);
-    });
-  }
-  const rootKey = sortKeyBetween(afterKey, null);
-  walk([block], null, rootKey);
-  return rows;
+/** 编辑器里的块可能省略 content 和 children。 */
+function treeOf({ type, props, content = null, children = [] }: LooseBlock): BlockTree {
+  return { type, props, content, children: children.map(treeOf) };
 }
 
 export async function moveBlockTo(editor: BlockNoteEditor<any, any, any>, blockId: string, targetPageId: string): Promise<void> {
@@ -306,9 +203,8 @@ export async function moveBlockTo(editor: BlockNoteEditor<any, any, any>, blockI
     return;
   }
   const existing = await loadPageBlocks(targetPageId);
-  const roots = existing.filter((item) => item.parentBlockId === null).sort((a, b) => (a.sortKey < b.sortKey ? -1 : 1));
-  const after = roots.length > 0 ? roots[roots.length - 1]!.sortKey : null;
-  const upserts = placeTree(block, after);
+  const last = siblingsOf(existing)(null).at(-1);
+  const upserts = placeBlocks([treeOf(block)], last?.sortKey).map((placed) => ({ ...placed, baseVersion: null }));
   const written = await putBlockDiff(targetPageId, { upserts, deletes: [] });
   const versions = new Map(written.map((item) => [item.id, item.version]));
   const api = sessionOf(editor);
@@ -389,7 +285,7 @@ function paintBlock(editor: BlockNoteEditor<any, any, any>, block: LooseBlock, k
   editor.updateBlock(block.id, { props: { [key]: value } } as never);
 }
 
-function MenuRow({ item, onOpen, onRun }: { item: Item; onOpen?: () => void; onRun: () => void }) {
+function MenuRow({ item, onOpen, onRun }: { item: MenuItem; onOpen?: () => void; onRun: () => void }) {
   return (
     <button
       type="button"
@@ -414,7 +310,7 @@ function MenuRow({ item, onOpen, onRun }: { item: Item; onOpen?: () => void; onR
         }
       }}
     >
-      <Icon d={GLYPH[item.icon] ?? GLYPH.note!} />
+      <Icon id={item.icon} />
       <span className="block-menu-label">{item.label}</span>
       {item.hint ? <span className="block-menu-key">{item.hint}</span> : null}
       {item.children ? <span className="block-menu-key" aria-hidden="true">›</span> : null}
@@ -521,7 +417,7 @@ function ChildRow({ child, onRun }: { child: ChildItem; onRun: () => void }) {
     <button type="button" role="menuitem" className="block-menu-item" aria-current={child.checked ? "true" : undefined} onClick={onRun}>
       {child.swatch ? <Swatch tone={child.swatch.tone} color={child.swatch.color} /> : null}
       <span className="block-menu-label">{child.label}</span>
-      {child.checked ? <Icon d={GLYPH.check!} /> : null}
+      {child.checked ? <Icon id="check" /> : null}
     </button>
   );
 }
@@ -536,7 +432,7 @@ function BlockMenuPanel({
   closeOnEscape,
   trapTab,
 }: {
-  items: Item[];
+  items: MenuItem[];
   foot: string;
   anchorRef: RefObject<HTMLElement | null>;
   prefer: "below" | "start";
@@ -617,7 +513,7 @@ function BlockMenuPanel({
     };
   }, [anchorRef, prefer, sub, query, foot]);
   const needle = query.trim().toLowerCase();
-  const shown: Item[] = [];
+  const shown: MenuItem[] = [];
   for (const item of items) {
     const kids = item.children?.filter((child) => needle === "" || child.label.toLowerCase().includes(needle) || item.label.toLowerCase().includes(needle));
     const self = needle === "" || item.label.toLowerCase().includes(needle) || (item.children ?? []).some((child) => child.label.toLowerCase().includes(needle));
@@ -781,7 +677,7 @@ export function BlockDragHandle() {
       }, 0);
     }, 0);
   };
-  const items: Item[] = [];
+  const items: MenuItem[] = [];
   if (canConvert && block.type !== "databaseBlock") {
     items.push({
       id: "convert",
@@ -826,7 +722,7 @@ export function BlockDragHandle() {
       label: "拷贝链接",
       icon: "link",
       run: () => {
-        void writeLink(libraryHash(meta.pageId, block.id)).then(() => sessionOf(editor)?.copied("已拷贝链接"));
+        void writeLink(pageUrl(meta.pageId, block.id)).then(() => sessionOf(editor)?.copied("已拷贝链接"));
       },
     },
     {
@@ -871,7 +767,7 @@ export function BlockDragHandle() {
           });
         }}
       >
-        <Grip />
+        <Grip size="row" />
       </button>
       {open ? <BlockMenuPanel items={items} foot={foot} anchorRef={buttonRef} prefer="start" onClose={close} onEscape={escapeMenu} closeOnEscape /> : null}
     </>
@@ -1063,14 +959,14 @@ export function PageBlockMenu({
     const timer = window.setTimeout(() => setStatus(null), status.text.startsWith("已插入模板") ? 8000 : 2500);
     return () => window.clearTimeout(timer);
   }, [status]);
-  const items: Item[] = [
+  const items: MenuItem[] = [
     {
       id: "icon",
       label: "编辑图标",
       icon: "icon",
       children: [
         { id: "icon-none", label: "无", run: () => onIcon(null) },
-        ...ICONS.map(([id, name]) => ({ id: `icon-${id}`, label: name, run: () => onIcon(id) })),
+        ...Object.entries(PAGE_ICONS).map(([id, name]) => ({ id: `icon-${id}`, label: name, run: () => onIcon(id) })),
       ],
     },
     { id: "favorite", label: favorite ? "从最爱移除" : "添加到最爱", icon: "star", run: onFavorite },
@@ -1082,7 +978,7 @@ export function PageBlockMenu({
       label: "拷贝链接",
       icon: "link",
       run: () => {
-        void writeLink(libraryHash(page.id)).then(() => setStatus({ role: "status", text: "已拷贝链接" }));
+        void writeLink(pageUrl(page.id)).then(() => setStatus({ role: "status", text: "已拷贝链接" }));
       },
     },
     {
@@ -1146,7 +1042,7 @@ export function PageBlockMenu({
         aria-expanded={open}
         onClick={() => setOpen((value) => !value)}
       >
-        <PageGrip />
+        <Grip size="page" />
       </button>
       {open ? (
         <BlockMenuPanel

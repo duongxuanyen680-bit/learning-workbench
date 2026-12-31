@@ -22,7 +22,7 @@ function asStatus(value: unknown): ModuleStatus {
   throw new Error("Unexpected module status");
 }
 
-function storedJson(body: unknown): string {
+function recordJson(body: unknown): string {
   let text: string;
   try {
     const encoded = JSON.stringify(body);
@@ -151,7 +151,7 @@ export function moduleMethods(db: D1Database, userId: UserId) {
 
         async put(recordId, body) {
           const id = parseRowId(recordId);
-          const bodyJson = storedJson(body);
+          const bodyJson = recordJson(body);
           const updatedAt = Date.now();
           const written = await db
             .prepare(

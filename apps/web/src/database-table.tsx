@@ -4,6 +4,7 @@ import {
   ROLLUP_FNS,
   compileFormula,
   evaluateFormula,
+  propertyOption,
   propertyWritable,
   type DatabaseDetail,
   type DatabaseProperty,
@@ -34,6 +35,8 @@ import { downloadText } from "./download";
 import { ApiError } from "./api/http";
 import { claimIntent, failIntent, finishIntent } from "./intents";
 import { RecordViews, ViewBar, applyView, mergeConfig, viewPayload } from "./database-views";
+import { Grip } from "./icon";
+import { pageHref } from "./nav";
 import { deletedClock, pageLabel } from "./page-tree";
 import { FilterControls } from "./view-filters";
 import { DialogCancel, Modal } from "./dialog";
@@ -220,20 +223,12 @@ const CHOICE_TYPES = new Set<PropertyType>(["select", "multi_select", "status"])
 
 type Phase = "loading" | "error" | "ready";
 
-function pageHref(id: string): string {
-  return `#/library/${encodeURIComponent(id)}`;
-}
-
 function rowPxNow(): number {
   return window.matchMedia("(max-width: 560px)").matches ? 44 : 40;
 }
 
 function isNumeric(type: PropertyType): boolean {
   return type === "number" || type === "date" || type === "created_time" || type === "edited_time";
-}
-
-function optionOf(property: DatabaseProperty, id: string) {
-  return property.options.find((option) => option.id === id);
 }
 
 function cellText(property: DatabaseProperty, value: PublicCell | null | undefined): string {
@@ -254,10 +249,10 @@ function cellText(property: DatabaseProperty, value: PublicCell | null | undefin
   }
   if (property.type === "multi_select") {
     const ids = Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
-    return ids.map((id) => optionOf(property, id)?.name ?? "未命名选项").join("、");
+    return ids.map((id) => propertyOption(property, id)?.name ?? "未命名选项").join("、");
   }
   if (property.type === "select" || property.type === "status") {
-    return typeof value === "string" ? (optionOf(property, value)?.name ?? "") : "";
+    return typeof value === "string" ? (propertyOption(property, value)?.name ?? "") : "";
   }
   if (property.type === "file") {
     if (value === null || value === undefined) {
@@ -299,14 +294,14 @@ function shownValue(row: DatabaseQueryRow, property: DatabaseProperty): PublicCe
 function previewCell(row: DatabaseQueryRow, property: DatabaseProperty): PublicCell | null {
   const value = shownValue(row, property);
   if (property.type === "select" || property.type === "status") {
-    return typeof value === "string" && value !== "" ? (optionOf(property, value)?.name ?? null) : null;
+    return typeof value === "string" && value !== "" ? (propertyOption(property, value)?.name ?? null) : null;
   }
   if (property.type === "multi_select" && Array.isArray(value)) {
     return value.flatMap((id) => {
       if (typeof id !== "string") {
         return [];
       }
-      const name = optionOf(property, id)?.name;
+      const name = propertyOption(property, id)?.name;
       return name ? [name] : [];
     });
   }
@@ -1185,19 +1180,6 @@ function FileDialog({ onClose, onSave }: { onClose: () => void; onSave: (fileId:
         </button>
       </div>
     </Modal>
-  );
-}
-
-function RowGrip() {
-  return (
-    <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
-      <circle cx="9" cy="7" r="0.9" fill="none" stroke="currentColor" strokeWidth="1.6" />
-      <circle cx="15" cy="7" r="0.9" fill="none" stroke="currentColor" strokeWidth="1.6" />
-      <circle cx="9" cy="12" r="0.9" fill="none" stroke="currentColor" strokeWidth="1.6" />
-      <circle cx="15" cy="12" r="0.9" fill="none" stroke="currentColor" strokeWidth="1.6" />
-      <circle cx="9" cy="17" r="0.9" fill="none" stroke="currentColor" strokeWidth="1.6" />
-      <circle cx="15" cy="17" r="0.9" fill="none" stroke="currentColor" strokeWidth="1.6" />
-    </svg>
   );
 }
 
@@ -2089,7 +2071,7 @@ export function DatabaseTable({ databaseId, variant }: { databaseId: string; var
                           aria-controls={menu?.kind === "row" && menu.id === row.id ? "db-menu" : undefined}
                           onClick={(event) => placeMenu("row", row.id, `${label}的行菜单`, event.currentTarget)}
                         >
-                          <RowGrip />
+                          <Grip size="card" />
                         </button>
                         <a className="db-name" href={pageHref(row.id)}>
                           {label}
@@ -2195,8 +2177,8 @@ export function DatabaseTable({ databaseId, variant }: { databaseId: string; var
                           >
                             {property.type === "status" && typeof value === "string" ? (
                               <>
-                                <span className="db-badge">{optionOf(property, value)?.name ?? ""}</span>
-                                <span>{optionOf(property, value)?.group ? GROUP_LABEL[optionOf(property, value)!.group!] : ""}</span>
+                                <span className="db-badge">{propertyOption(property, value)?.name ?? ""}</span>
+                                <span>{propertyOption(property, value)?.group ? GROUP_LABEL[propertyOption(property, value)!.group!] : ""}</span>
                               </>
                             ) : (
                               cellText(property, value)

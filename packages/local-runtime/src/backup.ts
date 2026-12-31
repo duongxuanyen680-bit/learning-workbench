@@ -115,7 +115,7 @@ export function holdableObjects(store: ObjectStore): { objects: ObjectStore; hol
   };
 }
 
-async function readJson(path: string): Promise<unknown> {
+async function readJsonFile(path: string): Promise<unknown> {
   try {
     return JSON.parse(await readFile(path, "utf8"));
   } catch (error) {
@@ -124,7 +124,7 @@ async function readJson(path: string): Promise<unknown> {
   }
 }
 
-function parseJson(value: string): unknown {
+function jsonOrNull(value: string): unknown {
   try {
     return JSON.parse(value);
   } catch {
@@ -146,10 +146,10 @@ export async function configFingerprint(dataDir: string): Promise<string> {
 }
 
 function mergeRegistries(current: string, unconfirmed: string): string {
-  const active = parseJson(current) as { entries?: unknown } | null;
-  const older = parseJson(unconfirmed) as { entries?: unknown } | null;
+  const active = jsonOrNull(current) as { entries?: unknown } | null;
+  const older = jsonOrNull(unconfirmed) as { entries?: unknown } | null;
   if (!Array.isArray(active?.entries) || !Array.isArray(older?.entries)) return current;
-  const key = (entry: { path?: unknown } | null) => normalizeCompareKey(text(entry?.path, ""));
+  const key = (entry: { path?: unknown } | null) => normalizeCompareKey(textOr(entry?.path, ""));
   const ids = new Set(active.entries.map((entry) => entry?.id));
   const paths = new Set(active.entries.map(key));
   return JSON.stringify({
@@ -179,7 +179,7 @@ async function readExternals(data: string): Promise<ExternalOriginals> {
   };
 }
 
-function text(value: unknown, fallback: string): string {
+function textOr(value: unknown, fallback: string): string {
   return typeof value === "string" && value.trim() ? value : fallback;
 }
 
@@ -199,18 +199,18 @@ async function describeCoverage(data: string, ready: number, problems: Attachmen
 
   const externals = await readExternals(data);
   if (externals.html !== undefined) {
-    const registry = parseJson(externals.html);
+    const registry = jsonOrNull(externals.html);
     const entries = (registry as { entries?: unknown } | null)?.entries;
     if (!Array.isArray(entries)) {
       items.push({ status: "failed", label: "网页登记", detail: "登记文件损坏，仅保留原文件" });
     } else {
       items.push({ status: "included", label: "网页登记", detail: `${entries.length} 条，恢复后须确认才会启用` });
       for (const entry of entries) {
-        const path = text(entry?.path, "");
+        const path = textOr(entry?.path, "");
         const present = path && await lstatIfPresent(path).catch(() => null);
         items.push({
           status: present ? "reference" : "failed",
-          label: "网页：" + text(entry?.title, "未命名"),
+          label: "网页：" + textOr(entry?.title, "未命名"),
           detail: present ? "只记录路径，网页和资源文件需另行备份" : "备份时原路径不可用",
           ...(path ? { path } : {}),
         });
@@ -220,8 +220,8 @@ async function describeCoverage(data: string, ready: number, problems: Attachmen
   items.push({ status: "unsupported", label: "网页保存的状态", detail: "网页自身的进度和输入保存在本机浏览器存储中，不随备份恢复" });
 
   if (externals.kaoyan?.config !== undefined) {
-    const config = parseJson(externals.kaoyan.config);
-    const path = text((config as { profilePath?: unknown } | null)?.profilePath, "");
+    const config = jsonOrNull(externals.kaoyan.config);
+    const path = textOr((config as { profilePath?: unknown } | null)?.profilePath, "");
     items.push(config === null
       ? { status: "failed", label: "考研配置", detail: "配置文件损坏，仅保留原文件" }
       : {
@@ -271,7 +271,7 @@ async function readBackupManifest(dir: string): Promise<BackupManifest> {
   return manifest;
 }
 
-function summarize(dir: string, manifest: BackupManifest): BackupSummary {
+function backupSummary(dir: string, manifest: BackupManifest): BackupSummary {
   return {
     id: manifest.id, path: dir, state: "ok", kind: manifest.kind, createdAt: manifest.createdAt,
     workspaceId: manifest.workspaceId, bytes: manifest.files.reduce((sum, file) => sum + file.size, 0),
@@ -299,7 +299,7 @@ export async function listBackups(root: string): Promise<BackupSummary[]> {
         const info = await lstatIfPresent(join(dir, file.path));
         if (!info?.isFile() || info.size !== file.size) { intact = false; break; }
       }
-      found.push({ ...summarize(dir, manifest), state: intact ? "ok" : "damaged" });
+      found.push({ ...backupSummary(dir, manifest), state: intact ? "ok" : "damaged" });
     } catch {
       found.push({ id: name, path: dir, state: "damaged" });
     }
@@ -419,7 +419,7 @@ export async function createBackup(source: BackupSource, options: BackupOptions)
     const final = join(root, manifest.id);
     await renameSettled(staging, final);
     await clearStagingMarker(final).catch(() => undefined);
-    return { status: "created", backup: summarize(final, manifest) };
+    return { status: "created", backup: backupSummary(final, manifest) };
   } catch (error) {
     await removeTree(staging).catch(() => undefined);
     throw error;
@@ -503,7 +503,7 @@ export interface RestoreOptions {
 }
 
 export async function readRestoreRecord(dataDir: string): Promise<RestoreRecord | null> {
-  const value = await readJson(join(dataDir, RESTORE_RECORD_FILE)) as RestoreRecord | null | undefined;
+  const value = await readJsonFile(join(dataDir, RESTORE_RECORD_FILE)) as RestoreRecord | null | undefined;
   return value?.version === 1 && value.report && value.pending ? value : null;
 }
 
@@ -665,7 +665,7 @@ export async function restoreBackup(
 
 /** 备份的 data 目录可供旧程序手动复制，直接打开会改动备份，因此当前程序拒绝。 */
 export async function isBackupData(dir: string): Promise<boolean> {
-  const sealed = await readJson(join(dirname(dir), BACKUP_MANIFEST_FILE)) as { manifest?: { format?: unknown } } | null | undefined;
+  const sealed = await readJsonFile(join(dirname(dir), BACKUP_MANIFEST_FILE)) as { manifest?: { format?: unknown } } | null | undefined;
   return sealed?.manifest?.format === FORMAT;
 }
 

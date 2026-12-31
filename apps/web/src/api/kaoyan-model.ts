@@ -10,7 +10,7 @@ export function str(value: unknown): string {
   return typeof value === "string" ? value : typeof value === "number" ? String(value) : "";
 }
 
-export function num(value: unknown): number {
+export function numOrZero(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) ? value : 0;
 }
 
@@ -183,7 +183,7 @@ export function readStatus(value: unknown): KaoyanStatus {
     const subjectStatus: Record<string, string> = {};
     for (const [key, status] of Object.entries(rec(inspect.subject_status))) subjectStatus[key] = str(status);
     const counts: Record<string, number> = {};
-    for (const [key, count] of Object.entries(rec(inspect.counts))) counts[key] = num(count);
+    for (const [key, count] of Object.entries(rec(inspect.counts))) counts[key] = numOrZero(count);
     return {
       state: "ready",
       binding: readBinding(body.binding),
@@ -193,7 +193,7 @@ export function readStatus(value: unknown): KaoyanStatus {
         enabled_subjects: strings(inspect.enabled_subjects),
         subject_status: subjectStatus,
         counts,
-        weekly_sheets: num(inspect.weekly_sheets),
+        weekly_sheets: numOrZero(inspect.weekly_sheets),
         quality_warnings: strings(inspect.quality_warnings),
         input_hash: str(inspect.input_hash),
       },
@@ -263,7 +263,7 @@ function readRadar(value: unknown): KaoyanRadar[] {
     return {
       subject: str(radar.subject),
       label: str(radar.label),
-      count: num(radar.count),
+      count: numOrZero(radar.count),
       unit: str(radar.unit),
       members: strings(radar.members),
     };
@@ -307,9 +307,9 @@ function readWeaknesses(value: unknown, enabled: string[], labels: Record<string
               const bar = rec(barValue);
               return {
                 label: str(bar.label),
-                count: num(bar.count),
-                denominator: num(bar.denominator),
-                ratio: num(bar.ratio),
+                count: numOrZero(bar.count),
+                denominator: numOrZero(bar.denominator),
+                ratio: numOrZero(bar.ratio),
                 unit: str(bar.unit),
                 members: strings(bar.members),
               };
@@ -333,7 +333,7 @@ function readExamScope(value: unknown, enabled: string[], labels: Record<string,
   if (!exams.length) return null;
   return {
     exams: Object.fromEntries(exams.map(([subject, exam]) => [subject, str(exam)])),
-    excluded: Object.fromEntries(Object.entries(rec(scope.excluded)).map(([subject, count]) => [subject, num(count)])),
+    excluded: Object.fromEntries(Object.entries(rec(scope.excluded)).map(([subject, count]) => [subject, numOrZero(count)])),
     members: Object.fromEntries(Object.entries(rec(scope.members)).map(([subject, ids]) => [subject, strings(ids)])),
     cards: readCards(scope.cards, enabled),
     weaknesses: readWeaknesses(scope.weaknesses, enabled, labels),
@@ -378,12 +378,12 @@ export function readKaoyanModel(value: unknown): KaoyanModel {
       activity: {
         heatmap: list(activity.heatmap).map((value) => {
           const cell = rec(value);
-          return { date: str(cell.date), count: num(cell.count), subjects: strings(cell.subjects) };
+          return { date: str(cell.date), count: numOrZero(cell.count), subjects: strings(cell.subjects) };
         }),
-        streak: num(activity.streak),
-        longest_streak: num(activity.longest_streak),
-        days_last7: num(activity.days_last7),
-        days_last30: num(activity.days_last30),
+        streak: numOrZero(activity.streak),
+        longest_streak: numOrZero(activity.longest_streak),
+        days_last7: numOrZero(activity.days_last7),
+        days_last30: numOrZero(activity.days_last30),
       },
       subjects: list(rec(body.trends).subjects)
         .map((value) => {
@@ -393,7 +393,7 @@ export function readKaoyanModel(value: unknown): KaoyanModel {
             label: str(trend.label),
             note: str(trend.note),
             unit: str(trend.unit),
-            series: list(trend.series).map((point) => ({ date: str(rec(point).date), count: num(rec(point).count) })),
+            series: list(trend.series).map((point) => ({ date: str(rec(point).date), count: numOrZero(rec(point).count) })),
             scores: list(trend.scores).map(readScore),
           };
         })
@@ -402,13 +402,13 @@ export function readKaoyanModel(value: unknown): KaoyanModel {
     weaknesses: readWeaknesses(body.weaknesses, enabled, subjectLabels),
     weekly: {
       status: str(weekly.status),
-      cooldown_days: num(weekly.cooldown_days),
+      cooldown_days: numOrZero(weekly.cooldown_days),
       sheets: list(weekly.sheets).map((value) => {
         const sheet = rec(value);
         return {
           id: str(sheet.id),
           date: str(sheet.date),
-          total: num(sheet.total),
+          total: numOrZero(sheet.total),
           status: str(sheet.status),
           issues: strings(sheet.issues),
           practice_items: list(sheet.practice_items).map((itemValue) => {

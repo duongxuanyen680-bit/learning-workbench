@@ -13,11 +13,11 @@ export function mcpCommand(executable: string, dist: string, userData: string) {
 }
 
 type Command = ReturnType<typeof mcpCommand>;
-const start = "# >>> learning-workbench MCP";
-const end = "# <<< learning-workbench MCP";
+const blockStart = "# >>> learning-workbench MCP";
+const blockEnd = "# <<< learning-workbench MCP";
 
 function section(command: Command) {
-  return start + "\n" + stringify({ mcp_servers: { learning_workbench: command } }).trim() + "\n" + end;
+  return blockStart + "\n" + stringify({ mcp_servers: { learning_workbench: command } }).trim() + "\n" + blockEnd;
 }
 
 function entry(source: string) {

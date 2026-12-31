@@ -2,13 +2,13 @@ import { useRef, useSyncExternalStore } from "react";
 import type { KaoyanModel } from "./api/kaoyan-model";
 import { useThumb } from "./motion";
 
-type Scope = "all" | "current";
+type ExamScope = "all" | "current";
 
 const KEY = "workbench.examScope";
 const listeners = new Set<() => void>();
-let scope: Scope | null = null;
+let scope: ExamScope | null = null;
 
-function read(): Scope {
+function read(): ExamScope {
   if (scope === null) {
     try {
       scope = localStorage.getItem(KEY) === "current" ? "current" : "all";
@@ -19,7 +19,7 @@ function read(): Scope {
   return scope;
 }
 
-function write(next: Scope) {
+function write(next: ExamScope) {
   scope = next;
   try {
     localStorage.setItem(KEY, next);
@@ -36,7 +36,7 @@ function subscribe(listener: () => void) {
   };
 }
 
-export function useExamScope(): Scope {
+export function useExamScope(): ExamScope {
   return useSyncExternalStore(subscribe, read);
 }
 

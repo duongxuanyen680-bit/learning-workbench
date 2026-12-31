@@ -4,7 +4,7 @@ import { ApiError } from "./api/http";
 import { onPagesChanged } from "./api/pages";
 import { createSnapshot, listSnapshots, loadSnapshot, restoreSnapshot } from "./api/snapshots";
 import type { PageBlock, SnapshotDetail, SnapshotHead } from "@workbench/domain";
-import { iconLabel, PageMark } from "./block-menu";
+import { PageIcon, pageIconLabel } from "./page-icon";
 import { pageLabel, taipeiMinute } from "./page-tree";
 import { DialogCancel, Modal } from "./dialog";
 
@@ -61,9 +61,9 @@ function VersionPreview({ detail }: { detail: SnapshotDetail }) {
         <p>这一版没有留下标题和图标</p>
       ) : (
         <p className="history-heading">
-          <PageMark name={detail.icon} />
+          <PageIcon name={detail.icon} />
           <span>{pageLabel(detail.title)}</span>
-          <span className="history-icon-name">{iconLabel(detail.icon)}</span>
+          <span className="history-icon-name">{pageIconLabel(detail.icon)}</span>
         </p>
       )}
       {detail.blocks.map((block) => (
@@ -287,9 +287,9 @@ function HistoryDialog({
           ) : (
             <>
               <div className="history-heading">
-                <PageMark name={confirm.icon} />
+                <PageIcon name={confirm.icon} />
                 <span>{pageLabel(confirm.title)}</span>
-                <span className="history-icon-name">{iconLabel(confirm.icon)}</span>
+                <span className="history-icon-name">{pageIconLabel(confirm.icon)}</span>
               </div>
               <p>恢复会用这一版替换现在的标题、图标和正文</p>
             </>
