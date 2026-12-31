@@ -212,5 +212,5 @@ export {
   type WorkspaceExportPart,
   type WorkspaceFile,
 } from "./user-data";
-export { MAX_RECORD_JSON_BYTES } from "./values";
+export { MAX_RECORD_JSON_BYTES, isRecord } from "./values";
 export { storeZip, zipSafeSegment } from "./zip";

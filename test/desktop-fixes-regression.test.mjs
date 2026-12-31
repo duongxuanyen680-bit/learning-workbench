@@ -23,12 +23,10 @@ const PY_ENV = { PYTHONDONTWRITEBYTECODE: "1", PYTHONUTF8: "1" };
 
 register(pathToFileURL(path.join(root, "scripts", "load-ts.mjs")));
 
-const {
-  invalidatePythonLaunchCache,
-  isExecutableCandidate,
-  parseActionRequest,
-  resolvePythonLaunch,
-} = await import(pathToFileURL(path.join(root, "apps", "desktop", "src", "kaoyan-actions.ts")).href);
+const { parseActionRequest } = await import(pathToFileURL(path.join(root, "apps", "desktop", "src", "kaoyan-actions.ts")).href);
+const { invalidatePythonLaunchCache, isExecutableCandidate, resolvePythonLaunch } = await import(
+  pathToFileURL(path.join(root, "apps", "desktop", "src", "kaoyan-process.ts")).href
+);
 const { KaoyanConfigStore } = await import(pathToFileURL(path.join(root, "apps", "desktop", "src", "kaoyan-config.ts")).href);
 const { KaoyanBridge } = await import(pathToFileURL(path.join(root, "apps", "desktop", "src", "kaoyan-bridge.ts")).href);
 const { KaoyanService, createKaoyanApiHandler } = await import(

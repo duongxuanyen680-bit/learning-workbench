@@ -1,4 +1,5 @@
-import type { MirrorStatus } from "@workbench/local-runtime";
+import { isRecord } from "@workbench/domain";
+import { jsonError, type MirrorStatus } from "@workbench/local-runtime";
 import { isHtmlAuthorizationPatch, type HtmlEntryKind, type HtmlEntryView, type HtmlRegistryStore } from "./html-registry";
 import { emptySummary, type HtmlBlockedTracker } from "./local-html-protocol";
 
@@ -14,10 +15,6 @@ export interface DesktopWorkspaceApi {
   switchMirrorDir(mirrorDirName: string): Promise<MirrorStatus | null>;
 }
 
-function jsonError(status: number, code: string, message: string): Response {
-  return Response.json({ error: { code, message } }, { status });
-}
-
 async function readJsonBody(request: Request): Promise<Record<string, unknown> | null> {
   let parsed: unknown;
   try {
@@ -25,10 +22,7 @@ async function readJsonBody(request: Request): Promise<Record<string, unknown> |
   } catch {
     return null;
   }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    return null;
-  }
-  return parsed as Record<string, unknown>;
+  return isRecord(parsed) ? parsed : null;
 }
 
 const ENTRY_PATH_RE = /^\/api\/desktop\/html-registry\/entries\/([^/]+)(?:\/(blocked(?:\/clear)?|authorization|relocate))?$/;

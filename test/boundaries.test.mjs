@@ -15,7 +15,7 @@ const LAYERS = {
   worker: ["@workbench/domain", "@workbench/dal", "@workbench/modules"],
   "packages/local-runtime": ["@workbench/domain", "@workbench/dal", "@workbench/worker"],
   "apps/web": ["@workbench/domain"],
-  "apps/desktop": ["@workbench/local-runtime"],
+  "apps/desktop": ["@workbench/domain", "@workbench/local-runtime"],
 };
 
 /** 直接写 SQL 的文件。 */
@@ -54,7 +54,7 @@ test("包只引用允许的下层包，并在自己的 package.json 里声明", 
 
 test("包内没有循环依赖", () => {
   assert.deepEqual(
-    PACKAGE_DIRS.filter((dir) => dir !== "apps/desktop").flatMap((dir) => importCycles(dir)).map((cycle) => cycle.join(" -> ")),
+    PACKAGE_DIRS.flatMap((dir) => importCycles(dir)).map((cycle) => cycle.join(" -> ")),
     [],
   );
 });

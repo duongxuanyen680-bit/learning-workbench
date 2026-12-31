@@ -31,7 +31,7 @@ const { KaoyanService, createKaoyanApiHandler } = await import(
   pathToFileURL(path.join(root, "apps", "desktop", "src", "kaoyan-api.ts")).href
 );
 const { resolvePythonLaunch, invalidatePythonLaunchCache } = await import(
-  pathToFileURL(path.join(root, "apps", "desktop", "src", "kaoyan-actions.ts")).href
+  pathToFileURL(path.join(root, "apps", "desktop", "src", "kaoyan-process.ts")).href
 );
 
 /** 在临时目录生成只读夹具：复用 kaoyan-dashboard 自带的种子数据，禁用 politics，并在其目录放哨兵文件。 */

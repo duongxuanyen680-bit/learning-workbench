@@ -55,8 +55,6 @@ export const DUPLICATE_NAMES = {
   fail: "待收敛",
   flattenDrafts: "待收敛",
   isManual: "待收敛",
-  isRecord: "待收敛",
-  jsonError: "待收敛",
   linkedDatabaseId: "待收敛",
   notFound: "待收敛",
   num: "待收敛",

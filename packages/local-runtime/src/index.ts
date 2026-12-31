@@ -39,6 +39,7 @@ export { createAssetsFetcher };
 export { startHttpServer, type FetchHandler, type LocalHttpServer, type StartHttpServerOptions };
 export { createTestHandler, type LocalHandlerDeps };
 export { createProdHandler, type ProdHandler };
+export { jsonError } from "@workbench/worker";
 
 export {
   createMirrorWriter, MIRROR_MANIFEST_FILE, MIRROR_MANIFEST_VERSION, type MirrorWriter, type MirrorWriterOptions,

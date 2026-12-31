@@ -1,6 +1,7 @@
 import {
   ModuleDisabledError,
   ValidationError,
+  isRecord,
   parseAccent,
   parseChangesSince,
   parseGoal,
@@ -19,7 +20,7 @@ import { routePages } from "./pages";
 import { routeReview } from "./review";
 
 function readAccent(value: unknown) {
-  if (typeof value !== "object" || value === null || Array.isArray(value) || !("accent" in value)) {
+  if (!isRecord(value) || !("accent" in value)) {
     throw new ValidationError("Accent must be #rrggbb");
   }
   return parseAccent(value.accent);

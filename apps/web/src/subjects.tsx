@@ -1,3 +1,4 @@
+import { isRecord } from "@workbench/domain";
 import { useLeave } from "./motion";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Dialog, DialogCancel } from "./dialog";
@@ -40,10 +41,6 @@ const COLOR_LABEL: Record<(typeof MANUAL)[number], string> = {
   blue: "蓝色",
   gray: "灰色",
 };
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function isManual(value: string): value is (typeof MANUAL)[number] {
   return MANUAL.some((key) => key === value);
