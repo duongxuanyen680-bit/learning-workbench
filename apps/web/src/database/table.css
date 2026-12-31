@@ -1,0 +1,554 @@
+/* 数据库表格、单元格和它们的对话框。 */
+.db-block,
+.db-embed {
+  max-width: 100%;
+  min-width: 0;
+}
+
+.db-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin: 0 0 8px;
+}
+
+.db-views-slot,
+.db-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  min-width: 0;
+}
+
+.db-actions { margin-left: auto; }
+
+.db-scroll {
+  max-width: 100%;
+  min-width: 0;
+  max-height: min(70vh, 640px);
+  overflow: auto;
+  border-top: 1px solid var(--line);
+}
+
+.db-table {
+  border-collapse: separate;
+  border-spacing: 0;
+  width: 100%;
+  table-layout: fixed;
+  font-size: 14px;
+}
+
+.db-table th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  padding: 0;
+  border-bottom: 1px solid var(--line);
+  background: var(--page);
+  color: var(--muted);
+  font: 400 12px/1.4 var(--sans);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.db-head-label,
+.db-col-btn {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 40px;
+  padding: 0 10px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: 40px;
+  text-align: inherit;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.db-col-btn {
+  cursor: pointer;
+}
+
+.db-col-btn:hover { background: var(--hover); }
+
+
+
+.db-table td {
+  position: relative;
+  padding: 0;
+  border-bottom: 0;
+  background: var(--page);
+  vertical-align: middle;
+}
+
+.db-table tr[data-db-row] td::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 1px;
+  background: var(--line);
+  pointer-events: none;
+}
+
+.db-table tr[data-db-row] {
+  height: 40px;
+}
+
+.db-table tr[data-db-row] td {
+  height: 40px;
+  max-height: 40px;
+  overflow: hidden;
+}
+
+.db-table tr[data-db-row] .db-cell,
+.db-table tr[data-db-row] .db-name,
+.db-table tr[data-db-row] .db-read,
+.db-table tr[data-db-row] .db-name-row,
+.db-table tr[data-db-row] .db-check-hit,
+.db-table tr[data-db-row] input[type="text"],
+.db-table tr[data-db-row] input[type="date"] {
+  display: flex;
+  align-items: center;
+  height: 40px;
+  max-height: 40px;
+  min-height: 0;
+  line-height: 22px;
+  overflow: hidden;
+}
+
+.db-table .num,
+.db-table th.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.db-table tr[data-db-row] td.num .db-cell,
+.db-table tr[data-db-row] td.num .db-read,
+.db-table tr[data-db-row] td.num input[type="text"],
+.db-table tr[data-db-row] td.num input[type="date"] {
+  justify-content: flex-end;
+  text-align: right;
+}
+
+.db-sticky {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: var(--page);
+}
+
+.db-table th.db-sticky {
+  z-index: 3;
+}
+
+.db-table tbody tr:hover td {
+  background: var(--hover);
+}
+
+.db-name-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-height: 40px;
+}
+
+.db-row-handle {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 100%;
+  min-height: 40px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  opacity: 0;
+}
+
+.db-table tbody tr:hover .db-row-handle,
+.db-table tbody tr:focus-within .db-row-handle,
+.db-row-handle[aria-expanded="true"] {
+  opacity: 1;
+}
+
+.db-row-handle:hover { color: var(--text); }
+
+.db-cell,
+.db-name,
+.db-read {
+  display: block;
+  box-sizing: border-box;
+  min-height: 40px;
+  width: 100%;
+  min-width: 0;
+  padding: 0 10px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  line-height: 40px;
+  text-align: inherit;
+  text-decoration: none;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.db-read {
+  cursor: default;
+}
+
+.db-name {
+  padding-left: 36px;
+}
+
+.db-table input[type="text"],
+.db-table input[type="date"] {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 40px;
+  padding: 0 10px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+}
+
+.db-table input[type="text"]:focus-visible,
+.db-table input[type="date"]:focus-visible {
+  outline-offset: -5px;
+  background: var(--page);
+}
+
+.db-check-hit {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 40px;
+  cursor: pointer;
+}
+
+.db-check {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.db-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--hover);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 22px;
+  vertical-align: middle;
+}
+
+.db-dialog {
+  width: min(520px, calc(100vw - 32px));
+  max-height: calc(100vh - 48px);
+  overflow: auto;
+}
+
+.db-dialog > .note {
+  margin: 0 0 12px;
+}
+
+.db-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0 0 12px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.db-field input,
+.db-field select,
+.db-field textarea,
+.db-rule select,
+.db-rule input {
+  box-sizing: border-box;
+  min-height: 40px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--page);
+  color: var(--text);
+  font: 15px/1.4 var(--sans);
+}
+
+.db-field textarea {
+  min-height: 80px;
+  padding: 8px 10px;
+  resize: vertical;
+}
+
+.db-field textarea.subject-name {
+  min-height: 40px;
+  resize: none;
+}
+
+.db-field textarea[aria-invalid="true"] {
+  border-color: var(--text);
+}
+
+.db-result {
+  min-height: 40px;
+  margin: 0 0 12px;
+  color: var(--text);
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+}
+
+.db-rules {
+  margin: 0 0 12px;
+}
+
+.db-rule {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin: 0 0 8px;
+}
+
+.db-label {
+  display: block;
+  margin: 0 0 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.db-choices {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.db-choice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+}
+
+.db-menu {
+  position: fixed;
+  z-index: 6;
+  min-width: 148px;
+  margin: 0;
+  padding: 4px;
+  border-radius: 12px;
+  background: var(--float-bg);
+  box-shadow: var(--float);
+}
+
+.db-menu button {
+  display: block;
+  width: 100%;
+  min-height: 40px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font: 15px/1.4 var(--sans);
+  text-align: left;
+  cursor: pointer;
+}
+
+.db-menu button:hover,
+.db-menu button:focus-visible { background: var(--hover); }
+
+@media (max-width: 560px) {
+  .db-table td,
+  .db-cell,
+  .db-name,
+  .db-read,
+  .db-name-row,
+  .db-head-label,
+  .db-col-btn,
+  .db-check-hit,
+  .db-table input[type="text"],
+  .db-table input[type="date"],
+  .db-choice,
+  .db-menu button,
+  .db-field input,
+  .db-field select,
+  .db-result {
+    min-height: 44px;
+  }
+
+  .db-head-label,
+  .db-col-btn {
+    line-height: 44px;
+  }
+
+  .db-table td,
+  .db-cell,
+  .db-name,
+  .db-read,
+  .db-name-row,
+  .db-table input[type="text"],
+  .db-table input[type="date"],
+  .db-choice {
+    height: 44px;
+    line-height: 44px;
+  }
+
+  .db-table tr[data-db-row] {
+    height: 44px;
+  }
+
+  .db-table tr[data-db-row] td {
+    height: 44px;
+    max-height: 44px;
+  }
+
+  .db-table tr[data-db-row] .db-cell,
+  .db-table tr[data-db-row] .db-name,
+  .db-table tr[data-db-row] .db-read,
+  .db-table tr[data-db-row] .db-name-row,
+  .db-table tr[data-db-row] .db-check-hit,
+  .db-table tr[data-db-row] input[type="text"],
+  .db-table tr[data-db-row] input[type="date"] {
+    height: 44px;
+    max-height: 44px;
+    min-height: 44px;
+    line-height: 22px;
+  }
+
+  .db-name { padding-left: 40px; }
+
+  .db-row-handle {
+    width: 44px;
+    min-height: 44px;
+  }
+
+  .db-chip,
+  .db-pop button,
+  .block-menu-item,
+  .page-handle {
+    min-height: 44px;
+  }
+}
+
+.db-hit {
+  min-height: 40px;
+}
+
+.db-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 12px;
+}
+
+.db-chip {
+  box-sizing: border-box;
+  min-height: 40px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--page);
+  color: var(--text);
+  font: 15px/1.4 var(--sans);
+  cursor: pointer;
+}
+
+.db-chip:hover { background: var(--hover); }
+
+@media (max-width: 560px) {
+  .db-chip {
+    min-height: 44px;
+  }
+}
+
+.db-pop {
+  position: fixed;
+  z-index: 7;
+  width: min(320px, calc(100vw - 16px));
+  max-height: min(480px, calc(100vh - 24px));
+  overflow: auto;
+  padding: 8px;
+  border-radius: 12px;
+  background: var(--float-bg);
+  box-shadow: var(--float);
+}
+
+.db-pop [role="menuitem"] {
+  display: block;
+  width: 100%;
+  min-height: 40px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font: 15px/1.4 var(--sans);
+  text-align: left;
+  cursor: pointer;
+}
+
+.db-pop [role="menuitem"]:hover,
+.db-pop [role="menuitem"]:focus-visible { background: var(--hover); }
+
+.db-pop .dialog-actions .ghost,
+.db-pop .dialog-actions .primary,
+.db-dialog .dialog-actions .ghost,
+.db-dialog .dialog-actions .primary,
+.db-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: auto;
+  padding: 0 14px;
+  text-align: center;
+}
+
+.db-pop .dialog-actions .ghost,
+.db-dialog .dialog-actions .ghost,
+.db-secondary {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--hover);
+}
+
+.db-pop .dialog-actions .primary,
+.db-dialog .dialog-actions .primary {
+  border: 0;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 600;
+}
+
+.db-pop .dialog-actions .ghost:hover,
+.db-pop .dialog-actions .ghost:focus-visible,
+.db-dialog .dialog-actions .ghost:hover,
+.db-dialog .dialog-actions .ghost:focus-visible,
+.db-secondary:hover,
+.db-secondary:focus-visible { background: var(--line); }

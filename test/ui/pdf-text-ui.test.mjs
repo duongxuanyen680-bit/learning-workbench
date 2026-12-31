@@ -342,9 +342,9 @@ describe("pdf text ui", { concurrency: false }, () => {
         const workerAsset = readdirSync(assetsDir).find((name) => name.includes("pdf.worker.min") && name.endsWith(".mjs"));
         assert.ok(workerAsset, `dist/assets 缺少 pdf.worker.min*.mjs：${assetsDir}`);
         const workerCode = readFileSync(path.join(assetsDir, workerAsset), "utf8");
-        const compatCode = readFileSync(path.resolve(assetsDir, "../../src/pdf-compat.js"), "utf8");
+        const compatCode = readFileSync(path.resolve(assetsDir, "../../src/files/pdf-compat.js"), "utf8");
         assert.equal(workerCode.startsWith("function installUpsert"), true, `${workerAsset} 顶部缺少 pdf-compat.js 兼容代码`);
-        assert.equal(workerCode.startsWith(compatCode), true, `${workerAsset} 顶部注入内容与 apps/web/src/pdf-compat.js 不一致`);
+        assert.equal(workerCode.startsWith(compatCode), true, `${workerAsset} 顶部注入内容与 apps/web/src/files/pdf-compat.js 不一致`);
         const header = workerCode.slice(0, compatCode.length);
         const sandbox = vm.runInNewContext(`(() => {
           delete Map.prototype.getOrInsert;

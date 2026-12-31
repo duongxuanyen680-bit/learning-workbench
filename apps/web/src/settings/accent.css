@@ -1,0 +1,75 @@
+/* 重点色选择。 */
+.accent-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-inline-size: 0;
+}
+
+.accent-picker legend {
+  flex: 1 0 100%;
+  margin: 0 0 4px;
+  padding: 0;
+  color: var(--text);
+  font-weight: 600;
+}
+
+.accent-picker label {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  min-width: 56px;
+  padding: 6px 4px 2px;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.accent-picker label:has([type="color"]) {
+  flex-direction: row;
+  align-self: center;
+}
+
+.accent-picker label:has(:checked) { color: var(--text); font-weight: 600; }
+
+.chip {
+  width: 28px;
+  height: 28px;
+  flex: none;
+  border-radius: 999px;
+  box-shadow: inset 0 0 0 1px var(--select);
+}
+
+.chip-default {
+  background: linear-gradient(90deg, #000000 50%, #ffffff 50%);
+}
+
+.accent-picker input[type="radio"] {
+  position: absolute;
+  z-index: 1;
+  top: 6px;
+  left: calc(50% - 14px);
+  width: 28px;
+  height: 28px;
+  margin: 0;
+  border-radius: 999px;
+  background: transparent;
+  cursor: pointer;
+  appearance: none;
+}
+
+.accent-picker input[type="radio"]:checked { box-shadow: 0 0 0 3px var(--card), 0 0 0 5px var(--accent-ink); }
+
+.accent-picker input[type="color"] {
+  width: 40px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: transparent;
+}

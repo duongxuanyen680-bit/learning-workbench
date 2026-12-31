@@ -10,7 +10,7 @@ import { launchBrowser } from "../../scripts/browser.mjs";
 import { collectProcessTree, launchDesktopSession, queryListeningPortsForPids, stopProcessTree } from "../../scripts/desktop-session.mjs";
 import { startLocalWorker } from "../../scripts/local-worker.mjs";
 import { realTmpdir, runNpm } from "../../scripts/test-helpers.mjs";
-import { call, cleanUp, createNoteInUi, gotoHash, HTML_FIXTURES, modelOf, openRow, openSkillsTab, trackProcesses, waitForShell } from "../helpers/desktop-suite.mjs";
+import { acceptDefaultDataDir, call, cleanUp, createNoteInUi, gotoHash, HTML_FIXTURES, modelOf, openRow, openSkillsTab, trackProcesses, waitForShell } from "../helpers/desktop-suite.mjs";
 import { until } from "../helpers/wait.mjs";
 import {
   ACTIONS, auditedPythonEnv, bindKaoyan, boundBody, cliInspect, CLOCK_ENV, copySkills, findPycache, KAOYAN_REPO, mathManifest, prepareUserData, PY_ENV, PYTHON_BIN, seedKaoyanWorkspace, SUBJECTS, verifyFixture,
@@ -548,6 +548,7 @@ test("M3 硬验收 3：原生打包产物冷启动、真实笔记重启持久化
     // 首次冷启动：干净用户目录，引导建库，界面新建真实笔记
     const started = Date.now();
     session = await launchPackaged(userDataDir);
+    await acceptDefaultDataDir(session.page);
     t.diagnostic(`${nativeLabel} 打包冷启动到侧栏出现：` + (Date.now() - started) + "ms");
     assert.equal(session.page.url(), "workbench://app/");
     assert.match(await session.page.title(), /学习工作台/);

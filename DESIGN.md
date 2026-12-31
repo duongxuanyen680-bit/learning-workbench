@@ -1,7 +1,7 @@
 ---
 version: alpha
 name: Workbench m3
-description: 学习工作台 m3 风格。苹果式的浅灰边栏和白色正文，黑白底，唯一可自定义的重点色，弹簧动效。所有值取自 apps/web/src/shell.css。
+description: 学习工作台 m3 风格。苹果式的浅灰边栏和白色正文，黑白底，唯一可自定义的重点色，弹簧动效。颜色和动效变量在 apps/web/src/ui/tokens.css，其余取值在同一目录和各功能目录的样式里。
 colors:
   page: "#ffffff"            # --page 正文底
   side-bg: "#f5f5f7"         # --side-bg 侧栏、顶栏
@@ -127,7 +127,7 @@ components:
 
 # DESIGN.md · 学习工作台
 
-改任何界面前先读完本文件。YAML 里的值是规范值；正文讲为什么、怎么用。颜色、字号、圆角的来源是 `apps/web/src/shell.css`，动效在 `motion.css`（样式）和 `motion.ts`、`chrome.ts`（手势和退场）。
+改任何界面前先读完本文件。YAML 里的值是规范值；正文讲为什么、怎么用。颜色的来源是 `apps/web/src/ui/tokens.css`，字号、圆角和通用组件在 `apps/web/src/ui/` 的样式里，各功能自己的样式放在自己的目录，由 `main.tsx` 按层叠顺序载入。动效在 `apps/web/src/ui/motion.css`（样式）、`ui/motion.ts` 和 `shell/chrome.ts`（手势和退场）。
 
 ## Overview
 

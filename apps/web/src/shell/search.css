@@ -1,0 +1,128 @@
+/* 搜索对话框。 */
+.search-dialog {
+  width: min(600px, calc(100vw - 32px));
+  max-height: 80dvh;
+  margin-top: min(14dvh, 128px);
+  padding: 0;
+  overflow: hidden;
+}
+
+.search-dialog[open],
+.sheet-box.search-dialog {
+  display: flex;
+  flex-direction: column;
+}
+
+.palette-input {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 8px 8px 20px;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+}
+
+.palette-input input {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  outline: none;
+}
+
+.palette-input input::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
+
+/* 输入行整体显示焦点，不会被面板边缘裁掉。 */
+.palette-input:has(input:focus-visible) {
+  border-radius: 16px 16px 0 0;
+  outline: 2px solid var(--accent-ink);
+  outline-offset: -2px;
+}
+
+.search-dialog > p {
+  margin: 0;
+  padding: 20px 16px;
+  font-size: 14px;
+  text-align: center;
+}
+
+.search-hits {
+  max-height: min(48dvh, 432px);
+  margin: 0;
+  padding: 8px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+}
+
+.palette-group {
+  padding: 8px 12px 4px;
+  color: var(--muted);
+  font: 600 12px/1.4 var(--sans);
+}
+
+.search-hits a {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 40px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  color: var(--muted);
+  font-size: 14px;
+  text-decoration: none;
+}
+
+.search-hits a[aria-selected="true"] {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.palette-label {
+  flex: 1;
+  min-width: 0;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.search-hits small,
+.search-snippet {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.search-snippet {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.palette-help,
+.focus-hints {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.palette-help {
+  margin-top: auto;
+  padding: 10px 20px;
+  border-top: 1px solid var(--line);
+}
+
+@media (pointer: coarse) {
+  .palette-help,
+  .focus-hints { display: none; }
+}

@@ -1,0 +1,43 @@
+/* 页面历史。 */
+.history-more { margin-top: 12px; }
+
+.history-list {
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.history-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 8px;
+}
+
+.history-time {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.history-preview {
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--card);
+  white-space: pre-wrap;
+}
+
+.history-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 8px;
+}
+
+.history-icon-name {
+  color: var(--muted);
+  font-size: 12px;
+}

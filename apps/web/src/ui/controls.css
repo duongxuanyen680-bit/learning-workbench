@@ -1,0 +1,304 @@
+/* 按钮、分段控件、列表表格、输入框和对话框。 */
+.library-sheet { max-width: 920px; }
+
+.library-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.library-head h1 { margin: 0; }
+
+.pills {
+  margin: 0 0 18px;
+}
+
+.pills button {
+  min-height: 32px;
+  padding: 0 14px;
+  border: 0;
+  color: var(--muted);
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.pills button[aria-pressed="true"] {
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* 分段控件。滑块的位置由 useThumb 写进变量，没写之前选中项自己带底色。 */
+.seg {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0;
+  width: fit-content;
+  max-width: 100%;
+  padding: 2px;
+  border-radius: 10px;
+  background: var(--hover);
+}
+
+.seg > * {
+  position: relative;
+  border-radius: 8px;
+  background: transparent;
+}
+
+.seg > button:hover { color: var(--text); }
+
+.seg > :is([aria-pressed="true"], [aria-selected="true"], .is-active) { background: var(--thumb); }
+
+.seg[data-thumb]::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: var(--thumb-w);
+  height: var(--thumb-h);
+  border-radius: 8px;
+  background: var(--thumb);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12), 0 0 0 0.5px rgba(0, 0, 0, 0.04);
+  transform: translate(var(--thumb-x), var(--thumb-y));
+}
+
+.seg[data-thumb] > button,
+.seg[data-thumb] > button:hover,
+.seg[data-thumb] > :is([aria-pressed="true"], [aria-selected="true"], .is-active) { background: transparent; }
+
+.segments button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 40px;
+  padding: 0 14px;
+  border: 0;
+  color: var(--muted);
+  font: 14px/1.5 var(--sans);
+  cursor: pointer;
+}
+
+.segments :is([aria-pressed="true"], [aria-selected="true"]) {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.pages {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.pages th {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font: 500 13px/1.4 var(--sans);
+  text-align: left;
+}
+
+.pages td {
+  padding: 0 10px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: middle;
+}
+
+.pages tbody tr:hover { background: var(--hover); }
+
+.pages tbody tr { cursor: pointer; }
+
+.pages .name-cell {
+  display: flex;
+  align-items: center;
+  min-height: 42px;
+}
+
+.pages a {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 42px;
+  color: var(--text);
+  text-decoration: none;
+}
+
+.pages .when {
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.pages .row-actions {
+  white-space: nowrap;
+  text-align: right;
+}
+
+.pages .row-actions .ghost:last-child {
+  padding-right: 0;
+}
+
+.ghost {
+  min-height: 32px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.ghost:hover { background: var(--hover); }
+
+.ghost:disabled { opacity: 0.6; }
+
+.danger { color: var(--overdue); }
+
+/* 灰卡片上的次要按钮带一层底，不然看起来只是一行字。 */
+:is(.card, .ky-drawer) .ghost:not(.seg > *) {
+  padding: 0 14px;
+  background: var(--hover);
+  font-size: 14px;
+}
+
+:is(.card, .ky-drawer) .ghost:not(.seg > *):hover { background: var(--select); }
+
+input[type="file"] {
+  max-width: 100%;
+  color: var(--muted);
+  font: 14px/1.4 var(--sans);
+}
+
+input[type="file"]::file-selector-button {
+  min-height: 28px;
+  margin-right: 10px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--hover);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.crumb {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  margin: 0 0 12px;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.crumb a { color: var(--muted); text-decoration: none; }
+
+.crumb a:hover { color: var(--text); }
+
+.title-input {
+  display: block;
+  width: 100%;
+  margin: 0 0 20px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: 700 34px/1.2 var(--sans);
+  letter-spacing: -0.02em;
+}
+
+.title-input::placeholder,
+.tree-rename::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
+
+.trash-note { margin: 0 0 16px; }
+
+dialog {
+  border: 0;
+}
+
+:is(dialog, .sheet-box) {
+  padding: 20px;
+  border-radius: 16px;
+  background: var(--float-bg);
+  color: var(--text);
+  box-shadow: var(--float);
+}
+
+:is(dialog, .sheet-box)::backdrop { background: var(--scrim); }
+
+:is(dialog, .sheet-box) h2 {
+  margin: 0 0 8px;
+  font: 600 18px/1.4 var(--sans);
+}
+
+.dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+@media (max-width: 760px) {
+  .title-input { font-size: 30px; }
+}
+
+/* 窄屏的对话框贴着底边，拖标题可以往下甩掉。 */
+@media (max-width: 560px) {
+  :root :is(dialog, .sheet-box) {
+    position: fixed;
+    inset: auto 0 0;
+    width: 100%;
+    max-width: none;
+    max-height: calc(100vh - 32px);
+    max-height: calc(100dvh - 32px);
+    margin: 0;
+    padding: 26px 16px 20px;
+    border-radius: 20px 20px 0 0;
+    /* 往上拉过头时，下面不露出缝。 */
+    box-shadow: var(--float), 0 80px 0 var(--float-bg);
+  }
+  :root .search-dialog { height: calc(100dvh - 32px); }
+  :is(dialog, .sheet-box)::before {
+    content: "";
+    position: absolute;
+    top: 8px;
+    left: calc(50% - 18px);
+    width: 36px;
+    height: 5px;
+    border-radius: 999px;
+    background: var(--track);
+  }
+  :is(dialog, .sheet-box) h2 { touch-action: none; }
+}
+
+.hit {
+  min-height: 40px;
+}
+
+.primary.hit,
+.ghost.hit,
+.side .navish.hit,
+.pages a.hit {
+  min-height: 40px;
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.pages th.num,
+.pages td.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.pages tr.is-current {
+  background: var(--hover);
+}

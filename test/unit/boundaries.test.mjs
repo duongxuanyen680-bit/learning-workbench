@@ -20,6 +20,23 @@ const LAYERS = {
   "apps/desktop": ["@workbench/desktop-contract", "@workbench/domain", "@workbench/local-runtime"],
 };
 
+/** 网页源码的目录，以及各自可以引用的目录。根目录的 App.tsx 和 main.tsx 组装全部功能，谁都不能引用它们。 */
+const BASE = ["platform", "api", "ui"];
+const WEB_FOLDERS = {
+  platform: [],
+  api: [],
+  ui: [],
+  pages: BASE,
+  files: [...BASE, "pages"],
+  database: [...BASE, "pages"],
+  editor: [...BASE, "pages", "files", "database"],
+  library: [...BASE, "pages", "database", "editor"],
+  subjects: BASE,
+  kaoyan: BASE,
+  settings: [...BASE, "subjects", "kaoyan"],
+  shell: [...BASE, "pages", "files"],
+};
+
 /** 直接写 SQL 的文件。 */
 const SQL_FILES = [
   "packages/local-runtime/src/migrate.ts",
@@ -53,6 +70,32 @@ test("包只引用允许的下层包，并在自己的 package.json 里声明", 
   assert.deepEqual(problems, []);
 });
 
+test("网页的目录只引用允许的目录", () => {
+  const src = "apps/web/src/";
+  const folderOf = (file) => (file.slice(src.length).includes("/") ? file.slice(src.length).split("/")[0] : "根目录");
+  const problems = [];
+  for (const source of sourcesOf("apps/web").filter((item) => item.file.startsWith(src))) {
+    const from = folderOf(source.file);
+    if (from === "根目录") {
+      if (!/\/(App\.tsx|main\.tsx|vite-env\.d\.ts)$/.test(source.file)) {
+        problems.push(`${source.file} 要放进对应功能的目录`);
+      }
+      continue;
+    }
+    if (WEB_FOLDERS[from] === undefined) {
+      problems.push(`${source.file} 所在的目录没有登记依赖`);
+      continue;
+    }
+    for (const specifier of source.imports.filter((item) => item.startsWith("."))) {
+      const to = folderOf(path.relative(root, path.resolve(path.dirname(source.full), specifier)).replaceAll(path.sep, "/"));
+      if (to !== from && !WEB_FOLDERS[from].includes(to)) {
+        problems.push(`${source.file} 不能引用 ${specifier}`);
+      }
+    }
+  }
+  assert.deepEqual(problems, []);
+});
+
 test("包内没有循环依赖", () => {
   assert.deepEqual(
     PACKAGE_DIRS.flatMap((dir) => importCycles(dir)).map((cycle) => cycle.join(" -> ")),
@@ -79,7 +122,7 @@ test("页面与桌面主进程只通过约定包往来", () => {
   const channels = sourcesOf("apps/desktop").filter((source) => /["'`]workbench:[a-z]/.test(source.text));
   assert.deepEqual(channels.map((source) => source.file), [], "通道名由 packages/desktop-contract 给出，不要手写");
   const bridges = sourcesOf("apps/web").filter((source) => source.text.includes("workbenchDesktop"));
-  assert.deepEqual(bridges.map((source) => source.file), ["apps/web/src/desktop.ts"], "页面用 desktopBridge() 取得桌面能力");
+  assert.deepEqual(bridges.map((source) => source.file), ["apps/web/src/platform/desktop.ts"], "页面用 desktopBridge() 取得桌面能力");
 });
 
 test("同名的顶层声明只有一份，例外都写明原因", () => {

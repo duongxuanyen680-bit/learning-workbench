@@ -23,7 +23,7 @@ export async function loadPageBlocks(pageId: string): Promise<PageBlock[]> {
 }
 
 /** baseVersion 是改动所依据的版本，新块为 null。 */
-type BlockWrite = PlacedBlock & { baseVersion: number | null };
+export type BlockWrite = PlacedBlock & { baseVersion: number | null };
 export type BlockChanges = { upserts: BlockWrite[]; deletes: { id: string; baseVersion: number }[] };
 
 /** 整批写入，任何一块失败都不会留下部分结果。返回写入后的内容块。 */

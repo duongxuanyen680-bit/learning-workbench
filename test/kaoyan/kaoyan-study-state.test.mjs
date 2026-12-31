@@ -7,7 +7,7 @@ import { BRIDGE_PY, DASHBOARD_SCRIPTS, PY_ENV, PYTHON_BIN, seedKaoyanWorkspace }
 import { realTmpdir } from "../../scripts/test-helpers.mjs";
 import { loadSource } from "../../scripts/repo.mjs";
 
-const { parseVocabLines } = await loadSource("apps/web/src/kaoyan-vocab-entry.ts");
+const { parseVocabLines } = await loadSource("apps/web/src/kaoyan/kaoyan-vocab-entry.ts");
 const DAY = "2026-10-06";
 
 function read(profilePath, date = DAY) {

@@ -512,7 +512,7 @@ function applyWindowGuards(win: BrowserWindow): void {
   });
 }
 
-// 页面画出来之前窗口先是这个颜色，深色模式下打开时不闪白。值与 shell.css 的 --page 一致。
+// 页面画出来之前窗口先是这个颜色，深色模式下打开时不闪白。值与 apps/web/src/ui/tokens.css 的 --page 一致。
 function windowBackground(): string {
   return nativeTheme.shouldUseDarkColors ? "#161617" : "#ffffff";
 }

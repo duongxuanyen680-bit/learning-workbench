@@ -5,7 +5,7 @@ import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 
 const webRoot = path.dirname(fileURLToPath(import.meta.url));
-const compatPath = path.join(webRoot, "src/pdf-compat.js");
+const compatPath = path.join(webRoot, "src/files/pdf-compat.js");
 const workerPath = path.resolve(webRoot, "../../node_modules/pdfjs-dist/build/pdf.worker.min.mjs");
 
 function readPolyfill(): string {

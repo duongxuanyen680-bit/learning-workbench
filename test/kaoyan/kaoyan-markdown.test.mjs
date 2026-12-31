@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { loadSource } from "../../scripts/repo.mjs";
 
-const { renderKaoyanMarkdown, escapeHtml } = await loadSource("apps/web/src/kaoyan-markdown.ts");
+const { renderKaoyanMarkdown, escapeHtml } = await loadSource("apps/web/src/kaoyan/kaoyan-markdown.ts");
 
 test("标题 1 到 4 级，更深的标题按 4 级显示", () => {
   const html = renderKaoyanMarkdown("# 一\n## 二\n### 三\n#### 四\n##### 五");

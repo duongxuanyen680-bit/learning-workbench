@@ -1,6 +1,6 @@
-import { readFileSync } from "node:fs";
+import { webStyles } from "./repo.mjs";
 
-const css = readFileSync(new URL("../apps/web/src/shell.css", import.meta.url), "utf8");
+const css = webStyles();
 const NAMES = [
   "subject-brown",
   "subject-red",
