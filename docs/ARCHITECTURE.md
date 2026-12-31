@@ -90,7 +90,7 @@
 | 加一个数据库列类型 | `domain/properties.ts` 加类型和可用的筛选，`cells.ts` 加值的校验，`database-rows.ts` 加排序和比较，`web/database` 加单元格 |
 | 改视图能存什么、筛选怎样分组 | `domain/views.ts` |
 | 加一个公式函数 | `domain/formula-syntax.ts` 登记参数，`formula.ts` 写计算 |
-| 加一个页面 | 新建或选定功能目录，在 `platform/nav.ts` 登记地址，在 `App.tsx` 接上 |
+| 加一个页面 | 新建或选定功能目录，在 `platform/nav.ts` 登记地址，在 `App.tsx` 的 `PageView` 接上 |
 
 ## 机器检查的规则
 

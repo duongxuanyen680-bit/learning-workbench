@@ -34,6 +34,12 @@ const defaults: Layout = {
   personal: [...personalPages],
 };
 
+/** 页面所在的分组名，不属于任何分组时是 null。 */
+export function sectionTitle(id: string | undefined): string | null {
+  if (studyPages.some((item) => item === id)) return sections.study;
+  return personalPages.some((item) => item === id) ? sections.personal : null;
+}
+
 function itemLabel(id: SidebarItem) {
   if (id === "tree" || id === "favorites") return sections[id];
   const page = pages.find((item) => item.id === id);
@@ -89,6 +95,8 @@ function toggle<T>(items: T[], id: T) {
 }
 
 /** 桌面和网页共用的收起状态与快捷键。beforeToggle 在布局变化前记下正文位置，供弹簧过渡使用。 */
+export type Sidebar = ReturnType<typeof useSidebar>;
+
 export function useSidebar(desktop: boolean, narrow: boolean, beforeToggle: () => void) {
   const [layout, setLayout] = useState(() => desktop ? readLayout() : readWebLayout());
   const [editing, setEditing] = useState(false);

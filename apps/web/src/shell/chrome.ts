@@ -1,6 +1,6 @@
-// 窗口外壳的手感：切页方向、滚动位置、大标题收拢、边栏折叠和窄屏抽屉的跟手拖动。
+// 窗口外壳的手感：切页方向、滚动位置、大标题收拢、边栏折叠。
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
-import { SMOOTH, SNAPPY, calm, project, rubber, speedOf, springTiming, springTo } from "../ui/motion";
+import { SMOOTH, calm, springTiming } from "../ui/motion";
 
 interface Trail {
   readonly canGoBack: boolean;
@@ -147,8 +147,10 @@ export function usePageMotion(ref: RefObject<HTMLElement | null>, hash: string):
   }, [ref, hash]);
 }
 
+export type LargeTitle = { shown: boolean; scrolled: boolean; text: string };
+
 /** 页面大标题滚进工具栏后，工具栏中间显示同一个标题。 */
-export function useLargeTitle(hash: string): { shown: boolean; scrolled: boolean; text: string } {
+export function useLargeTitle(hash: string): LargeTitle {
   const [state, setState] = useState({ shown: false, scrolled: false, text: "" });
   useEffect(() => {
     let frame = 0;
@@ -224,122 +226,4 @@ export function useFoldGlide(
       side.animate([{ width: from.side + "px" }, { width: now.side + "px" }], { ...springTiming(SMOOTH), id: "fold" });
     }
   }, [viewRef, sideRef, layout, before]);
-}
-
-/** 触屏窄窗：从左边缘拖出抽屉，往左甩关上。全程跟手，松手时接着手指的速度走。 */
-export function useDrawerSwipe({
-  navRef,
-  enabled,
-  open,
-  onOpen,
-  onClose,
-}: {
-  navRef: RefObject<HTMLElement | null>;
-  enabled: boolean;
-  open: boolean;
-  onOpen: () => void;
-  onClose: () => void;
-}): void {
-  const latest = useRef({ open, onOpen, onClose });
-  latest.current = { open, onOpen, onClose };
-
-  useEffect(() => {
-    const nav = navRef.current;
-    if (!enabled || !nav) {
-      return;
-    }
-    const drawer = nav;
-    let pointer: number | null = null;
-    let live = false;
-    let startX = 0;
-    let startY = 0;
-    let base = 0;
-    let samples: { at: number; place: number }[] = [];
-
-    function clear() {
-      pointer = null;
-      live = false;
-      drawer.classList.remove("is-dragging");
-      drawer.style.transform = "";
-    }
-
-    function down(event: PointerEvent) {
-      if (pointer !== null || event.pointerType === "mouse" || !(event.target instanceof Element)) {
-        return;
-      }
-      const fromEdge = event.target.closest("[data-edge-grab]") !== null;
-      if (latest.current.open ? !drawer.contains(event.target) : !fromEdge) {
-        return;
-      }
-      if (event.target.closest(".drag-handle, input")) {
-        return;
-      }
-      pointer = event.pointerId;
-      startX = event.clientX;
-      startY = event.clientY;
-      base = latest.current.open ? 0 : -drawer.offsetWidth;
-      samples = [{ at: event.timeStamp, place: event.clientX }];
-    }
-
-    function move(event: PointerEvent) {
-      if (event.pointerId !== pointer) {
-        return;
-      }
-      const dx = event.clientX - startX;
-      const dy = event.clientY - startY;
-      if (!live) {
-        if (Math.abs(dy) > 8 && Math.abs(dy) > Math.abs(dx)) {
-          clear();
-          return;
-        }
-        if (Math.abs(dx) < 6) {
-          return;
-        }
-        live = true;
-        drawer.classList.add("is-dragging");
-      }
-      samples.push({ at: event.timeStamp, place: event.clientX });
-      if (samples.length > 12) {
-        samples.shift();
-      }
-      const place = base + dx;
-      drawer.style.transform = `translateX(${place > 0 ? rubber(place, drawer.offsetWidth) : place}px)`;
-    }
-
-    function up(event: PointerEvent) {
-      if (event.pointerId !== pointer) {
-        return;
-      }
-      if (!live) {
-        clear();
-        return;
-      }
-      const width = drawer.offsetWidth;
-      const pace = event.type === "pointercancel" ? 0 : speedOf(samples, event.timeStamp);
-      const raw = base + event.clientX - startX;
-      const place = raw > 0 ? rubber(raw, width) : Math.max(raw, -width);
-      const show = event.type === "pointercancel" ? latest.current.open : place + project(pace) > -width / 2;
-      clear();
-      springTo(drawer, "x", place, show ? 0 : -width, pace, show ? SNAPPY : SMOOTH);
-      if (show !== latest.current.open) {
-        if (show) {
-          latest.current.onOpen();
-        } else {
-          latest.current.onClose();
-        }
-      }
-    }
-
-    document.addEventListener("pointerdown", down);
-    document.addEventListener("pointermove", move);
-    document.addEventListener("pointerup", up);
-    document.addEventListener("pointercancel", up);
-    return () => {
-      clear();
-      document.removeEventListener("pointerdown", down);
-      document.removeEventListener("pointermove", move);
-      document.removeEventListener("pointerup", up);
-      document.removeEventListener("pointercancel", up);
-    };
-  }, [navRef, enabled]);
 }
