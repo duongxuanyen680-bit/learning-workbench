@@ -1,149 +1,15 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdtemp, readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
-import { launchDesktopSession, listProcesses, resolveKaoyanRepo, resolvePythonBin } from "../scripts/desktop-session.mjs";
+import { launchDesktopSession } from "../scripts/desktop-session.mjs";
 import { realTmpdir } from "../scripts/test-helpers.mjs";
-
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const KAOYAN_REPO = resolveKaoyanRepo();
-const PYTHON_BIN = resolvePythonBin();
-const REAL_PYTHON_EXE = execFileSync(PYTHON_BIN, ["-B", "-c", "import sys; print(sys.executable)"], {
-  encoding: "utf8",
-  env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1", PYTHONUTF8: "1" },
-}).trim();
-const DASHBOARD_SCRIPTS = path.join(KAOYAN_REPO, "skills", "kaoyan-dashboard", "scripts");
-const PY_ENV = { PYTHONDONTWRITEBYTECODE: "1", PYTHONUTF8: "1" };
+import { call, cleanUp, gotoHash, overflow, trackProcesses, waitForShell } from "./helpers/desktop-suite.mjs";
+import { treeSha256 } from "./helpers/files.mjs";
+import { bindKaoyan, KAOYAN_REPO, prepareUserData, REAL_PYTHON_EXE, seedWithoutPolitics } from "./helpers/kaoyan.mjs";
+import { until } from "./helpers/wait.mjs";
 const BAD_FORMULA = "\\badcmd{x";
-
-async function until(check, message, ms = 15000) {
-  const deadline = performance.now() + ms;
-  let last = null;
-  while (performance.now() < deadline) {
-    try {
-      if (await check()) {
-        return;
-      }
-    } catch (error) {
-      last = error;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
-  throw new Error(last ? message + ": " + last : message);
-}
-
-function api(page, pathname, init = {}) {
-  return page.evaluate(
-    async ({ pathname, init }) => {
-      const response = await fetch(pathname, init);
-      const text = await response.text();
-      let body = null;
-      try {
-        body = text ? JSON.parse(text) : null;
-      } catch {
-        body = null;
-      }
-      return { status: response.status, body, text };
-    },
-    { pathname, init },
-  );
-}
-
-async function waitForShell(page) {
-  await page.locator("nav.side").waitFor({ timeout: 15000 });
-}
-
-async function dismissFirstLaunchIfPresent(page) {
-  const dialog = page.getByRole("dialog", { name: "选择数据目录" });
-  try {
-    await dialog.waitFor({ timeout: 3000 });
-    await dialog.getByRole("button", { name: "使用默认目录", exact: true }).click();
-    await dialog.waitFor({ state: "detached", timeout: 15000 });
-  } catch {
-    // already configured
-  }
-}
-
-async function prepareUserData(dir, dataDir) {
-  await mkdir(dir, { recursive: true });
-  await mkdir(dataDir, { recursive: true });
-  await writeFile(path.join(dir, "desktop-settings.json"), JSON.stringify({ dataDir }, null, 2) + "\n", "utf8");
-}
-
-/** 临时夹具：完整种子工作区，启用 math/vocab/reading/writing/major，政治停用并放哨兵；math-0 复盘正文加入坏公式与四级标题。 */
-async function createKaoyanFixture(baseDir) {
-  const ws = path.join(baseDir, "kaoyan-ws");
-  await mkdir(ws, { recursive: true });
-  execFileSync(
-    PYTHON_BIN,
-    [
-      "-B",
-      "-c",
-      [
-        "import sys, json",
-        "sys.path.insert(0, sys.argv[1])",
-        "import test_dashboard as t",
-        "from pathlib import Path",
-        "ws = Path(sys.argv[2])",
-        "t.seed_full_workspace(ws)",
-        "p = ws / 'profile.json'",
-        "d = json.loads(p.read_text(encoding='utf-8'))",
-        "d['enabled_subjects'] = ['math', 'vocab', 'reading', 'writing', 'major']",
-        "p.write_text(json.dumps(d, ensure_ascii=False, indent=2) + '\\n', encoding='utf-8')",
-        "(ws / 'data' / 'politics').mkdir(parents=True, exist_ok=True)",
-        "(ws / 'data' / 'politics' / 'SENTINEL_DISABLED.txt').write_text('disabled subject sentinel\\n', encoding='utf-8')",
-        "body = ws / 'data' / 'math' / '正文' / '错题' / t.hashed_name('book/a|第1题')",
-        "body.write_text(body.read_text(encoding='utf-8') + '\\n\\n#### 四级标题检查\\n\\n$' + sys.argv[3] + '$\\n', encoding='utf-8')",
-      ].join("\n"),
-      DASHBOARD_SCRIPTS,
-      ws,
-      BAD_FORMULA,
-    ],
-    { env: { ...process.env, ...PY_ENV }, cwd: baseDir, encoding: "utf8" },
-  );
-  return { workspace: ws, profilePath: path.join(ws, "profile.json") };
-}
-
-async function treeSha256(dir) {
-  const out = {};
-  async function walk(current) {
-    for (const entry of await readdir(current, { withFileTypes: true })) {
-      const full = path.join(current, entry.name);
-      const rel = path.relative(dir, full);
-      if (entry.isDirectory()) {
-        out[rel + "/"] = "dir";
-        await walk(full);
-      } else if (entry.isSymbolicLink()) {
-        out[rel] = "symlink";
-      } else {
-        out[rel] = createHash("sha256").update(await readFile(full)).digest("hex");
-      }
-    }
-  }
-  await walk(dir);
-  return out;
-}
-
-function processesMatching(needle) {
-  return listProcesses(needle).map((item) => item.pid);
-}
-
-async function overflow(page) {
-  return page.evaluate(() => {
-    const doc = document.documentElement;
-    const main = document.querySelector("main");
-    return {
-      doc: doc.scrollWidth - doc.clientWidth,
-      body: document.body.scrollWidth - document.body.clientWidth,
-      main: main ? main.scrollWidth - main.clientWidth : 0,
-      width: window.innerWidth,
-    };
-  });
-}
 
 function assertNoOverflow(result, label) {
   assert.ok(result.doc <= 0, label + " 文档横向溢出 " + JSON.stringify(result));
@@ -151,26 +17,19 @@ function assertNoOverflow(result, label) {
   assert.ok(result.main <= 0, label + " main 横向溢出 " + JSON.stringify(result));
 }
 
-async function gotoHash(page, hash) {
-  await page.evaluate((value) => {
-    window.location.hash = value;
-  }, hash);
-}
-
 test("桌面舱 2 界面：未配置引导、四视图、薄弱点下钻、KaTeX 抽屉、复制到我的笔记与只读校验", async () => {
   const tmp = await mkdtemp(path.join(realTmpdir(), "workbench-kaoyan-ui-"));
   const sessions = [];
-  const baselineBridges = new Set(processesMatching("kaoyan-bridge.py"));
-  const ownBridges = () => processesMatching("kaoyan-bridge.py").filter((pid) => !baselineBridges.has(pid));
+  const processes = trackProcesses();
+  const { ownBridges } = processes;
   const repoBefore = await treeSha256(KAOYAN_REPO);
   try {
     // 1. 未配置：显示配置引导，舱 1 仍可用
     const userU = path.join(tmp, "user-unconfigured");
-    await prepareUserData(userU, userU);
+    await prepareUserData(userU);
     let session = await launchDesktopSession({ userDataDir: userU });
     sessions.push(session);
     await waitForShell(session.page);
-    await dismissFirstLaunchIfPresent(session.page);
     await session.page.locator('nav a[href="#/today"]').click();
     await session.page.locator('[data-ky-state="unconfigured"]').waitFor({ timeout: 15000 });
     assert.equal(await session.page.getByRole("button", { name: "一键配置", exact: true }).isVisible(), true);
@@ -191,23 +50,23 @@ test("桌面舱 2 界面：未配置引导、四视图、薄弱点下钻、KaTeX
     await session.close();
 
     // 2. 已配置夹具
-    const fixture = await createKaoyanFixture(tmp);
+    const fixture = await seedWithoutPolitics(tmp);
+    const notesDir = path.join(fixture.workspace, "data", "math", "正文", "错题");
+    for (const name of await readdir(notesDir)) {
+      const note = path.join(notesDir, name);
+      if ((await readFile(note, "utf8")).includes("\\int_0^1 x^2")) await appendFile(note, `\n\n#### 四级标题检查\n\n$${BAD_FORMULA}$\n`);
+    }
     const fixtureBefore = await treeSha256(fixture.workspace);
     const userA = path.join(tmp, "user-a");
     const dataA = path.join(tmp, "data-a");
     await prepareUserData(userA, dataA);
-    await writeFile(
-      path.join(dataA, "kaoyan-config.json"),
-      JSON.stringify({ profilePath: fixture.profilePath, skillsRoot: KAOYAN_REPO }, null, 2),
-      "utf8",
-    );
+    await bindKaoyan(dataA, { profilePath: fixture.profilePath });
     session = await launchDesktopSession({ userDataDir: userA });
     sessions.push(session);
-    const { app, page } = session;
+    const { page } = session;
     await waitForShell(page);
-    await dismissFirstLaunchIfPresent(page);
 
-    const model = await api(page, "/api/kaoyan/model");
+    const model = await call(page, "/api/kaoyan/model");
     assert.equal(model.body.enabled_subjects.includes("politics"), false);
     const mathItem = model.body.tables.math.find((row) => row.id === "math-0");
     assert.ok(mathItem.body_md.includes(BAD_FORMULA), "夹具 math-0 应含坏公式：" + mathItem.body_md);
@@ -311,13 +170,13 @@ test("桌面舱 2 界面：未配置引导、四视图、薄弱点下钻、KaTeX
     await page.emulateMedia({ colorScheme: "light" });
 
     // 复制到我的笔记：舱 1 新页面 + mirror 文件 2 秒内出现
-    const pagesBefore = (await api(page, "/api/pages?pageSize=50")).body.pages.map((p) => p.id);
+    const pagesBefore = (await call(page, "/api/pages?pageSize=50")).body.pages.map((p) => p.id);
     await drawer.locator("[data-ky-copy]").click();
     await drawer.locator("[data-ky-copy-done] a").waitFor({ timeout: 15000 });
     const href = await drawer.locator("[data-ky-copy-done] a").getAttribute("href");
     const noteId = decodeURIComponent(href.replace("#/library/", ""));
     assert.equal(pagesBefore.includes(noteId), false);
-    const pagesAfter = (await api(page, "/api/pages?pageSize=50")).body.pages;
+    const pagesAfter = (await call(page, "/api/pages?pageSize=50")).body.pages;
     const created = pagesAfter.find((p) => p.id === noteId);
     assert.ok(created, "舱 1 应出现新页面");
     assert.equal(created.title, "极限题A");
@@ -326,7 +185,7 @@ test("桌面舱 2 界面：未配置引导、四视图、薄弱点下钻、KaTeX
     const mirrored = await readFile(mirrorFile, "utf8");
     assert.ok(mirrored.includes("极限题A"), mirrored);
     assert.ok(mirrored.includes("\\lim_{x\\to 0}"), "镜像应保留行内公式：" + mirrored);
-    const blocks = await api(page, "/api/pages/" + noteId + "/blocks");
+    const blocks = await call(page, "/api/pages/" + noteId + "/blocks");
     assert.ok(blocks.body.blocks.some((b) => b.type === "mathBlock"), "复制的笔记应含块级公式块");
     await drawer.locator("[data-ky-copy-done] a").click();
     await page.locator(".bn-editor").waitFor({ timeout: 15000 });
@@ -364,16 +223,6 @@ test("桌面舱 2 界面：未配置引导、四视图、薄弱点下钻、KaTeX
     assert.deepEqual(await treeSha256(KAOYAN_REPO), repoBefore, "kaoyan-skills 发生变化");
     console.log("sha256 unchanged: fixture", Object.keys(fixtureBefore).length, "files+dirs; repo", Object.keys(repoBefore).length);
   } finally {
-    for (const s of sessions) {
-      await s.close().catch(() => undefined);
-    }
-    for (const pid of ownBridges()) {
-      try {
-        process.kill(pid, "SIGKILL");
-      } catch {
-        // gone
-      }
-    }
-    await rm(tmp, { recursive: true, force: true });
+    await cleanUp({ sessions, processes, dir: tmp });
   }
 });

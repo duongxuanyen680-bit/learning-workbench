@@ -1,87 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdir, rm } from "node:fs/promises";
-import { after, before, test } from "node:test";
-import { launchBrowser } from "../scripts/browser.mjs";
-import { startLocalWorker } from "../scripts/local-worker.mjs";
-import { createTestArtifactsDir, shouldKeepTestArtifacts } from "../scripts/test-helpers.mjs";
+import { test } from "node:test";
+import { block } from "./helpers/records.mjs";
+import { chooseMenu, noHorizontalScroll, openUi, sideSettled } from "./helpers/ui-suite.mjs";
+import { until } from "./helpers/wait.mjs";
 
-const shotDir = createTestArtifactsDir("backlinks-ui");
-
-let server;
-let browser;
-
-async function until(check, message, ms = 10000) {
-  const deadline = performance.now() + ms;
-  let last = null;
-  while (performance.now() < deadline) {
-    try {
-      if (await check()) {
-        return;
-      }
-    } catch (error) {
-      last = error;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 40));
-  }
-  throw new Error(last ? `${message}: ${last}` : message);
-}
-
-async function api(pathname, options = {}) {
-  const response = await fetch(`${server.origin}${pathname}`, {
-    ...options,
-    headers: { "content-type": "application/json", ...(options.headers ?? {}) },
-  });
-  const text = await response.text();
-  let body = null;
-  if (text) {
-    body = JSON.parse(text);
-  }
-  return { status: response.status, text, body };
-}
-
-async function createPage(title, parentId = null) {
-  const result = await api("/api/pages", {
-    method: "POST",
-    body: JSON.stringify({ title, icon: null, parentId }),
-  });
-  assert.equal(result.status, 201, result.text);
-  return result.body;
-}
-
-async function putBlocks(pageId, upserts, deletes = []) {
-  const result = await api(`/api/pages/${pageId}/blocks`, {
-    method: "PUT",
-    body: JSON.stringify({ upserts, deletes }),
-  });
-  assert.equal(result.status, 200, result.text);
-  return result.body.blocks;
-}
-
-async function getBlocks(pageId) {
-  const result = await api(`/api/pages/${pageId}/blocks?pageSize=50`);
-  assert.equal(result.status, 200, result.text);
-  return result.body.blocks;
-}
-
-function paragraph(id, sortKey, content) {
-  return {
-    id,
-    parentBlockId: null,
-    sortKey,
-    type: "paragraph",
-    props: {},
-    content,
-    baseVersion: null,
-  };
-}
+const { browser, shotDir, openPage, createPage, getBlocks, putBlocks } = await openUi("backlinks-ui");
 
 function text(value) {
   return { type: "text", text: value, styles: {} };
-}
-
-async function openPage(page, id) {
-  await page.goto(`${server.origin}/#/library/${encodeURIComponent(id)}`);
-  await page.locator("main .bn-editor").waitFor();
 }
 
 async function stamp(page) {
@@ -99,45 +25,9 @@ async function activate(locator) {
   await locator.page().keyboard.press("Enter");
 }
 
-async function chooseMenu(page, name) {
-  for (let step = 0; step < 20; step += 1) {
-    const label = await page.evaluate(() => document.activeElement?.textContent ?? "");
-    if (label.includes(name)) {
-      await page.keyboard.press("Enter");
-      return;
-    }
-    await page.keyboard.press("ArrowDown");
-  }
-  throw new Error(name);
-}
-
-async function sideSettled(page) {
-  await until(
-    async () => page.locator("nav.side").evaluate((node) => getComputedStyle(node).visibility === "hidden"),
-    "窄屏侧栏收起",
-  );
-}
-
-async function noHorizontalScroll(page) {
-  const fits = await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1);
-  assert.equal(fits, true);
-}
-
 function panelIn(scope) {
   return scope.getByRole("region", { name: "反向链接" });
 }
-
-before(async () => {
-  server = await startLocalWorker();
-  browser = await launchBrowser();
-  await mkdir(shotDir, { recursive: true });
-});
-
-after(async () => {
-  await browser?.close();
-  await server?.stop();
-  if (!shouldKeepTestArtifacts()) await rm(shotDir, { recursive: true, force: true });
-});
 
 test("键盘写入提及后，目标页底部出现来源和引用，删掉提及不用整页刷新", async () => {
   const parent = await createPage("来源甲ui");
@@ -184,10 +74,10 @@ test("两行引用、垃圾箱和截图：已打开的目标页跟着来源进�
   const source = await createPage("来源两行ui");
   const target = await createPage("目标两行ui");
   await putBlocks(source.id, [
-    paragraph("two-line", "a0", [
+    block({ id: "two-line", sortKey: "a0", content: [
       text("第一行引用\n第二行引用\n第三行隐藏"),
       { type: "pageMention", props: { pageId: target.id } },
-    ]),
+    ] }),
   ]);
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   try {
@@ -273,7 +163,7 @@ test("来源标题和引用片段按文本显示", async () => {
   const source = await createPage(title);
   const target = await createPage("目标转义ui");
   await putBlocks(source.id, [
-    paragraph("xss-line", "a0", [text("<script>alert(1)</script>"), { type: "pageMention", props: { pageId: target.id } }]),
+    block({ id: "xss-line", sortKey: "a0", content: [text("<script>alert(1)</script>"), { type: "pageMention", props: { pageId: target.id } }] }),
   ]);
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   try {

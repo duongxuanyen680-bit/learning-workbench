@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import fsPromises from "node:fs/promises";
@@ -8,6 +7,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { mock, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { sha256File } from "../scripts/pack-info.mjs";
+import { until } from "./helpers/wait.mjs";
+import { fileDigests } from "./helpers/files.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 register(pathToFileURL(path.join(root, "scripts", "load-ts.mjs")));
@@ -16,21 +18,6 @@ const { openLocalRuntime, createMirrorWriter, MIRROR_MANIFEST_FILE } = await imp
 const { createTestHandler } = await import("@workbench/local-runtime/testing");
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-async function until(check, message, ms = 2000) {
-  const deadline = performance.now() + ms;
-  while (performance.now() < deadline) {
-    try {
-      if (await check()) {
-        return;
-      }
-    } catch {
-      // 文件可能尚未写出
-    }
-    await sleep(25);
-  }
-  throw new Error(message);
-}
 
 async function makeDataDir(prefix) {
   const dir = await mkdtemp(path.join(tmpdir(), prefix));
@@ -70,28 +57,6 @@ async function createPage(runtime, title) {
 async function putBlocks(runtime, pageId, upserts) {
   const saved = await call(runtime, "PUT", "/api/pages/" + pageId + "/blocks", { upserts, deletes: [] });
   assert.equal(saved.status, 200, saved.text);
-}
-
-async function snapshotDir(dir) {
-  const out = {};
-  async function walk(current, prefix) {
-    let names;
-    try {
-      names = await readdir(current, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const entry of names) {
-      const full = path.join(current, entry.name);
-      if (entry.isDirectory()) {
-        await walk(full, prefix + entry.name + "/");
-      } else {
-        out[prefix + entry.name] = createHash("sha256").update(await readFile(full)).digest("hex");
-      }
-    }
-  }
-  await walk(dir, "");
-  return out;
 }
 
 const mathBlocks = [
@@ -226,9 +191,9 @@ test("close() 冲刷待执行的防抖并取消定时器，之后 1 秒 mirror/ 
   await runtime.close();
   const mdPath = path.join(dataDir, "mirror", "pages", pageId + ".md");
   assert.equal((await readFile(mdPath, "utf8")).includes("关闭前最后一次改名"), true);
-  const before = await snapshotDir(path.join(dataDir, "mirror"));
+  const before = await fileDigests(path.join(dataDir, "mirror"));
   await sleep(1000);
-  assert.deepEqual(await snapshotDir(path.join(dataDir, "mirror")), before);
+  assert.deepEqual(await fileDigests(path.join(dataDir, "mirror")), before);
   await rm(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
@@ -240,14 +205,14 @@ test("目录 A 切到目录 B：A 的 mirror/ 不再变化，B 生成自己的 m
     const pageA = await createPage(a, "甲目录笔记");
     await a.close();
     await until(() => existsSync(path.join(dirA, "mirror", "pages", pageA + ".md")), "A 镜像缺失");
-    const beforeA = await snapshotDir(path.join(dirA, "mirror"));
+    const beforeA = await fileDigests(path.join(dirA, "mirror"));
 
     const b = await openRuntime(dirB);
     try {
       const pageB = await createPage(b, "乙目录笔记");
       await until(() => existsSync(path.join(dirB, "mirror", "pages", pageB + ".md")), "B 镜像缺失");
       await sleep(1000);
-      assert.deepEqual(await snapshotDir(path.join(dirA, "mirror")), beforeA);
+      assert.deepEqual(await fileDigests(path.join(dirA, "mirror")), beforeA);
       assert.equal(existsSync(path.join(dirB, "mirror", "pages", pageA + ".md")), false);
       assert.equal((await readFile(path.join(dirB, "mirror", "pages", pageB + ".md"), "utf8")).includes("乙目录笔记"), true);
     } finally {
@@ -466,7 +431,6 @@ test("mirror：数据库行正文落盘到 databases/<dbId>/rows/<rowId>.md、in
 
 test("A1 陌生目录保护：已有 mirror/ 下的手工文件与未知子目录在打开、关闭、重建镜像后 SHA-256 不变，且可另建镜像目录", async () => {
   const dataDir = await makeDataDir("workbench-mirror-stranger-");
-  const hashFile = async (filePath) => createHash("sha256").update(await readFile(filePath)).digest("hex");
   const pagesDir = path.join(dataDir, "mirror", "pages");
   const dbsDir = path.join(dataDir, "mirror", "databases");
   const photosDir = path.join(dbsDir, "photos");
@@ -479,9 +443,9 @@ test("A1 陌生目录保护：已有 mirror/ 下的手工文件与未知子目�
   await writeFile(keepCsv, "id,note\n1,保留\n", "utf8");
   await writeFile(keepTxt, "KEEP_PHOTO_MARKER\n", "utf8");
   const before = {
-    hand: await hashFile(handMd),
-    csv: await hashFile(keepCsv),
-    txt: await hashFile(keepTxt),
+    hand: sha256File(handMd),
+    csv: sha256File(keepCsv),
+    txt: sha256File(keepTxt),
   };
 
   let runtime = await openRuntime(dataDir);
@@ -499,7 +463,7 @@ test("A1 陌生目录保护：已有 mirror/ 下的手工文件与未知子目�
 
     await runtime.close();
     assert.deepEqual(
-      { hand: await hashFile(handMd), csv: await hashFile(keepCsv), txt: await hashFile(keepTxt) },
+      { hand: sha256File(handMd), csv: sha256File(keepCsv), txt: sha256File(keepTxt) },
       before,
     );
 
@@ -510,7 +474,7 @@ test("A1 陌生目录保护：已有 mirror/ 下的手工文件与未知子目�
     assert.equal(existsSync(path.join(dataDir, "mirror", MIRROR_MANIFEST_FILE)), true);
     assert.equal(reopenedStatus.writtenCount, 0, "内容未变更时重建不应重复改写文件");
     assert.deepEqual(
-      { hand: await hashFile(handMd), csv: await hashFile(keepCsv), txt: await hashFile(keepTxt) },
+      { hand: sha256File(handMd), csv: sha256File(keepCsv), txt: sha256File(keepTxt) },
       before,
     );
 
@@ -518,18 +482,18 @@ test("A1 陌生目录保护：已有 mirror/ 下的手工文件与未知子目�
     const managedMd = path.join(pagesDir, pageId + ".md");
     const editedContent = "# 外部手工编辑\n禁止覆盖\n";
     await writeFile(managedMd, editedContent, "utf8");
-    const editedHash = await hashFile(managedMd);
+    const editedHash = sha256File(managedMd);
     const conflictStatus = await runtime.rebuildMirror();
     assert.ok(
       conflictStatus.conflicts.some((item) => item.relativePath === "pages/" + pageId + ".md" && item.reason === "externally-modified"),
       JSON.stringify(conflictStatus.conflicts),
     );
-    assert.equal(await hashFile(managedMd), editedHash);
+    assert.equal(sha256File(managedMd), editedHash);
     const deleted = await call(runtime, "DELETE", "/api/pages/" + pageId);
     assert.equal(deleted.status, 200, deleted.text);
     const afterDeleteStatus = await runtime.rebuildMirror();
     assert.ok(afterDeleteStatus.conflicts.some((item) => item.relativePath === "pages/" + pageId + ".md" && item.reason === "externally-modified"));
-    assert.equal(await hashFile(managedMd), editedHash);
+    assert.equal(sha256File(managedMd), editedHash);
 
     // 另建镜像目录：新建纯净镜像目录，原陌生目录内容保持不变
     const altStatus = await runtime.switchMirrorDir("mirror-workbench");
@@ -537,7 +501,7 @@ test("A1 陌生目录保护：已有 mirror/ 下的手工文件与未知子目�
     assert.equal(altStatus.mirrorDirName, "mirror-workbench");
     assert.equal(existsSync(path.join(dataDir, "mirror-workbench", "index.json")), true);
     assert.deepEqual(
-      { hand: await hashFile(handMd), csv: await hashFile(keepCsv), txt: await hashFile(keepTxt) },
+      { hand: sha256File(handMd), csv: sha256File(keepCsv), txt: sha256File(keepTxt) },
       before,
     );
     await runtime.close();

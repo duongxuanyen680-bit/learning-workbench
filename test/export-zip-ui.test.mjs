@@ -1,95 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdir, rm } from "node:fs/promises";
 import path from "node:path";
-import { after, before, describe, test } from "node:test";
-import { launchBrowser } from "../scripts/browser.mjs";
+import { describe, test } from "node:test";
 import { queryLocalSql } from "../scripts/local-sql.mjs";
-import { startLocalWorker } from "../scripts/local-worker.mjs";
-import { createTestArtifactsDir, shouldKeepTestArtifacts } from "../scripts/test-helpers.mjs";
+import { inView, noHorizontalScroll, openUi, sideSettled } from "./helpers/ui-suite.mjs";
+import { until } from "./helpers/wait.mjs";
 
-const shotDir = createTestArtifactsDir("export-zip-ui");
+const { server, browser, shotDir, api, openLibrary, createPage } = await openUi("export-zip-ui");
+
 const LIMIT_BYTES = 20 * 1024 * 1024;
-
-let server;
-let browser;
-
-async function until(check, message, ms = 10000) {
-  const deadline = performance.now() + ms;
-  let last = null;
-  while (performance.now() < deadline) {
-    try {
-      if (await check()) {
-        return;
-      }
-    } catch (error) {
-      last = error;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 40));
-  }
-  throw new Error(last ? `${message}: ${last}` : message);
-}
-
-async function api(pathname, options = {}) {
-  const response = await fetch(`${server.origin}${pathname}`, {
-    ...options,
-    headers: { "content-type": "application/json", ...(options.headers ?? {}) },
-  });
-  const text = await response.text();
-  let body = null;
-  if (text) {
-    body = JSON.parse(text);
-  }
-  return { status: response.status, text, body };
-}
-
-async function createPage(title) {
-  const result = await api("/api/pages", {
-    method: "POST",
-    body: JSON.stringify({ title, icon: null, parentId: null }),
-  });
-  assert.equal(result.status, 201, result.text);
-  return result.body;
-}
-
-async function openLibrary(page) {
-  await page.goto(`${server.origin}/#/library`);
-  await until(() => page.getByRole("heading", { level: 1, name: "资料", exact: true }).isVisible(), "资料");
-  await until(async () => (await page.locator("main [role=status]").count()) === 0, "资料就绪");
-}
-
-async function sideSettled(page) {
-  await until(
-    async () => page.locator("nav.side").evaluate((node) => getComputedStyle(node).visibility === "hidden"),
-    "窄屏侧栏收起",
-  );
-}
-
-async function noHorizontalScroll(page) {
-  const fits = await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1);
-  assert.equal(fits, true);
-}
-
-async function inView(locator, width) {
-  const box = await locator.boundingBox();
-  assert.ok(box);
-  assert.equal(box.x >= -1, true);
-  assert.equal(box.y >= -1, true);
-  assert.equal(box.x + box.width <= width + 1, true);
-  assert.equal(box.height >= 24, true);
-  return box;
-}
-
-before(async () => {
-  server = await startLocalWorker();
-  browser = await launchBrowser();
-  await mkdir(shotDir, { recursive: true });
-});
-
-after(async () => {
-  await browser?.close();
-  await server?.stop();
-  if (!shouldKeepTestArtifacts()) await rm(shotDir, { recursive: true, force: true });
-});
 
 describe("工作区导出界面", { concurrency: false }, () => {
   test("键盘导出工作区，窄屏和深色仍能看见按钮", async () => {

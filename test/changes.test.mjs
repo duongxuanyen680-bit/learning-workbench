@@ -1,59 +1,17 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import path from "node:path";
-import { after, before, describe, test } from "node:test";
-import { fileURLToPath } from "node:url";
-import { startLocalWorker } from "../scripts/local-worker.mjs";
-import { applyLocalMigrations } from "../scripts/local-sql.mjs";
+import { describe, test } from "node:test";
+import { assertError, openApi } from "./helpers/api-suite.mjs";
+import { block, clock, USER_A, USER_B } from "./helpers/records.mjs";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const USER_A = "usr_test_a";
-const USER_B = "usr_test_b";
-const HEADER = "x-workbench-test-user";
-const CLOCK = "x-workbench-test-now";
+const { send, createPage, createDatabase, addProperty, putBlocks, uploadFile } = await openApi();
 const TITLE = "变更标题甲";
 const BODY = "变更正文甲";
 const FILE_NAME = "变更文件名甲.txt";
 
-let persistDir;
-let worker;
-let previousDir;
-
-function body(result) {
-  return JSON.parse(result.text);
-}
-
-function assertError(result, status, code) {
-  assert.equal(result.status, status, result.text);
-  const parsed = body(result);
-  assert.equal(parsed.error.code, code);
-  assert.equal(typeof parsed.error.message, "string");
-  assert.deepEqual(Object.keys(parsed.error).sort(), ["code", "message"]);
-  assert.equal(Object.hasOwn(parsed, "stack"), false);
-  assert.equal(result.text.includes("D1_ERROR"), false);
+/** 错误响应里没有页面标题。 */
+function assertSafeError(result, status, code) {
+  assertError(result, status, code);
   assert.equal(result.text.includes(TITLE), false);
-}
-
-function clock(ms) {
-  return { [CLOCK]: String(ms) };
-}
-
-async function startWorker() {
-  return startLocalWorker({ persistDir });
-}
-
-async function send(user, pathname, options = {}) {
-  const headers = new Headers(options.headers);
-  if (user) {
-    headers.set(HEADER, user);
-  }
-  const response = await fetch(`${worker.origin}${pathname}`, {
-    method: options.method ?? "GET",
-    headers,
-    body: options.body,
-  });
-  return { status: response.status, text: await response.text() };
 }
 
 function changesPath(since, cursor, pageSize) {
@@ -71,71 +29,6 @@ function changesPath(since, cursor, pageSize) {
   return query === "" ? "/api/changes" : `/api/changes?${query}`;
 }
 
-async function createPage(user, title, headers) {
-  const result = await send(user, "/api/pages", {
-    method: "POST",
-    headers,
-    body: JSON.stringify({ title }),
-  });
-  assert.equal(result.status, 201, result.text);
-  return body(result);
-}
-
-function block(id, sortKey, content) {
-  return {
-    id,
-    parentBlockId: null,
-    sortKey,
-    type: "paragraph",
-    props: {},
-    content,
-    baseVersion: null,
-  };
-}
-
-async function putBlocks(user, pageId, upserts, headers) {
-  const result = await send(user, `/api/pages/${pageId}/blocks`, {
-    method: "PUT",
-    headers,
-    body: JSON.stringify({ upserts, deletes: [] }),
-  });
-  assert.equal(result.status, 200, result.text);
-  return body(result);
-}
-
-async function uploadReady(user, name, headers) {
-  const bytes = new TextEncoder().encode("笔记");
-  const reserved = await send(user, "/api/files", {
-    method: "POST",
-    headers,
-    body: JSON.stringify({ name, contentType: "text/plain", byteCount: bytes.byteLength }),
-  });
-  assert.equal(reserved.status, 201, reserved.text);
-  const posted = body(reserved);
-  const put = await send(user, posted.uploadPath, { method: "PUT", headers, body: bytes });
-  assert.equal(put.status, 200, put.text);
-  return posted.id;
-}
-
-async function createDatabase(user, pageId) {
-  const result = await send(user, "/api/databases", {
-    method: "POST",
-    body: JSON.stringify({ pageId, placement: "page" }),
-  });
-  assert.equal(result.status, 201, result.text);
-  return body(result);
-}
-
-async function addProperty(user, databaseId, fields, headers) {
-  const result = await send(user, `/api/databases/${databaseId}/properties`, {
-    method: "POST",
-    headers,
-    body: JSON.stringify(fields),
-  });
-  assert.equal(result.status, 201, result.text);
-  return body(result);
-}
-
 function assertChange(item) {
   assert.deepEqual(Object.keys(item).sort(), ["deleted", "id", "kind", "updatedAt"]);
   assert.equal(item.kind === "page" || item.kind === "block" || item.kind === "file", true);
@@ -147,7 +40,7 @@ function assertChange(item) {
 
 function assertFeed(result) {
   assert.equal(result.status, 200, result.text);
-  const parsed = body(result);
+  const parsed = result.body;
   assert.deepEqual(Object.keys(parsed).sort(), ["changes", "nextCursor"]);
   assert.ok(Array.isArray(parsed.changes));
   for (const item of parsed.changes) {
@@ -179,32 +72,13 @@ function byKey(item) {
 }
 
 describe("changes", { concurrency: false }, () => {
-  before(async () => {
-    previousDir = process.cwd();
-    persistDir = await mkdtemp(path.join(tmpdir(), "workbench-changes-"));
-    applyLocalMigrations(persistDir);
-    worker = await startWorker();
-  });
-
-  after(async () => {
-    if (worker) {
-      await worker.stop();
-    }
-    if (persistDir) {
-      await rm(persistDir, { recursive: true, force: true });
-    }
-    if (previousDir) {
-      process.chdir(previousDir);
-    }
-  });
-
   test("甲的增量含自己的页、块和文件，不含乙的 id 和标题", async () => {
     const stamp = Date.UTC(2030, 0, 1, 1);
-    const page = await createPage(USER_A, TITLE, clock(stamp));
-    const written = await putBlocks(USER_A, page.id, [block("chg-body", "a0", BODY)], clock(stamp));
-    assert.equal(written.blocks.some((item) => item.id === "chg-body"), true);
-    const fileId = await uploadReady(USER_A, FILE_NAME, clock(stamp));
-    const other = await createPage(USER_B, "乙的页", clock(stamp));
+    const page = await createPage(USER_A, { title: TITLE }, clock(stamp));
+    const written = await putBlocks(USER_A, page.id, [block({ id: "chg-body", sortKey: "a0", content: BODY })], [], clock(stamp));
+    assert.equal(written.some((item) => item.id === "chg-body"), true);
+    const fileId = (await uploadFile(USER_A, { name: FILE_NAME }, clock(stamp))).id;
+    const other = await createPage(USER_B, { title: "乙的页" }, clock(stamp));
     const pageFeed = await pageOf(USER_A, stamp);
     const keys = pageFeed.changes.map(byKey);
     assert.equal(keys.includes(`page:${page.id}`), true);
@@ -221,7 +95,7 @@ describe("changes", { concurrency: false }, () => {
 
   test("送进垃圾箱的页 deleted 为 true", async () => {
     const stamp = Date.UTC(2030, 0, 1, 2);
-    const page = await createPage(USER_A, "进垃圾箱", clock(stamp));
+    const page = await createPage(USER_A, { title: "进垃圾箱" }, clock(stamp));
     const trashed = await send(USER_A, `/api/pages/${page.id}`, { method: "DELETE", headers: clock(stamp + 1) });
     assert.equal(trashed.status, 200, trashed.text);
     const items = await allChanges(USER_A, stamp);
@@ -232,7 +106,7 @@ describe("changes", { concurrency: false }, () => {
 
   test("彻底删除后增量里仍能看到这个页", async () => {
     const stamp = Date.UTC(2030, 0, 1, 3);
-    const page = await createPage(USER_A, "马上清掉", clock(stamp));
+    const page = await createPage(USER_A, { title: "马上清掉" }, clock(stamp));
     const trashed = await send(USER_A, `/api/pages/${page.id}`, { method: "DELETE", headers: clock(stamp) });
     assert.equal(trashed.status, 200, trashed.text);
     const purged = await send(USER_A, `/api/trash/${page.id}`, { method: "DELETE", headers: clock(stamp + 1) });
@@ -246,7 +120,7 @@ describe("changes", { concurrency: false }, () => {
 
   test("永久删除后按游标仍能看到这个页", async () => {
     const stamp = Date.UTC(2030, 0, 2, 1);
-    const page = await createPage(USER_A, "彻底删掉", clock(stamp));
+    const page = await createPage(USER_A, { title: "彻底删掉" }, clock(stamp));
     const trashed = await send(USER_A, `/api/pages/${page.id}`, { method: "DELETE", headers: clock(stamp + 1) });
     assert.equal(trashed.status, 200, trashed.text);
     const purgeAt = stamp + 2;
@@ -264,10 +138,10 @@ describe("changes", { concurrency: false }, () => {
   test("超过 30 天被清掉的页仍出现在增量里", async () => {
     const day = 24 * 60 * 60 * 1000;
     const now = Date.now();
-    const stale = await createPage(USER_A, "过期清掉", clock(now - 31 * day));
+    const stale = await createPage(USER_A, { title: "过期清掉" }, clock(now - 31 * day));
     const trashed = await send(USER_A, `/api/pages/${stale.id}`, { method: "DELETE", headers: clock(now - 31 * day) });
     assert.equal(trashed.status, 200, trashed.text);
-    const fresh = await createPage(USER_A, "还在回收站", clock(now - 29 * day));
+    const fresh = await createPage(USER_A, { title: "还在回收站" }, clock(now - 29 * day));
     const kept = await send(USER_A, `/api/pages/${fresh.id}`, { method: "DELETE", headers: clock(now - 29 * day) });
     assert.equal(kept.status, 200, kept.text);
     const ran = await send(null, `/__scheduled?cron=${encodeURIComponent("0 3 * * *")}`);
@@ -277,7 +151,7 @@ describe("changes", { concurrency: false }, () => {
     const gone = items.filter((item) => item.kind === "page" && item.id === stale.id);
     assert.equal(gone.length, 1);
     assert.equal(gone[0].deleted, true);
-    const trash = body(await send(USER_A, "/api/trash"));
+    const { body: trash } = await send(USER_A, "/api/trash");
     assert.equal(trash.pages.some((item) => item.id === fresh.id), true);
     assert.equal(trash.pages.some((item) => item.id === stale.id), false);
     const still = items.find((item) => item.kind === "page" && item.id === fresh.id);
@@ -286,14 +160,14 @@ describe("changes", { concurrency: false }, () => {
   });
 
   test("since 缺了、负数、非整数都是 400", async () => {
-    assertError(await send(USER_A, "/api/changes"), 400, "VALIDATION_ERROR");
-    assertError(await send(USER_A, changesPath(-1)), 400, "VALIDATION_ERROR");
-    assertError(await send(USER_A, "/api/changes?since=1.5"), 400, "VALIDATION_ERROR");
-    assertError(await send(USER_A, "/api/changes?since=1e2"), 400, "VALIDATION_ERROR");
-    assertError(await send(USER_A, "/api/changes?since=01"), 400, "VALIDATION_ERROR");
-    assertError(await send(USER_A, "/api/changes?since=0&pageSize=0"), 400, "VALIDATION_ERROR");
-    assertError(await send(USER_A, "/api/changes?since=0&pageSize=51"), 400, "VALIDATION_ERROR");
-    assertError(await send(USER_A, "/api/changes?since=0&pageSize=1.5"), 400, "VALIDATION_ERROR");
+    assertSafeError(await send(USER_A, "/api/changes"), 400, "VALIDATION_ERROR");
+    assertSafeError(await send(USER_A, changesPath(-1)), 400, "VALIDATION_ERROR");
+    assertSafeError(await send(USER_A, "/api/changes?since=1.5"), 400, "VALIDATION_ERROR");
+    assertSafeError(await send(USER_A, "/api/changes?since=1e2"), 400, "VALIDATION_ERROR");
+    assertSafeError(await send(USER_A, "/api/changes?since=01"), 400, "VALIDATION_ERROR");
+    assertSafeError(await send(USER_A, "/api/changes?since=0&pageSize=0"), 400, "VALIDATION_ERROR");
+    assertSafeError(await send(USER_A, "/api/changes?since=0&pageSize=51"), 400, "VALIDATION_ERROR");
+    assertSafeError(await send(USER_A, "/api/changes?since=0&pageSize=1.5"), 400, "VALIDATION_ERROR");
   });
 
   test("未来的 since 得到空数组和 null 游标", async () => {
@@ -305,9 +179,9 @@ describe("changes", { concurrency: false }, () => {
 
   test("翻页不会重复同一个 id", async () => {
     const stamp = Date.UTC(2030, 0, 1, 4);
-    const first = await createPage(USER_A, "翻页一", clock(stamp));
-    const second = await createPage(USER_A, "翻页二", clock(stamp + 1));
-    const third = await createPage(USER_A, "翻页三", clock(stamp + 2));
+    const first = await createPage(USER_A, { title: "翻页一" }, clock(stamp));
+    const second = await createPage(USER_A, { title: "翻页二" }, clock(stamp + 1));
+    const third = await createPage(USER_A, { title: "翻页三" }, clock(stamp + 2));
     const items = await allChanges(USER_A, stamp, 1);
     const ids = items.filter((item) => item.kind === "page").map((item) => item.id);
     assert.equal(ids.includes(first.id), true);
@@ -320,15 +194,16 @@ describe("changes", { concurrency: false }, () => {
 
   test("同一毫秒的多条跨页不漏也不重", async () => {
     const stamp = Date.UTC(2030, 0, 1, 5);
-    const page = await createPage(USER_A, "同毫秒页", clock(stamp));
+    const page = await createPage(USER_A, { title: "同毫秒页" }, clock(stamp));
     const blockIds = ["chg-ms-a", "chg-ms-b", "chg-ms-c", "chg-ms-d"];
     await putBlocks(
       USER_A,
       page.id,
-      blockIds.map((id, index) => block(id, `a${index}`, "同毫秒")),
+      blockIds.map((id, index) => block({ id, sortKey: `a${index}`, content: "同毫秒" })),
+      [],
       clock(stamp),
     );
-    const fileId = await uploadReady(USER_A, "同毫秒.txt", clock(stamp));
+    const fileId = (await uploadFile(USER_A, { name: "同毫秒.txt" }, clock(stamp))).id;
     const expected = new Set([...blockIds.map((id) => `block:${id}`), `file:${fileId}`, `page:${page.id}`]);
     const first = await pageOf(USER_A, stamp, undefined, 2);
     assert.equal(first.changes.length, 2);
@@ -357,13 +232,13 @@ describe("changes", { concurrency: false }, () => {
   });
 
   test("非法 cursor 是 400", async () => {
-    assertError(await send(USER_A, "/api/changes?since=0&cursor=%%%"), 400, "VALIDATION_ERROR");
-    assertError(await send(USER_A, "/api/changes?since=0&cursor=not-a-cursor"), 400, "VALIDATION_ERROR");
+    assertSafeError(await send(USER_A, "/api/changes?since=0&cursor=%%%"), 400, "VALIDATION_ERROR");
+    assertSafeError(await send(USER_A, "/api/changes?since=0&cursor=not-a-cursor"), 400, "VALIDATION_ERROR");
   });
 
   test("加了文本属性后宿主页出现在增量里", async () => {
     const stamp = Date.UTC(2030, 0, 1, 6);
-    const host = await createPage(USER_A, "属性宿主", clock(stamp));
+    const host = await createPage(USER_A, { title: "属性宿主" }, clock(stamp));
     const database = await createDatabase(USER_A, host.id);
     const later = stamp + 1000;
     await addProperty(USER_A, database.id, { name: "备注", type: "text" }, clock(later));
@@ -376,7 +251,7 @@ describe("changes", { concurrency: false }, () => {
 
   test("保存视图后宿主页出现在增量里", async () => {
     const stamp = Date.UTC(2030, 0, 1, 7);
-    const host = await createPage(USER_A, "视图宿主", clock(stamp));
+    const host = await createPage(USER_A, { title: "视图宿主" }, clock(stamp));
     const database = await createDatabase(USER_A, host.id);
     const text = await addProperty(USER_A, database.id, { name: "颜色", type: "text" }, clock(stamp));
     const later = stamp + 1000;
@@ -397,8 +272,8 @@ describe("changes", { concurrency: false }, () => {
 
   test("双向关联会让两边的宿主页都出现", async () => {
     const stamp = Date.UTC(2030, 0, 1, 8);
-    const leftHost = await createPage(USER_A, "左库", clock(stamp));
-    const rightHost = await createPage(USER_A, "右库", clock(stamp));
+    const leftHost = await createPage(USER_A, { title: "左库" }, clock(stamp));
+    const rightHost = await createPage(USER_A, { title: "右库" }, clock(stamp));
     const left = await createDatabase(USER_A, leftHost.id);
     const right = await createDatabase(USER_A, rightHost.id);
     const later = stamp + 1000;
@@ -417,7 +292,7 @@ describe("changes", { concurrency: false }, () => {
 
   test("乙知道甲的页 id 也看不见", async () => {
     const stamp = Date.UTC(2030, 0, 1, 9);
-    const page = await createPage(USER_A, TITLE, clock(stamp));
+    const page = await createPage(USER_A, { title: TITLE }, clock(stamp));
     const raw = await send(USER_B, changesPath(0));
     const parsed = assertFeed(raw);
     assert.equal(parsed.changes.some((item) => item.id === page.id), false);
@@ -427,7 +302,7 @@ describe("changes", { concurrency: false }, () => {
 
   test("50 页用户的 since=0 首页在 2 秒内返回 200", async () => {
     for (let index = 0; index < 50; index += 1) {
-      await createPage(USER_A, `性能页${index}`);
+      await createPage(USER_A, { title: `性能页${index}` });
     }
     const started = performance.now();
     const result = await send(USER_A, changesPath(0));

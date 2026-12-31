@@ -7,7 +7,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { parse } from "smol-toml";
 import { launchDesktopSession, resolveKaoyanRepo } from "../scripts/desktop-session.mjs";
-import { seedKaoyanWorkspace } from "../scripts/kaoyan-test.mjs";
+import { seedKaoyanWorkspace } from "./helpers/kaoyan.mjs";
 import { realTmpdir } from "../scripts/test-helpers.mjs";
 
 register("../scripts/load-ts.mjs", import.meta.url);

@@ -1,8 +1,10 @@
 import { queryLocalSql } from "../scripts/local-sql.mjs";
 import assert from "node:assert/strict";
-import { after, before, test } from "node:test";
-import { launchBrowser } from "../scripts/browser.mjs";
-import { startLocalWorker } from "../scripts/local-worker.mjs";
+import { test } from "node:test";
+import { canvasHasInk, openUi } from "./helpers/ui-suite.mjs";
+import { until } from "./helpers/wait.mjs";
+
+const { server, browser, openPage, waitSaved, createPage, getBlocks, uploadFile } = await openUi("library-files");
 
 const PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
@@ -11,9 +13,6 @@ const PNG = Buffer.from(
 const ZIP = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00]);
 const ID3 = Buffer.from("ID3\x03\x00\x00\x00");
 const MAGIC = "文件内容和类型对不上，没有上传。";
-
-let server;
-let browser;
 
 function onePagePdf() {
   const stream = "0.1 0.2 0.8 rg\n30 30 140 140 re\nf\n";
@@ -39,83 +38,6 @@ function onePagePdf() {
 }
 
 const PDF = onePagePdf();
-
-async function until(check, message, ms = 20000) {
-  const deadline = performance.now() + ms;
-  let last = null;
-  while (performance.now() < deadline) {
-    try {
-      if (await check()) {
-        return;
-      }
-    } catch (error) {
-      last = error;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 40));
-  }
-  throw new Error(last ? `${message}: ${last}` : message);
-}
-
-async function createPage(title) {
-  const response = await fetch(`${server.origin}/api/pages`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ title, icon: null, parentId: null }),
-  });
-  const text = await response.text();
-  assert.equal(response.status, 201, text);
-  return JSON.parse(text);
-}
-
-async function getBlocks(pageId) {
-  const items = [];
-  let cursor = null;
-  for (let hop = 0; hop < 10; hop += 1) {
-    const url = new URL(`${server.origin}/api/pages/${pageId}/blocks`);
-    url.searchParams.set("pageSize", "50");
-    if (cursor) {
-      url.searchParams.set("cursor", cursor);
-    }
-    const response = await fetch(url);
-    const text = await response.text();
-    assert.equal(response.status, 200, text);
-    const body = JSON.parse(text);
-    items.push(...body.blocks);
-    if (!body.nextCursor) {
-      return items;
-    }
-    cursor = body.nextCursor;
-  }
-  return items;
-}
-
-async function uploadReady(name, type, bytes) {
-  const reserved = await fetch(`${server.origin}/api/files`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ name, contentType: type, byteCount: bytes.length }),
-  });
-  const slotText = await reserved.text();
-  assert.equal(reserved.status, 201, slotText);
-  const slot = JSON.parse(slotText);
-  const put = await fetch(`${server.origin}${slot.uploadPath}`, { method: "PUT", body: bytes });
-  assert.equal(put.status, 200, await put.text());
-}
-
-async function openEditor(page, id) {
-  await page.goto(`${server.origin}/#/library/${encodeURIComponent(id)}`);
-  await page.locator(".bn-editor").waitFor();
-}
-
-async function waitSaved(page, pageId, parts) {
-  await until(async () => {
-    if ((await page.getByText("已保存", { exact: true }).count()) === 0) {
-      return false;
-    }
-    const text = JSON.stringify(await getBlocks(pageId));
-    return parts.every((part) => text.includes(part));
-  }, `saved ${parts.join(",")}`);
-}
 
 async function sendFiles(page, selector, kind, files) {
   const prevented = await page.locator(selector).evaluate((element, payload) => {
@@ -150,38 +72,6 @@ async function sendFiles(page, selector, kind, files) {
 function filePayload(name, type, bytes) {
   return { name, type, bytes };
 }
-
-async function canvasHasInk(page) {
-  return page.locator(".pdf-view canvas").evaluate((canvas) => {
-    if (!(canvas instanceof HTMLCanvasElement) || canvas.width === 0 || canvas.height === 0) {
-      return false;
-    }
-    const data = canvas.getContext("2d")?.getImageData(0, 0, canvas.width, canvas.height).data;
-    if (!data) {
-      return false;
-    }
-    for (let index = 0; index < data.length; index += 4) {
-      const alpha = data[index + 3] ?? 0;
-      const red = data[index] ?? 255;
-      const green = data[index + 1] ?? 255;
-      const blue = data[index + 2] ?? 255;
-      if (alpha > 8 && (red < 250 || green < 250 || blue < 250)) {
-        return true;
-      }
-    }
-    return false;
-  });
-}
-
-before(async () => {
-  server = await startLocalWorker();
-  browser = await launchBrowser();
-});
-
-after(async () => {
-  await browser?.close();
-  await server?.stop();
-});
 
 test("资料库能上传、看到进度，刷新后还在，删除后内容 404", async () => {
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
@@ -242,7 +132,7 @@ test("编辑器拖入图片和 PDF，刷新后还在；docx 只有下载链接",
   const office = await createPage("办公页");
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   try {
-    await openEditor(page, created.id);
+    await openPage(page, created.id);
     await sendFiles(page, ".page-editor", "drop", [
       filePayload("dot.png", "image/png", PNG),
       filePayload("page.pdf", "application/pdf", PDF),
@@ -260,7 +150,7 @@ test("编辑器拖入图片和 PDF，刷新后还在；docx 只有下载链接",
     await page.getByText("第 1 页", { exact: true }).waitFor();
     await until(() => canvasHasInk(page), "pdf ink");
 
-    await openEditor(page, office.id);
+    await openPage(page, office.id);
     await sendFiles(page, ".page-editor", "drop", [filePayload("note.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", ZIP)]);
     await waitSaved(page, office.id, ["note.docx"]);
     await page.reload();
@@ -275,7 +165,7 @@ test("编辑器拖入图片和 PDF，刷新后还在；docx 只有下载链接",
     const removed = await fetch(`${server.origin}/api/files/${imageBlock.props.fileId}`, { method: "DELETE" });
     assert.equal(removed.status, 409);
     queryLocalSql(server.persistDir, `DELETE FROM files WHERE id = '${imageBlock.props.fileId}'`);
-    await openEditor(page, created.id);
+    await openPage(page, created.id);
     await page.getByRole("alert").filter({ hasText: "文件已删除" }).waitFor();
     await page.locator(".bn-editor").click();
     await page.keyboard.press("Control+End");
@@ -306,11 +196,11 @@ test("粘贴 txt 进资料库，mp3 字节被拒绝且不进表", async () => {
 });
 
 test("Ctrl+K 能搜到正文和文件名，Esc 之后键盘还能打字", async () => {
-  await uploadReady("特征值.txt", "text/plain", Buffer.from("笔记特征值\n"));
+  await uploadFile({ name: "特征值.txt", contentType: "text/plain", bytes: Buffer.from("笔记特征值\n") });
   const created = await createPage("搜索页甲");
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   try {
-    await openEditor(page, created.id);
+    await openPage(page, created.id);
     await page.locator(".bn-editor").click();
     await page.keyboard.type("特征值");
     await waitSaved(page, created.id, ["特征值"]);
@@ -348,7 +238,7 @@ test("标题和正文都命中的同一页只显示一条，并带上正文摘�
   const created = await createPage("特征值笔记");
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   try {
-    await openEditor(page, created.id);
+    await openPage(page, created.id);
     await page.locator(".bn-editor").click();
     await page.keyboard.type("正文里的特征值");
     await waitSaved(page, created.id, ["正文里的特征值"]);
@@ -370,7 +260,7 @@ test("搜索换了关键字后，回车不会打开上一批结果", async () =>
   const created = await createPage("搜索页乙");
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   try {
-    await openEditor(page, created.id);
+    await openPage(page, created.id);
     await page.locator(".bn-editor").click();
     await page.keyboard.type("独有词甲");
     await waitSaved(page, created.id, ["独有词甲"]);
@@ -395,7 +285,7 @@ test("斜杠上传留着同一段里已有的文字", async () => {
   const created = await createPage("斜杠留字");
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   try {
-    await openEditor(page, created.id);
+    await openPage(page, created.id);
     await page.locator(".bn-editor").click();
     await page.keyboard.type("留住原文/");
     const item = page.getByText("图片", { exact: true });
@@ -417,7 +307,7 @@ test("斜杠菜单的图片项会打开文件选择并插入图片", async () =>
   const created = await createPage("斜杠文件");
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   try {
-    await openEditor(page, created.id);
+    await openPage(page, created.id);
     await page.locator(".bn-editor").click();
     await page.keyboard.type("/");
     const item = page.getByText("图片", { exact: true });

@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -11,6 +10,8 @@ import { startLocalWorker } from "../scripts/local-worker.mjs";
 import { launchBrowser } from "../scripts/browser.mjs";
 import { textPdf } from "../scripts/pdf-text-fixture.mjs";
 import { realTmpdir } from "../scripts/test-helpers.mjs";
+import { sha256File } from "../scripts/pack-info.mjs";
+import { call, clickChangeAndWaitReload, listFiles, openDirectoryControls, recordsIn, shownDataDir, stubOpenDialog, waitForShell } from "./helpers/desktop-suite.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 register(pathToFileURL(path.join(root, "scripts", "load-ts.mjs")));
@@ -21,97 +22,6 @@ const { inspectDataDir, validateDataDir, writeDataDir } = await import(
 const NOTE_TITLE = "目录甲的笔记";
 const DB_HOST_TITLE = "目录甲的公式库";
 const PDF_NAME = "目录甲资料.pdf";
-
-async function until(check, message, ms = 15000) {
-  const deadline = performance.now() + ms;
-  let last = null;
-  while (performance.now() < deadline) {
-    try {
-      if (await check()) {
-        return;
-      }
-    } catch (error) {
-      last = error;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
-  throw new Error(last ? `${message}: ${last}` : message);
-}
-
-/** 窗口内以同源 fetch 调 /api，返回状态码与 JSON。 */
-function api(page, pathname, init = {}) {
-  return page.evaluate(
-    async ({ pathname, init }) => {
-      const response = await fetch(pathname, init);
-      const text = await response.text();
-      let body = null;
-      try {
-        body = text ? JSON.parse(text) : null;
-      } catch {
-        body = null;
-      }
-      return { status: response.status, body, text };
-    },
-    { pathname, init },
-  );
-}
-
-function jsonInit(method, body) {
-  return { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) };
-}
-
-async function waitForShell(page) {
-  await page.locator("nav.side").waitFor({ timeout: 15000 });
-}
-
-async function openSettings(page) {
-  await page.evaluate(() => {
-    window.location.hash = "#/settings";
-  });
-  await page.getByRole("heading", { level: 1, name: "设置", exact: true }).waitFor({ timeout: 15000 });
-}
-
-async function openDirectoryControls(page) {
-  await openSettings(page);
-  const details = page.locator("[data-dir-details]");
-  if (!await details.evaluate((node) => node.open)) await details.locator("summary").click();
-}
-
-async function shownDataDir(page) {
-  await openSettings(page);
-  const value = page.locator("[data-desktop-data-dir] .data-dir-path");
-  await value.waitFor({ timeout: 15000 });
-  return (await value.textContent())?.trim() ?? "";
-}
-
-async function stubDialog(app, result) {
-  await app.evaluate(({ dialog }, stub) => {
-    dialog.showOpenDialog = async () => stub;
-  }, result);
-}
-
-async function clickChangeAndWaitReload(page, buttonName) {
-  const navigated = page.waitForEvent("framenavigated", {
-    predicate: (frame) => frame === page.mainFrame(),
-    timeout: 15000,
-  });
-  await page.getByRole("button", { name: buttonName, exact: true }).click();
-  await navigated;
-  await page.waitForLoadState("domcontentloaded");
-  await waitForShell(page);
-}
-
-async function listPages(page) {
-  const result = await api(page, "/api/pages");
-  assert.equal(result.status, 200, result.text);
-  return result.body.pages ?? result.body.items ?? result.body;
-}
-
-async function listFiles(page) {
-  const result = await api(page, "/api/files");
-  assert.equal(result.status, 200, result.text);
-  return result.body.files;
-}
 
 test("data-dir 边界：配置缺失用默认目录，损坏或失效时如实报告，写入原子且只含 dataDir", async () => {
   const userData = await mkdtemp(path.join(realTmpdir(), "workbench-datadir-unit-"));
@@ -200,27 +110,19 @@ test("桌面数据目录：首次选择、切换到 B 重启为空、切回 A �
 
     // 目录 A：新建笔记、带公式的数据库、上传 PDF
     const { page } = session;
-    const note = await api(page, "/api/pages", jsonInit("POST", { title: NOTE_TITLE, icon: null, parentId: null }));
+    const note = await call(page, "/api/pages", "POST", { title: NOTE_TITLE, icon: null, parentId: null });
     assert.equal(note.status, 201, note.text);
-    const host = await api(page, "/api/pages", jsonInit("POST", { title: DB_HOST_TITLE, icon: null, parentId: null }));
+    const host = await call(page, "/api/pages", "POST", { title: DB_HOST_TITLE, icon: null, parentId: null });
     assert.equal(host.status, 201, host.text);
-    const database = await api(page, "/api/databases", jsonInit("POST", { pageId: host.body.id, placement: "page" }));
+    const database = await call(page, "/api/databases", "POST", { pageId: host.body.id, placement: "page" });
     assert.equal(database.status, 201, database.text);
-    const number = await api(page, `/api/databases/${database.body.id}/properties`, jsonInit("POST", { name: "数字", type: "number" }));
+    const number = await call(page, `/api/databases/${database.body.id}/properties`, "POST", { name: "数字", type: "number" });
     assert.equal(number.status, 201, number.text);
-    const formula = await api(
-      page,
-      `/api/databases/${database.body.id}/properties`,
-      jsonInit("POST", { name: "两倍", type: "formula", formula: { source: 'prop("数字") * 2' } }),
-    );
+    const formula = await call(page, `/api/databases/${database.body.id}/properties`, "POST", { name: "两倍", type: "formula", formula: { source: 'prop("数字") * 2' } });
     assert.equal(formula.status, 201, formula.text);
-    const row = await api(page, `/api/databases/${database.body.id}/rows`, jsonInit("POST", { title: "四" }));
+    const row = await call(page, `/api/databases/${database.body.id}/rows`, "POST", { title: "四" });
     assert.equal(row.status, 201, row.text);
-    const cell = await api(
-      page,
-      `/api/databases/${database.body.id}/rows/${row.body.id}/cells`,
-      jsonInit("PUT", { propertyId: number.body.id, value: 4 }),
-    );
+    const cell = await call(page, `/api/databases/${database.body.id}/rows/${row.body.id}/cells`, "PUT", { propertyId: number.body.id, value: 4 });
     assert.equal(cell.status, 200, cell.text);
 
     const pdfBytes = [...textPdf(1)];
@@ -248,11 +150,11 @@ test("桌面数据目录：首次选择、切换到 B 重启为空、切回 A �
     assert.equal(uploaded.status, 200, uploaded.text);
 
     async function assertDirAContent(page, label) {
-      const pages = await listPages(page);
+      const pages = await recordsIn(page).listPages();
       const titles = pages.map((item) => item.title);
       assert.ok(titles.includes(NOTE_TITLE), `${label}: 缺少笔记，实际 ${JSON.stringify(titles)}`);
       assert.ok(titles.includes(DB_HOST_TITLE), `${label}: 缺少公式库宿主页`);
-      const rows = await api(page, `/api/databases/${database.body.id}/rows`);
+      const rows = await call(page, `/api/databases/${database.body.id}/rows`);
       assert.equal(rows.status, 200, rows.text);
       const saved = rows.body.rows.find((item) => item.id === row.body.id);
       assert.ok(saved, `${label}: 缺少数据库行`);
@@ -274,14 +176,14 @@ test("桌面数据目录：首次选择、切换到 B 重启为空、切回 A �
     await assertDirAContent(page, "目录 A 写入后");
 
     // 取消原生选择器：不切换
-    await stubDialog(session.app, { canceled: true, filePaths: [] });
+    await stubOpenDialog(session.app, null);
     await openDirectoryControls(page);
     await page.getByRole("button", { name: "更换目录", exact: true }).click();
     await page.waitForTimeout(500);
     assert.equal(await shownDataDir(page), dirA);
 
     // 切到目录 B：窗口重载，B 出现自己的 workbench.sqlite，A 的库仍在
-    await stubDialog(session.app, { canceled: false, filePaths: [dirB] });
+    await stubOpenDialog(session.app, dirB);
     await openDirectoryControls(page);
     await clickChangeAndWaitReload(page, "更换目录");
     assert.equal(await shownDataDir(page), dirB);
@@ -294,17 +196,17 @@ test("桌面数据目录：首次选择、切换到 B 重启为空、切回 A �
     session = await launch();
     assert.equal(await session.page.getByRole("dialog", { name: "选择数据目录" }).count(), 0);
     assert.equal(await shownDataDir(session.page), dirB);
-    const bPages = await listPages(session.page);
+    const bPages = await recordsIn(session.page).listPages();
     assert.deepEqual(bPages.map((item) => item.title).filter((title) => title === NOTE_TITLE || title === DB_HOST_TITLE), []);
     assert.deepEqual(await listFiles(session.page), []);
-    const bDb = await api(session.page, `/api/databases/${database.body.id}`);
+    const bDb = await call(session.page, `/api/databases/${database.body.id}`);
     assert.equal(bDb.status, 404, `目录 B 不应看到目录 A 的数据库: ${bDb.text}`);
-    const bNote = await api(session.page, `/api/pages/${note.body.id}`);
+    const bNote = await call(session.page, `/api/pages/${note.body.id}`);
     assert.equal(bNote.status, 404, `目录 B 不应看到目录 A 的笔记: ${bNote.text}`);
     t.diagnostic(`目录 B 重启后页面数 ${bPages.length}，文件数 0`);
 
     // 切回目录 A 并重启：A 的数据完整
-    await stubDialog(session.app, { canceled: false, filePaths: [dirA] });
+    await stubOpenDialog(session.app, dirA);
     await openDirectoryControls(session.page);
     await clickChangeAndWaitReload(session.page, "更换目录");
     assert.equal(await shownDataDir(session.page), dirA);
@@ -333,7 +235,7 @@ test("首次启动选择其他目录：直接以所选目录启动，重启后�
     await waitForShell(session.page);
     const firstDialog = session.page.getByRole("dialog", { name: "选择数据目录" });
     await firstDialog.waitFor({ timeout: 15000 });
-    await stubDialog(session.app, { canceled: false, filePaths: [chosen] });
+    await stubOpenDialog(session.app, chosen);
     await clickChangeAndWaitReload(session.page, "选择其他目录");
     assert.equal(await session.page.getByRole("dialog", { name: "选择数据目录" }).count(), 0);
     assert.equal(await shownDataDir(session.page), chosen);
@@ -384,7 +286,6 @@ test("A1 脱机恢复、损坏库与高版本库：保留原指针打开恢复�
   const futureUser = path.join(tmp, "future-user");
   const futureData = path.join(tmp, "future-data");
   const sessions = [];
-  const sha = async (file) => createHash("sha256").update(await readFile(file)).digest("hex");
 
   try {
     for (const dir of [userData, dataDir, corruptUser, corruptData, futureUser, futureData]) {
@@ -394,7 +295,7 @@ test("A1 脱机恢复、损坏库与高版本库：保留原指针打开恢复�
     let session = await launchDesktopSession({ userDataDir: userData });
     sessions.push(session);
     await waitForShell(session.page);
-    const created = await api(session.page, "/api/pages", jsonInit("POST", { title: "脱机保留笔记", icon: null, parentId: null }));
+    const created = await call(session.page, "/api/pages", "POST", { title: "脱机保留笔记", icon: null, parentId: null });
     assert.equal(created.status, 201, created.text);
     await session.close();
 
@@ -408,7 +309,7 @@ test("A1 脱机恢复、损坏库与高版本库：保留原指针打开恢复�
     assert.equal((await session.page.locator("[data-recovery-pointer]").textContent())?.trim(), dataDir);
     assert.deepEqual(JSON.parse(await readFile(path.join(userData, "desktop-settings.json"), "utf8")), { dataDir });
 
-    await stubDialog(session.app, { canceled: false, filePaths: [wrongEmptyDir] });
+    await stubOpenDialog(session.app, wrongEmptyDir);
     await session.page.getByRole("button", { name: "定位原库", exact: true }).click();
     const relocateAlert = session.page.locator(".recovery-feedback");
     await relocateAlert.waitFor({ timeout: 10000 });
@@ -422,7 +323,7 @@ test("A1 脱机恢复、损坏库与高版本库：保留原指针打开恢复�
     const recoveredPage = await nextMainPromise;
     await recoveredPage.waitForLoadState("domcontentloaded");
     await waitForShell(recoveredPage);
-    const titles = (await listPages(recoveredPage)).map((item) => item.title);
+    const titles = (await recordsIn(recoveredPage).listPages()).map((item) => item.title);
     assert.ok(titles.includes("脱机保留笔记"), JSON.stringify(titles));
     await session.close();
 
@@ -452,13 +353,13 @@ test("A1 脱机恢复、损坏库与高版本库：保留原指针打开恢复�
     } finally {
       db.close();
     }
-    const futureHashBefore = await sha(futureDb);
+    const futureHashBefore = sha256File(futureDb);
     session = await launchDesktopSession({ userDataDir: futureUser });
     sessions.push(session);
     await session.page.locator('[data-recovery-screen][data-recovery-reason="version-too-new"]').waitFor({ timeout: 15000 });
     assert.ok((await session.page.locator("[data-recovery-version-info]").textContent())?.includes("9999_future_migration.sql"));
     assert.deepEqual(JSON.parse(await readFile(path.join(futureUser, "desktop-settings.json"), "utf8")), { dataDir: futureData });
-    assert.equal(await sha(futureDb), futureHashBefore, "高版本库打开失败后不得被改写");
+    assert.equal(sha256File(futureDb), futureHashBefore, "高版本库打开失败后不得被改写");
     await session.close();
   } finally {
     for (const item of sessions) {
@@ -513,7 +414,7 @@ test("A1 同库互斥：不同 userData 及目录别名指向同一 dataDir 时�
     const sessionD = await launchDesktopSession({ userDataDir: userD });
     sessions.push(sessionD);
     await waitForShell(sessionD.page);
-    await stubDialog(sessionD.app, { canceled: false, filePaths: [sharedData] });
+    await stubOpenDialog(sessionD.app, sharedData);
     await openDirectoryControls(sessionD.page);
     await sessionD.page.getByRole("button", { name: "更换目录", exact: true }).click();
     const alert = sessionD.page.locator('[data-desktop-data-dir] [role="alert"]');

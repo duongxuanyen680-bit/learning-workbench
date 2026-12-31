@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { test } from "node:test";
-import { launchDesktopSession, resolveKaoyanRepo } from "../scripts/desktop-session.mjs";
-import { openWritableVocabTab, seedKaoyanWorkspace, verifyFixture } from "../scripts/kaoyan-test.mjs";
+import { launchDesktopSession } from "../scripts/desktop-session.mjs";
+import { bindKaoyan, copySkills, openWritableVocabTab, prepareUserData, seedKaoyanWorkspace, verifyFixture } from "./helpers/kaoyan.mjs";
 import { realTmpdir } from "../scripts/test-helpers.mjs";
+import { gotoHash, waitForShell } from "./helpers/desktop-suite.mjs";
 
 async function csv(file) {
   const [head, ...lines] = (await readFile(file, "utf8")).trim().split(/\r?\n/).map((line) => line.split(","));
@@ -21,21 +22,17 @@ async function setup(t, prepare) {
   const { workspace, profilePath } = await seedKaoyanWorkspace(path.join(tmp, "ws"));
   await prepare?.(workspace);
   const skillsRoot = path.join(tmp, "skills");
-  await cp(resolveKaoyanRepo(), skillsRoot, { recursive: true });
-  const user = path.join(tmp, "user");
-  await mkdir(user);
-  await writeFile(path.join(user, "desktop-settings.json"), JSON.stringify({ dataDir: user }), "utf8");
-  await writeFile(path.join(user, "kaoyan-config.json"), JSON.stringify({ profilePath, skillsRoot }), "utf8");
+  await copySkills(skillsRoot);
+  const user = await prepareUserData(path.join(tmp, "user"));
+  await bindKaoyan(user, { profilePath, skillsRoot });
   const open = async () => {
     const session = await launchDesktopSession({ userDataDir: user });
     sessions.push(session);
-    await session.page.locator("nav.side").waitFor();
+    await waitForShell(session.page);
     return session;
   };
   return { workspace, open };
 }
-
-const go = (page, hash) => page.evaluate((value) => { window.location.hash = value; }, hash);
 
 async function openWord(page, id) {
   await openWritableVocabTab(page);
@@ -99,16 +96,16 @@ test("切换卷种后总数、薄弱点、建议和题库一起变，重启后�
   await total.getByText("已收录 1 题", { exact: true }).waitFor();
   assert.equal(await suggestions.getByText(/数学/).count(), 0);
 
-  await go(page, "#/weak");
+  await gotoHash(page, "#/weak");
   await page.locator('[data-ky-scope="current"]').waitFor();
   assert.equal(await page.getByText("共 0 题").count() > 0, true);
-  await go(page, "#/trend");
+  await gotoHash(page, "#/trend");
   await page.locator('[data-ky-view="趋势"]').waitFor();
   assert.equal(await page.locator("[data-ky-scope]").count(), 0);
   await first.close();
 
   const again = (await open()).page;
-  await go(again, "#/skills");
+  await gotoHash(again, "#/skills");
   await again.locator('[data-ky-tabs] [data-ky-subject="math"]').click();
   await again.locator('[data-ky-scope="current"]').waitFor();
   assert.deepEqual(await again.locator("[data-ky-row]").evaluateAll((rows) => rows.map((row) => row.dataset.kyRow)), ["math-2"]);
@@ -125,7 +122,7 @@ test("空词库从批量录入开始，能作答、回炉并看到复盘；再�
   await verifyFixture(page, workspace);
   await page.reload();
   await page.locator('[data-ky-overview="due"]').waitFor();
-  await go(page, "#/skills?subject=vocab");
+  await gotoHash(page, "#/skills?subject=vocab");
   const form = page.locator("[data-ky-vocab-form]");
   await form.locator("[data-ky-vocab-lines]").fill("yield v. 让步\n看不懂的一行");
   assert.match(await form.locator("[data-ky-vocab-invalid]").innerText(), /第 2 行/);
@@ -139,7 +136,7 @@ test("空词库从批量录入开始，能作答、回炉并看到复盘；再�
     ["yield", "v.", "让步", "2024 Text 1", "新词", "0"], ["obscure", "adj.", "晦涩的", "2024 Text 1", "新词", "0"],
   ]);
 
-  await go(page, "#/today");
+  await gotoHash(page, "#/today");
   await page.getByText("2 个词待复习", { exact: true }).waitFor();
   await page.locator("[data-ky-priority] .primary").click();
   const drawer = page.locator("[data-ky-drawer]");
@@ -152,10 +149,10 @@ test("空词库从批量录入开始，能作答、回炉并看到复盘；再�
   await drawer.getByText("下一个词", { exact: true }).waitFor();
   const graded = (await csv(vocab)).find((row) => row.word === "yield");
   assert.equal(graded.review_count, "1");
-  await go(page, "#/weak");
+  await gotoHash(page, "#/weak");
   await page.locator("[data-ky-weak-bar]").filter({ hasText: "一词多义" }).waitFor();
 
-  await go(page, "#/skills?subject=vocab");
+  await gotoHash(page, "#/skills?subject=vocab");
   await form.locator("[data-ky-vocab-lines]").fill("yield 让步；产生");
   assert.match(await form.locator("[data-ky-vocab-preview]").innerText(), /已有，只补充/);
   await form.locator("[data-ky-vocab-submit]").click();

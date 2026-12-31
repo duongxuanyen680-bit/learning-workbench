@@ -1,114 +1,14 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import path from "node:path";
-import { after, before, describe, test } from "node:test";
-import { fileURLToPath } from "node:url";
-import { startLocalWorker } from "../scripts/local-worker.mjs";
-import { applyLocalMigrations } from "../scripts/local-sql.mjs";
+import { before, describe, test } from "node:test";
+import { assertError, openApi } from "./helpers/api-suite.mjs";
+import { clock, USER_A } from "./helpers/records.mjs";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const USER_A = "usr_test_a";
-const HEADER = "x-workbench-test-user";
-const CLOCK = "x-workbench-test-now";
+const { send, createPage, createDatabase, addProperty, addRow, writeCell, databaseOf, allRows } = await openApi();
 
-let persistDir;
-let worker;
-let previousDir;
 let database;
 let formula;
 let sample;
 let numberId;
-
-function body(result) {
-  return JSON.parse(result.text);
-}
-
-function assertError(result, status, code, message) {
-  assert.equal(result.status, status, result.text);
-  const parsed = body(result);
-  assert.equal(parsed.error.code, code);
-  if (message === undefined) {
-    assert.equal(typeof parsed.error.message, "string");
-  } else {
-    assert.equal(parsed.error.message, message);
-  }
-  assert.deepEqual(Object.keys(parsed.error).sort(), ["code", "message"]);
-  assert.equal(Object.hasOwn(parsed, "stack"), false);
-  assert.equal(result.text.includes("D1_ERROR"), false);
-}
-
-async function startWorker() {
-  return startLocalWorker({ persistDir });
-}
-
-async function send(user, pathname, options = {}) {
-  const headers = new Headers(options.headers);
-  if (user) {
-    headers.set(HEADER, user);
-  }
-  const response = await fetch(`${worker.origin}${pathname}`, {
-    method: options.method ?? "GET",
-    headers,
-    body: options.body,
-  });
-  return { status: response.status, text: await response.text() };
-}
-
-function clock(ms) {
-  return { [CLOCK]: String(ms) };
-}
-
-async function createPage(user, fields = {}) {
-  const result = await send(user, "/api/pages", {
-    method: "POST",
-    body: JSON.stringify({ title: "页", ...fields }),
-  });
-  assert.equal(result.status, 201, result.text);
-  return body(result);
-}
-
-async function createDatabase(user, pageId) {
-  const result = await send(user, "/api/databases", {
-    method: "POST",
-    body: JSON.stringify({ pageId, placement: "page" }),
-  });
-  assert.equal(result.status, 201, result.text);
-  return body(result);
-}
-
-async function addProperty(user, databaseId, fields) {
-  const result = await send(user, `/api/databases/${databaseId}/properties`, {
-    method: "POST",
-    body: JSON.stringify(fields),
-  });
-  assert.equal(result.status, 201, result.text);
-  return body(result);
-}
-
-async function addRow(user, databaseId, title) {
-  const result = await send(user, `/api/databases/${databaseId}/rows`, {
-    method: "POST",
-    body: JSON.stringify({ title }),
-  });
-  assert.equal(result.status, 201, result.text);
-  return body(result);
-}
-
-async function writeCell(user, databaseId, pageId, propertyId, value) {
-  const result = await send(user, `/api/databases/${databaseId}/rows/${pageId}/cells`, {
-    method: "PUT",
-    body: JSON.stringify({ propertyId, value }),
-  });
-  assert.equal(result.status, 200, result.text);
-  return body(result);
-}
-
-async function databaseOf(user, databaseId) {
-  const result = await send(user, `/api/databases/${databaseId}`);
-  assert.equal(result.status, 200, result.text);
-  return body(result);
-}
 
 async function setFormula(source, headers) {
   return send(USER_A, `/api/databases/${database.id}/properties/${formula.id}`, {
@@ -121,7 +21,7 @@ async function setFormula(source, headers) {
 async function readFormula(headers) {
   const listed = await send(USER_A, `/api/databases/${database.id}/rows`, { headers });
   assert.equal(listed.status, 200, listed.text);
-  const row = body(listed).rows.find((item) => item.id === sample.id);
+  const row = listed.body.rows.find((item) => item.id === sample.id);
   assert.ok(row);
   return row.cells[formula.id];
 }
@@ -132,29 +32,14 @@ async function expectFormula(source, expected, headers) {
   assert.deepEqual(await readFormula(headers), expected);
 }
 
-async function allRows(databaseId) {
-  const rows = [];
-  let cursor = null;
+async function timedRows(databaseId) {
   const started = performance.now();
-  for (;;) {
-    const query = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
-    const result = await send(USER_A, `/api/databases/${databaseId}/rows${query}`);
-    assert.equal(result.status, 200, result.text);
-    const page = body(result);
-    rows.push(...page.rows);
-    if (!page.nextCursor) {
-      return { rows, ms: performance.now() - started };
-    }
-    cursor = page.nextCursor;
-  }
+  const rows = await allRows(USER_A, databaseId);
+  return { rows, ms: performance.now() - started };
 }
 
 describe("formula", { concurrency: false }, () => {
   before(async () => {
-    previousDir = process.cwd();
-    persistDir = await mkdtemp(path.join(tmpdir(), "workbench-formula-"));
-    applyLocalMigrations(persistDir);
-    worker = await startWorker();
     const host = await createPage(USER_A, { title: "公式页" });
     database = await createDatabase(USER_A, host.id);
     const number = await addProperty(USER_A, database.id, { name: "数字", type: "number" });
@@ -172,18 +57,6 @@ describe("formula", { concurrency: false }, () => {
     await writeCell(USER_A, database.id, sample.id, number.id, 10);
     await writeCell(USER_A, database.id, sample.id, text.id, "你好");
     await writeCell(USER_A, database.id, sample.id, date.id, "2026-01-15");
-  });
-
-  after(async () => {
-    if (worker) {
-      await worker.stop();
-    }
-    if (persistDir) {
-      await rm(persistDir, { recursive: true, force: true });
-    }
-    if (previousDir) {
-      process.chdir(previousDir);
-    }
   });
 
   test("abs 的正常值、空值和类型错误", async () => {
@@ -417,14 +290,14 @@ describe("formula", { concurrency: false }, () => {
     assert.equal(listed.status, 200, listed.text);
     assert.equal(listed.text.includes("stack"), false);
     assert.equal(listed.text.includes("D1_ERROR"), false);
-    assert.equal(body(listed).rows.find((item) => item.id === sample.id).cells[formula.id], 1);
+    assert.equal(listed.body.rows.find((item) => item.id === sample.id).cells[formula.id], 1);
   });
 
   test("公式正文里的 DROP 和 constructor 不会弄坏这一行", async () => {
     await expectFormula('concat("DROP TABLE pages", " constructor")', "DROP TABLE pages constructor");
     const listed = await send(USER_A, `/api/databases/${database.id}/rows`);
     assert.equal(listed.status, 200, listed.text);
-    assert.equal(body(listed).rows.some((item) => item.id === sample.id), true);
+    assert.equal(listed.body.rows.some((item) => item.id === sample.id), true);
     await expectFormula("1 / 0", { error: "divide" });
     await expectFormula("1 + 1", 2);
   });
@@ -535,7 +408,7 @@ describe("formula", { concurrency: false }, () => {
     assert.equal(source.includes("数字"), false);
     const listed = await send(USER_A, `/api/databases/${local.id}/rows`);
     assert.equal(listed.status, 200, listed.text);
-    assert.equal(body(listed).rows.find((item) => item.id === row.id).cells[computed.id], 6);
+    assert.equal(listed.body.rows.find((item) => item.id === row.id).cells[computed.id], 6);
   });
 
   test("引用另一条公式时先算被引用的那条", async () => {
@@ -598,7 +471,7 @@ describe("formula", { concurrency: false }, () => {
     await writeCell(USER_A, local.id, row.id, column.id, 1);
     const listed = await send(USER_A, `/api/databases/${local.id}/rows`);
     assert.equal(listed.status, 200, listed.text);
-    assert.equal(body(listed).rows.find((item) => item.id === row.id).cells[computed.id], "1".repeat(31));
+    assert.equal(listed.body.rows.find((item) => item.id === row.id).cells[computed.id], "1".repeat(31));
     const shown = (await databaseOf(USER_A, local.id)).properties.find((item) => item.id === computed.id);
     assert.equal(shown.formula.source, source);
   });
@@ -636,8 +509,8 @@ describe("formula", { concurrency: false }, () => {
 
     const plain = await sheet("纯数字", false);
     const computed = await sheet("带公式", true);
-    const plainRead = await allRows(plain.id);
-    const formulaRead = await allRows(computed.id);
+    const plainRead = await timedRows(plain.id);
+    const formulaRead = await timedRows(computed.id);
     t.diagnostic(`plain ${plainRead.ms.toFixed(1)} ms`);
     t.diagnostic(`formula ${formulaRead.ms.toFixed(1)} ms`);
     assert.equal(plainRead.rows.length, 200);

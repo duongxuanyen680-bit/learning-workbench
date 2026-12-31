@@ -1,10 +1,8 @@
 import assert from "node:assert/strict";
-import { after, before, test } from "node:test";
-import { launchBrowser } from "../scripts/browser.mjs";
-import { startLocalWorker } from "../scripts/local-worker.mjs";
+import { test } from "node:test";
+import { openUi } from "./helpers/ui-suite.mjs";
 
-let server;
-let browser;
+const { server, browser } = await openUi("dividers");
 
 const HAIRLINE = {
   light: "229,229,234",
@@ -29,16 +27,6 @@ function blendOf(color, scheme) {
     return channel > lo && channel < hi;
   });
 }
-
-before(async () => {
-  server = await startLocalWorker();
-  browser = await launchBrowser();
-});
-
-after(async () => {
-  await browser?.close();
-  await server?.stop();
-});
 
 async function dividerFacts(page) {
   const shot = await page.screenshot();

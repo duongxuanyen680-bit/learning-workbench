@@ -10,9 +10,10 @@ import { launchBrowser } from "../scripts/browser.mjs";
 import { launchDesktopSession, probeProductListeningPorts } from "../scripts/desktop-session.mjs";
 import { startLocalWorker } from "../scripts/local-worker.mjs";
 import { realTmpdir } from "../scripts/test-helpers.mjs";
+import { acceptDefaultDataDir, findLocalHtmlFrame, HTML_FIXTURES, stubOpenDialog, waitForShell } from "./helpers/desktop-suite.mjs";
+import { until } from "./helpers/wait.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const fixturesDir = path.join(root, "test", "fixtures", "html-stand");
 
 register(pathToFileURL(path.join(root, "scripts", "load-ts.mjs")));
 
@@ -29,47 +30,6 @@ const {
 } = await import(pathToFileURL(path.join(root, "apps", "desktop", "src", "local-html-protocol.ts")).href);
 
 const SECRET_MARKER = "OUTSIDE_SECRET_DO_NOT_LEAK";
-
-async function until(check, message, ms = 15000) {
-  const deadline = performance.now() + ms;
-  let last = null;
-  while (performance.now() < deadline) {
-    try {
-      if (await check()) {
-        return;
-      }
-    } catch (error) {
-      last = error;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
-  throw new Error(last ? `${message}: ${last}` : message);
-}
-
-async function waitForShell(page) {
-  await page.locator("nav.side").waitFor({ timeout: 15000 });
-}
-
-async function dismissFirstLaunchIfPresent(page) {
-  const dialog = page.getByRole("dialog", { name: "选择数据目录" });
-  try {
-    await dialog.waitFor({ timeout: 3000 });
-    await dialog.getByRole("button", { name: "使用默认目录", exact: true }).click();
-    await dialog.waitFor({ state: "detached", timeout: 15000 });
-  } catch {
-    // already configured
-  }
-}
-
-async function stubOpenDialog(app, result) {
-  await app.evaluate(({ dialog }, stub) => {
-    dialog.showOpenDialog = async () => stub;
-  }, result);
-}
-
-function findLocalHtmlFrame(page, entryId) {
-  return page.frames().find((frame) => frame.url().startsWith(`local-html://${entryId}/`)) ?? null;
-}
 
 async function tryFileSymlink(target, linkPath) {
   try {
@@ -97,8 +57,8 @@ test("html-registry 与 local-html 协议边界：损坏容错、越界 404、PO
     await mkdir(outsideDir, { recursive: true });
     await writeFile(secretPath, SECRET_MARKER, "utf8");
     await writeFile(path.join(outsideDir, "escape-allowed.css"), SECRET_MARKER, "utf8");
-    await copyFile(path.join(fixturesDir, "dashboard.html"), path.join(dirA, "dashboard.html"));
-    await copyFile(path.join(fixturesDir, "stamp.js"), path.join(dirA, "stamp.js"));
+    await copyFile(path.join(HTML_FIXTURES, "dashboard.html"), path.join(dirA, "dashboard.html"));
+    await copyFile(path.join(HTML_FIXTURES, "stamp.js"), path.join(dirA, "stamp.js"));
     await mkdir(path.join(dirA, "assets"), { recursive: true });
     await writeFile(path.join(dirA, "assets", "helper.js"), "HELPER_OK", "utf8");
     await writeFile(path.join(dirA, "sibling.pdf"), SECRET_MARKER, "utf8");
@@ -107,7 +67,7 @@ test("html-registry 与 local-html 协议边界：损坏容错、越界 404、PO
     await writeFile(path.join(dirA, "clip.mp4"), "0123456789ABCDEF", "utf8");
     await tryFileSymlink(secretPath, path.join(dirA, "escape.txt"));
     await symlink(outsideDir, path.join(dirA, "escape-link-dir"), process.platform === "win32" ? "junction" : "dir");
-    await copyFile(path.join(fixturesDir, "plan.html"), path.join(dirB, "plan.html"));
+    await copyFile(path.join(HTML_FIXTURES, "plan.html"), path.join(dirB, "plan.html"));
 
     // v1 清单兼容：单文件收紧为 file-only 且 legacyAuthPending=true
     await writeFile(
@@ -288,26 +248,25 @@ test("桌面端舱 3 展台：登记、相对脚本/CSS、跨源隔离、分组�
 
     await writeFile(secretPath, SECRET_MARKER, "utf8");
     const cockpitFile = path.join(cockpitDir, "考研驾驶舱.html");
-    await copyFile(path.join(fixturesDir, "dashboard.html"), cockpitFile);
-    await copyFile(path.join(fixturesDir, "stamp.js"), path.join(cockpitDir, "stamp.js"));
+    await copyFile(path.join(HTML_FIXTURES, "dashboard.html"), cockpitFile);
+    await copyFile(path.join(HTML_FIXTURES, "stamp.js"), path.join(cockpitDir, "stamp.js"));
     await tryFileSymlink(secretPath, path.join(cockpitDir, "escape.txt"));
 
     const planFile = path.join(planDir, "plan.html");
-    await copyFile(path.join(fixturesDir, "plan.html"), planFile);
+    await copyFile(path.join(HTML_FIXTURES, "plan.html"), planFile);
 
     await copyFile(
-      path.join(fixturesDir, "notes", "conclusion.html"),
+      path.join(HTML_FIXTURES, "notes", "conclusion.html"),
       path.join(conclusionsDir, "notes", "conclusion.html"),
     );
     await copyFile(
-      path.join(fixturesDir, "notes", "conclusion.css"),
+      path.join(HTML_FIXTURES, "notes", "conclusion.css"),
       path.join(conclusionsDir, "notes", "conclusion.css"),
     );
 
     session = await launchDesktopSession({ userDataDir });
     const { app, page } = session;
-    await waitForShell(page);
-    await dismissFirstLaunchIfPresent(page);
+    await acceptDefaultDataDir(page);
 
     // 侧栏进入展台
     const standLink = page.locator('nav a[href="#/html"]');
@@ -317,7 +276,7 @@ test("桌面端舱 3 展台：登记、相对脚本/CSS、跨源隔离、分组�
     await page.getByRole("heading", { level: 1, name: "展台", exact: true }).waitFor({ timeout: 15000 });
 
     // 1. 登记单文件 考研驾驶舱.html（默认仅单文件，同目录 stamp.js 被拦截并提示）
-    await stubOpenDialog(app, { canceled: false, filePaths: [cockpitFile] });
+    await stubOpenDialog(app, cockpitFile);
     await page.getByRole("button", { name: "登记文件", exact: true }).click();
     const cockpitItem = page.locator("[data-html-entry-list] li").filter({ hasText: "考研驾驶舱" });
     await cockpitItem.waitFor({ timeout: 15000 });
@@ -338,7 +297,7 @@ test("桌面端舱 3 展台：登记、相对脚本/CSS、跨源隔离、分组�
     assert.match(await page.locator("[data-html-blocked-banner]").innerText(), /同目录未授权文件/);
 
     // 显式通过界面授权伴随文件 stamp.js
-    await stubOpenDialog(app, { canceled: false, filePaths: [path.join(cockpitDir, "stamp.js")] });
+    await stubOpenDialog(app, path.join(cockpitDir, "stamp.js"));
     await page.getByRole("button", { name: "授权附加文件", exact: true }).click();
     await until(async () => (await page.locator("[data-html-auth-badge]").textContent())?.trim() === "已授权附加资源", "授权状态更新");
 
@@ -439,14 +398,14 @@ test("桌面端舱 3 展台：登记、相对脚本/CSS、跨源隔离、分组�
     assert.equal(pagesAfter.titles.includes("偷渡页"), false);
 
     // 3. 再登记复习计划 HTML 和二级结论目录
-    await stubOpenDialog(app, { canceled: false, filePaths: [planFile] });
+    await stubOpenDialog(app, planFile);
     await page.getByRole("button", { name: "登记文件", exact: true }).click();
     const planItem = page.locator("[data-html-entry-list] li").filter({ hasText: "plan" });
     await planItem.waitFor({ timeout: 15000 });
     const planId = await planItem.getAttribute("data-entry-id");
     assert.ok(planId && planId !== cockpitId);
 
-    await stubOpenDialog(app, { canceled: false, filePaths: [conclusionsDir] });
+    await stubOpenDialog(app, conclusionsDir);
     await page.getByRole("button", { name: "登记目录", exact: true }).click();
     const dirItem = page.locator("[data-html-entry-list] li").filter({ hasText: "conclusions" });
     await dirItem.waitFor({ timeout: 15000 });
@@ -551,7 +510,7 @@ test("桌面端舱 3 展台：登记、相对脚本/CSS、跨源隔离、分组�
     const originalPlan = await readFile(planFile, "utf8");
     await writeFile(movedPlanFile, originalPlan.replace("PLAN_HTML_READY", "MOVED_PLAN_READY"), "utf8");
     assert.equal(await findLocalHtmlFrame(page, planId).locator("#plan-marker").textContent(), "PLAN_HTML_READY");
-    await stubOpenDialog(app, { canceled: false, filePaths: [movedPlanFile] });
+    await stubOpenDialog(app, movedPlanFile);
     await page.getByRole("button", { name: "重定位", exact: true }).click();
     await page.locator("[data-html-relocate-confirm]").waitFor({ timeout: 15000 });
     await page.getByRole("button", { name: "确认重定位", exact: true }).click();
@@ -726,8 +685,7 @@ test("B1.2 舱 3：local-html 离线 CSP、单文件/目录后缀白名单、展
 
     session = await launchDesktopSession({ userDataDir });
     const { page } = session;
-    await waitForShell(page);
-    await dismissFirstLaunchIfPresent(page);
+    await acceptDefaultDataDir(page);
 
     const singleId = await registerEntry(page, path.join(singleDir, "page.html"), "file");
     const dirId = await registerEntry(page, dirStand, "directory");
@@ -818,7 +776,7 @@ test("B1.2 舱 3：local-html 离线 CSP、单文件/目录后缀白名单、展
         try {
           const res = await fetch(base + "/fetch", { mode: "no-cors" });
           fetchResult = "resolved:" + res.type;
-        } catch (err) {
+        } catch {
           fetchResult = "threw";
         }
         const imgResult = await new Promise((resolve) => {

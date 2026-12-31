@@ -1,84 +1,15 @@
 import assert from "node:assert/strict";
-import { mkdir, rm } from "node:fs/promises";
-import { after, before, test } from "node:test";
-import { launchBrowser } from "../scripts/browser.mjs";
-import { startLocalWorker } from "../scripts/local-worker.mjs";
-import { createTestArtifactsDir, shouldKeepTestArtifacts } from "../scripts/test-helpers.mjs";
+import { test } from "node:test";
+import { chooseMenu, noHorizontalScroll, openUi, sideSettled } from "./helpers/ui-suite.mjs";
+import { until } from "./helpers/wait.mjs";
 
-const shotDir = createTestArtifactsDir("templates-ui");
-
-let server;
-let browser;
-
-async function until(check, message, ms = 10000) {
-  const deadline = performance.now() + ms;
-  let last = null;
-  while (performance.now() < deadline) {
-    try {
-      if (await check()) {
-        return;
-      }
-    } catch (error) {
-      last = error;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 40));
-  }
-  throw new Error(last ? `${message}: ${last}` : message);
-}
-
-async function api(pathname, options = {}) {
-  const response = await fetch(`${server.origin}${pathname}`, {
-    ...options,
-    headers: { "content-type": "application/json", ...(options.headers ?? {}) },
-  });
-  const text = await response.text();
-  let body = null;
-  if (text) {
-    body = JSON.parse(text);
-  }
-  return { status: response.status, text, body };
-}
-
-async function createPage(title) {
-  const result = await api("/api/pages", {
-    method: "POST",
-    body: JSON.stringify({ title, icon: null, parentId: null }),
-  });
-  assert.equal(result.status, 201, result.text);
-  return result.body;
-}
-
-async function putBlocks(pageId, upserts) {
-  const result = await api(`/api/pages/${pageId}/blocks`, {
-    method: "PUT",
-    body: JSON.stringify({ upserts, deletes: [] }),
-  });
-  assert.equal(result.status, 200, result.text);
-  return result.body.blocks;
-}
-
-async function getBlocks(pageId) {
-  const result = await api(`/api/pages/${pageId}/blocks?pageSize=50`);
-  assert.equal(result.status, 200, result.text);
-  return result.body.blocks;
-}
+const { browser, shotDir, api, openPage, openLibrary, createPage, getBlocks, putBlocks } = await openUi("templates-ui");
 
 async function pageIds() {
   const result = await api("/api/pages");
   assert.equal(result.status, 200, result.text);
   assert.equal(result.body.nextCursor, null);
   return result.body.pages.map((item) => item.id).sort();
-}
-
-async function openLibrary(page) {
-  await page.goto(`${server.origin}/#/library`);
-  await until(() => page.getByRole("heading", { level: 1, name: "资料", exact: true }).isVisible(), "资料");
-  await until(async () => (await page.locator("main [role=status]").count()) === 0, "资料就绪");
-}
-
-async function openPage(page, id) {
-  await page.goto(`${server.origin}/#/library/${encodeURIComponent(id)}`);
-  await page.locator("main .bn-editor").waitFor();
 }
 
 function nextFrames(page) {
@@ -127,18 +58,6 @@ async function activate(locator) {
   }
 }
 
-async function chooseMenu(page, name) {
-  for (let step = 0; step < 20; step += 1) {
-    const label = await page.evaluate(() => document.activeElement?.textContent ?? "");
-    if (label.includes(name)) {
-      await page.keyboard.press("Enter");
-      return;
-    }
-    await page.keyboard.press("ArrowDown");
-  }
-  throw new Error(name);
-}
-
 async function openTemplateMenu(page) {
   const arrow = page.getByRole("button", { name: "从模板新建", exact: true });
   await arrow.focus();
@@ -148,20 +67,6 @@ async function openTemplateMenu(page) {
   return menu;
 }
 
-async function sideSettled(page) {
-  await until(
-    async () => page.locator("nav.side").evaluate((node) => getComputedStyle(node).visibility === "hidden"),
-    "窄屏侧栏收起",
-  );
-  // 切页的滑入还没停时，量到的宽度会带浮点误差。
-  await page.evaluate(() => Promise.all(document.getAnimations().map((item) => item.finished.catch(() => undefined))));
-}
-
-async function noHorizontalScroll(page) {
-  const fits = await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1);
-  assert.equal(fits, true);
-}
-
 async function hashId(page) {
   return page.evaluate(() => {
     const hash = window.location.hash;
@@ -169,18 +74,6 @@ async function hashId(page) {
     return hash.startsWith(prefix) ? decodeURIComponent(hash.slice(prefix.length)) : "";
   });
 }
-
-before(async () => {
-  server = await startLocalWorker();
-  browser = await launchBrowser();
-  await mkdir(shotDir, { recursive: true });
-});
-
-after(async () => {
-  await browser?.close();
-  await server?.stop();
-  if (!shouldKeepTestArtifacts()) await rm(shotDir, { recursive: true, force: true });
-});
 
 test("单击新建仍是空白页，箭头菜单可以键盘新建空白模板", async () => {
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
@@ -1141,6 +1034,4 @@ test("套用模板遇到 409 冲突后再点仍用同一把幂等键", async () 
     await page.close();
   }
 });
-
-
 

@@ -1,68 +1,18 @@
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync, statSync } from "node:fs";
-import { mkdtemp as mkdtempAsync, rm as rmAsync } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import path from "node:path";
-import { after, before, describe, test } from "node:test";
-import { startLocalWorker } from "../scripts/local-worker.mjs";
-import { applyLocalMigrations } from "../scripts/local-sql.mjs";
+import { describe, test } from "node:test";
 import { runNpm } from "../scripts/test-helpers.mjs";
+import { assertError, openApi } from "./helpers/api-suite.mjs";
+import { USER_A, USER_B } from "./helpers/records.mjs";
 import { root, runtimeGraph } from "./helpers/sources.mjs";
 
-const USER_A = "usr_test_a";
-const USER_B = "usr_test_b";
-const HEADER = "x-workbench-test-user";
+const { send, uploadFile } = await openApi();
+
 const PDF = Buffer.from("%PDF-1.1\n1 0 obj<</Type/Catalog>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n");
 const TXT = Buffer.from("plain");
 const WORD = "矿石全文";
 const NAME = "notes-ore.pdf";
-
-let persistDir;
-let worker;
-let previousDir;
-
-function body(result) {
-  return JSON.parse(result.text);
-}
-
-function assertError(result, status, code) {
-  assert.equal(result.status, status);
-  const parsed = body(result);
-  assert.equal(parsed.error.code, code);
-  assert.equal(typeof parsed.error.message, "string");
-  assert.deepEqual(Object.keys(parsed.error).sort(), ["code", "message"]);
-  assert.equal(result.text.includes(NAME), false);
-  assert.equal(result.text.includes(WORD), false);
-}
-
-async function startWorker() {
-  return startLocalWorker({ persistDir });
-}
-
-async function send(user, pathname, options = {}) {
-  const headers = new Headers(options.headers);
-  if (user) {
-    headers.set(HEADER, user);
-  }
-  const response = await fetch(`${worker.origin}${pathname}`, {
-    method: options.method ?? "GET",
-    headers,
-    body: options.body,
-  });
-  return { status: response.status, text: await response.text(), headers: response.headers };
-}
-
-async function upload(user, fields, bytes) {
-  const created = await send(user, "/api/files", {
-    method: "POST",
-    body: JSON.stringify({ ...fields, byteCount: bytes.byteLength }),
-  });
-  assert.equal(created.status, 201, created.text);
-  const posted = body(created);
-  const put = await send(user, posted.uploadPath, { method: "PUT", body: bytes });
-  assert.equal(put.status, 200, put.text);
-  return body(put);
-}
 
 async function postText(user, id, text, contentType = "text/plain;charset=utf-8") {
   return send(user, `/api/files/${id}/text`, {
@@ -75,9 +25,16 @@ async function postText(user, id, text, contentType = "text/plain;charset=utf-8"
 async function stateOf(user, id) {
   const result = await send(user, `/api/files/${id}/text`);
   assert.equal(result.status, 200, result.text);
-  const parsed = body(result);
+  const parsed = result.body;
   assert.deepEqual(Object.keys(parsed).sort(), ["state"]);
   return parsed.state;
+}
+
+/** 错误响应里没有文件名和正文。 */
+function assertSafeError(result, status, code) {
+  assertError(result, status, code);
+  assert.equal(result.text.includes(NAME), false);
+  assert.equal(result.text.includes(WORD), false);
 }
 
 function fileHits(results, id) {
@@ -87,32 +44,13 @@ function fileHits(results, id) {
 async function searchHits(user, query) {
   const result = await send(user, `/api/search?q=${encodeURIComponent(query)}`);
   assert.equal(result.status, 200, result.text);
-  return body(result).results;
+  return result.body.results;
 }
 
 describe("pdf text", { concurrency: false }, () => {
-  before(async () => {
-    previousDir = process.cwd();
-    persistDir = await mkdtempAsync(path.join(tmpdir(), "workbench-pdf-text-"));
-    applyLocalMigrations(persistDir);
-    worker = await startWorker();
-  });
-
-  after(async () => {
-    if (worker) {
-      await worker.stop();
-    }
-    if (persistDir) {
-      await rmAsync(persistDir, { recursive: true, force: true });
-    }
-    if (previousDir) {
-      process.chdir(previousDir);
-    }
-  });
-
   test("PDF 抽文本进搜索，重复提交仍是一条，空白则改成扫描件", async () => {
-    const pdf = await upload(USER_A, { name: NAME, contentType: "application/pdf", pageId: null }, PDF);
-    const note = await upload(USER_A, { name: "notes.txt", contentType: "text/plain", pageId: null }, TXT);
+    const pdf = await uploadFile(USER_A, { name: NAME, contentType: "application/pdf", pageId: null, bytes: PDF });
+    const note = await uploadFile(USER_A, { name: "notes.txt", contentType: "text/plain", pageId: null, bytes: TXT });
     assert.deepEqual(Object.keys(pdf).sort(), ["byteCount", "contentType", "createdAt", "id", "name", "pageId", "status", "updatedAt"]);
     assert.equal(await stateOf(USER_A, pdf.id), "pending");
     assert.equal(await stateOf(USER_A, note.id), "none");
@@ -122,14 +60,14 @@ describe("pdf text", { concurrency: false }, () => {
       body: JSON.stringify({ name: "later.pdf", contentType: "application/pdf", byteCount: PDF.byteLength, pageId: null }),
     });
     assert.equal(reserved.status, 201, reserved.text);
-    assertError(await send(USER_A, `/api/files/${body(reserved).id}/text`), 404, "NOT_FOUND");
+    assertSafeError(await send(USER_A, `/api/files/${reserved.body.id}/text`), 404, "NOT_FOUND");
 
     const rejected = await postText(USER_A, note.id, WORD);
-    assertError(rejected, 400, "VALIDATION_ERROR");
+    assertSafeError(rejected, 400, "VALIDATION_ERROR");
     assert.equal(await stateOf(USER_A, note.id), "none");
 
     const badJson = await postText(USER_A, pdf.id, JSON.stringify({ failed: false }), "application/json");
-    assertError(badJson, 400, "VALIDATION_ERROR");
+    assertSafeError(badJson, 400, "VALIDATION_ERROR");
     assert.equal(await stateOf(USER_A, pdf.id), "pending");
 
     const saved = await postText(USER_A, pdf.id, WORD);
@@ -147,7 +85,7 @@ describe("pdf text", { concurrency: false }, () => {
     assert.equal(fileHits(await searchHits(USER_A, WORD), pdf.id).length, 1);
 
     const tooBig = await postText(USER_A, pdf.id, "a".repeat(1_000_001));
-    assertError(tooBig, 400, "VALIDATION_ERROR");
+    assertSafeError(tooBig, 400, "VALIDATION_ERROR");
     assert.equal(await stateOf(USER_A, pdf.id), "done");
     assert.equal(fileHits(await searchHits(USER_A, WORD), pdf.id).length, 1);
 
@@ -161,7 +99,7 @@ describe("pdf text", { concurrency: false }, () => {
   });
 
   test("抽取失败不留半截索引，别人看不见，重试后可以再写成 done", async () => {
-    const pdf = await upload(USER_A, { name: NAME, contentType: "application/pdf", pageId: null }, PDF);
+    const pdf = await uploadFile(USER_A, { name: NAME, contentType: "application/pdf", pageId: null, bytes: PDF });
     const seeded = await postText(USER_A, pdf.id, WORD);
     assert.equal(seeded.status, 200, seeded.text);
     assert.equal(await stateOf(USER_A, pdf.id), "done");
@@ -179,8 +117,8 @@ describe("pdf text", { concurrency: false }, () => {
     assert.equal(await stateOf(USER_A, pdf.id), "done");
     assert.equal(fileHits(await searchHits(USER_A, WORD), pdf.id).length, 1);
 
-    assertError(await send(USER_B, `/api/files/${pdf.id}/text`), 404, "NOT_FOUND");
-    assertError(await postText(USER_B, pdf.id, WORD), 404, "NOT_FOUND");
+    assertSafeError(await send(USER_B, `/api/files/${pdf.id}/text`), 404, "NOT_FOUND");
+    assertSafeError(await postText(USER_B, pdf.id, WORD), 404, "NOT_FOUND");
     assert.equal(fileHits(await searchHits(USER_B, WORD), pdf.id).length, 0);
     assert.equal(await stateOf(USER_A, pdf.id), "done");
   });
@@ -191,8 +129,8 @@ describe("pdf text", { concurrency: false }, () => {
       body: JSON.stringify({ title: "恢复页", icon: null, parentId: null }),
     });
     assert.equal(page.status, 201, page.text);
-    const pageId = body(page).id;
-    const pdf = await upload(USER_A, { name: "restore-ore.pdf", contentType: "application/pdf", pageId }, PDF);
+    const pageId = page.body.id;
+    const pdf = await uploadFile(USER_A, { name: "restore-ore.pdf", contentType: "application/pdf", pageId, bytes: PDF });
     const saved = await postText(USER_A, pdf.id, WORD);
     assert.equal(saved.status, 200, saved.text);
     const trashed = await send(USER_A, `/api/pages/${pageId}`, { method: "DELETE" });

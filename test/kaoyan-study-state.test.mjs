@@ -5,25 +5,19 @@ import path from "node:path";
 import { register } from "node:module";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { resolveKaoyanRepo, resolvePythonBin } from "../scripts/desktop-session.mjs";
-import { seedKaoyanWorkspace } from "../scripts/kaoyan-test.mjs";
+import { BRIDGE_PY, DASHBOARD_SCRIPTS, PY_ENV, PYTHON_BIN, seedKaoyanWorkspace } from "./helpers/kaoyan.mjs";
 import { realTmpdir } from "../scripts/test-helpers.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 register(pathToFileURL(path.join(root, "scripts", "load-ts.mjs")));
 const { parseVocabLines } = await import(pathToFileURL(path.join(root, "apps", "web", "src", "kaoyan-vocab-entry.ts")).href);
-const SKILLS = resolveKaoyanRepo();
 const DAY = "2026-10-06";
 
 function read(profilePath, date = DAY) {
-  const stdout = execFileSync(resolvePythonBin(), ["-B", path.join(root, "apps", "desktop", "src", "kaoyan-bridge.py")], {
+  const stdout = execFileSync(PYTHON_BIN, ["-B", BRIDGE_PY], {
     input: JSON.stringify({ method: "model", profilePath }) + "\n",
     encoding: "utf8",
-    env: {
-      ...process.env, PYTHONDONTWRITEBYTECODE: "1", PYTHONUTF8: "1",
-      PYTHONPATH: path.join(SKILLS, "skills", "kaoyan-dashboard", "scripts"),
-      WORKBENCH_ALLOW_TEST_CLOCK: "1", WORKBENCH_TEST_DATE: date,
-    },
+    env: { ...process.env, ...PY_ENV, PYTHONPATH: DASHBOARD_SCRIPTS, WORKBENCH_ALLOW_TEST_CLOCK: "1", WORKBENCH_TEST_DATE: date },
   });
   const result = JSON.parse(stdout);
   assert.equal(result.ok, true, result.error);

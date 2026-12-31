@@ -1,27 +1,16 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import os from "node:os";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { register } from "node:module";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { resolveKaoyanRepo, resolvePythonBin } from "../scripts/desktop-session.mjs";
 import { realTmpdir } from "../scripts/test-helpers.mjs";
+import { treeSha256 } from "./helpers/files.mjs";
+import { bindKaoyan, BRIDGE_PY, cliInspect, DASHBOARD_SCRIPTS, KAOYAN_REPO, pidAlive, REAL_PYTHON_EXE, seedWithoutPolitics } from "./helpers/kaoyan.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const KAOYAN_REPO = resolveKaoyanRepo();
-const PYTHON_BIN = resolvePythonBin();
-const REAL_PYTHON_EXE = execFileSync(PYTHON_BIN, ["-B", "-c", "import sys; print(sys.executable)"], {
-  encoding: "utf8",
-  env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1", PYTHONUTF8: "1" },
-}).trim();
-const DASHBOARD_PY = path.join(KAOYAN_REPO, "skills", "kaoyan-dashboard", "scripts", "dashboard.py");
-const BRIDGE_PY = path.join(root, "apps", "desktop", "src", "kaoyan-bridge.py");
-const PY_ENV = { PYTHONDONTWRITEBYTECODE: "1", PYTHONUTF8: "1" };
 
 register(pathToFileURL(path.join(root, "scripts", "load-ts.mjs")));
 
@@ -33,75 +22,6 @@ const { KaoyanService, createKaoyanApiHandler } = await import(
 const { resolvePythonLaunch, invalidatePythonLaunchCache } = await import(
   pathToFileURL(path.join(root, "apps", "desktop", "src", "kaoyan-process.ts")).href
 );
-
-/** 在临时目录生成只读夹具：复用 kaoyan-dashboard 自带的种子数据，禁用 politics，并在其目录放哨兵文件。 */
-export async function createKaoyanFixture(baseDir) {
-  const ws = path.join(baseDir, "kaoyan-ws");
-  await mkdir(ws, { recursive: true });
-  execFileSync(
-    PYTHON_BIN,
-    [
-      "-B",
-      "-c",
-      [
-        "import sys, json",
-        "sys.path.insert(0, sys.argv[1])",
-        "import test_dashboard as t",
-        "from pathlib import Path",
-        "ws = Path(sys.argv[2])",
-        "t.seed_full_workspace(ws)",
-        "p = ws / 'profile.json'",
-        "d = json.loads(p.read_text(encoding='utf-8'))",
-        "d['enabled_subjects'] = ['math', 'vocab', 'reading', 'writing', 'major']",
-        "p.write_text(json.dumps(d, ensure_ascii=False, indent=2) + '\\n', encoding='utf-8')",
-        "(ws / 'data' / 'politics' / 'SENTINEL_DISABLED.txt').write_text('disabled subject sentinel\\n', encoding='utf-8')",
-      ].join("\n"),
-      path.join(KAOYAN_REPO, "skills", "kaoyan-dashboard", "scripts"),
-      ws,
-    ],
-    { env: { ...process.env, ...PY_ENV }, cwd: baseDir, encoding: "utf8" },
-  );
-  return { workspace: ws, profilePath: path.join(ws, "profile.json"), disabledDir: path.join(ws, "data", "politics") };
-}
-
-export async function treeSha256(dir) {
-  const out = {};
-  async function walk(current) {
-    for (const entry of await readdir(current, { withFileTypes: true })) {
-      const full = path.join(current, entry.name);
-      const rel = path.relative(dir, full);
-      if (entry.isDirectory()) {
-        out[rel + "/"] = "dir";
-        await walk(full);
-      } else if (entry.isSymbolicLink()) {
-        out[rel] = "symlink";
-      } else {
-        out[rel] = createHash("sha256").update(await readFile(full)).digest("hex");
-      }
-    }
-  }
-  await walk(dir);
-  return out;
-}
-
-export function cliInspect(profilePath, now) {
-  const args = ["-B", DASHBOARD_PY, "inspect", "--config", profilePath, "--format", "json"];
-  if (now) args.push("--now", now);
-  const stdout = execFileSync(PYTHON_BIN, args, {
-    env: { ...process.env, ...PY_ENV },
-    encoding: "utf8",
-  });
-  return JSON.parse(stdout);
-}
-
-function pidAlive(pid) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 async function call(handler, pathname, method = "GET") {
   const response = await handler(new Request("workbench://app" + pathname, { method }));
@@ -121,7 +41,7 @@ test("KaoyanBridge：未显式启用测试时钟时忽略 WORKBENCH_TEST_DATE", 
   const previousAllow = process.env.WORKBENCH_ALLOW_TEST_CLOCK;
   const bridge = new KaoyanBridge({ scriptPath: BRIDGE_PY });
   try {
-    const { profilePath } = await createKaoyanFixture(tmp);
+    const { profilePath } = await seedWithoutPolitics(tmp);
     process.env.WORKBENCH_TEST_DATE = "2000-01-01";
     delete process.env.WORKBENCH_ALLOW_TEST_CLOCK;
     const result = await bridge.request("inspect", { profilePath, skillsRoot: KAOYAN_REPO });
@@ -147,7 +67,7 @@ test("舱 2 桥接：inspect 逐项一致、禁用科目零访问、降级、崩
   try {
     process.env.WORKBENCH_ALLOW_TEST_CLOCK = "1";
     process.env.WORKBENCH_TEST_DATE = testDate;
-    const fixture = await createKaoyanFixture(tmp);
+    const fixture = await seedWithoutPolitics(tmp);
     const before = { fixture: await treeSha256(fixture.workspace), repo: await treeSha256(KAOYAN_REPO) };
     const expected = cliInspect(fixture.profilePath, testDate);
     assert.deepEqual(expected.enabled_subjects, ["math", "vocab", "reading", "writing", "major"]);
@@ -247,7 +167,7 @@ test("舱 2 桥接：inspect 逐项一致、禁用科目零访问、降级、崩
     await writeFile(badProfile, "[1,2]", "utf8");
     const badDir = path.join(tmp, "data-bad");
     await mkdir(badDir, { recursive: true });
-    await writeFile(path.join(badDir, "kaoyan-config.json"), JSON.stringify({ profilePath: badProfile, skillsRoot: KAOYAN_REPO }), "utf8");
+    await bindKaoyan(badDir, { profilePath: badProfile });
     const bad = await makeService(badDir);
     services.push(bad);
     const badStatus = await call(createKaoyanApiHandler(bad), "/api/kaoyan/status");
@@ -301,7 +221,7 @@ test("舱 2 桥接：inspect 逐项一致、禁用科目零访问、降级、崩
     await writeFile(allEnabled, JSON.stringify(profileObj), "utf8");
     const controlDir = path.join(tmp, "data-control");
     await mkdir(controlDir, { recursive: true });
-    await writeFile(path.join(controlDir, "kaoyan-config.json"), JSON.stringify({ profilePath: allEnabled, skillsRoot: KAOYAN_REPO }), "utf8");
+    await bindKaoyan(controlDir, { profilePath: allEnabled });
     const hitsBeforeControl = existsSync(auditLog) ? readFileSync(auditLog, "utf8") : "";
     assert.equal(hitsBeforeControl, "", "禁用科目目录被访问：\n" + hitsBeforeControl);
     const control = await makeService(controlDir, { scriptPath: auditBridgeScript });
@@ -342,7 +262,7 @@ test("KaoyanBridge：保留继承的 PYTHONPATH 并优先使用 dashboard 脚本
   const previousPythonPath = process.env.PYTHONPATH;
   const bridge = new KaoyanBridge({ scriptPath: BRIDGE_PY });
   try {
-    const { profilePath } = await createKaoyanFixture(tmp);
+    const { profilePath } = await seedWithoutPolitics(tmp);
     await writeFile(
       path.join(tmp, "sitecustomize.py"),
       [
@@ -357,7 +277,7 @@ test("KaoyanBridge：保留继承的 PYTHONPATH 并优先使用 dashboard 脚本
     const result = await bridge.request("inspect", { profilePath, skillsRoot: KAOYAN_REPO });
     assert.equal(result.state, "ok", JSON.stringify(result));
     const pythonPath = await readFile(path.join(tmp, "pythonpath.txt"), "utf8");
-    assert.deepEqual(pythonPath.split(path.delimiter), [path.dirname(DASHBOARD_PY), tmp]);
+    assert.deepEqual(pythonPath.split(path.delimiter), [DASHBOARD_SCRIPTS, tmp]);
   } finally {
     if (previousPythonPath === undefined) delete process.env.PYTHONPATH;
     else process.env.PYTHONPATH = previousPythonPath;
@@ -370,7 +290,7 @@ test("P0-1：Python 真实探活、Windows 候选顺序与 py -3、自定义路�
   const tmp = await mkdtemp(path.join(realTmpdir(), "workbench-p01-python-"));
   const services = [];
   try {
-    const fixture = await createKaoyanFixture(tmp);
+    const fixture = await seedWithoutPolitics(tmp);
     const makeScript = async (dir, name, body) => {
       await mkdir(dir, { recursive: true });
       const file = path.join(dir, name);
@@ -456,11 +376,7 @@ test("P0-1：Python 真实探活、Windows 候选顺序与 py -3、自定义路�
     const dataDir = path.join(tmp, "data-custom");
     await mkdir(dataDir, { recursive: true });
     // 旧格式（无 pythonPath）继续有效
-    await writeFile(
-      path.join(dataDir, "kaoyan-config.json"),
-      JSON.stringify({ profilePath: fixture.profilePath, skillsRoot: KAOYAN_REPO }),
-      "utf8",
-    );
+    await bindKaoyan(dataDir, { profilePath: fixture.profilePath });
     const store = new KaoyanConfigStore();
     await store.load(dataDir);
     assert.equal(store.state.kind, "configured");
@@ -550,7 +466,7 @@ test("07：错位响应与混杂输出立即隔离，不交给下一次请求", 
   const tmp = await mkdtemp(path.join(realTmpdir(), "bridge-07-"));
   t.after(() => rm(tmp, { recursive: true, force: true }));
   const scriptPath = path.join(tmp, "wrong.py");
-  const { profilePath } = await createKaoyanFixture(tmp);
+  const { profilePath } = await seedWithoutPolitics(tmp);
   for (const output of ["r['id']='old'", "print('noise')", "suffix='extra'"]) {
     await writeFile(scriptPath, [
       "import json, sys",

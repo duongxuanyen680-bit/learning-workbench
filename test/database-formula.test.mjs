@@ -1,116 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdir, rm } from "node:fs/promises";
 import path from "node:path";
-import { after, before, test } from "node:test";
-import { launchBrowser } from "../scripts/browser.mjs";
-import { startLocalWorker } from "../scripts/local-worker.mjs";
-import { createTestArtifactsDir, shouldKeepTestArtifacts } from "../scripts/test-helpers.mjs";
+import { test } from "node:test";
+import { block, clock } from "./helpers/records.mjs";
+import { openUi, sideSettled } from "./helpers/ui-suite.mjs";
+import { until } from "./helpers/wait.mjs";
 
-const shotDir = createTestArtifactsDir("database-formula");
-const rootShot = shotDir;
-
-let server;
-let browser;
-
-async function until(check, message, ms = 12000) {
-  const deadline = performance.now() + ms;
-  let last = null;
-  while (performance.now() < deadline) {
-    try {
-      if (await check()) {
-        return;
-      }
-    } catch (error) {
-      last = error;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 40));
-  }
-  throw new Error(last ? `${message}: ${last}` : message);
-}
-
-async function sideSettled(page) {
-  await until(
-    async () => page.locator("nav.side").evaluate((node) => getComputedStyle(node).visibility === "hidden"),
-    "窄屏侧栏收起",
-  );
-}
-
-async function api(pathname, options = {}) {
-  const response = await fetch(`${server.origin}${pathname}`, {
-    ...options,
-    headers: { "content-type": "application/json", ...(options.headers ?? {}) },
-  });
-  const text = await response.text();
-  let body = null;
-  if (text) {
-    body = JSON.parse(text);
-  }
-  return { status: response.status, text, body };
-}
-
-async function createPage(title) {
-  const result = await api("/api/pages", {
-    method: "POST",
-    body: JSON.stringify({ title, icon: null, parentId: null }),
-  });
-  assert.equal(result.status, 201, result.text);
-  return result.body;
-}
-
-async function createDatabase(pageId) {
-  const result = await api("/api/databases", {
-    method: "POST",
-    body: JSON.stringify({ pageId, placement: "page" }),
-  });
-  assert.equal(result.status, 201, result.text);
-  return result.body;
-}
-
-async function addProperty(databaseId, input) {
-  const result = await api(`/api/databases/${databaseId}/properties`, {
-    method: "POST",
-    body: JSON.stringify(input),
-  });
-  assert.equal(result.status, 201, result.text);
-  return result.body;
-}
-
-async function addRow(databaseId, title) {
-  const result = await api(`/api/databases/${databaseId}/rows`, {
-    method: "POST",
-    body: JSON.stringify({ title }),
-  });
-  assert.equal(result.status, 201, result.text);
-  return result.body;
-}
-
-async function writeCell(databaseId, pageId, propertyId, value) {
-  const result = await api(`/api/databases/${databaseId}/rows/${pageId}/cells`, {
-    method: "PUT",
-    body: JSON.stringify({ propertyId, value }),
-  });
-  assert.equal(result.status, 200, result.text);
-  return result.body;
-}
-
-async function putBlocks(pageId, upserts) {
-  const result = await api(`/api/pages/${pageId}/blocks`, {
-    method: "PUT",
-    body: JSON.stringify({ upserts, deletes: [] }),
-  });
-  return result;
-}
-
-async function getBlocks(pageId) {
-  const result = await api(`/api/pages/${pageId}/blocks?pageSize=50`);
-  assert.equal(result.status, 200, result.text);
-  return result.body.blocks;
-}
-
-async function openLibrary(page, id) {
-  await page.goto(`${server.origin}/#/library/${encodeURIComponent(id)}`);
-  await page.locator("main").waitFor();
-}
+const { browser, shotDir, api, openDatabasePage, sendBlocks, createPage, createDatabase, addProperty, addRow, writeCell, getBlocks } = await openUi("database-formula");
 
 async function chooseSelect(page, locator, label) {
   await locator.focus();
@@ -169,23 +64,6 @@ async function holdPassiveEffects(page) {
   });
 }
 
-function block(id, parentBlockId, sortKey, type) {
-  return { id, parentBlockId, sortKey, type, props: {}, content: null, baseVersion: null };
-}
-
-before(async () => {
-  server = await startLocalWorker();
-  browser = await launchBrowser();
-  await mkdir(shotDir, { recursive: true });
-  await mkdir(rootShot, { recursive: true });
-});
-
-after(async () => {
-  await browser?.close();
-  await server?.stop();
-  if (!shouldKeepTestArtifacts()) await rm(shotDir, { recursive: true, force: true });
-});
-
 test("键盘建立双向关联后两边都看得到标题，清空后两边都空，单向不会给对方加列", async () => {
   const sideA = await createPage("甲方");
   const sideB = await createPage("乙方");
@@ -195,7 +73,7 @@ test("键盘建立双向关联后两边都看得到标题，清空后两边都�
   await addRow(databaseB.id, "乙行");
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   try {
-    await openLibrary(page, sideA.id);
+    await openDatabasePage(page, sideA.id);
     await page.getByRole("link", { name: "甲行", exact: true }).waitFor();
     await page.getByRole("button", { name: "新列", exact: true }).focus();
     await page.keyboard.press("Enter");
@@ -239,11 +117,11 @@ test("键盘建立双向关联后两边都看得到标题，清空后两边都�
     await picker.waitFor({ state: "detached" });
     await page.getByRole("button", { name: "关联 甲行 乙行" }).waitFor();
 
-    await openLibrary(page, sideB.id);
+    await openDatabasePage(page, sideB.id);
     await page.getByRole("button", { name: "关联 乙行 甲行" }).waitFor();
     const headersBefore = (await page.getByRole("columnheader").allInnerTexts()).map((text) => text.trim());
 
-    await openLibrary(page, sideA.id);
+    await openDatabasePage(page, sideA.id);
     await page.getByRole("button", { name: "关联 甲行 乙行" }).focus();
     await page.keyboard.press("Enter");
     const clearing = page.getByRole("dialog", { name: "关联" });
@@ -254,10 +132,10 @@ test("键盘建立双向关联后两边都看得到标题，清空后两边都�
     await clearing.getByRole("button", { name: "保存", exact: true }).focus();
     await page.keyboard.press("Enter");
     await page.getByRole("button", { name: "关联 甲行 选择要关联的行" }).waitFor();
-    await openLibrary(page, sideB.id);
+    await openDatabasePage(page, sideB.id);
     await page.getByRole("button", { name: "关联 乙行 选择要关联的行" }).waitFor();
 
-    await openLibrary(page, sideA.id);
+    await openDatabasePage(page, sideA.id);
     await page.getByRole("button", { name: "新列", exact: true }).focus();
     await page.keyboard.press("Enter");
     const oneWay = page.getByRole("dialog", { name: "新列" });
@@ -275,7 +153,7 @@ test("键盘建立双向关联后两边都看得到标题，清空后两边都�
     await page.keyboard.press("Enter");
     await oneWay.waitFor({ state: "detached" });
     await page.getByRole("columnheader", { name: "单向", exact: true }).waitFor();
-    await openLibrary(page, sideB.id);
+    await openDatabasePage(page, sideB.id);
     await page.getByRole("columnheader", { name: "关联", exact: true }).waitFor();
     const headersAfter = (await page.getByRole("columnheader").allInnerTexts()).map((text) => text.trim());
     assert.deepEqual(headersAfter, headersBefore);
@@ -303,7 +181,7 @@ test("键盘设置求和后格子是手算的和，空的平均和百分比留�
   await writeCell(databaseB.id, second.id, amount.id, 5);
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   try {
-    await openLibrary(page, sideA.id);
+    await openDatabasePage(page, sideA.id);
     await page.getByRole("link", { name: "甲行", exact: true }).waitFor();
 
     async function addRollup(name, fnLabel) {
@@ -386,7 +264,7 @@ test("默认目标列还没写入状态时，键盘确定求和仍会提交", as
   // The default target id is copied in a passive effect. Hold that queue so Enter lands first.
   await holdPassiveEffects(page);
   try {
-    await openLibrary(page, sideA.id);
+    await openDatabasePage(page, sideA.id);
     await page.getByRole("link", { name: "甲行", exact: true }).waitFor();
     await page.getByRole("button", { name: "新列", exact: true }).focus();
     await page.keyboard.press("Enter");
@@ -426,7 +304,7 @@ test("公式点函数后预览出数字，写错时不盖掉旧公式，刷新�
   await createDatabase(created.id);
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   try {
-    await openLibrary(page, created.id);
+    await openDatabasePage(page, created.id);
     await page.getByRole("button", { name: "新列", exact: true }).waitFor();
     await page.getByRole("button", { name: "新列", exact: true }).focus();
     await page.keyboard.press("Enter");
@@ -555,7 +433,7 @@ test("斜杠插入分栏，两栏文字刷新还在，第三栏后不能再加�
   const created = await createPage("分栏页");
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   try {
-    await openLibrary(page, created.id);
+    await openDatabasePage(page, created.id);
     await page.locator(".bn-editor").click();
     await page.keyboard.type("/分栏");
     await page.locator(".bn-suggestion-menu, .bn-ak-menu").getByText("分栏", { exact: true }).waitFor();
@@ -651,7 +529,7 @@ test("斜杠插入分栏，两栏文字刷新还在，第三栏后不能再加�
 
 test("分栏不成两栏或三栏、栏在根上、栏里再分栏时，已保存的块不动", async () => {
   const created = await createPage("坏分栏");
-  const kept = await putBlocks(created.id, [
+  const kept = await sendBlocks(created.id, [
     {
       id: "keep",
       parentBlockId: null,
@@ -665,7 +543,7 @@ test("分栏不成两栏或三栏、栏在根上、栏里再分栏时，已保�
   assert.equal(kept.status, 200, kept.text);
 
   async function reject(upserts) {
-    const result = await putBlocks(created.id, upserts);
+    const result = await sendBlocks(created.id, upserts);
     assert.equal(result.status, 400, result.text);
     assert.equal(result.body.error.code, "VALIDATION_ERROR");
     assert.equal(result.body.error.message, "Column layout is not allowed");
@@ -676,22 +554,22 @@ test("分栏不成两栏或三栏、栏在根上、栏里再分栏时，已保�
     assert.equal(JSON.stringify(blocks[0].content).includes("留下来"), true);
   }
 
-  await reject([block("rootcol", null, "a1", "column")]);
-  await reject([block("short", null, "a1", "columnList"), block("only", "short", "a0", "column")]);
+  await reject([block({ id: "rootcol", parentBlockId: null, sortKey: "a1", type: "column", content: null })]);
+  await reject([block({ id: "short", parentBlockId: null, sortKey: "a1", type: "columnList", content: null }), block({ id: "only", parentBlockId: "short", sortKey: "a0", type: "column", content: null })]);
   await reject([
-    block("wide", null, "a1", "columnList"),
-    block("w1", "wide", "a0", "column"),
-    block("w2", "wide", "a1", "column"),
-    block("w3", "wide", "a2", "column"),
-    block("w4", "wide", "a3", "column"),
+    block({ id: "wide", parentBlockId: null, sortKey: "a1", type: "columnList", content: null }),
+    block({ id: "w1", parentBlockId: "wide", sortKey: "a0", type: "column", content: null }),
+    block({ id: "w2", parentBlockId: "wide", sortKey: "a1", type: "column", content: null }),
+    block({ id: "w3", parentBlockId: "wide", sortKey: "a2", type: "column", content: null }),
+    block({ id: "w4", parentBlockId: "wide", sortKey: "a3", type: "column", content: null }),
   ]);
   await reject([
-    block("outer", null, "a1", "columnList"),
-    block("left", "outer", "a0", "column"),
-    block("right", "outer", "a1", "column"),
-    block("inner", "left", "a0", "columnList"),
-    block("i1", "inner", "a0", "column"),
-    block("i2", "inner", "a1", "column"),
+    block({ id: "outer", parentBlockId: null, sortKey: "a1", type: "columnList", content: null }),
+    block({ id: "left", parentBlockId: "outer", sortKey: "a0", type: "column", content: null }),
+    block({ id: "right", parentBlockId: "outer", sortKey: "a1", type: "column", content: null }),
+    block({ id: "inner", parentBlockId: "left", sortKey: "a0", type: "columnList", content: null }),
+    block({ id: "i1", parentBlockId: "inner", sortKey: "a0", type: "column", content: null }),
+    block({ id: "i2", parentBlockId: "inner", sortKey: "a1", type: "column", content: null }),
   ]);
 });
 
@@ -706,7 +584,7 @@ test("日期形状的文本按文本算长度，单选预览是选项名字", as
   await writeCell(database.id, row.id, choice.id, optionId);
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   try {
-    await openLibrary(page, created.id);
+    await openDatabasePage(page, created.id);
     await page.getByRole("link", { name: "一行", exact: true }).waitFor();
     await page.getByRole("button", { name: "新列", exact: true }).focus();
     await page.keyboard.press("Enter");
@@ -755,7 +633,7 @@ test("编辑汇总再保存仍是原来的目标列", async () => {
   await writeCell(databaseA.id, origin.id, relation.id, [other.id]);
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   try {
-    await openLibrary(page, sideA.id);
+    await openDatabasePage(page, sideA.id);
     await page.getByRole("link", { name: "甲行", exact: true }).waitFor();
     await page.getByRole("button", { name: "新列", exact: true }).focus();
     await page.keyboard.press("Enter");
@@ -802,7 +680,7 @@ test("关联窗口只显示 200 行时，保存不会丢掉窗口外已经连上
   await writeCell(database.id, origin.id, relation.id, [hidden.id]);
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   try {
-    await openLibrary(page, created.id);
+    await openDatabasePage(page, created.id);
     await page.getByRole("button", { name: "关联 自己 行200" }).waitFor();
     await page.getByRole("button", { name: "关联 自己 行200" }).focus();
     await page.keyboard.press("Enter");
@@ -826,7 +704,7 @@ test("滚过第一页后再加列，表格仍从第一行画起", async () => {
   }
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   try {
-    await openLibrary(page, created.id);
+    await openDatabasePage(page, created.id);
     await page.getByRole("link", { name: "头行", exact: true }).waitFor();
     await until(async () => {
       await page.locator(".db-scroll").evaluate((node) => {
@@ -855,7 +733,7 @@ test("关联目标超过 50 个库时说明先显示 50 个", async () => {
   }
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   try {
-    await openLibrary(page, pages[0].pageId);
+    await openDatabasePage(page, pages[0].pageId);
     await page.getByRole("button", { name: "新列", exact: true }).focus();
     await page.keyboard.press("Enter");
     const dialog = page.getByRole("dialog", { name: "新列" });
@@ -885,7 +763,7 @@ test("设置里打开双向后，对方库能看到旧链接", async () => {
   await writeCell(databaseA.id, origin.id, relation.id, [other.id]);
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   try {
-    await openLibrary(page, sideA.id);
+    await openDatabasePage(page, sideA.id);
     await page.getByRole("button", { name: "关联 甲行 乙行" }).waitFor();
     await page.getByRole("button", { name: "关联", exact: true }).focus();
     await page.keyboard.press("Enter");
@@ -902,7 +780,7 @@ test("设置里打开双向后，对方库能看到旧链接", async () => {
     await page.keyboard.press("Enter");
     await editing.waitFor({ state: "detached" });
     await page.getByRole("button", { name: "关联 甲行 乙行" }).waitFor();
-    await openLibrary(page, sideB.id);
+    await openDatabasePage(page, sideB.id);
     await page.getByRole("button", { name: "关联 乙行 甲行" }).waitFor();
     await assertOnePrimary(page);
   } finally {
@@ -946,7 +824,7 @@ test("填好公式后，1280 和 560 不用滚动就能同时看见标题、输�
   await writeCell(database.id, sample.id, amount.id, -8);
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   try {
-    await openLibrary(page, created.id);
+    await openDatabasePage(page, created.id);
     await page.getByRole("link", { name: "样例", exact: true }).waitFor();
     await page.getByRole("button", { name: "新列", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "新列" });
@@ -1018,7 +896,7 @@ test("560 下汇总列的数字完整落在可视区域内", async () => {
   await writeCell(courseDb.id, monday.id, link.id, [fnRow.id, limitRow.id]);
   const page = await browser.newPage({ viewport: { width: 560, height: 800 } });
   try {
-    await openLibrary(page, course.id);
+    await openDatabasePage(page, course.id);
     await sideSettled(page);
     await page.getByRole("button", { name: "教材 周一复习 函数、极限" }).waitFor();
     const total = page.locator("[data-db-row] .db-read", { hasText: /^20$/ });
@@ -1080,7 +958,7 @@ test("公式今天的预览和读行都按台北 16:30Z 落到 2026-01-16", asyn
     Date.now = () => ms;
   }, taipeiEdge);
   try {
-    await openLibrary(page, created.id);
+    await openDatabasePage(page, created.id);
     await page.getByRole("button", { name: "新列", exact: true }).waitFor();
     await page.getByRole("button", { name: "新列", exact: true }).focus();
     await page.keyboard.press("Enter");
@@ -1096,7 +974,7 @@ test("公式今天的预览和读行都按台北 16:30Z 落到 2026-01-16", asyn
     await until(async () => (await dialog.locator(".db-result").innerText()).trim() === "2026-01-16", "预览是台北下一天");
     await until(async () => (await dialog.getByText("今天按台北时间", { exact: true }).count()) === 1, "台北说明");
     await dialog.getByText("今天按台北时间", { exact: true }).scrollIntoViewIfNeeded();
-    await page.screenshot({ path: path.join(rootShot, "formula-today-1280.png") });
+    await page.screenshot({ path: path.join(shotDir, "formula-today-1280.png") });
     await page.setViewportSize({ width: 560, height: 800 });
     await sideSettled(page);
     const add = dialog.getByRole("button", { name: "添加", exact: true });
@@ -1108,11 +986,11 @@ test("公式今天的预览和读行都按台北 16:30Z 落到 2026-01-16", asyn
     assert.ok(box.x >= 0 && box.x + box.width <= view.width + 1, `添加按钮出宽 ${box.x}`);
     assert.ok(box.height >= 24, `添加按钮点不到 ${box.height}`);
     await dialog.getByText("今天按台北时间", { exact: true }).scrollIntoViewIfNeeded();
-    await page.screenshot({ path: path.join(rootShot, "formula-today-560.png") });
+    await page.screenshot({ path: path.join(shotDir, "formula-today-560.png") });
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.emulateMedia({ colorScheme: "dark" });
     await dialog.getByText("今天按台北时间", { exact: true }).scrollIntoViewIfNeeded();
-    await page.screenshot({ path: path.join(rootShot, "formula-today-dark.png") });
+    await page.screenshot({ path: path.join(shotDir, "formula-today-dark.png") });
     await page.emulateMedia({ colorScheme: "light" });
     await add.focus();
     await page.keyboard.press("Enter");
@@ -1123,7 +1001,7 @@ test("公式今天的预览和读行都按台北 16:30Z 落到 2026-01-16", asyn
     const property = detail.body.properties.find((item) => item.name === "今天");
     assert.ok(property);
     const listed = await api(`/api/databases/${database.id}/rows`, {
-      headers: { "x-workbench-test-now": String(taipeiEdge) },
+      headers: clock(taipeiEdge),
     });
     assert.equal(listed.status, 200, listed.text);
     const saved = listed.body.rows.find((item) => item.id === row.id);

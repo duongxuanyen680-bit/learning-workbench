@@ -1,125 +1,25 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import path from "node:path";
-import { after, before, describe, test } from "node:test";
-import { fileURLToPath } from "node:url";
-import { startLocalWorker } from "../scripts/local-worker.mjs";
-import { applyLocalMigrations, queryLocalSql } from "../scripts/local-sql.mjs";
+import { describe, test } from "node:test";
+import { assertError, openApi } from "./helpers/api-suite.mjs";
+import { paragraph, USER_A, USER_B } from "./helpers/records.mjs";
 import { readZipEntries } from "./helpers/zip.mjs";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const USER_A = "usr_test_a";
-const USER_B = "usr_test_b";
-const HEADER = "x-workbench-test-user";
+const { send, sql, createPage, createDatabase, addRow, putBlocks, listPages, uploadFile } = await openApi();
 const LIMIT_BYTES = 20 * 1024 * 1024;
 const NOTE_NAME = "导出说明.txt";
 const RAW_NAME = `../secret/${"n".repeat(90)}.txt`;
 
-let persistDir;
-let worker;
-let previousDir;
-
-function body(result) {
-  return JSON.parse(result.text);
-}
-
-function assertError(result, status, code, message) {
-  assert.equal(result.status, status, result.text);
-  const parsed = body(result);
-  assert.equal(parsed.error.code, code);
-  assert.equal(parsed.error.message, message);
-  assert.deepEqual(Object.keys(parsed.error).sort(), ["code", "message"]);
-  assert.equal(Object.hasOwn(parsed, "stack"), false);
-  assert.equal(result.text.includes("D1_ERROR"), false);
-  assert.equal(result.bytes[0] === 0x50 && result.bytes[1] === 0x4b, false);
-}
-
-async function startWorker() {
-  return startLocalWorker({ persistDir });
-}
-
-async function restart() {
-  await worker.stop();
-  worker = await startWorker();
-}
-
-function d1(sql) {
-  return queryLocalSql(persistDir, sql);
-}
-
-async function send(user, pathname, options = {}) {
-  const headers = new Headers(options.headers);
-  if (user) {
-    headers.set(HEADER, user);
-  }
-  const response = await fetch(`${worker.origin}${pathname}`, {
-    method: options.method ?? "GET",
-    headers,
-    body: options.body,
-  });
-  const bytes = new Uint8Array(await response.arrayBuffer());
-  return { status: response.status, bytes, headers: response.headers, text: new TextDecoder().decode(bytes) };
-}
-
-async function postJson(user, pathname, payload) {
-  return send(user, pathname, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(payload),
-  });
-}
-
-async function createPage(user, title) {
-  const result = await postJson(user, "/api/pages", { title, icon: null, parentId: null });
-  assert.equal(result.status, 201, result.text);
-  return body(result);
-}
-
-async function putParagraph(user, pageId, text) {
-  const saved = await send(user, `/api/pages/${pageId}/blocks`, {
-    method: "PUT",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      upserts: [
-        {
-          id: `b-${pageId}`,
-          parentBlockId: null,
-          sortKey: "a0",
-          type: "paragraph",
-          props: {},
-          content: [{ type: "text", text, styles: {} }],
-          baseVersion: null,
-        },
-      ],
-      deletes: [],
-    }),
-  });
-  assert.equal(saved.status, 200, saved.text);
-}
-
-async function livePageCount(user) {
-  let count = 0;
-  let cursor = null;
-  for (;;) {
-    const pathname = cursor === null ? "/api/pages?pageSize=50" : `/api/pages?pageSize=50&cursor=${encodeURIComponent(cursor)}`;
-    const result = await send(user, pathname);
-    assert.equal(result.status, 200, result.text);
-    const page = body(result);
-    count += page.pages.length;
-    if (!page.nextCursor) {
-      return count;
-    }
-    cursor = page.nextCursor;
-  }
-}
-
 async function exportZip(user, payload) {
   return send(user, "/api/account/export", {
     method: "POST",
-    headers: { "content-type": "application/json" },
     body: payload === undefined ? "{}" : JSON.stringify(payload),
   });
+}
+
+/** 错误响应不是压缩包。 */
+function assertSafeError(result, status, code, message) {
+  assertError(result, status, code, message);
+  assert.equal(result.bytes[0] === 0x50 && result.bytes[1] === 0x4b, false);
 }
 
 function expectedSafe(name) {
@@ -159,25 +59,6 @@ function namesInclude(map, needle) {
 }
 
 describe("workspace zip export", { concurrency: false }, () => {
-  before(async () => {
-    previousDir = process.cwd();
-    persistDir = await mkdtemp(path.join(tmpdir(), "workbench-zip-"));
-    applyLocalMigrations(persistDir);
-    worker = await startWorker();
-  });
-
-  after(async () => {
-    if (worker) {
-      await worker.stop();
-    }
-    if (persistDir) {
-      await rm(persistDir, { recursive: true, force: true });
-    }
-    if (previousDir) {
-      process.chdir(previousDir);
-    }
-  });
-
   test("空用户只有说明文件", async () => {
     const entries = await readEntries(await exportZip(null, {}));
     assert.deepEqual([...entries.keys()], [NOTE_NAME]);
@@ -188,8 +69,8 @@ describe("workspace zip export", { concurrency: false }, () => {
 
   test("20 个短页不含文件时 2 秒内返回", async () => {
     for (let index = 0; index < 20; index += 1) {
-      const page = await createPage(null, `短页${index}`);
-      await putParagraph(null, page.id, "短");
+      const page = await createPage(null, { title: `短页${index}` });
+      await putBlocks(null, page.id, [paragraph(`b-${page.id}`, "a0", "短")]);
     }
     const started = performance.now();
     const entries = await readEntries(await exportZip(null, { includeFiles: true }));
@@ -200,16 +81,7 @@ describe("workspace zip export", { concurrency: false }, () => {
 
   test("含一个 1MiB 文本文件时 2 秒内返回", async () => {
     const payload = Buffer.alloc(1024 * 1024, 0x61);
-    const reserved = await postJson(null, "/api/files", {
-      name: "big.txt",
-      contentType: "text/plain",
-      byteCount: payload.byteLength,
-      pageId: null,
-    });
-    assert.equal(reserved.status, 201, reserved.text);
-    const posted = body(reserved);
-    const put = await send(null, posted.uploadPath, { method: "PUT", body: payload });
-    assert.equal(put.status, 200, put.text);
+    const posted = await uploadFile(null, { name: "big.txt", pageId: null, bytes: payload });
     const started = performance.now();
     const entries = await readEntries(await exportZip(null, { includeFiles: true }));
     assert.equal(performance.now() - started < 2000, true, String(performance.now() - started));
@@ -219,36 +91,24 @@ describe("workspace zip export", { concurrency: false }, () => {
   });
 
   test("甲的页、库和文件进包，乙、模板、垃圾箱和行页面不进", async () => {
-    const page = await createPage(USER_A, "甲的笔记");
-    await putParagraph(USER_A, page.id, "甲的句子");
-    const host = await createPage(USER_A, "甲的库");
-    const createdDb = await postJson(USER_A, "/api/databases", { pageId: host.id, placement: "page" });
-    assert.equal(createdDb.status, 201, createdDb.text);
-    const database = body(createdDb);
-    const first = await postJson(USER_A, `/api/databases/${database.id}/rows`, { title: "第一行" });
-    const second = await postJson(USER_A, `/api/databases/${database.id}/rows`, { title: "第二行" });
-    assert.equal(first.status, 201, first.text);
-    assert.equal(second.status, 201, second.text);
-    const rowA = body(first).id;
-    const rowB = body(second).id;
-    const createdTemplate = await postJson(USER_A, "/api/templates", { kind: "page", title: "甲的模板", databaseId: null });
+    const page = await createPage(USER_A, { title: "甲的笔记" });
+    await putBlocks(USER_A, page.id, [paragraph(`b-${page.id}`, "a0", "甲的句子")]);
+    const host = await createPage(USER_A, { title: "甲的库" });
+    const database = await createDatabase(USER_A, host.id);
+    const { id: rowA } = await addRow(USER_A, database.id, "第一行");
+    const { id: rowB } = await addRow(USER_A, database.id, "第二行");
+    const createdTemplate = await send(USER_A, "/api/templates", {
+      method: "POST",
+      body: JSON.stringify({ kind: "page", title: "甲的模板", databaseId: null }),
+    });
     assert.equal(createdTemplate.status, 201, createdTemplate.text);
-    const template = body(createdTemplate);
-    const trashed = await createPage(USER_A, "甲丢掉的");
+    const template = createdTemplate.body;
+    const trashed = await createPage(USER_A, { title: "甲丢掉的" });
     const removed = await send(USER_A, `/api/pages/${trashed.id}`, { method: "DELETE" });
     assert.equal(removed.status, 200, removed.text);
-    const other = await createPage(USER_B, "乙的秘密");
+    const other = await createPage(USER_B, { title: "乙的秘密" });
     const bytes = Buffer.from("甲的附件字节\n");
-    const reserved = await postJson(USER_A, "/api/files", {
-      name: RAW_NAME,
-      contentType: "text/plain",
-      byteCount: bytes.byteLength,
-      pageId: page.id,
-    });
-    assert.equal(reserved.status, 201, reserved.text);
-    const file = body(reserved);
-    const put = await send(USER_A, file.uploadPath, { method: "PUT", body: bytes });
-    assert.equal(put.status, 200, put.text);
+    const file = await uploadFile(USER_A, { name: RAW_NAME, pageId: page.id, bytes });
 
     const markdown = await send(USER_A, `/api/pages/${page.id}/markdown`);
     const csv = await send(USER_A, `/api/databases/${database.id}/csv`);
@@ -284,14 +144,12 @@ describe("workspace zip export", { concurrency: false }, () => {
   });
 
   test("元数据超过 20MiB 时整包拒绝，只要文字则不带文件", async () => {
-    const listed = body(await send(USER_A, "/api/files"));
+    const { body: listed } = await send(USER_A, "/api/files");
     const file = listed.files.find((item) => item.name === RAW_NAME);
     assert.ok(file);
-    await worker.stop();
-    d1(`UPDATE files SET byte_count = ${LIMIT_BYTES + 1} WHERE user_id = '${USER_A}' AND id = '${file.id}'`);
-    worker = await startWorker();
+    sql(`UPDATE files SET byte_count = ${LIMIT_BYTES + 1} WHERE user_id = '${USER_A}' AND id = '${file.id}'`);
     const denied = await exportZip(USER_A, { includeFiles: true });
-    assertError(denied, 400, "VALIDATION_ERROR", "Export is too large");
+    assertSafeError(denied, 400, "VALIDATION_ERROR", "Export is too large");
     const textOnly = await readEntries(await exportZip(USER_A, { includeFiles: false }));
     assert.equal([...textOnly.keys()].some((name) => name.startsWith("files/")), false);
     assert.equal(textOnly.has(NOTE_NAME), true);
@@ -299,12 +157,12 @@ describe("workspace zip export", { concurrency: false }, () => {
   });
 
   test("超过 200 条就拒绝，刚好 200 条可以导出", { timeout: 180000 }, async () => {
-    const have = await livePageCount(USER_B);
+    const have = (await listPages(USER_B)).length;
     const missing = 199 - have;
     assert.equal(missing > 0, true, String(have));
     let marked = null;
     for (let index = 0; index < missing; index += 1) {
-      const page = await createPage(USER_B, `乙的页${index}`);
+      const page = await createPage(USER_B, { title: `乙的页${index}` });
       marked = page.id;
     }
     const full = await readEntries(await exportZip(USER_B, { includeFiles: false }));
@@ -312,8 +170,8 @@ describe("workspace zip export", { concurrency: false }, () => {
     assert.equal(full.has(`pages/${marked}.md`), true);
     assert.equal(full.has(NOTE_NAME), true);
     assert.equal([...full.keys()].some((name) => name.startsWith("files/")), false);
-    await createPage(USER_B, "乙的超限页");
+    await createPage(USER_B, { title: "乙的超限页" });
     const denied = await exportZip(USER_B, { includeFiles: false });
-    assertError(denied, 400, "VALIDATION_ERROR", "Export is too large");
+    assertSafeError(denied, 400, "VALIDATION_ERROR", "Export is too large");
   });
 });

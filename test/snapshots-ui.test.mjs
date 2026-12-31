@@ -1,35 +1,14 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdir, readdir, rm } from "node:fs/promises";
 import path from "node:path";
-import { after, before, test } from "node:test";
-import { launchBrowser } from "../scripts/browser.mjs";
-import { resolvePythonBin } from "../scripts/desktop-session.mjs";
-import { startLocalWorker } from "../scripts/local-worker.mjs";
-import { createTestArtifactsDir, shouldKeepTestArtifacts } from "../scripts/test-helpers.mjs";
+import { test } from "node:test";
+import { queryLocalSql } from "../scripts/local-sql.mjs";
+import { clock, paragraph } from "./helpers/records.mjs";
+import { noHorizontalScroll, openUi, sideSettled } from "./helpers/ui-suite.mjs";
+import { until } from "./helpers/wait.mjs";
 
-const shotDir = createTestArtifactsDir("snapshots-ui");
-const moreShotDir = shotDir;
+const { server, browser, shotDir, api, openPage, createPage, getBlocks, putBlocks } = await openUi("snapshots-ui");
+
 const TEN_MINUTES = 10 * 60 * 1000;
-
-let server;
-let browser;
-
-async function until(check, message, ms = 10000) {
-  const deadline = performance.now() + ms;
-  let last = null;
-  while (performance.now() < deadline) {
-    try {
-      if (await check()) {
-        return;
-      }
-    } catch (error) {
-      last = error;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 40));
-  }
-  throw new Error(last ? `${message}: ${last}` : message);
-}
 
 async function stays(check, ms, message) {
   const deadline = performance.now() + ms;
@@ -39,60 +18,6 @@ async function stays(check, ms, message) {
     }
     await new Promise((resolve) => setTimeout(resolve, 40));
   }
-}
-
-async function api(pathname, options = {}) {
-  const response = await fetch(`${server.origin}${pathname}`, {
-    ...options,
-    headers: { "content-type": "application/json", ...(options.headers ?? {}) },
-  });
-  const text = await response.text();
-  let body = null;
-  if (text) {
-    body = JSON.parse(text);
-  }
-  return { status: response.status, text, body };
-}
-
-async function createPage(title) {
-  const result = await api("/api/pages", {
-    method: "POST",
-    body: JSON.stringify({ title, icon: null, parentId: null }),
-  });
-  assert.equal(result.status, 201, result.text);
-  return result.body;
-}
-
-async function putBlocks(pageId, upserts) {
-  const result = await api(`/api/pages/${pageId}/blocks`, {
-    method: "PUT",
-    body: JSON.stringify({ upserts, deletes: [] }),
-  });
-  assert.equal(result.status, 200, result.text);
-  return result.body.blocks;
-}
-
-async function getBlocks(pageId) {
-  const result = await api(`/api/pages/${pageId}/blocks?pageSize=50`);
-  assert.equal(result.status, 200, result.text);
-  return result.body.blocks;
-}
-
-function paragraph(id, sortKey, value, baseVersion = null) {
-  return {
-    id,
-    parentBlockId: null,
-    sortKey,
-    type: "paragraph",
-    props: {},
-    content: [{ type: "text", text: value, styles: {} }],
-    baseVersion,
-  };
-}
-
-async function openPage(page, id) {
-  await page.goto(`${server.origin}/#/library/${encodeURIComponent(id)}`);
-  await page.locator("main .bn-editor").waitFor();
 }
 
 async function activate(locator) {
@@ -112,55 +37,12 @@ async function openHistory(page) {
   return dialog;
 }
 
-async function sideSettled(page) {
-  await until(
-    async () => page.locator("nav.side").evaluate((node) => getComputedStyle(node).visibility === "hidden"),
-    "窄屏侧栏收起",
+function clearSnapshotTitle(snapshotId) {
+  const cleared = queryLocalSql(
+    server.persistDir,
+    `UPDATE page_snapshots SET title = NULL, icon = NULL WHERE id = '${snapshotId}' RETURNING id`,
   );
-}
-
-async function noHorizontalScroll(page) {
-  const fits = await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1);
-  assert.equal(fits, true);
-}
-
-async function sqliteFiles(dir) {
-  const found = [];
-  const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
-  for (const entry of entries) {
-    const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) {
-      found.push(...(await sqliteFiles(full)));
-    } else if (entry.name.endsWith(".sqlite")) {
-      found.push(full);
-    }
-  }
-  return found;
-}
-
-async function clearSnapshotTitle(snapshotId) {
-  const files = await sqliteFiles(server.persistDir);
-  const script = `
-import sqlite3, sys
-path, snapshot_id = sys.argv[1], sys.argv[2]
-con = sqlite3.connect(path, timeout=5)
-try:
-    row = con.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='page_snapshots'").fetchone()
-    if not row:
-        print(0)
-    else:
-        cur = con.execute("UPDATE page_snapshots SET title = NULL, icon = NULL WHERE id = ?", (snapshot_id,))
-        con.commit()
-        print(cur.rowcount)
-finally:
-    con.close()
-`;
-  let updated = 0;
-  for (const file of files) {
-    const out = execFileSync(resolvePythonBin(), ["-c", script, file, snapshotId], { encoding: "utf8" }).trim();
-    updated += Number(out);
-  }
-  assert.equal(updated, 1, files.join(","));
+  assert.equal(cleared.length, 1);
 }
 
 function installClock(page) {
@@ -178,18 +60,6 @@ async function advance(page, ms) {
   await page.evaluate((step) => window.__workbenchAdvance(step), ms);
 }
 
-before(async () => {
-  server = await startLocalWorker();
-  browser = await launchBrowser();
-  await mkdir(shotDir, { recursive: true });
-});
-
-after(async () => {
-  await browser?.close();
-  await server?.stop();
-  if (!shouldKeepTestArtifacts()) await rm(shotDir, { recursive: true, force: true });
-});
-
 test("历史对话框能预览和恢复标题、图标、正文，没变化时不新增版本", async () => {
   const created = await createPage("旧标题历史");
   const patched = await api(`/api/pages/${created.id}`, {
@@ -200,7 +70,7 @@ test("历史对话框能预览和恢复标题、图标、正文，没变化时�
   await putBlocks(created.id, [paragraph("hist-body", "a0", "旧句子历史")]);
   const saved = await api(`/api/pages/${created.id}/snapshots`, {
     method: "POST",
-    headers: { "x-workbench-test-now": String(Date.UTC(2026, 3, 2, 7, 5)) },
+    headers: clock(Date.UTC(2026, 3, 2, 7, 5)),
     body: JSON.stringify({ source: "manual" }),
   });
   assert.equal(saved.status, 200, saved.text);
@@ -306,7 +176,7 @@ test("没有标题的旧快照只恢复正文，确认框把这件事说清楚",
   });
   assert.equal(saved.status, 200, saved.text);
   assert.equal(saved.body.saved, true);
-  await clearSnapshotTitle(saved.body.id);
+  clearSnapshotTitle(saved.body.id);
   const detail = await api(`/api/pages/${created.id}/snapshots/${saved.body.id}`);
   assert.equal(detail.status, 200, detail.text);
   assert.equal(detail.body.title, null);
@@ -511,7 +381,7 @@ test("历史对话框点更早的版本能看到最老那天的日备份", async
     version = match.version;
     const saved = await api(`/api/pages/${created.id}/snapshots`, {
       method: "POST",
-      headers: { "x-workbench-test-now": String(stamp) },
+      headers: clock(stamp),
       body: JSON.stringify({ source: "manual" }),
     });
     assert.equal(saved.status, 200, saved.text);
@@ -523,7 +393,6 @@ test("历史对话框点更早的版本能看到最老那天的日备份", async
   for (let index = 0; index < 30; index += 1) {
     await snap(`同日${index}`, Date.UTC(2026, 9, 26, 4, 0, index));
   }
-  await mkdir(moreShotDir, { recursive: true });
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   try {
     await openPage(page, created.id);
@@ -536,9 +405,9 @@ test("历史对话框点更早的版本能看到最老那天的日备份", async
     assert.equal(await page.locator(".primary").count(), 0);
     assert.equal(await dialog.getByText("2026-10-01 12:00", { exact: true }).count(), 0);
     await more.scrollIntoViewIfNeeded();
-    await page.screenshot({ path: path.join(moreShotDir, "history-more-1280.png") });
+    await page.screenshot({ path: path.join(shotDir, "history-more-1280.png") });
     await page.emulateMedia({ colorScheme: "dark" });
-    await page.screenshot({ path: path.join(moreShotDir, "history-more-dark.png") });
+    await page.screenshot({ path: path.join(shotDir, "history-more-dark.png") });
     await page.emulateMedia({ colorScheme: "light" });
     await page.setViewportSize({ width: 560, height: 800 });
     await sideSettled(page);
@@ -549,7 +418,7 @@ test("历史对话框点更早的版本能看到最老那天的日备份", async
     assert.ok(box && view);
     assert.ok(box.x >= -1 && box.x + box.width <= view.width + 1);
     assert.ok(box.y >= -1 && box.y + box.height <= view.height + 1);
-    await page.screenshot({ path: path.join(moreShotDir, "history-more-560.png") });
+    await page.screenshot({ path: path.join(shotDir, "history-more-560.png") });
     const started = performance.now();
     await activate(more);
     await until(() => dialog.getByText("2026-10-01 12:00", { exact: true }).isVisible(), "最老的日备份", 2000);

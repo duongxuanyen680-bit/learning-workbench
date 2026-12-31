@@ -2,13 +2,11 @@ import assert from "node:assert/strict";
 import { copyFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 import { launchDesktopSession, probeProductListeningPorts } from "../scripts/desktop-session.mjs";
 import { TEXT_WORD, textPdf } from "../scripts/pdf-text-fixture.mjs";
 import { createDirSymlink, realTmpdir, tryCreateFileSymlink } from "../scripts/test-helpers.mjs";
-
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const fixturesDir = path.join(root, "test", "fixtures", "html-stand");
+import { acceptDefaultDataDir, call, clickChangeAndWaitReload, findLocalHtmlFrame, gotoHash, HTML_FIXTURES, listFiles, openDirectoryControls, recordsIn, shownDataDir, stubOpenDialog, waitForShell } from "./helpers/desktop-suite.mjs";
+import { until } from "./helpers/wait.mjs";
 
 const NOTE_TITLE = "M1 验收笔记";
 const NOTE_BODY = "验收正文：桌面窗口里写下的一段话 M1ACCEPTNOTE";
@@ -16,114 +14,8 @@ const DB_HOST_TITLE = "M1 验收公式库";
 const PDF_NAME = "M1验收资料.pdf";
 const SECRET_MARKER = "OUTSIDE_SECRET_DO_NOT_LEAK";
 
-async function until(check, message, ms = 15000) {
-  const deadline = performance.now() + ms;
-  let last = null;
-  while (performance.now() < deadline) {
-    try {
-      if (await check()) {
-        return;
-      }
-    } catch (error) {
-      last = error;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
-  throw new Error(last ? `${message}: ${last}` : message);
-}
-
-/** 窗口主框内以同源 fetch 调 /api，返回状态码与 JSON。 */
-function api(page, pathname, init = {}) {
-  return page.evaluate(
-    async ({ pathname, init }) => {
-      const response = await fetch(pathname, init);
-      const text = await response.text();
-      let body = null;
-      try {
-        body = text ? JSON.parse(text) : null;
-      } catch {
-        body = null;
-      }
-      return { status: response.status, body, text };
-    },
-    { pathname, init },
-  );
-}
-
-function jsonInit(method, body) {
-  return { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) };
-}
-
-async function waitForShell(page) {
-  await page.locator("nav.side").waitFor({ timeout: 15000 });
-}
-
-async function dismissFirstLaunchIfPresent(page) {
-  const dialog = page.getByRole("dialog", { name: "选择数据目录" });
-  try {
-    await dialog.waitFor({ timeout: 3000 });
-    await dialog.getByRole("button", { name: "使用默认目录", exact: true }).click();
-    await dialog.waitFor({ state: "detached", timeout: 15000 });
-  } catch {
-    // already configured
-  }
-}
-
-async function openHash(page, hash) {
-  await page.evaluate((next) => {
-    window.location.hash = next;
-  }, hash);
-}
-
-async function openSettings(page) {
-  await openHash(page, "#/settings");
-  await page.getByRole("heading", { level: 1, name: "设置", exact: true }).waitFor({ timeout: 15000 });
-}
-
-async function openDirectoryControls(page) {
-  await openSettings(page);
-  const details = page.locator("[data-dir-details]");
-  if (!await details.evaluate((node) => node.open)) await details.locator("summary").click();
-}
-
-async function shownDataDir(page) {
-  await openSettings(page);
-  const value = page.locator("[data-desktop-data-dir] .data-dir-path");
-  await value.waitFor({ timeout: 15000 });
-  return (await value.textContent())?.trim() ?? "";
-}
-
-async function stubDialog(app, filePath) {
-  await app.evaluate(({ dialog }, stub) => {
-    dialog.showOpenDialog = async () => stub;
-  }, { canceled: false, filePaths: [filePath] });
-}
-
-async function clickChangeAndWaitReload(page, buttonName) {
-  const navigated = page.waitForEvent("framenavigated", {
-    predicate: (frame) => frame === page.mainFrame(),
-    timeout: 15000,
-  });
-  await page.getByRole("button", { name: buttonName, exact: true }).click();
-  await navigated;
-  await page.waitForLoadState("domcontentloaded");
-  await waitForShell(page);
-}
-
-async function listPages(page) {
-  const result = await api(page, "/api/pages");
-  assert.equal(result.status, 200, result.text);
-  return result.body.pages ?? result.body.items ?? result.body;
-}
-
-async function listFiles(page) {
-  const result = await api(page, "/api/files");
-  assert.equal(result.status, 200, result.text);
-  return result.body.files;
-}
-
 async function openLibraryPage(page, id) {
-  await openHash(page, `#/library/${encodeURIComponent(id)}`);
+  await gotoHash(page, `#/library/${encodeURIComponent(id)}`);
   await page.locator(".bn-editor").waitFor({ timeout: 15000 });
 }
 
@@ -155,10 +47,6 @@ async function searchHitsFile(page, word) {
   return hit;
 }
 
-function findLocalHtmlFrame(page, entryId) {
-  return page.frames().find((frame) => frame.url().startsWith(`local-html://${entryId}/`)) ?? null;
-}
-
 test("硬验收 1：单命令产品启动出现独立窗口，进程树在 ss -ltnp 中零业务监听", async (t) => {
   const probe = await probeProductListeningPorts();
   t.diagnostic(`产品启动根 PID: ${probe.rootPid}`);
@@ -180,7 +68,7 @@ test("硬验收 2：桌面窗口新建笔记、公式库切换表格/看板、PD
   };
   try {
     let session = await launch();
-    await dismissFirstLaunchIfPresent(session.page);
+    await acceptDefaultDataDir(session.page);
     let page = session.page;
     assert.equal(await page.evaluate(() => window.location.origin), "workbench://app");
 
@@ -198,61 +86,45 @@ test("硬验收 2：桌面窗口新建笔记、公式库切换表格/看板、PD
     await titleInput.blur();
     let noteId = null;
     await until(async () => {
-      const pages = await listPages(page);
+      const pages = await recordsIn(page).listPages();
       const found = pages.find((item) => item.title === NOTE_TITLE);
       noteId = found?.id ?? null;
       return noteId !== null;
     }, "笔记标题已保存");
     await until(async () => {
-      const blocks = await api(page, `/api/pages/${noteId}/blocks`);
+      const blocks = await call(page, `/api/pages/${noteId}/blocks`);
       return blocks.status === 200 && blocks.text.includes("M1ACCEPTNOTE");
     }, "笔记正文已保存");
 
     // 2. 含公式列与状态列的数据库
-    const host = await api(page, "/api/pages", jsonInit("POST", { title: DB_HOST_TITLE, icon: null, parentId: null }));
+    const host = await call(page, "/api/pages", "POST", { title: DB_HOST_TITLE, icon: null, parentId: null });
     assert.equal(host.status, 201, host.text);
-    const database = await api(page, "/api/databases", jsonInit("POST", { pageId: host.body.id, placement: "page" }));
+    const database = await call(page, "/api/databases", "POST", { pageId: host.body.id, placement: "page" });
     assert.equal(database.status, 201, database.text);
     const dbId = database.body.id;
-    const number = await api(page, `/api/databases/${dbId}/properties`, jsonInit("POST", { name: "数字", type: "number" }));
+    const number = await call(page, `/api/databases/${dbId}/properties`, "POST", { name: "数字", type: "number" });
     assert.equal(number.status, 201, number.text);
-    const formula = await api(
-      page,
-      `/api/databases/${dbId}/properties`,
-      jsonInit("POST", { name: "两倍", type: "formula", formula: { source: 'prop("数字") * 2' } }),
-    );
+    const formula = await call(page, `/api/databases/${dbId}/properties`, "POST", { name: "两倍", type: "formula", formula: { source: 'prop("数字") * 2' } });
     assert.equal(formula.status, 201, formula.text);
-    const status = await api(
-      page,
-      `/api/databases/${dbId}/properties`,
-      jsonInit("POST", {
+    const status = await call(page, `/api/databases/${dbId}/properties`, "POST", {
         name: "状态",
         type: "status",
         options: [
           { name: "待办", group: "todo" },
           { name: "完成", group: "done" },
         ],
-      }),
-    );
+      });
     assert.equal(status.status, 201, status.text);
-    const row = await api(page, `/api/databases/${dbId}/rows`, jsonInit("POST", { title: "验收行七" }));
+    const row = await call(page, `/api/databases/${dbId}/rows`, "POST", { title: "验收行七" });
     assert.equal(row.status, 201, row.text);
-    const cell = await api(
-      page,
-      `/api/databases/${dbId}/rows/${row.body.id}/cells`,
-      jsonInit("PUT", { propertyId: number.body.id, value: 7 }),
-    );
+    const cell = await call(page, `/api/databases/${dbId}/rows/${row.body.id}/cells`, "PUT", { propertyId: number.body.id, value: 7 });
     assert.equal(cell.status, 200, cell.text);
-    const statusCell = await api(
-      page,
-      `/api/databases/${dbId}/rows/${row.body.id}/cells`,
-      jsonInit("PUT", { propertyId: status.body.id, value: status.body.options[0].id }),
-    );
+    const statusCell = await call(page, `/api/databases/${dbId}/rows/${row.body.id}/cells`, "PUT", { propertyId: status.body.id, value: status.body.options[0].id });
     assert.equal(statusCell.status, 200, statusCell.text);
 
     async function assertViewsRender(page, label) {
       // 整页数据库不渲染笔记编辑器，等数据库视图本身出现。
-      await openHash(page, `#/library/${encodeURIComponent(host.body.id)}`);
+      await gotoHash(page, `#/library/${encodeURIComponent(host.body.id)}`);
       await page.getByRole("button", { name: "表格", exact: true }).waitFor({ timeout: 15000 });
       await page.getByRole("button", { name: "表格", exact: true }).click();
       await page.getByRole("button", { name: "表格", pressed: true }).waitFor({ timeout: 15000 });
@@ -290,22 +162,22 @@ test("硬验收 2：桌面窗口新建笔记、公式库切换表格/看板、PD
     await until(() => searchHitsFile(page, TEXT_WORD), `搜索命中 PDF 正文「${TEXT_WORD}」`, 30000);
 
     // 4. 切到目录 B：B 为空
-    await stubDialog(session.app, dirB);
+    await stubOpenDialog(session.app, dirB);
     await openDirectoryControls(page);
     await clickChangeAndWaitReload(page, "更换目录");
     assert.equal(await shownDataDir(page), dirB);
-    assert.deepEqual((await listPages(page)).map((item) => item.title).filter((title) => title === NOTE_TITLE), []);
+    assert.deepEqual((await recordsIn(page).listPages()).map((item) => item.title).filter((title) => title === NOTE_TITLE), []);
     await session.close();
 
     // 5. 退出后重启：仍停在 B，B 仍为空
     session = await launch();
     page = session.page;
     assert.equal(await shownDataDir(page), dirB, "重启后当前数据目录应保持为 B");
-    assert.deepEqual((await listPages(page)).map((item) => item.title).filter((title) => title === NOTE_TITLE || title === DB_HOST_TITLE), []);
+    assert.deepEqual((await recordsIn(page).listPages()).map((item) => item.title).filter((title) => title === NOTE_TITLE || title === DB_HOST_TITLE), []);
     assert.deepEqual(await listFiles(page), []);
 
     // 6. 切回目录 A，再退出重启
-    await stubDialog(session.app, dirA);
+    await stubOpenDialog(session.app, dirA);
     await openDirectoryControls(page);
     await clickChangeAndWaitReload(page, "更换目录");
     assert.equal(await shownDataDir(page), dirA);
@@ -314,16 +186,16 @@ test("硬验收 2：桌面窗口新建笔记、公式库切换表格/看板、PD
     session = await launch();
     page = session.page;
     assert.equal(await shownDataDir(page), dirA, "重启后当前数据目录应保持为 A");
-    const pages = await listPages(page);
+    const pages = await recordsIn(page).listPages();
     assert.ok(pages.some((item) => item.id === noteId && item.title === NOTE_TITLE), "重启后笔记标题仍在");
-    const blocks = await api(page, `/api/pages/${noteId}/blocks`);
+    const blocks = await call(page, `/api/pages/${noteId}/blocks`);
     assert.equal(blocks.status, 200, blocks.text);
     assert.ok(blocks.text.includes("M1ACCEPTNOTE"), "重启后笔记正文仍在");
     await openLibraryPage(page, noteId);
     assert.equal(await page.getByLabel("页面标题").inputValue(), NOTE_TITLE);
     await until(async () => (await page.locator(".bn-editor").innerText()).includes(NOTE_BODY), "重启后编辑器显示笔记正文");
 
-    const rows = await api(page, `/api/databases/${dbId}/rows`);
+    const rows = await call(page, `/api/databases/${dbId}/rows`);
     assert.equal(rows.status, 200, rows.text);
     const saved = rows.body.rows.find((item) => item.id === row.body.id);
     assert.ok(saved, "重启后数据库行仍在");
@@ -364,28 +236,27 @@ test("硬验收 3+4：点击打开三份本地 HTML 且相对资源生效，展�
     await writeFile(path.join(escapeDir, "outside-secret.txt"), SECRET_MARKER, "utf8");
     await writeFile(path.join(escapeDir, "escape-allowed.css"), SECRET_MARKER, "utf8");
     const cockpitFile = path.join(cockpitDir, "考研驾驶舱.html");
-    await copyFile(path.join(fixturesDir, "dashboard.html"), cockpitFile);
-    await copyFile(path.join(fixturesDir, "stamp.js"), path.join(cockpitDir, "stamp.js"));
+    await copyFile(path.join(HTML_FIXTURES, "dashboard.html"), cockpitFile);
+    await copyFile(path.join(HTML_FIXTURES, "stamp.js"), path.join(cockpitDir, "stamp.js"));
     await createDirSymlink(escapeDir, path.join(cockpitDir, "escape-dir"));
     const fileLink = await tryCreateFileSymlink(secretPath, path.join(cockpitDir, "escape.txt"));
     if (!fileLink.created) {
       t.diagnostic(fileLink.reason);
     }
     const planFile = path.join(planDir, "复习计划.html");
-    await copyFile(path.join(fixturesDir, "plan.html"), planFile);
-    await copyFile(path.join(fixturesDir, "notes", "conclusion.html"), path.join(conclusionsDir, "notes", "二级结论.html"));
-    await copyFile(path.join(fixturesDir, "notes", "conclusion.css"), path.join(conclusionsDir, "notes", "conclusion.css"));
+    await copyFile(path.join(HTML_FIXTURES, "plan.html"), planFile);
+    await copyFile(path.join(HTML_FIXTURES, "notes", "conclusion.html"), path.join(conclusionsDir, "notes", "二级结论.html"));
+    await copyFile(path.join(HTML_FIXTURES, "notes", "conclusion.css"), path.join(conclusionsDir, "notes", "conclusion.css"));
 
     session = await launchDesktopSession({ userDataDir });
     const { app, page } = session;
-    await waitForShell(page);
-    await dismissFirstLaunchIfPresent(page);
+    await acceptDefaultDataDir(page);
     await page.locator('nav a[href="#/html"]').click();
     await page.getByRole("heading", { level: 1, name: "展台", exact: true }).waitFor({ timeout: 15000 });
 
     async function register(buttonName, target) {
       const before = await page.locator("[data-html-entry-list] > li").count();
-      await stubDialog(app, target);
+      await stubOpenDialog(app, target);
       await page.getByRole("button", { name: buttonName, exact: true }).click();
       await until(async () => (await page.locator("[data-html-entry-list] > li").count()) === before + 1, `登记 ${target}`);
     }
@@ -421,11 +292,7 @@ test("硬验收 3+4：点击打开三份本地 HTML 且相对资源生效，展�
     assert.equal(unauthStamp.status, 403, `单文件未授权时同目录 stamp.js 应为 403: ${JSON.stringify(unauthStamp)}`);
     assert.equal(unauthStamp.text.includes("STAMP_JS_LOADED"), false);
 
-    const authStamp = await api(
-      page,
-      `/api/desktop/html-registry/entries/${encodeURIComponent(cockpitId)}/authorization`,
-      jsonInit("PATCH", { mode: "companion-assets", allowedFiles: [path.join(cockpitDir, "stamp.js")] }),
-    );
+    const authStamp = await call(page, `/api/desktop/html-registry/entries/${encodeURIComponent(cockpitId)}/authorization`, "PATCH", { mode: "companion-assets", allowedFiles: [path.join(cockpitDir, "stamp.js")] });
     assert.equal(authStamp.status, 200, authStamp.text);
     await page.getByRole("button", { name: "刷新", exact: true }).click();
     await until(async () => {
@@ -467,7 +334,7 @@ test("硬验收 3+4：点击打开三份本地 HTML 且相对资源生效，展�
     const cockpitFrame = findLocalHtmlFrame(page, cockpitId);
     assert.ok(cockpitFrame);
 
-    const pagesBefore = (await listPages(page)).length;
+    const pagesBefore = (await recordsIn(page).listPages()).length;
     const report = await cockpitFrame.evaluate(async ({ marker, planId, checkFileLink, tempDir }) => {
       const probe = async (url, init) => {
         try {
@@ -528,10 +395,10 @@ test("硬验收 3+4：点击打开三份本地 HTML 且相对资源生效，展�
     assert.equal(report.crossEntry.ok, false, `A 不应读到 B 的文件: ${JSON.stringify(report.crossEntry)}`);
     assert.equal(report.crossEntry.leaked, false);
 
-    const pagesAfter = await listPages(page);
+    const pagesAfter = await recordsIn(page).listPages();
     assert.equal(pagesAfter.length, pagesBefore, "iframe 的 POST 不应新增页面");
     assert.equal(pagesAfter.some((item) => item.title === "展台偷渡页"), false);
-    const registry = await api(page, "/api/desktop/html-registry");
+    const registry = await call(page, "/api/desktop/html-registry");
     assert.equal(registry.body.entries.length, 3, "iframe 的 POST 不应改动登记清单");
 
     // 非阻塞审查项：嵌套 about:blank 子框不能跳到另一个已登记项，主框切换登记项不受影响

@@ -1,16 +1,14 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
-import { after, before, describe, test } from "node:test";
+import { describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { applyLocalMigrations, queryLocalSql } from "../scripts/local-sql.mjs";
-import { startLocalWorker } from "../scripts/local-worker.mjs";
+import { assertError, openApi } from "./helpers/api-suite.mjs";
+import { clock, USER_A } from "./helpers/records.mjs";
+
+const { send, sql } = await openApi();
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const USER_A = "usr_test_a";
-const HEADER = "x-workbench-test-user";
-const CLOCK = "x-workbench-test-now";
 const OFFSET = 8 * 60 * 60 * 1000;
 const FIELDS = ["kind", "intervalDays", "dueOn", "status", "source", "subjectId"];
 const DEFAULT_LADDER = [1, 2, 4, 7, 15, 30];
@@ -22,46 +20,8 @@ const LABELS = {
   unfilled: "未填",
 };
 
-let persistDir;
-let worker;
-let previousDir;
-
-function body(result) {
-  return JSON.parse(result.text);
-}
-
-function assertError(result, status, code, message) {
-  assert.equal(result.status, status, result.text);
-  const parsed = body(result);
-  assert.equal(parsed.error.code, code);
-  assert.equal(parsed.error.message, message);
-  assert.deepEqual(Object.keys(parsed.error).sort(), ["code", "message"]);
-  assert.equal(Object.hasOwn(parsed, "stack"), false);
-}
-
 function atTaipei(year, month, day, hour, minute, second = 0) {
   return Date.UTC(year, month - 1, day, hour, minute, second) - OFFSET;
-}
-
-function stamp(ms) {
-  return { [CLOCK]: String(ms) };
-}
-
-async function startWorker() {
-  return startLocalWorker({ persistDir });
-}
-
-async function send(user, pathname, options = {}) {
-  const headers = new Headers(options.headers);
-  if (user) {
-    headers.set(HEADER, user);
-  }
-  const response = await fetch(`${worker.origin}${pathname}`, {
-    method: options.method ?? "GET",
-    headers,
-    body: options.body,
-  });
-  return { status: response.status, text: await response.text() };
 }
 
 async function reset(user) {
@@ -70,29 +30,26 @@ async function reset(user) {
 }
 
 async function applyLibrary(user, ms) {
-  const result = await send(user, "/api/review/library", { method: "POST", headers: stamp(ms) });
+  const result = await send(user, "/api/review/library", { method: "POST", headers: clock(ms) });
   assert.ok(result.status === 200 || result.status === 201, result.text);
-  return { status: result.status, library: body(result) };
+  return { status: result.status, library: result.body };
 }
 
 async function patchLibrary(user, ms, patch) {
   const result = await send(user, "/api/review/library", {
     method: "PATCH",
-    headers: stamp(ms),
+    headers: clock(ms),
     body: JSON.stringify(patch),
   });
   assert.equal(result.status, 200, result.text);
-  return body(result);
+  return result.body;
 }
 
 function plantSeedSubjects(user) {
-  queryLocalSql(
-    persistDir,
-    `INSERT OR IGNORE INTO review_subjects (user_id, id, name, name_key, color_seq, color, created_at) VALUES
+  sql(`INSERT OR IGNORE INTO review_subjects (user_id, id, name, name_key, color_seq, color, created_at) VALUES
       ('${user}', 'subj_seed_1', '种子一', '种子一', 0, NULL, 1),
       ('${user}', 'subj_seed_2', '种子二', '种子二', 1, NULL, 2),
-      ('${user}', 'subj_seed_3', '种子三', '种子三', 2, NULL, 3)`,
-  );
+      ('${user}', 'subj_seed_3', '种子三', '种子三', 2, NULL, 3)`);
 }
 
 async function createItem(user, ms, fields = {}) {
@@ -101,17 +58,17 @@ async function createItem(user, ms, fields = {}) {
   }
   const result = await send(user, "/api/review/items", {
     method: "POST",
-    headers: stamp(ms),
+    headers: clock(ms),
     body: JSON.stringify({ kind: "mistake", source: null, subjectId: null, ...fields }),
   });
   assert.equal(result.status, 201, result.text);
-  return body(result);
+  return result.body;
 }
 
 async function openSession(user, ms) {
-  const result = await send(user, "/api/review/session", { method: "POST", headers: stamp(ms) });
+  const result = await send(user, "/api/review/session", { method: "POST", headers: clock(ms) });
   assert.equal(result.status, 201, result.text);
-  return body(result).sessionId;
+  return result.body.sessionId;
 }
 
 async function answer(user, id, sessionId, resultName, ms, extra) {
@@ -121,7 +78,7 @@ async function answer(user, id, sessionId, resultName, ms, extra) {
   }
   return send(user, `/api/review/items/${id}/answer`, {
     method: "POST",
-    headers: stamp(ms),
+    headers: clock(ms),
     body: JSON.stringify(payload),
   });
 }
@@ -129,13 +86,13 @@ async function answer(user, id, sessionId, resultName, ms, extra) {
 async function answerOk(user, id, sessionId, resultName, ms, extra) {
   const result = await answer(user, id, sessionId, resultName, ms, extra);
   assert.equal(result.status, 200, result.text);
-  return body(result);
+  return result.body;
 }
 
 async function undo(user, sessionId, logId, ms, extra) {
   return send(user, "/api/review/undo", {
     method: "POST",
-    headers: stamp(ms),
+    headers: clock(ms),
     body: JSON.stringify({ sessionId, logId, ...extra }),
   });
 }
@@ -143,47 +100,28 @@ async function undo(user, sessionId, logId, ms, extra) {
 async function logsOf(user) {
   const result = await send(user, "/api/review/logs");
   assert.equal(result.status, 200, result.text);
-  return body(result).logs;
+  return result.body.logs;
 }
 
 async function summaryOf(user, ms) {
-  const result = await send(user, "/api/review/summary", { headers: stamp(ms) });
+  const result = await send(user, "/api/review/summary", { headers: clock(ms) });
   assert.equal(result.status, 200, result.text);
-  return body(result);
+  return result.body;
 }
 
 async function dueOf(user, ms) {
-  const result = await send(user, "/api/review/due", { headers: stamp(ms) });
+  const result = await send(user, "/api/review/due", { headers: clock(ms) });
   assert.equal(result.status, 200, result.text);
-  return body(result).items;
+  return result.body.items;
 }
 
 async function queueOf(user, ms) {
-  const result = await send(user, "/api/review/queue", { headers: stamp(ms) });
+  const result = await send(user, "/api/review/queue", { headers: clock(ms) });
   assert.equal(result.status, 200, result.text);
-  return body(result);
+  return result.body;
 }
 
 describe("review", { concurrency: false }, () => {
-  before(async () => {
-    previousDir = process.cwd();
-    persistDir = await mkdtemp(path.join(tmpdir(), "workbench-review-"));
-    applyLocalMigrations(persistDir);
-    worker = await startWorker();
-  });
-
-  after(async () => {
-    if (worker) {
-      await worker.stop();
-    }
-    if (persistDir) {
-      await rm(persistDir, { recursive: true, force: true });
-    }
-    if (previousDir) {
-      process.chdir(previousDir);
-    }
-  });
-
   test("UTC 15:59:59 仍是台北当天，16:00:00 变成次日", async () => {
     await reset(USER_A);
     const before = Date.parse("2026-10-27T15:59:59.000Z");
@@ -221,10 +159,10 @@ describe("review", { concurrency: false }, () => {
     assert.equal(older.dueOn, "2026-10-28");
     const library = await patchLibrary(USER_A, noon, { ladder: [3, 9, 20] });
     assert.deepEqual(library.ladder, [3, 9, 20]);
-    const reread = await send(USER_A, `/api/review/items/${older.id}`, { headers: stamp(noon) });
+    const reread = await send(USER_A, `/api/review/items/${older.id}`, { headers: clock(noon) });
     assert.equal(reread.status, 200, reread.text);
-    assert.equal(body(reread).intervalDays, 1);
-    assert.equal(body(reread).dueOn, "2026-10-28");
+    assert.equal(reread.body.intervalDays, 1);
+    assert.equal(reread.body.dueOn, "2026-10-28");
     const newer = await createItem(USER_A, noon);
     assert.equal(newer.intervalDays, 3);
     assert.equal(newer.dueOn, "2026-10-28");
@@ -295,11 +233,11 @@ describe("review", { concurrency: false }, () => {
     const created = await createItem(USER_A, createdAt);
     await queueOf(USER_A, today);
     await dueOf(USER_A, today);
-    const reread = await send(USER_A, `/api/review/items/${created.id}`, { headers: stamp(today) });
+    const reread = await send(USER_A, `/api/review/items/${created.id}`, { headers: clock(today) });
     assert.equal(reread.status, 200, reread.text);
-    assert.equal(body(reread).dueOn, created.dueOn);
-    assert.equal(body(reread).intervalDays, created.intervalDays);
-    assert.equal(body(reread).status, "learning");
+    assert.equal(reread.body.dueOn, created.dueOn);
+    assert.equal(reread.body.intervalDays, created.intervalDays);
+    assert.equal(reread.body.status, "learning");
   });
 
   test("默认阶梯走到 30 天再记得就变成已掌握且不再到期", async () => {
@@ -358,10 +296,10 @@ describe("review", { concurrency: false }, () => {
     await answerOk(USER_A, created.id, sessionId, "remember", day);
     const rejoined = await send(USER_A, `/api/review/items/${created.id}/rejoin`, {
       method: "POST",
-      headers: stamp(next),
+      headers: clock(next),
     });
     assert.equal(rejoined.status, 200, rejoined.text);
-    const item = body(rejoined);
+    const item = rejoined.body;
     assert.equal(item.status, "learning");
     assert.equal(item.intervalDays, 2);
     assert.equal(item.dueOn, "2026-11-03");
@@ -380,8 +318,8 @@ describe("review", { concurrency: false }, () => {
     assert.equal(advanced.item.dueOn, "2026-10-29");
     await patchLibrary(USER_A, day, { ladder: [3, 9, 20] });
     const reread = await send(USER_A, `/api/review/items/${created.id}`);
-    assert.equal(body(reread).intervalDays, 2);
-    assert.equal(body(reread).dueOn, "2026-10-29");
+    assert.equal(reread.body.intervalDays, 2);
+    assert.equal(reread.body.dueOn, "2026-10-29");
     const again = await answerOk(USER_A, created.id, sessionId, "remember", day);
     assert.equal(again.item.intervalDays, 3);
     assert.equal(again.item.dueOn, "2026-10-30");
@@ -425,7 +363,7 @@ describe("review", { concurrency: false }, () => {
     const trashed = await createItem(USER_A, yesterday);
     const trash = await send(USER_A, `/api/review/items/${trashed.id}/trash`, { method: "POST" });
     assert.equal(trash.status, 200, trash.text);
-    assert.equal(body(trash).trashed, true);
+    assert.equal(trash.body.trashed, true);
     const due = await dueOf(USER_A, day);
     const ids = due.map((item) => item.id);
     assert.deepEqual(ids, [pending.id]);
@@ -480,9 +418,9 @@ describe("review", { concurrency: false }, () => {
     assert.deepEqual(second.library.ladder, [4, 11]);
     assert.equal(second.library.dailyCap, 4);
     assert.deepEqual(second.library.fields, FIELDS);
-    const listed = await send(USER_A, "/api/review/library", { headers: stamp(day) });
+    const listed = await send(USER_A, "/api/review/library", { headers: clock(day) });
     assert.equal(listed.status, 200, listed.text);
-    assert.equal(body(listed).dailyCap, 4);
+    assert.equal(listed.body.dailyCap, 4);
   });
 
   test("复习行带类型、档位、到期日、状态、可空来源、可空科目", async () => {
@@ -501,16 +439,16 @@ describe("review", { concurrency: false }, () => {
     assert.equal(empty.subjectId, null);
     const moved = await send(USER_A, `/api/review/items/${filled.id}`, {
       method: "PATCH",
-      headers: stamp(day),
+      headers: clock(day),
       body: JSON.stringify({ subjectId: "subj_seed_2" }),
     });
     assert.equal(moved.status, 200, moved.text);
-    assert.equal(body(moved).subjectId, "subj_seed_2");
-    assert.equal(body(moved).dueOn, filled.dueOn);
-    assert.equal(body(moved).intervalDays, filled.intervalDays);
+    assert.equal(moved.body.subjectId, "subj_seed_2");
+    assert.equal(moved.body.dueOn, filled.dueOn);
+    assert.equal(moved.body.intervalDays, filled.intervalDays);
     const listed = await send(USER_A, "/api/review/items");
     assert.equal(listed.status, 200, listed.text);
-    assert.equal(body(listed).items.length, 2);
+    assert.equal(listed.body.items.length, 2);
   });
 
   test("复习记录含第 12 条的全部字段", async () => {
@@ -625,7 +563,7 @@ describe("review", { concurrency: false }, () => {
     );
     assert.equal((await logsOf(USER_A)).length, 0);
     const kept = await send(USER_A, `/api/review/items/${created.id}`);
-    assert.equal(body(kept).intervalDays, 1);
+    assert.equal(kept.body.intervalDays, 1);
   });
 
   test("忘了带自由文本被拒绝", async () => {
@@ -647,7 +585,7 @@ describe("review", { concurrency: false }, () => {
     await reset(USER_A);
     const day = atTaipei(2026, 10, 27, 12, 0, 0);
     await applyLibrary(USER_A, day);
-    const library = body(await send(USER_A, "/api/review/library", { headers: stamp(day) }));
+    const { body: library } = await send(USER_A, "/api/review/library", { headers: clock(day) });
     assert.deepEqual(library.causeLabels, LABELS);
     const sessionId = await openSession(USER_A, day);
     const forgot = await createItem(USER_A, day);
@@ -727,7 +665,7 @@ describe("review", { concurrency: false }, () => {
       "Review session is stale",
     );
     assert.equal((await logsOf(USER_A)).length, 1);
-    const item = body(await send(USER_A, `/api/review/items/${created.id}`));
+    const { body: item } = await send(USER_A, `/api/review/items/${created.id}`);
     assert.equal(item.intervalDays, 2);
   });
 
@@ -747,7 +685,7 @@ describe("review", { concurrency: false }, () => {
     );
     const undone = await undo(USER_A, sessionId, second.log.id, day);
     assert.equal(undone.status, 200, undone.text);
-    assert.equal(body(undone).item.intervalDays, first.item.intervalDays);
+    assert.equal(undone.body.item.intervalDays, first.item.intervalDays);
     assert.equal((await logsOf(USER_A)).some((log) => log.id === second.log.id), false);
     assert.equal((await logsOf(USER_A)).some((log) => log.id === first.log.id), true);
   });
@@ -768,7 +706,7 @@ describe("review", { concurrency: false }, () => {
       "Review undo is not the last answer",
     );
     assert.equal((await logsOf(USER_A)).length, 0);
-    assert.equal(body(await send(USER_A, `/api/review/items/${created.id}`)).intervalDays, 1);
+    assert.equal((await send(USER_A, `/api/review/items/${created.id}`)).body.intervalDays, 1);
   });
 
   test("复习行进垃圾箱后撤销被拒绝", async () => {
@@ -789,8 +727,8 @@ describe("review", { concurrency: false }, () => {
     assert.equal((await logsOf(USER_A)).length, 1);
     const restored = await send(USER_A, `/api/review/items/${created.id}/restore`, { method: "POST" });
     assert.equal(restored.status, 200, restored.text);
-    assert.equal(body(restored).trashed, false);
-    assert.equal(body(restored).intervalDays, 2);
+    assert.equal(restored.body.trashed, false);
+    assert.equal(restored.body.intervalDays, 2);
   });
 
   test("复习行永久删除后撤销被拒绝", async () => {
@@ -827,7 +765,7 @@ describe("review", { concurrency: false }, () => {
       statusBefore: "mastered",
     });
     assert.equal(undone.status, 200, undone.text);
-    const item = body(undone).item;
+    const item = undone.body.item;
     assert.equal(item.intervalDays, answered.log.intervalBefore);
     assert.equal(item.dueOn, answered.log.dueBefore);
     assert.equal(item.status, answered.log.statusBefore);
@@ -909,7 +847,7 @@ describe("review", { concurrency: false }, () => {
   test("种子覆盖 60 个台北日和 3 个科目，并包含计划里的九种情况", async () => {
     const result = await send(USER_A, "/api/x-workbench-test-review-seed");
     assert.equal(result.status, 200, result.text);
-    const seed = body(result);
+    const seed = result.body;
     assert.equal(seed.today, "2026-10-27");
     assert.equal(seed.firstDay, "2026-08-29");
     assert.equal(seed.dayCount, 60);

@@ -1,65 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import path from "node:path";
-import { after, before, describe, test } from "node:test";
-import { fileURLToPath } from "node:url";
-import { startLocalWorker } from "../scripts/local-worker.mjs";
-import { applyLocalMigrations, queryLocalSql } from "../scripts/local-sql.mjs";
+import { describe, test } from "node:test";
+import { assertError, openApi } from "./helpers/api-suite.mjs";
+import { clock, USER_A, USER_B } from "./helpers/records.mjs";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const USER_A = "usr_test_a";
-const USER_B = "usr_test_b";
-const HEADER = "x-workbench-test-user";
-const CLOCK = "x-workbench-test-now";
+const { worker, send, sql } = await openApi();
 const DAY = 24 * 60 * 60 * 1000;
-
-let persistDir;
-let worker;
-
-function body(result) {
-  return JSON.parse(result.text);
-}
-
-function assertError(result, status, code) {
-  assert.equal(result.status, status);
-  const parsed = body(result);
-  assert.equal(parsed.error.code, code);
-  assert.equal(typeof parsed.error.message, "string");
-  assert.deepEqual(Object.keys(parsed.error).sort(), ["code", "message"]);
-  assert.equal(Object.hasOwn(parsed, "stack"), false);
-  assert.equal(result.text.includes("D1_ERROR"), false);
-}
-
-async function startWorker() {
-  return startLocalWorker({ persistDir });
-}
-
-async function restart() {
-  await worker.stop();
-  worker = await startWorker();
-}
-
-function d1(sql) {
-  return queryLocalSql(persistDir, sql);
-}
-
-async function send(user, pathname, options = {}) {
-  const headers = new Headers(options.headers);
-  if (user) {
-    headers.set(HEADER, user);
-  }
-  const response = await fetch(`${worker.origin}${pathname}`, {
-    method: options.method ?? "GET",
-    headers,
-    body: options.body,
-  });
-  return { status: response.status, text: await response.text() };
-}
-
-function clock(ms) {
-  return { [CLOCK]: String(ms) };
-}
 
 async function create(user, fields, headers) {
   const result = await send(user, "/api/pages", {
@@ -68,13 +13,13 @@ async function create(user, fields, headers) {
     body: JSON.stringify(fields),
   });
   assert.equal(result.status, 201, result.text);
-  return body(result);
+  return result.body;
 }
 
 async function tree(user) {
   const result = await send(user, "/api/pages");
   assert.equal(result.status, 200, result.text);
-  return body(result).pages;
+  return result.body.pages;
 }
 
 function idsUnder(pages, parentId) {
@@ -82,21 +27,6 @@ function idsUnder(pages, parentId) {
 }
 
 describe("pages", { concurrency: false }, () => {
-  before(async () => {
-    persistDir = await mkdtemp(path.join(tmpdir(), "workbench-pages-"));
-    applyLocalMigrations(persistDir);
-    worker = await startWorker();
-  });
-
-  after(async () => {
-    if (worker) {
-      await worker.stop();
-    }
-    if (persistDir) {
-      await rm(persistDir, { recursive: true, force: true });
-    }
-  });
-
   test("新建根页和子页，列表按父页分组且不含已删和别人的页", async () => {
     const rootPage = await create(USER_A, { title: "根", icon: "📘" });
     const child = await create(USER_A, { title: "子", parentId: rootPage.id });
@@ -148,22 +78,22 @@ describe("pages", { concurrency: false }, () => {
       body: JSON.stringify({ title: "新标题" }),
     });
     assert.equal(renamed.status, 200);
-    assert.equal(body(renamed).title, "新标题");
-    assert.equal(body(renamed).icon, "a");
-    assert.equal(body(renamed).version > page.version, true);
+    assert.equal(renamed.body.title, "新标题");
+    assert.equal(renamed.body.icon, "a");
+    assert.equal(renamed.body.version > page.version, true);
 
     const icon = await send(USER_A, `/api/pages/${page.id}`, {
       method: "PATCH",
       body: JSON.stringify({ icon: null }),
     });
-    assert.equal(body(icon).title, "新标题");
-    assert.equal(body(icon).icon, null);
+    assert.equal(icon.body.title, "新标题");
+    assert.equal(icon.body.icon, null);
 
-    await restart();
+    await worker.resume();
     const again = await send(USER_A, `/api/pages/${page.id}`);
     assert.equal(again.status, 200);
-    assert.equal(body(again).title, "新标题");
-    assert.equal(body(again).icon, null);
+    assert.equal(again.body.title, "新标题");
+    assert.equal(again.body.icon, null);
   });
 
   test("标题、图标、id 和页大小的边界被拒绝且不写入", async () => {
@@ -231,8 +161,8 @@ describe("pages", { concurrency: false }, () => {
       body: JSON.stringify({ parentId: parent.id, beforeId: first.id }),
     });
     assert.equal(moved.status, 200);
-    assert.equal(body(moved).parentId, parent.id);
-    await restart();
+    assert.equal(moved.body.parentId, parent.id);
+    await worker.resume();
     assert.deepEqual(idsUnder(await tree(USER_A), parent.id), [third.id, first.id, second.id]);
 
     const other = await create(USER_A, { title: "另一父" });
@@ -293,7 +223,7 @@ describe("pages", { concurrency: false }, () => {
     async function favoriteIds() {
       const listed = await send(USER_A, "/api/favorites");
       assert.equal(listed.status, 200);
-      return body(listed).pages.map((page) => page.id).filter((id) => wanted.includes(id));
+      return listed.body.pages.map((page) => page.id).filter((id) => wanted.includes(id));
     }
 
     assert.equal((await send(USER_A, `/api/pages/${first.id}/favorite`, { method: "POST", body: "{}" })).status, 200);
@@ -305,12 +235,12 @@ describe("pages", { concurrency: false }, () => {
       method: "POST",
       body: JSON.stringify({ beforeId: first.id }),
     });
-    assert.equal(body(reordered).isFavorite, true);
-    await restart();
+    assert.equal(reordered.body.isFavorite, true);
+    await worker.resume();
     assert.deepEqual(await favoriteIds(), [third.id, first.id, second.id]);
 
     const removed = await send(USER_A, `/api/pages/${first.id}/favorite`, { method: "DELETE" });
-    assert.equal(body(removed).isFavorite, false);
+    assert.equal(removed.body.isFavorite, false);
     assert.deepEqual(await favoriteIds(), [third.id, second.id]);
     const treePage = (await tree(USER_A)).find((page) => page.id === first.id);
     assert.equal(treePage.isFavorite, false);
@@ -329,25 +259,25 @@ describe("pages", { concurrency: false }, () => {
     const child = await create(USER_A, { title: "删子", parentId: parent.id });
     const grand = await create(USER_A, { title: "删孙", parentId: child.id });
     const removed = await send(USER_A, `/api/pages/${parent.id}`, { method: "DELETE" });
-    assert.deepEqual(body(removed), { id: parent.id, deleted: true });
+    assert.deepEqual(removed.body, { id: parent.id, deleted: true });
 
     const live = await tree(USER_A);
     assert.equal(live.some((page) => page.id === parent.id || page.id === child.id || page.id === grand.id), false);
     assertError(await send(USER_A, `/api/pages/${child.id}`), 404, "NOT_FOUND");
 
-    const trash = body(await send(USER_A, "/api/trash")).pages;
+    const trash = (await send(USER_A, "/api/trash")).body.pages;
     assert.equal(trash.some((page) => page.id === parent.id), true);
     assert.equal(trash.some((page) => page.id === child.id || page.id === grand.id), false);
     assertError(await send(USER_A, `/api/trash/${child.id}`, { method: "DELETE" }), 404, "NOT_FOUND");
 
     const restored = await send(USER_A, `/api/trash/${parent.id}/restore`, { method: "POST" });
     assert.equal(restored.status, 200);
-    assert.equal(body(restored).id, parent.id);
-    assert.equal(body(restored).parentId, null);
+    assert.equal(restored.body.id, parent.id);
+    assert.equal(restored.body.parentId, null);
     const pages = await tree(USER_A);
     assert.equal(pages.find((page) => page.id === child.id).parentId, parent.id);
     assert.equal(pages.find((page) => page.id === grand.id).parentId, child.id);
-    assert.equal(body(await send(USER_A, "/api/trash")).pages.some((page) => page.id === parent.id), false);
+    assert.equal((await send(USER_A, "/api/trash")).body.pages.some((page) => page.id === parent.id), false);
   });
 
   test("原父页还在就留在下面，在垃圾箱或已经不在时挂到根", async () => {
@@ -355,7 +285,7 @@ describe("pages", { concurrency: false }, () => {
     const onlyChild = await create(USER_A, { title: "单独删的子", parentId: keeper.id });
     assert.equal((await send(USER_A, `/api/pages/${onlyChild.id}`, { method: "DELETE" })).status, 200);
     const keptParent = await send(USER_A, `/api/trash/${onlyChild.id}/restore`, { method: "POST" });
-    assert.equal(body(keptParent).parentId, keeper.id);
+    assert.equal(keptParent.body.parentId, keeper.id);
     assert.equal((await tree(USER_A)).find((page) => page.id === onlyChild.id).parentId, keeper.id);
 
     const parent = await create(USER_A, { title: "原父" });
@@ -364,13 +294,13 @@ describe("pages", { concurrency: false }, () => {
     assert.equal((await send(USER_A, `/api/pages/${boxed.id}`, { method: "DELETE" })).status, 200);
     assert.equal((await send(USER_A, `/api/pages/${parent.id}`, { method: "DELETE" })).status, 200);
 
-    const trash = body(await send(USER_A, "/api/trash")).pages;
+    const trash = (await send(USER_A, "/api/trash")).body.pages;
     assert.equal(trash.some((page) => page.id === boxed.id), true);
     assert.equal(trash.some((page) => page.id === parent.id), true);
     assert.equal(trash.some((page) => page.id === kept.id), false);
 
     const restoredChild = await send(USER_A, `/api/trash/${boxed.id}/restore`, { method: "POST" });
-    assert.equal(body(restoredChild).parentId, null);
+    assert.equal(restoredChild.body.parentId, null);
     assert.equal((await tree(USER_A)).find((page) => page.id === boxed.id).parentId, null);
 
     const orphan = await create(USER_A, { title: "父被清掉的子" });
@@ -379,13 +309,13 @@ describe("pages", { concurrency: false }, () => {
       method: "POST",
       body: JSON.stringify({ parentId: holder.id, beforeId: null }),
     });
-    assert.equal(body(moved).parentId, holder.id);
+    assert.equal(moved.body.parentId, holder.id);
     await send(USER_A, `/api/pages/${orphan.id}`, { method: "DELETE" });
     await send(USER_A, `/api/pages/${holder.id}`, { method: "DELETE" });
     const purged = await send(USER_A, `/api/trash/${holder.id}`, { method: "DELETE" });
-    assert.deepEqual(body(purged), { id: holder.id, deleted: true });
+    assert.deepEqual(purged.body, { id: holder.id, deleted: true });
     const restored = await send(USER_A, `/api/trash/${orphan.id}/restore`, { method: "POST" });
-    assert.equal(body(restored).parentId, null);
+    assert.equal(restored.body.parentId, null);
     assertError(await send(USER_A, `/api/pages/${holder.id}`), 404, "NOT_FOUND");
   });
 
@@ -393,24 +323,20 @@ describe("pages", { concurrency: false }, () => {
     const parent = await create(USER_A, { title: "清父" });
     const child = await create(USER_A, { title: "清子", parentId: parent.id });
     await send(USER_A, `/api/pages/${parent.id}`, { method: "DELETE" });
-    await worker.stop();
-    d1(`INSERT INTO blocks (user_id, id, page_id, position, type, content_json) VALUES ('usr_test_a', 'blk-${parent.id}', '${parent.id}', 0, 'paragraph', '{}')`);
-    d1(`INSERT INTO blocks (user_id, id, page_id, position, type, content_json) VALUES ('usr_test_a', 'blk-${child.id}', '${child.id}', 0, 'paragraph', '{}')`);
-    d1(`INSERT INTO files (user_id, id, byte_count, content_type, r2_key, status, page_id) VALUES ('usr_test_a', 'file-${child.id}', 1, 'text/plain', 'r2-${child.id}', 'ready', '${child.id}')`);
-    d1(`INSERT INTO files (user_id, id, byte_count, content_type, r2_key, status) VALUES ('usr_test_a', 'file-keep-${parent.id}', 1, 'text/plain', 'r2-keep-${parent.id}', 'ready')`);
-    worker = await startWorker();
+    sql(`INSERT INTO blocks (user_id, id, page_id, position, type, content_json) VALUES ('usr_test_a', 'blk-${parent.id}', '${parent.id}', 0, 'paragraph', '{}')`);
+    sql(`INSERT INTO blocks (user_id, id, page_id, position, type, content_json) VALUES ('usr_test_a', 'blk-${child.id}', '${child.id}', 0, 'paragraph', '{}')`);
+    sql(`INSERT INTO files (user_id, id, byte_count, content_type, r2_key, status, page_id) VALUES ('usr_test_a', 'file-${child.id}', 1, 'text/plain', 'r2-${child.id}', 'ready', '${child.id}')`);
+    sql(`INSERT INTO files (user_id, id, byte_count, content_type, r2_key, status) VALUES ('usr_test_a', 'file-keep-${parent.id}', 1, 'text/plain', 'r2-keep-${parent.id}', 'ready')`);
 
     const purged = await send(USER_A, `/api/trash/${parent.id}`, { method: "DELETE" });
-    assert.deepEqual(body(purged), { id: parent.id, deleted: true });
+    assert.deepEqual(purged.body, { id: parent.id, deleted: true });
     assertError(await send(USER_A, `/api/pages/${parent.id}`), 404, "NOT_FOUND");
     assertError(await send(USER_A, `/api/pages/${child.id}`), 404, "NOT_FOUND");
-    assert.equal(body(await send(USER_A, "/api/trash")).pages.some((page) => page.id === parent.id), false);
-    await worker.stop();
-    assert.deepEqual(d1(`SELECT id FROM blocks WHERE id IN ('blk-${parent.id}', 'blk-${child.id}')`), []);
-    assert.deepEqual(d1(`SELECT id FROM files WHERE id = 'file-${child.id}'`), []);
-    assert.deepEqual(d1(`SELECT id FROM files WHERE id = 'file-keep-${parent.id}'`), [{ id: `file-keep-${parent.id}` }]);
-    assert.deepEqual(d1(`SELECT id FROM pages WHERE id IN ('${parent.id}', '${child.id}')`), []);
-    worker = await startWorker();
+    assert.equal((await send(USER_A, "/api/trash")).body.pages.some((page) => page.id === parent.id), false);
+    assert.deepEqual(sql(`SELECT id FROM blocks WHERE id IN ('blk-${parent.id}', 'blk-${child.id}')`), []);
+    assert.deepEqual(sql(`SELECT id FROM files WHERE id = 'file-${child.id}'`), []);
+    assert.deepEqual(sql(`SELECT id FROM files WHERE id = 'file-keep-${parent.id}'`), [{ id: `file-keep-${parent.id}` }]);
+    assert.deepEqual(sql(`SELECT id FROM pages WHERE id IN ('${parent.id}', '${child.id}')`), []);
     assertError(await send(USER_A, `/api/trash/${parent.id}`, { method: "DELETE" }), 404, "NOT_FOUND");
   });
 
@@ -432,11 +358,11 @@ describe("pages", { concurrency: false }, () => {
 
     await send(USER_B, `/api/pages/${page.id}`, { method: "DELETE" });
     assertError(await send(USER_A, `/api/trash/${page.id}/restore`, { method: "POST" }), 404, "NOT_FOUND");
-    assert.equal(body(await send(USER_B, "/api/trash")).pages.some((item) => item.id === page.id), true);
+    assert.equal((await send(USER_B, "/api/trash")).body.pages.some((item) => item.id === page.id), true);
     assertError(await send(USER_A, `/api/trash/${page.id}`, { method: "DELETE" }), 404, "NOT_FOUND");
     const restored = await send(USER_B, `/api/trash/${page.id}/restore`, { method: "POST" });
-    assert.equal(body(restored).title, "乙独占");
-    assert.equal(body(restored).icon, "乙");
+    assert.equal(restored.body.title, "乙独占");
+    assert.equal(restored.body.icon, "乙");
   });
 
   test("垃圾超过 30 天才清理，另一个用户的时钟清不掉这一份", async () => {
@@ -450,21 +376,21 @@ describe("pages", { concurrency: false }, () => {
 
     const other = await send(USER_B, "/api/trash", { headers: clock(origin + 31 * DAY) });
     assert.equal(other.status, 200);
-    const beforePurge = body(await send(USER_A, "/api/trash", { headers: clock(origin - 2 * DAY) })).pages.map((page) => page.id);
+    const beforePurge = (await send(USER_A, "/api/trash", { headers: clock(origin - 2 * DAY) })).body.pages.map((page) => page.id);
     assert.equal(beforePurge.includes(recent.id), true);
     assert.equal(beforePurge.includes(exact.id), true);
     assert.equal(beforePurge.includes(stale.id), true);
 
-    const at29 = body(await send(USER_A, "/api/trash", { headers: clock(origin + 29 * DAY) })).pages.map((page) => page.id);
+    const at29 = (await send(USER_A, "/api/trash", { headers: clock(origin + 29 * DAY) })).body.pages.map((page) => page.id);
     assert.equal(at29.includes(recent.id), true);
     assert.equal(at29.includes(exact.id), true);
     assert.equal(at29.includes(stale.id), false);
 
-    const at30 = body(await send(USER_A, "/api/trash", { headers: clock(origin + 30 * DAY) })).pages.map((page) => page.id);
+    const at30 = (await send(USER_A, "/api/trash", { headers: clock(origin + 30 * DAY) })).body.pages.map((page) => page.id);
     assert.equal(at30.includes(recent.id), true);
     assert.equal(at30.includes(exact.id), true);
 
-    const at31 = body(await send(USER_A, "/api/trash", { headers: clock(origin + 31 * DAY) })).pages.map((page) => page.id);
+    const at31 = (await send(USER_A, "/api/trash", { headers: clock(origin + 31 * DAY) })).body.pages.map((page) => page.id);
     assert.equal(at31.includes(recent.id), false);
     assert.equal(at31.includes(exact.id), false);
     assertError(await send(USER_A, `/api/pages/${recent.id}`), 404, "NOT_FOUND");
@@ -481,7 +407,7 @@ describe("pages", { concurrency: false }, () => {
       const path = cursor === null ? "/api/pages?pageSize=1" : `/api/pages?pageSize=1&cursor=${encodeURIComponent(cursor)}`;
       const result = await send(USER_A, path);
       assert.equal(result.status, 200);
-      const parsed = body(result);
+      const parsed = result.body;
       assert.equal(parsed.pages.length <= 1, true);
       seen.push(...parsed.pages.map((page) => page.id));
       cursor = parsed.nextCursor;
@@ -505,21 +431,17 @@ describe("pages", { concurrency: false }, () => {
     await send(USER_A, `/api/pages/${fresh.id}`, { method: "DELETE", headers: clock(now - 29 * DAY) });
     const other = await create(USER_B, { title: "乙的过期" }, clock(now - 31 * DAY));
     await send(USER_B, `/api/pages/${other.id}`, { method: "DELETE", headers: clock(now - 31 * DAY) });
-    await worker.stop();
-    d1(`INSERT INTO blocks (user_id, id, page_id, position, type, content_json) VALUES ('usr_test_a', 'blk-cron-${stale.id}', '${stale.id}', 0, 'paragraph', '{}')`);
-    d1(`INSERT INTO files (user_id, id, byte_count, content_type, r2_key, status, page_id) VALUES ('usr_test_a', 'file-cron-${stale.id}', 1, 'text/plain', 'r2-cron-${stale.id}', 'ready', '${stale.id}')`);
-    worker = await startWorker();
+    sql(`INSERT INTO blocks (user_id, id, page_id, position, type, content_json) VALUES ('usr_test_a', 'blk-cron-${stale.id}', '${stale.id}', 0, 'paragraph', '{}')`);
+    sql(`INSERT INTO files (user_id, id, byte_count, content_type, r2_key, status, page_id) VALUES ('usr_test_a', 'file-cron-${stale.id}', 1, 'text/plain', 'r2-cron-${stale.id}', 'ready', '${stale.id}')`);
 
     const ran = await send(null, `/__scheduled?cron=${encodeURIComponent("0 3 * * *")}`);
     assert.equal(ran.status, 200);
     assert.equal(ran.text, "Ran scheduled event");
-    await worker.stop();
-    assert.deepEqual(d1(`SELECT id FROM pages WHERE id IN ('${stale.id}', '${other.id}')`), []);
-    assert.deepEqual(d1(`SELECT id FROM blocks WHERE id = 'blk-cron-${stale.id}'`), []);
-    assert.deepEqual(d1(`SELECT id FROM files WHERE id = 'file-cron-${stale.id}'`), []);
-    assert.deepEqual(d1(`SELECT id FROM pages WHERE id = '${fresh.id}'`), [{ id: fresh.id }]);
-    worker = await startWorker();
-    const trash = body(await send(USER_A, "/api/trash")).pages.map((page) => page.id);
+    assert.deepEqual(sql(`SELECT id FROM pages WHERE id IN ('${stale.id}', '${other.id}')`), []);
+    assert.deepEqual(sql(`SELECT id FROM blocks WHERE id = 'blk-cron-${stale.id}'`), []);
+    assert.deepEqual(sql(`SELECT id FROM files WHERE id = 'file-cron-${stale.id}'`), []);
+    assert.deepEqual(sql(`SELECT id FROM pages WHERE id = '${fresh.id}'`), [{ id: fresh.id }]);
+    const trash = (await send(USER_A, "/api/trash")).body.pages.map((page) => page.id);
     assert.equal(trash.includes(fresh.id), true);
     assert.equal(trash.includes(stale.id), false);
   });

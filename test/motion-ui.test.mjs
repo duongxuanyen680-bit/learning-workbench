@@ -1,31 +1,9 @@
 import assert from "node:assert/strict";
-import { after, before, test } from "node:test";
-import { launchBrowser } from "../scripts/browser.mjs";
-import { startLocalWorker } from "../scripts/local-worker.mjs";
+import { before, test } from "node:test";
+import { openUi } from "./helpers/ui-suite.mjs";
+import { until } from "./helpers/wait.mjs";
 
-let server;
-let browser;
-
-async function until(check, message) {
-  const deadline = performance.now() + 10000;
-  while (performance.now() < deadline) {
-    if (await check()) {
-      return;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 30));
-  }
-  throw new Error(message);
-}
-
-async function createPage(title) {
-  const response = await fetch(`${server.origin}/api/pages`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ title, icon: null, parentId: null }),
-  });
-  assert.equal(response.status, 201);
-  return response.json();
-}
+const { server, browser, createPage } = await openUi("motion-ui");
 
 async function openLibrary(options) {
   const context = await browser.newContext(options);
@@ -38,16 +16,9 @@ async function openLibrary(options) {
 const settled = (page) => page.evaluate(() => Promise.all(document.getAnimations().map((item) => item.finished.catch(() => undefined))));
 
 before(async () => {
-  server = await startLocalWorker();
-  browser = await launchBrowser();
   for (let index = 0; index < 40; index += 1) {
     await createPage(`页面 ${String(index).padStart(2, "0")}`);
   }
-});
-
-after(async () => {
-  await browser?.close();
-  await server?.stop();
 });
 
 test("关掉的弹窗立刻不再可用，影子播完就移除", async () => {

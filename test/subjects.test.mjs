@@ -1,36 +1,23 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { copyFile, mkdtemp, readFile, rm, unlink, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, readFile, rm } from "node:fs/promises";
 import { register } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { after, before, describe, test } from "node:test";
+import { describe, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { applyLocalMigrations, queryLocalSql } from "../scripts/local-sql.mjs";
 import { startLocalWorker } from "../scripts/local-worker.mjs";
+import { assertError, openApi } from "./helpers/api-suite.mjs";
+import { clock, USER_A, USER_B } from "./helpers/records.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 await register(pathToFileURL(path.join(root, "scripts", "load-ts.mjs")).href, import.meta.url);
-const workerDir = path.join(root, "worker");
-const migrationPath = path.join(workerDir, "migrations", "0016_subjects.sql");
-const USER_A = "usr_test_a";
-const USER_B = "usr_test_b";
-const HEADER = "x-workbench-test-user";
-const CLOCK = "x-workbench-test-now";
+const migrationsDir = path.join(root, "worker", "migrations");
+const SUBJECTS_MIGRATION = "0016_subjects.sql";
+const { send } = await openApi();
+
 const COLOR_KEYS = ["brown", "red", "orange", "yellow", "green", "blue"];
-
-function body(result) {
-  return JSON.parse(result.text);
-}
-
-function assertError(result, status, code, message) {
-  assert.equal(result.status, status, result.text);
-  const parsed = body(result);
-  assert.equal(parsed.error.code, code);
-  assert.equal(parsed.error.message, message);
-  assert.deepEqual(Object.keys(parsed.error).sort(), ["code", "message"]);
-  assert.equal(Object.hasOwn(parsed, "stack"), false);
-}
 
 async function domain() {
   return import("@workbench/domain");
@@ -48,18 +35,6 @@ async function expectCode(run, code) {
       return true;
     },
   );
-}
-
-function applyMigrations(persistDir) {
-  applyLocalMigrations(persistDir);
-}
-
-function sql(persistDir, command) {
-  return queryLocalSql(persistDir, command);
-}
-
-async function sqlFile(persistDir, text) {
-  queryLocalSql(persistDir, text);
 }
 
 describe("subject domain", { concurrency: false }, () => {
@@ -151,8 +126,8 @@ describe("subject migration", { concurrency: false }, () => {
   test("没有科目时颜色计数是 0", async () => {
     const persistDir = await mkdtemp(path.join(tmpdir(), "workbench-subject-seq-"));
     try {
-      applyMigrations(persistDir);
-      const rows = sql(persistDir, "SELECT next_subject_color_seq AS seq FROM users WHERE id = 'usr_default'");
+      applyLocalMigrations(persistDir);
+      const rows = queryLocalSql(persistDir, "SELECT next_subject_color_seq AS seq FROM users WHERE id = 'usr_default'");
       assert.equal(rows[0].seq, 0);
     } finally {
       await rm(persistDir, { recursive: true, force: true });
@@ -161,22 +136,21 @@ describe("subject migration", { concurrency: false }, () => {
 
   test("三行旧科目按创建时间再按 id 补成 0、1、2，计数变成 3，下一科拿到 3", async () => {
     const persistDir = await mkdtemp(path.join(tmpdir(), "workbench-subject-backfill-"));
-    const previous = process.cwd();
     let worker;
     try {
-      applyMigrations(persistDir);
-      await sqlFile(
+      applyLocalMigrations(persistDir);
+      queryLocalSql(
         persistDir,
         `INSERT INTO review_subjects (user_id, id, name, name_key, color_seq, color, created_at) VALUES
           ('usr_default', 'id_b', '乙', '乙', NULL, NULL, 20),
           ('usr_default', 'id_a', '甲', '甲', NULL, NULL, 10),
           ('usr_default', 'id_c', '丙', '丙', NULL, NULL, 20);`,
       );
-      const source = await readFile(migrationPath, "utf8");
+      const source = await readFile(path.join(migrationsDir, SUBJECTS_MIGRATION), "utf8");
       const backfill = source.split("-- backfill")[1]?.split("-- end backfill")[0];
       assert.equal(typeof backfill, "string");
-      await sqlFile(persistDir, backfill);
-      const rows = sql(
+      queryLocalSql(persistDir, backfill);
+      const rows = queryLocalSql(
         persistDir,
         "SELECT id, color_seq AS seq FROM review_subjects WHERE user_id = 'usr_default' ORDER BY color_seq",
       );
@@ -188,9 +162,8 @@ describe("subject migration", { concurrency: false }, () => {
           ["id_c", 2],
         ],
       );
-      const counter = sql(persistDir, "SELECT next_subject_color_seq AS seq FROM users WHERE id = 'usr_default'");
+      const counter = queryLocalSql(persistDir, "SELECT next_subject_color_seq AS seq FROM users WHERE id = 'usr_default'");
       assert.equal(counter[0].seq, 3);
-      process.chdir(workerDir);
       worker = await startLocalWorker({ persistDir });
       const response = await fetch(`${worker.origin}/api/review/subjects`, {
         method: "POST",
@@ -201,25 +174,19 @@ describe("subject migration", { concurrency: false }, () => {
       assert.equal(response.status, 201, text);
       assert.equal(JSON.parse(text).colorSeq, 3);
     } finally {
-      if (worker) {
-        await worker.stop();
-      }
-      process.chdir(previous);
+      await worker?.stop();
       await rm(persistDir, { recursive: true, force: true });
     }
   });
 
   test("迁移报告记下复习行和复习记录的悬空数，且不改这两张表", async () => {
     const persistDir = await mkdtemp(path.join(tmpdir(), "workbench-subject-dangle-"));
-    // 同目录暂存，避免 persistDir 在 /tmp 时跨盘 rename 报 EXDEV。
-    const held = `${migrationPath}.held`;
-    let moved = false;
+    const olderMigrations = path.join(persistDir, "migrations");
     try {
-      await copyFile(migrationPath, held);
-      moved = true;
-      await unlink(migrationPath);
-      applyMigrations(persistDir);
-      await sqlFile(
+      await cp(migrationsDir, olderMigrations, { recursive: true });
+      await rm(path.join(olderMigrations, SUBJECTS_MIGRATION));
+      applyLocalMigrations(persistDir, olderMigrations);
+      queryLocalSql(
         persistDir,
         `INSERT INTO review_items (
            user_id, id, kind, interval_days, due_on, status, source, subject_id, created_on, trashed_at
@@ -235,13 +202,10 @@ describe("subject migration", { concurrency: false }, () => {
            1, 2, 'learning', '2026-10-27', '2026-10-28', NULL, 'sess_old'
          );`,
       );
-      await copyFile(held, migrationPath);
-      await unlink(held);
-      moved = false;
-      applyMigrations(persistDir);
-      const report = sql(persistDir, "SELECT dangling_items, dangling_logs FROM review_subject_migration_report");
+      applyLocalMigrations(persistDir);
+      const report = queryLocalSql(persistDir, "SELECT dangling_items, dangling_logs FROM review_subject_migration_report");
       assert.deepEqual(report, [{ dangling_items: 2, dangling_logs: 1 }]);
-      const items = sql(
+      const items = queryLocalSql(
         persistDir,
         `SELECT id,
                 CASE WHEN subject_id IS NULL THEN 'sql-null' ELSE subject_id END AS subject_id,
@@ -253,108 +217,57 @@ describe("subject migration", { concurrency: false }, () => {
         { id: "item_b", subject_id: "subj_old", due_on: "2026-11-01", interval_days: 2 },
         { id: "item_empty", subject_id: "sql-null", due_on: "2026-10-28", interval_days: 1 },
       ]);
-      const logs = sql(persistDir, "SELECT id, subject_id FROM review_logs");
+      const logs = queryLocalSql(persistDir, "SELECT id, subject_id FROM review_logs");
       assert.deepEqual(logs, [{ id: "log_old", subject_id: "subj_old" }]);
     } finally {
-      if (moved) {
-        await copyFile(held, migrationPath).catch(() => undefined);
-        await unlink(held).catch(() => undefined);
-      }
       await rm(persistDir, { recursive: true, force: true });
     }
   });
 });
 
 describe("subject api", { concurrency: false }, () => {
-  let persistDir;
-  let worker;
-  let previousDir;
-  let clock = 1_700_000_000_000;
-
-  function stamp(ms) {
-    return { [CLOCK]: String(ms) };
-  }
-
-  async function startWorker() {
-    return startLocalWorker({ persistDir });
-  }
-
-  async function send(user, pathname, options = {}) {
-    const headers = new Headers(options.headers);
-    if (user) {
-      headers.set(HEADER, user);
-    }
-    if (options.body) {
-      headers.set("content-type", "application/json");
-    }
-    const response = await fetch(`${worker.origin}${pathname}`, {
-      method: options.method ?? "GET",
-      headers,
-      body: options.body,
-    });
-    return { status: response.status, text: await response.text() };
-  }
+  let now = 1_700_000_000_000;
 
   async function reset(user) {
     const result = await send(user, "/api/x-workbench-test-review-reset", { method: "POST" });
     assert.equal(result.status, 200, result.text);
   }
 
-  async function createSubject(user, name, ms = clock) {
+  async function createSubject(user, name, ms = now) {
     const result = await send(user, "/api/review/subjects", {
       method: "POST",
-      headers: stamp(ms),
+      headers: clock(ms),
       body: JSON.stringify({ name }),
     });
     assert.equal(result.status, 201, result.text);
-    return body(result);
+    return result.body;
   }
 
   async function listSubjects(user) {
     const result = await send(user, "/api/review/subjects");
     assert.equal(result.status, 200, result.text);
-    return body(result);
+    return result.body;
   }
 
   async function applyLibrary(user, ms) {
-    const result = await send(user, "/api/review/library", { method: "POST", headers: stamp(ms) });
+    const result = await send(user, "/api/review/library", { method: "POST", headers: clock(ms) });
     assert.ok(result.status === 200 || result.status === 201, result.text);
   }
 
   async function createItem(user, ms, fields = {}) {
     const result = await send(user, "/api/review/items", {
       method: "POST",
-      headers: stamp(ms),
+      headers: clock(ms),
       body: JSON.stringify({ kind: "mistake", source: null, subjectId: null, ...fields }),
     });
     assert.equal(result.status, 201, result.text);
-    return body(result);
+    return result.body;
   }
-
-  before(async () => {
-    previousDir = process.cwd();
-    process.chdir(workerDir);
-    persistDir = await mkdtemp(path.join(tmpdir(), "workbench-subject-api-"));
-    applyMigrations(persistDir);
-    worker = await startWorker();
-  });
-
-  after(async () => {
-    if (worker) {
-      await worker.stop();
-    }
-    if (persistDir) {
-      await rm(persistDir, { recursive: true, force: true });
-    }
-    if (previousDir) {
-      process.chdir(previousDir);
-    }
-  });
 
   test("建科目、列表、改名、改色、删除", async () => {
     await reset(USER_A);
-    clock += 1000;
-    const created = await createSubject(USER_A, " 数学 ", clock);
+    now += 1000;
+    const created = await createSubject(USER_A, " 数学 ", now);
     assert.equal(created.name, "数学");
     assert.equal(created.colorSeq, 0);
     assert.deepEqual(created.paint, { mode: "auto", swatch: "brown" });
@@ -365,28 +278,28 @@ describe("subject api", { concurrency: false }, () => {
       body: JSON.stringify({ name: "英语" }),
     });
     assert.equal(renamed.status, 200, renamed.text);
-    assert.equal(body(renamed).name, "英语");
+    assert.equal(renamed.body.name, "英语");
     const colored = await send(USER_A, `/api/review/subjects/${created.id}`, {
       method: "PATCH",
       body: JSON.stringify({ color: "green" }),
     });
     assert.equal(colored.status, 200, colored.text);
-    assert.deepEqual(body(colored).paint, { mode: "manual", swatch: "green" });
+    assert.deepEqual(colored.body.paint, { mode: "manual", swatch: "green" });
     const removed = await send(USER_A, `/api/review/subjects/${created.id}`, { method: "DELETE" });
     assert.equal(removed.status, 200, removed.text);
-    assert.equal(body(removed).movedCount, 0);
+    assert.equal(removed.body.movedCount, 0);
     const listed = await listSubjects(USER_A);
     assert.deepEqual(listed.subjects, []);
   });
 
   test("列表按颜色序号、创建时间、id 排列，并带行数，响应里没有 nameKey", async () => {
     await reset(USER_A);
-    clock += 1000;
-    const first = await createSubject(USER_A, "数学", clock);
-    clock += 1000;
-    const second = await createSubject(USER_A, "英语", clock);
-    await applyLibrary(USER_A, clock);
-    await createItem(USER_A, clock, { subjectId: second.id });
+    now += 1000;
+    const first = await createSubject(USER_A, "数学", now);
+    now += 1000;
+    const second = await createSubject(USER_A, "英语", now);
+    await applyLibrary(USER_A, now);
+    await createItem(USER_A, now, { subjectId: second.id });
     const listed = await listSubjects(USER_A);
     assert.deepEqual(
       listed.subjects.map((item) => item.name),
@@ -403,30 +316,30 @@ describe("subject api", { concurrency: false }, () => {
 
   test("重名建科目返回 409 且下一科序号紧接上一科", async () => {
     await reset(USER_A);
-    clock += 1000;
-    const math = await createSubject(USER_A, "数学", clock);
+    now += 1000;
+    const math = await createSubject(USER_A, "数学", now);
     const again = await send(USER_A, "/api/review/subjects", {
       method: "POST",
-      headers: stamp(clock + 1),
+      headers: clock(now + 1),
       body: JSON.stringify({ name: "数学" }),
     });
     assertError(again, 409, "CONFLICT", "Subject name is taken");
-    const english = await createSubject(USER_A, "英语", clock + 2);
+    const english = await createSubject(USER_A, "英语", now + 2);
     assert.equal(english.colorSeq, math.colorSeq + 1);
   });
 
   test("同时建同一个名字，一个 201 一个 409", async () => {
     await reset(USER_A);
-    clock += 1000;
+    now += 1000;
     const [left, right] = await Promise.all([
       send(USER_A, "/api/review/subjects", {
         method: "POST",
-        headers: stamp(clock),
+        headers: clock(now),
         body: JSON.stringify({ name: "物理" }),
       }),
       send(USER_A, "/api/review/subjects", {
         method: "POST",
-        headers: stamp(clock),
+        headers: clock(now),
         body: JSON.stringify({ name: "物理" }),
       }),
     ]);
@@ -438,26 +351,26 @@ describe("subject api", { concurrency: false }, () => {
 
   test("只改大小写或只改色不返回 409", async () => {
     await reset(USER_A);
-    clock += 1000;
-    const created = await createSubject(USER_A, "Math", clock);
+    now += 1000;
+    const created = await createSubject(USER_A, "Math", now);
     const cased = await send(USER_A, `/api/review/subjects/${created.id}`, {
       method: "PATCH",
       body: JSON.stringify({ name: "math" }),
     });
     assert.equal(cased.status, 200, cased.text);
-    assert.equal(body(cased).name, "math");
+    assert.equal(cased.body.name, "math");
     const colored = await send(USER_A, `/api/review/subjects/${created.id}`, {
       method: "PATCH",
       body: JSON.stringify({ color: "red" }),
     });
     assert.equal(colored.status, 200, colored.text);
-    assert.equal(body(colored).name, "math");
+    assert.equal(colored.body.name, "math");
   });
 
   test("改名修剪后为空返回 name_required", async () => {
     await reset(USER_A);
-    clock += 1000;
-    const created = await createSubject(USER_A, "数学", clock);
+    now += 1000;
+    const created = await createSubject(USER_A, "数学", now);
     const emptied = await send(USER_A, `/api/review/subjects/${created.id}`, {
       method: "PATCH",
       body: JSON.stringify({ name: "   " }),
@@ -467,9 +380,9 @@ describe("subject api", { concurrency: false }, () => {
 
   test("改成同用户另一个科目的名字返回 409", async () => {
     await reset(USER_A);
-    clock += 1000;
-    await createSubject(USER_A, "数学", clock);
-    const english = await createSubject(USER_A, "英语", clock + 1);
+    now += 1000;
+    await createSubject(USER_A, "数学", now);
+    const english = await createSubject(USER_A, "英语", now + 1);
     const collided = await send(USER_A, `/api/review/subjects/${english.id}`, {
       method: "PATCH",
       body: JSON.stringify({ name: "数学" }),
@@ -481,15 +394,15 @@ describe("subject api", { concurrency: false }, () => {
 
   test("六色和灰可以写入，default 和其他值返回 400，缺省颜色表示不改，null 恢复自动", async () => {
     await reset(USER_A);
-    clock += 1000;
-    const created = await createSubject(USER_A, "数学", clock);
+    now += 1000;
+    const created = await createSubject(USER_A, "数学", now);
     for (const color of [...COLOR_KEYS, "gray"]) {
       const painted = await send(USER_A, `/api/review/subjects/${created.id}`, {
         method: "PATCH",
         body: JSON.stringify({ color }),
       });
       assert.equal(painted.status, 200, painted.text);
-      assert.deepEqual(body(painted).paint, { mode: "manual", swatch: color });
+      assert.deepEqual(painted.body.paint, { mode: "manual", swatch: color });
     }
     const invalid = await send(USER_A, `/api/review/subjects/${created.id}`, {
       method: "PATCH",
@@ -506,69 +419,69 @@ describe("subject api", { concurrency: false }, () => {
       body: JSON.stringify({ name: "数学" }),
     });
     assert.equal(kept.status, 200, kept.text);
-    assert.equal(body(kept).paint.swatch, "gray");
+    assert.equal(kept.body.paint.swatch, "gray");
     const restored = await send(USER_A, `/api/review/subjects/${created.id}`, {
       method: "PATCH",
       body: JSON.stringify({ color: null }),
     });
     assert.equal(restored.status, 200, restored.text);
-    assert.deepEqual(body(restored).paint, { mode: "auto", swatch: "brown" });
+    assert.deepEqual(restored.body.paint, { mode: "auto", swatch: "brown" });
   });
 
   test("有复习行时删除返回 409 和 itemCount", async () => {
     await reset(USER_A);
-    clock += 1000;
-    const subject = await createSubject(USER_A, "数学", clock);
-    await applyLibrary(USER_A, clock);
-    const item = await createItem(USER_A, clock, { subjectId: subject.id, source: "一行" });
+    now += 1000;
+    const subject = await createSubject(USER_A, "数学", now);
+    await applyLibrary(USER_A, now);
+    const item = await createItem(USER_A, now, { subjectId: subject.id, source: "一行" });
     const denied = await send(USER_A, `/api/review/subjects/${subject.id}`, { method: "DELETE" });
     assert.equal(denied.status, 409, denied.text);
-    assert.equal(body(denied).itemCount, 1);
-    assert.equal(body(denied).error.code, "subject_has_items");
+    assert.equal(denied.body.itemCount, 1);
+    assert.equal(denied.body.error.code, "subject_has_items");
     const still = await send(USER_A, `/api/review/items/${item.id}`);
     assert.equal(still.status, 200, still.text);
-    assert.equal(body(still).subjectId, subject.id);
+    assert.equal(still.body.subjectId, subject.id);
   });
 
   test("moveTo=none 把行移到不归类再删除，movedCount 等于本次更新行数", async () => {
     await reset(USER_A);
-    clock += 1000;
-    const subject = await createSubject(USER_A, "数学", clock);
-    await applyLibrary(USER_A, clock);
-    const item = await createItem(USER_A, clock, { subjectId: subject.id });
+    now += 1000;
+    const subject = await createSubject(USER_A, "数学", now);
+    await applyLibrary(USER_A, now);
+    const item = await createItem(USER_A, now, { subjectId: subject.id });
     const dueOn = item.dueOn;
     const intervalDays = item.intervalDays;
     const removed = await send(USER_A, `/api/review/subjects/${subject.id}?moveTo=none`, { method: "DELETE" });
     assert.equal(removed.status, 200, removed.text);
-    assert.equal(body(removed).movedCount, 1);
+    assert.equal(removed.body.movedCount, 1);
     const reread = await send(USER_A, `/api/review/items/${item.id}`);
     assert.equal(reread.status, 200, reread.text);
-    assert.equal(body(reread).subjectId, null);
-    assert.equal(body(reread).dueOn, dueOn);
-    assert.equal(body(reread).intervalDays, intervalDays);
-    assert.equal(body(reread).status, "learning");
+    assert.equal(reread.body.subjectId, null);
+    assert.equal(reread.body.dueOn, dueOn);
+    assert.equal(reread.body.intervalDays, intervalDays);
+    assert.equal(reread.body.status, "learning");
   });
 
   test("对话框打开后另一边又加一行，movedCount 多 1", async () => {
     await reset(USER_A);
-    clock += 1000;
-    const subject = await createSubject(USER_A, "数学", clock);
-    await applyLibrary(USER_A, clock);
-    await createItem(USER_A, clock, { subjectId: subject.id });
+    now += 1000;
+    const subject = await createSubject(USER_A, "数学", now);
+    await applyLibrary(USER_A, now);
+    await createItem(USER_A, now, { subjectId: subject.id });
     const opened = await listSubjects(USER_A);
     assert.equal(opened.subjects[0].itemCount, 1);
-    await createItem(USER_A, clock, { subjectId: subject.id });
+    await createItem(USER_A, now, { subjectId: subject.id });
     const removed = await send(USER_A, `/api/review/subjects/${subject.id}?moveTo=none`, { method: "DELETE" });
     assert.equal(removed.status, 200, removed.text);
-    assert.equal(body(removed).movedCount, 2);
+    assert.equal(removed.body.movedCount, 2);
   });
 
   test("另一边先移走，movedCount 为 0 且不报错", async () => {
     await reset(USER_A);
-    clock += 1000;
-    const subject = await createSubject(USER_A, "数学", clock);
-    await applyLibrary(USER_A, clock);
-    const item = await createItem(USER_A, clock, { subjectId: subject.id });
+    now += 1000;
+    const subject = await createSubject(USER_A, "数学", now);
+    await applyLibrary(USER_A, now);
+    const item = await createItem(USER_A, now, { subjectId: subject.id });
     const moved = await send(USER_A, `/api/review/items/${item.id}`, {
       method: "PATCH",
       body: JSON.stringify({ subjectId: null }),
@@ -576,13 +489,13 @@ describe("subject api", { concurrency: false }, () => {
     assert.equal(moved.status, 200, moved.text);
     const removed = await send(USER_A, `/api/review/subjects/${subject.id}?moveTo=none`, { method: "DELETE" });
     assert.equal(removed.status, 200, removed.text);
-    assert.equal(body(removed).movedCount, 0);
+    assert.equal(removed.body.movedCount, 0);
   });
 
   test("再删一次返回 404", async () => {
     await reset(USER_A);
-    clock += 1000;
-    const subject = await createSubject(USER_A, "数学", clock);
+    now += 1000;
+    const subject = await createSubject(USER_A, "数学", now);
     const removed = await send(USER_A, `/api/review/subjects/${subject.id}`, { method: "DELETE" });
     assert.equal(removed.status, 200, removed.text);
     const again = await send(USER_A, `/api/review/subjects/${subject.id}`, { method: "DELETE" });
@@ -591,13 +504,13 @@ describe("subject api", { concurrency: false }, () => {
 
   test("删除后不归类行数、各科行数、到期日、档位不变，复习行还在", async () => {
     await reset(USER_A);
-    clock += 1000;
-    const math = await createSubject(USER_A, "数学", clock);
-    const english = await createSubject(USER_A, "英语", clock + 1);
-    await applyLibrary(USER_A, clock);
-    const kept = await createItem(USER_A, clock, { subjectId: english.id });
-    const moving = await createItem(USER_A, clock, { subjectId: math.id });
-    const bare = await createItem(USER_A, clock, { subjectId: null });
+    now += 1000;
+    const math = await createSubject(USER_A, "数学", now);
+    const english = await createSubject(USER_A, "英语", now + 1);
+    await applyLibrary(USER_A, now);
+    const kept = await createItem(USER_A, now, { subjectId: english.id });
+    const moving = await createItem(USER_A, now, { subjectId: math.id });
+    const bare = await createItem(USER_A, now, { subjectId: null });
     const before = await listSubjects(USER_A);
     assert.equal(before.uncategorizedCount, 1);
     const removed = await send(USER_A, `/api/review/subjects/${math.id}?moveTo=none`, { method: "DELETE" });
@@ -606,9 +519,9 @@ describe("subject api", { concurrency: false }, () => {
     assert.equal(after.uncategorizedCount, 2);
     assert.equal(after.subjects.length, 1);
     assert.equal(after.subjects[0].itemCount, 1);
-    const rereadKept = body(await send(USER_A, `/api/review/items/${kept.id}`));
-    const rereadMoved = body(await send(USER_A, `/api/review/items/${moving.id}`));
-    const rereadBare = body(await send(USER_A, `/api/review/items/${bare.id}`));
+    const { body: rereadKept } = await send(USER_A, `/api/review/items/${kept.id}`);
+    const { body: rereadMoved } = await send(USER_A, `/api/review/items/${moving.id}`);
+    const { body: rereadBare } = await send(USER_A, `/api/review/items/${bare.id}`);
     assert.equal(rereadKept.subjectId, english.id);
     assert.equal(rereadKept.dueOn, kept.dueOn);
     assert.equal(rereadKept.intervalDays, kept.intervalDays);
@@ -621,30 +534,30 @@ describe("subject api", { concurrency: false }, () => {
   test("引用不存在、已删或别人的科目返回 subject_not_found", async () => {
     await reset(USER_A);
     await reset(USER_B);
-    clock += 1000;
-    const subject = await createSubject(USER_A, "数学", clock);
-    const foreign = await createSubject(USER_B, "英语", clock);
-    await applyLibrary(USER_A, clock);
+    now += 1000;
+    const subject = await createSubject(USER_A, "数学", now);
+    const foreign = await createSubject(USER_B, "英语", now);
+    await applyLibrary(USER_A, now);
     const created = await send(USER_A, "/api/review/items", {
       method: "POST",
-      headers: stamp(clock),
+      headers: clock(now),
       body: JSON.stringify({ kind: "mistake", source: null, subjectId: "subj_missing" }),
     });
     assertError(created, 400, "subject_not_found", "Subject was not found");
     await send(USER_A, `/api/review/subjects/${subject.id}`, { method: "DELETE" });
     const deleted = await send(USER_A, "/api/review/items", {
       method: "POST",
-      headers: stamp(clock),
+      headers: clock(now),
       body: JSON.stringify({ kind: "card", source: null, subjectId: subject.id }),
     });
     assertError(deleted, 400, "subject_not_found", "Subject was not found");
     const other = await send(USER_A, "/api/review/items", {
       method: "POST",
-      headers: stamp(clock),
+      headers: clock(now),
       body: JSON.stringify({ kind: "card", source: null, subjectId: foreign.id }),
     });
     assertError(other, 400, "subject_not_found", "Subject was not found");
-    const item = await createItem(USER_A, clock);
+    const item = await createItem(USER_A, now);
     const patched = await send(USER_A, `/api/review/items/${item.id}`, {
       method: "PATCH",
       body: JSON.stringify({ subjectId: foreign.id }),
@@ -655,8 +568,8 @@ describe("subject api", { concurrency: false }, () => {
   test("网址上的科目找不到或属于别人时返回 404", async () => {
     await reset(USER_A);
     await reset(USER_B);
-    clock += 1000;
-    const foreign = await createSubject(USER_B, "英语", clock);
+    now += 1000;
+    const foreign = await createSubject(USER_B, "英语", now);
     const missing = await send(USER_A, "/api/review/subjects/subj_missing");
     assertError(missing, 404, "NOT_FOUND", "Not found");
     const hidden = await send(USER_A, `/api/review/subjects/${foreign.id}`);
@@ -671,10 +584,10 @@ describe("subject api", { concurrency: false }, () => {
   test("悬空行按不归类读出，不返回别人的科目名，行不丢", async () => {
     await reset(USER_A);
     await reset(USER_B);
-    clock += 1000;
-    const secret = await createSubject(USER_B, "机密科目", clock);
-    await applyLibrary(USER_A, clock);
-    const item = await createItem(USER_A, clock, { source: "悬空行" });
+    now += 1000;
+    const secret = await createSubject(USER_B, "机密科目", now);
+    await applyLibrary(USER_A, now);
+    const item = await createItem(USER_A, now, { source: "悬空行" });
     const dangled = await send(USER_A, "/api/x-workbench-test-review-dangle", {
       method: "POST",
       body: JSON.stringify({ itemId: item.id, subjectId: secret.id }),
@@ -682,11 +595,11 @@ describe("subject api", { concurrency: false }, () => {
     assert.equal(dangled.status, 200, dangled.text);
     const reread = await send(USER_A, `/api/review/items/${item.id}`);
     assert.equal(reread.status, 200, reread.text);
-    assert.equal(body(reread).id, item.id);
-    assert.equal(JSON.stringify(body(reread)).includes("机密科目"), false);
+    assert.equal(reread.body.id, item.id);
+    assert.equal(JSON.stringify(reread.body).includes("机密科目"), false);
     const filtered = await send(USER_A, "/api/review/items?subject=none");
     assert.equal(filtered.status, 200, filtered.text);
-    assert.equal(body(filtered).items.some((row) => row.id === item.id), true);
+    assert.equal(filtered.body.items.some((row) => row.id === item.id), true);
     const listed = await listSubjects(USER_A);
     assert.equal(listed.uncategorizedCount, 1);
     assert.equal(JSON.stringify(listed).includes("机密科目"), false);
@@ -695,12 +608,12 @@ describe("subject api", { concurrency: false }, () => {
   test("切换用户后科目列表不变，科目写入落在自己的用户上", async () => {
     await reset(USER_A);
     await reset(USER_B);
-    clock += 1000;
-    await applyLibrary(USER_A, clock);
-    const subject = await createSubject(USER_A, "数学", clock);
+    now += 1000;
+    await applyLibrary(USER_A, now);
+    const subject = await createSubject(USER_A, "数学", now);
     const patched = await send(USER_A, "/api/review/library", {
       method: "PATCH",
-      headers: stamp(clock),
+      headers: clock(now),
       body: JSON.stringify({ dailyCap: 12 }),
     });
     assert.equal(patched.status, 200, patched.text);
@@ -708,7 +621,7 @@ describe("subject api", { concurrency: false }, () => {
     assert.deepEqual(mine.subjects.map((item) => item.id), [subject.id]);
     const theirs = await listSubjects(USER_B);
     assert.deepEqual(theirs.subjects, []);
-    const copied = await createSubject(USER_B, "数学", clock);
+    const copied = await createSubject(USER_B, "数学", now);
     assert.notEqual(copied.id, subject.id);
     const still = await listSubjects(USER_A);
     assert.deepEqual(still.subjects.map((item) => item.name), ["数学"]);
@@ -722,7 +635,7 @@ describe("subject api", { concurrency: false }, () => {
       body: JSON.stringify({ goal_name: "初试", goal_on: "2027-12-20" }),
     });
     assert.equal(saved.status, 200, saved.text);
-    assert.deepEqual(body(saved).goal, { name: "初试", on: "2027-12-20" });
+    assert.deepEqual(saved.body.goal, { name: "初试", on: "2027-12-20" });
     const onlyDate = await send(USER_A, "/api/settings/goal", {
       method: "PUT",
       body: JSON.stringify({ goal_on: "2027-12-20" }),
@@ -744,7 +657,7 @@ describe("subject api", { concurrency: false }, () => {
     });
     assertError(spaces, 400, "goal_incomplete", "Goal needs both fields");
     const reread = await send(USER_A, "/api/settings/goal");
-    assert.deepEqual(body(reread).goal, { name: "初试", on: "2027-12-20" });
+    assert.deepEqual(reread.body.goal, { name: "初试", on: "2027-12-20" });
   });
 
   test("两项空串清空", async () => {
@@ -758,7 +671,7 @@ describe("subject api", { concurrency: false }, () => {
       body: JSON.stringify({ goal_name: "", goal_on: "" }),
     });
     assert.equal(cleared.status, 200, cleared.text);
-    assert.equal(body(cleared).goal, null);
+    assert.equal(cleared.body.goal, null);
   });
 
   test("非法格式和 2026-02-30 返回 goal_date_invalid，缺字段加坏日期仍是 goal_incomplete", async () => {
@@ -787,7 +700,7 @@ describe("subject api", { concurrency: false }, () => {
       body: JSON.stringify({ goal_name: "  初试  ", goal_on: "1999-12-31" }),
     });
     assert.equal(past.status, 200, past.text);
-    assert.deepEqual(body(past).goal, { name: "初试", on: "1999-12-31" });
+    assert.deepEqual(past.body.goal, { name: "初试", on: "1999-12-31" });
     const controls = await send(USER_A, "/api/settings/goal", {
       method: "PUT",
       body: JSON.stringify({ goal_name: "初\n试", goal_on: "2027-01-01" }),
@@ -799,7 +712,7 @@ describe("subject api", { concurrency: false }, () => {
     });
     assertError(long, 400, "name_too_long", "Name is too long");
     const reread = await send(USER_A, "/api/settings/goal");
-    assert.deepEqual(body(reread).goal, { name: "初试", on: "1999-12-31" });
+    assert.deepEqual(reread.body.goal, { name: "初试", on: "1999-12-31" });
   });
 
   test("DELETE /api/settings/goal 返回 404，目标日期仍在", async () => {
@@ -811,6 +724,6 @@ describe("subject api", { concurrency: false }, () => {
     const removed = await send(USER_A, "/api/settings/goal", { method: "DELETE" });
     assertError(removed, 404, "NOT_FOUND", "Not found");
     const reread = await send(USER_A, "/api/settings/goal");
-    assert.deepEqual(body(reread).goal, { name: "初试", on: "2027-12-20" });
+    assert.deepEqual(reread.body.goal, { name: "初试", on: "2027-12-20" });
   });
 });

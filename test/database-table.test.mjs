@@ -1,120 +1,11 @@
 import assert from "node:assert/strict";
-import { rm, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import path from "node:path";
-import { after, before, test } from "node:test";
-import { launchBrowser } from "../scripts/browser.mjs";
-import { startLocalWorker } from "../scripts/local-worker.mjs";
-import { createTestArtifactsDir, shouldKeepTestArtifacts } from "../scripts/test-helpers.mjs";
+import { test } from "node:test";
+import { openUi } from "./helpers/ui-suite.mjs";
+import { until } from "./helpers/wait.mjs";
 
-const artifactsDir = createTestArtifactsDir("database-table");
-
-let server;
-let browser;
-
-async function until(check, message, ms = 12000) {
-  const deadline = performance.now() + ms;
-  let last = null;
-  while (performance.now() < deadline) {
-    try {
-      if (await check()) {
-        return;
-      }
-    } catch (error) {
-      last = error;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 40));
-  }
-  throw new Error(last ? `${message}: ${last}` : message);
-}
-
-async function api(path, options = {}) {
-  const response = await fetch(`${server.origin}${path}`, {
-    ...options,
-    headers: { "content-type": "application/json", ...(options.headers ?? {}) },
-  });
-  const text = await response.text();
-  let body = null;
-  if (text) {
-    body = JSON.parse(text);
-  }
-  return { status: response.status, text, body };
-}
-
-async function createPage(title) {
-  const result = await api("/api/pages", {
-    method: "POST",
-    body: JSON.stringify({ title, icon: null, parentId: null }),
-  });
-  assert.equal(result.status, 201, result.text);
-  return result.body;
-}
-
-async function createDatabase(pageId, placement) {
-  const result = await api("/api/databases", {
-    method: "POST",
-    body: JSON.stringify({ pageId, placement }),
-  });
-  assert.equal(result.status, 201, result.text);
-  return result.body;
-}
-
-async function addProperty(databaseId, input) {
-  const result = await api(`/api/databases/${databaseId}/properties`, {
-    method: "POST",
-    body: JSON.stringify(input),
-  });
-  assert.equal(result.status, 201, result.text);
-  return result.body;
-}
-
-async function addRow(databaseId, title) {
-  const result = await api(`/api/databases/${databaseId}/rows`, {
-    method: "POST",
-    body: JSON.stringify({ title }),
-  });
-  assert.equal(result.status, 201, result.text);
-  return result.body;
-}
-
-async function writeCell(databaseId, pageId, propertyId, value) {
-  const result = await api(`/api/databases/${databaseId}/rows/${pageId}/cells`, {
-    method: "PUT",
-    body: JSON.stringify({ propertyId, value }),
-  });
-  assert.equal(result.status, 200, result.text);
-  return result.body;
-}
-
-async function putBlocks(pageId, upserts) {
-  const result = await api(`/api/pages/${pageId}/blocks`, {
-    method: "PUT",
-    body: JSON.stringify({ upserts, deletes: [] }),
-  });
-  assert.equal(result.status, 200, result.text);
-  return result.body;
-}
-
-async function getBlocks(pageId) {
-  const result = await api(`/api/pages/${pageId}/blocks?pageSize=50`);
-  assert.equal(result.status, 200, result.text);
-  return result.body.blocks;
-}
-
-async function openLibrary(page, id) {
-  await page.goto(`${server.origin}/#/library/${encodeURIComponent(id)}`);
-  await page.locator("main").waitFor();
-}
-
-before(async () => {
-  server = await startLocalWorker();
-  browser = await launchBrowser();
-});
-
-after(async () => {
-  await browser?.close();
-  await server?.stop();
-  if (!shouldKeepTestArtifacts()) await rm(artifactsDir, { recursive: true, force: true });
-});
+const { server, browser, shotDir, api, openDatabasePage, createPage, createDatabase, addProperty, addRow, writeCell, getBlocks, putBlocks } = await openUi("database-table");
 
 test("资料列表的主按钮仍是新建页面", async () => {
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
@@ -134,7 +25,7 @@ test("空页变成数据库后能加列写格子，刷新后还在", async () =>
   const created = await createPage("整页表");
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   try {
-    await openLibrary(page, created.id);
+    await openDatabasePage(page, created.id);
     await page.getByRole("button", { name: "变成数据库", exact: true }).click();
     await page.locator(".db-scroll, .note").first().waitFor();
     await page.getByRole("button", { name: "新建", exact: true }).waitFor();
@@ -212,7 +103,7 @@ test("筛选和排序保存后，刷新菜单条件和行顺序还在", async ()
   await writeCell(database.id, low.id, number.id, 3);
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   try {
-    await openLibrary(page, created.id);
+    await openDatabasePage(page, created.id);
     await page.getByRole("link", { name: "甲", exact: true }).waitFor();
     await page.getByRole("button", { name: "筛选", exact: true }).click();
     await page.getByRole("menuitem", { name: "数字", exact: true }).click();
@@ -249,7 +140,7 @@ test("新建一行后能打开编辑器，返回表格回到原页", async () =>
   await createDatabase(created.id, "page");
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   try {
-    await openLibrary(page, created.id);
+    await openDatabasePage(page, created.id);
     await page.getByRole("button", { name: "新建", exact: true }).click();
     await page.getByRole("link", { name: "无标题", exact: true }).click();
     await page.locator(".bn-editor").waitFor();
@@ -266,7 +157,7 @@ test("斜杠插入内联数据库，刷新后表格还在并能新建一行", as
   const created = await createPage("内联页");
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   try {
-    await openLibrary(page, created.id);
+    await openDatabasePage(page, created.id);
     await page.locator(".bn-editor").click();
     await page.keyboard.type("/数据库");
     await page.locator(".bn-suggestion-menu, .bn-ak-menu").getByText("数据库", { exact: true }).click();
@@ -308,7 +199,7 @@ test("页面没保存时再试一次不会再建一个数据库", async () => {
     await route.continue();
   });
   try {
-    await openLibrary(page, created.id);
+    await openDatabasePage(page, created.id);
     await page.locator(".bn-editor").click();
     await page.keyboard.type("/数据库");
     await page.locator(".bn-suggestion-menu, .bn-ak-menu").getByText("数据库", { exact: true }).click();
@@ -343,7 +234,7 @@ test("已经保存的内联数据库块打开后是表格", async () => {
   ]);
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   try {
-    await openLibrary(page, created.id);
+    await openDatabasePage(page, created.id);
     await page.locator(".db-scroll").waitFor();
     assert.equal(await page.getByRole("alert").filter({ hasText: "这一页有一块读不出来" }).count(), 0);
     assert.equal(await page.getByRole("button", { name: "变成数据库" }).count(), 0);
@@ -370,7 +261,7 @@ test("删除内联数据库块后行在垃圾箱，宿主页还在", async () =>
   ]);
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   try {
-    await openLibrary(page, created.id);
+    await openDatabasePage(page, created.id);
     await page.getByRole("link", { name: "要丢掉", exact: true }).waitFor();
     await page.locator(".db-embed").hover();
     await page.getByRole("button", { name: "打开菜单" }).click();
@@ -419,7 +310,7 @@ test("筛选藏起的行，删掉内联数据库块后也在垃圾箱", async ()
   ]);
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   try {
-    await openLibrary(page, created.id);
+    await openDatabasePage(page, created.id);
     await page.getByRole("link", { name: "看得到", exact: true }).waitFor();
     assert.equal(await page.getByRole("link", { name: "看不到", exact: true }).count(), 0);
     await page.locator(".db-embed").hover();
@@ -447,7 +338,7 @@ test("一千行滚动时页面上的行不超过 40，单帧间隔不超过 100 
   }
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   try {
-    await openLibrary(page, created.id);
+    await openDatabasePage(page, created.id);
     await page.locator(".db-scroll").getByRole("link", { name: /^行 \d{4}$/ }).first().waitFor();
     const stats = await page.evaluate(async () => {
       const scroller = document.querySelector(".db-scroll");
@@ -488,7 +379,7 @@ test("一千行滚动时页面上的行不超过 40，单帧间隔不超过 100 
         rowCount: scroller.dataset.rowCount ?? "",
       };
     });
-    await writeFile(path.join(artifactsDir, "db-scroll.json"), JSON.stringify(stats));
+    await writeFile(path.join(shotDir, "db-scroll.json"), JSON.stringify(stats));
     assert.equal(stats.rowCount, "1000", JSON.stringify(stats));
     assert.equal(stats.domRows <= 40, true, JSON.stringify(stats));
     assert.equal(stats.domRows > 0, true, JSON.stringify(stats));
@@ -516,7 +407,7 @@ test("行删除能用键盘和鼠标完成，表头不显示删除", async () =>
   await writeCell(database.id, second.id, note.id, "右边");
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   try {
-    await openLibrary(page, created.id);
+    await openDatabasePage(page, created.id);
     await page.getByRole("link", { name: "甲", exact: true }).waitFor();
     await page.getByRole("link", { name: "乙", exact: true }).waitFor();
     const headers = (await page.getByRole("columnheader").allInnerTexts()).map((text) => text.replace(/\s+/g, " ").trim());
@@ -606,7 +497,7 @@ test("状态徽标不撑高行，过长表头停在本列里", async () => {
   await writeCell(database.id, plain.id, note.id, "普通");
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   try {
-    await openLibrary(page, created.id);
+    await openDatabasePage(page, created.id);
     await page.getByRole("link", { name: "甲", exact: true }).waitFor();
     await page.locator(".db-badge", { hasText: "待办" }).waitFor();
     const metrics = await page.evaluate(() => {
@@ -653,7 +544,7 @@ test("排序标签上移下移后，当前和刷新后的行顺序都变", async
   await writeCell(database.id, yi.id, date.id, "2026-06-01");
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   try {
-    await openLibrary(page, created.id);
+    await openDatabasePage(page, created.id);
     await page.getByRole("link", { name: "甲", exact: true }).waitFor();
     async function names() {
       return (await page.locator(".db-name").allTextContents()).map((item) => item.trim()).slice(0, 2);
@@ -699,7 +590,7 @@ test("筛选值弹层按回车也会添加条件", async () => {
   await addRow(database.id, "甲");
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   try {
-    await openLibrary(page, created.id);
+    await openDatabasePage(page, created.id);
     await page.getByRole("link", { name: "甲", exact: true }).waitFor();
     await page.getByRole("button", { name: "筛选", exact: true }).click();
     await page.getByRole("menuitem", { name: "数字", exact: true }).click();
@@ -729,7 +620,7 @@ test("数字和日期的表头与首格靠同一侧", async () => {
   await writeCell(database.id, row.id, date.id, "2026-10-24");
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   try {
-    await openLibrary(page, created.id);
+    await openDatabasePage(page, created.id);
     await page.getByRole("button", { name: "题量 甲" }).waitFor();
     async function side(locator) {
       return locator.evaluate((element) => {
@@ -769,7 +660,7 @@ test("公式布尔值在表格里写成是或否，而且不能点进编辑", as
   await addRow(database.id, "布尔行");
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   try {
-    await openLibrary(page, created.id);
+    await openDatabasePage(page, created.id);
     await page.getByRole("button", { name: "成立", exact: true }).waitFor();
     const row = page.locator("tr", { has: page.getByRole("link", { name: "布尔行", exact: true }) });
     await until(async () => (await row.locator(".db-read").allInnerTexts()).join(",") === "是,否", "formula booleans");

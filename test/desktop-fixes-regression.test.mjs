@@ -1,25 +1,19 @@
-import { openWritableVocabTab, verifyFixture } from "../scripts/kaoyan-test.mjs";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { register } from "node:module";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { launchDesktopSession, resolveKaoyanRepo, resolvePythonBin } from "../scripts/desktop-session.mjs";
+import { launchDesktopSession } from "../scripts/desktop-session.mjs";
 import { textPdf } from "../scripts/pdf-text-fixture.mjs";
 import { realTmpdir } from "../scripts/test-helpers.mjs";
+import { until } from "./helpers/wait.mjs";
+import {
+  bindKaoyan, BRIDGE_PY, copySkills, KAOYAN_REPO, openWritableVocabTab, REAL_PYTHON_EXE, seedKaoyanWorkspace, verifyFixture,
+} from "./helpers/kaoyan.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const KAOYAN_REPO = resolveKaoyanRepo();
-const PYTHON_BIN = resolvePythonBin();
-const REAL_PYTHON_EXE = execFileSync(PYTHON_BIN, ["-B", "-c", "import sys; print(sys.executable)"], {
-  encoding: "utf8",
-  env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1", PYTHONUTF8: "1" },
-}).trim();
-const BRIDGE_PY = path.join(root, "apps", "desktop", "src", "kaoyan-bridge.py");
-const PY_ENV = { PYTHONDONTWRITEBYTECODE: "1", PYTHONUTF8: "1" };
 
 register(pathToFileURL(path.join(root, "scripts", "load-ts.mjs")));
 
@@ -38,53 +32,6 @@ const { readWindowState, sanitizeWindowBounds, writeWindowState } = await import
 );
 const { openLocalRuntime } = await import(pathToFileURL(path.join(root, "packages", "local-runtime", "src", "index.ts")).href);
 
-async function until(check, message, ms = 15000) {
-  const deadline = performance.now() + ms;
-  let last = null;
-  while (performance.now() < deadline) {
-    try {
-      if (await check()) return;
-    } catch (error) {
-      last = error;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
-  throw new Error(last ? `${message}: ${last}` : message);
-}
-
-async function seedWorkspace(ws, enabled = ["math", "vocab", "reading", "writing", "politics", "major"]) {
-  await mkdir(ws, { recursive: true });
-  execFileSync(
-    PYTHON_BIN,
-    [
-      "-B",
-      "-c",
-      [
-        "import sys, json",
-        "sys.path.insert(0, sys.argv[1])",
-        "import test_dashboard as t",
-        "from pathlib import Path",
-        "ws = Path(sys.argv[2])",
-        "t.seed_full_workspace(ws)",
-        "p = ws / 'profile.json'",
-        "d = json.loads(p.read_text(encoding='utf-8'))",
-        "d['enabled_subjects'] = json.loads(sys.argv[3])",
-        "p.write_text(json.dumps(d, ensure_ascii=False, indent=2) + '\\n', encoding='utf-8')",
-        "s = ws / 'data' / 'major' / 'recite-store.json'",
-        "m = json.loads(s.read_text(encoding='utf-8'))",
-        "m.setdefault('batches', {})",
-        "s.write_text(json.dumps(m, ensure_ascii=False), encoding='utf-8')",
-      ].join("\n"),
-      path.join(KAOYAN_REPO, "skills", "kaoyan-dashboard", "scripts"),
-      ws,
-      JSON.stringify(enabled),
-    ],
-    { env: { ...process.env, ...PY_ENV }, cwd: path.dirname(ws), encoding: "utf8" },
-  );
-  await rm(path.join(ws, "data", "vocab", ".grade-pending"), { recursive: true, force: true });
-  return { workspace: ws, profilePath: path.join(ws, "profile.json") };
-}
-
 test("Batch-1 Python 修复：拒绝 .bat/.cmd、不缓存失败结果、WindowsApps 别名可达、major-feedback plan_id 校验", async () => {
   const tmp = await mkdtemp(path.join(realTmpdir(), "workbench-fix-py-"));
   try {
@@ -101,7 +48,7 @@ test("Batch-1 Python 修复：拒绝 .bat/.cmd、不缓存失败结果、Windows
     assert.match(batLaunch.message, /\.bat|\.cmd|批处理/);
 
     if (process.platform === "win32") {
-      const ws = await seedWorkspace(path.join(tmp, "ws"));
+      const ws = await seedKaoyanWorkspace(path.join(tmp, "ws"));
       const dataDir = path.join(tmp, "data");
       await mkdir(dataDir, { recursive: true });
       const store = new KaoyanConfigStore();
@@ -168,14 +115,10 @@ test("Batch-2 桥接 knownHash 缓存：未变化返回 unchanged 跳过整包�
   const tmp = await mkdtemp(path.join(realTmpdir(), "workbench-fix-hash-"));
   const services = [];
   try {
-    const ws = await seedWorkspace(path.join(tmp, "ws"));
+    const ws = await seedKaoyanWorkspace(path.join(tmp, "ws"));
     const dataDir = path.join(tmp, "data");
     await mkdir(dataDir, { recursive: true });
-    await writeFile(
-      path.join(dataDir, "kaoyan-config.json"),
-      JSON.stringify({ profilePath: ws.profilePath, skillsRoot: KAOYAN_REPO }),
-      "utf8",
-    );
+    await bindKaoyan(dataDir, { profilePath: ws.profilePath });
     const config = new KaoyanConfigStore();
     const service = new KaoyanService({ config, createBridge: () => new KaoyanBridge({ scriptPath: BRIDGE_PY }) });
     services.push(service);
@@ -461,9 +404,9 @@ test("Batch-2 舱 2 M3 写回体验修复：vocab 错因+repair 修复轮、majo
   const tmp = await mkdtemp(path.join(realTmpdir(), "workbench-fix-m3ui-"));
   const sessions = [];
   try {
-    const ws = await seedWorkspace(path.join(tmp, "ws"));
+    const ws = await seedKaoyanWorkspace(path.join(tmp, "ws"));
     const skillsCopy = path.join(tmp, "kaoyan-skills-copy");
-    await cp(KAOYAN_REPO, skillsCopy, { recursive: true });
+    await copySkills(skillsCopy);
 
     const readingCsv = path.join(ws.workspace, "data", "reading", "errors.csv");
     const readingRaw = await readFile(readingCsv, "utf8");
@@ -479,11 +422,7 @@ test("Batch-2 舱 2 M3 写回体验修复：vocab 错因+repair 修复轮、majo
     const userDir = path.join(tmp, "user");
     await mkdir(userDir, { recursive: true });
     await writeFile(path.join(userDir, "desktop-settings.json"), JSON.stringify({ dataDir: userDir }, null, 2) + "\n", "utf8");
-    await writeFile(
-      path.join(userDir, "kaoyan-config.json"),
-      JSON.stringify({ profilePath: ws.profilePath, skillsRoot: skillsCopy }, null, 2) + "\n",
-      "utf8",
-    );
+    await bindKaoyan(userDir, { profilePath: ws.profilePath, skillsRoot: skillsCopy });
 
     const session = await launchDesktopSession({ userDataDir: userDir });
     sessions.push(session);

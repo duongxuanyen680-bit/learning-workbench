@@ -1,74 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdir, rm } from "node:fs/promises";
 import path from "node:path";
-import { after, before, describe, test } from "node:test";
-import { launchBrowser } from "../scripts/browser.mjs";
-import { startLocalWorker } from "../scripts/local-worker.mjs";
-import { createTestArtifactsDir, shouldKeepTestArtifacts } from "../scripts/test-helpers.mjs";
+import { describe, test } from "node:test";
+import { paragraph } from "./helpers/records.mjs";
+import { noHorizontalScroll, openPageMenu, openUi, sideSettled } from "./helpers/ui-suite.mjs";
+import { until } from "./helpers/wait.mjs";
 
-const shotDir = createTestArtifactsDir("insert-template-ui");
-
-let server;
-let browser;
-
-async function until(check, message, ms = 10000) {
-  const deadline = performance.now() + ms;
-  let last = null;
-  while (performance.now() < deadline) {
-    try {
-      if (await check()) {
-        return;
-      }
-    } catch (error) {
-      last = error;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 40));
-  }
-  throw new Error(last ? `${message}: ${last}` : message);
-}
-
-async function api(pathname, options = {}) {
-  const response = await fetch(`${server.origin}${pathname}`, {
-    ...options,
-    headers: { "content-type": "application/json", ...(options.headers ?? {}) },
-  });
-  const text = await response.text();
-  let body = null;
-  if (text) {
-    body = JSON.parse(text);
-  }
-  return { status: response.status, text, body };
-}
-
-async function createPage(title) {
-  const result = await api("/api/pages", {
-    method: "POST",
-    body: JSON.stringify({ title, icon: null, parentId: null }),
-  });
-  assert.equal(result.status, 201, result.text);
-  return result.body;
-}
-
-async function putBlocks(pageId, upserts) {
-  const result = await api(`/api/pages/${pageId}/blocks`, {
-    method: "PUT",
-    body: JSON.stringify({ upserts, deletes: [] }),
-  });
-  assert.equal(result.status, 200, result.text);
-  return result.body.blocks;
-}
-
-function paragraph(id, sortKey, value) {
-  return {
-    id,
-    parentBlockId: null,
-    sortKey,
-    type: "paragraph",
-    props: {},
-    content: [{ type: "text", text: value, styles: {} }],
-    baseVersion: null,
-  };
-}
+const { browser, shotDir, api, openPage, createPage, putBlocks } = await openUi("insert-template-ui");
 
 async function createTemplate(title, text, id) {
   const created = await api("/api/templates", {
@@ -78,18 +15,6 @@ async function createTemplate(title, text, id) {
   assert.equal(created.status, 201, created.text);
   await putBlocks(created.body.pageId, [paragraph(id, "a0", text)]);
   return created.body;
-}
-
-async function openPage(page, id) {
-  await page.goto(`${server.origin}/#/library/${encodeURIComponent(id)}`);
-  await page.locator("main .bn-editor").waitFor();
-}
-
-async function openPageMenu(page) {
-  await page.locator("main").getByRole("textbox", { name: "页面标题", exact: true }).focus();
-  await page.keyboard.press("Shift+Tab");
-  await page.keyboard.press("Enter");
-  await page.getByLabel("搜索操作").waitFor();
 }
 
 async function openInsertMenu(page) {
@@ -105,18 +30,6 @@ async function openInsertMenu(page) {
   return menu;
 }
 
-async function sideSettled(page) {
-  await until(
-    async () => page.locator("nav.side").evaluate((node) => getComputedStyle(node).visibility === "hidden"),
-    "窄屏侧栏收起",
-  );
-}
-
-async function noHorizontalScroll(page) {
-  const fits = await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1);
-  assert.equal(fits, true);
-}
-
 async function blockTexts(pageId) {
   const result = await api(`/api/pages/${pageId}/blocks?pageSize=50`);
   assert.equal(result.status, 200, result.text);
@@ -125,18 +38,6 @@ async function blockTexts(pageId) {
     .sort((left, right) => (left.sortKey < right.sortKey ? -1 : left.sortKey > right.sortKey ? 1 : left.id < right.id ? -1 : 1))
     .map((item) => JSON.stringify(item.content));
 }
-
-before(async () => {
-  server = await startLocalWorker();
-  browser = await launchBrowser();
-  await mkdir(shotDir, { recursive: true });
-});
-
-after(async () => {
-  await browser?.close();
-  await server?.stop();
-  if (!shouldKeepTestArtifacts()) await rm(shotDir, { recursive: true, force: true });
-});
 
 describe("插入模板界面", { concurrency: false }, () => {
   test("还没有模板时菜单写明插入模板", async () => {

@@ -1,31 +1,14 @@
 import assert from "node:assert/strict";
-import { after, before, test } from "node:test";
-import { launchBrowser } from "../scripts/browser.mjs";
-import { startLocalWorker } from "../scripts/local-worker.mjs";
+import { test } from "node:test";
+import { clock, USER_A, USER_HEADER } from "./helpers/records.mjs";
+import { openUi } from "./helpers/ui-suite.mjs";
+import { until } from "./helpers/wait.mjs";
 
-const HEADER = { "content-type": "application/json", "x-workbench-test-user": "usr_test_a" };
-const CLOCK = "x-workbench-test-now";
+const { server, browser, api } = await openUi("subjects-ui", { user: USER_A });
 
-let server;
-let browser;
-
-async function until(check, message) {
-  const deadline = performance.now() + 10000;
-  while (performance.now() < deadline) {
-    if (await check()) {
-      return;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 40));
-  }
-  throw new Error(message);
-}
-
-async function api(pathname, options = {}) {
-  const headers = { ...HEADER, ...(options.headers ?? {}) };
-  const response = await fetch(`${server.origin}${pathname}`, { ...options, headers });
-  const text = await response.text();
-  const parsed = text === "" ? null : JSON.parse(text);
-  return { status: response.status, body: parsed, text };
+/** 以 USER_A 的身份打开的浏览器页面。 */
+function newPage(options = {}) {
+  return browser.newPage({ ...options, extraHTTPHeaders: { [USER_HEADER]: USER_A } });
 }
 
 async function reset() {
@@ -36,7 +19,7 @@ async function reset() {
 async function createSubject(name) {
   const result = await api("/api/review/subjects", {
     method: "POST",
-    headers: { [CLOCK]: "1700000000000" },
+    headers: clock(1700000000000),
     body: JSON.stringify({ name }),
   });
   assert.equal(result.status, 201, result.text);
@@ -46,33 +29,12 @@ async function createSubject(name) {
 async function createItem(fields) {
   const result = await api("/api/review/items", {
     method: "POST",
-    headers: { [CLOCK]: "1700000000000" },
+    headers: clock(1700000000000),
     body: JSON.stringify({ kind: "mistake", source: null, subjectId: null, ...fields }),
   });
   assert.equal(result.status, 201, result.text);
   return result.body;
 }
-
-before(async () => {
-  server = await startLocalWorker();
-  const launched = await launchBrowser();
-  browser = {
-    newPage(options = {}) {
-      return launched.newPage({
-        ...options,
-        extraHTTPHeaders: { "x-workbench-test-user": "usr_test_a", ...(options.extraHTTPHeaders ?? {}) },
-      });
-    },
-    close() {
-      return launched.close();
-    },
-  };
-});
-
-after(async () => {
-  await browser?.close();
-  await server?.stop();
-});
 
 async function writeField(locator, value) {
   await locator.evaluate((element, next) => {
@@ -86,7 +48,7 @@ async function writeField(locator, value) {
 
 test("不归类固定在顶部且不能改，点进去筛出一条空科目和一条悬空科目", async () => {
   await reset();
-  await api("/api/review/library", { method: "POST", headers: { [CLOCK]: "1700000000000" } });
+  await api("/api/review/library", { method: "POST", headers: clock(1700000000000) });
   const subject = await createSubject("数学");
   const empty = await createItem({ source: "空行", subjectId: null });
   const dangling = await createItem({ source: "悬空行", subjectId: subject.id });
@@ -95,7 +57,7 @@ test("不归类固定在顶部且不能改，点进去筛出一条空科目和�
     body: JSON.stringify({ itemId: dangling.id, subjectId: "subj_missing" }),
   });
   assert.equal(planted.status, 200, planted.text);
-  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  const page = await newPage({ viewport: { width: 1280, height: 800 } });
   await page.goto(`${server.origin}/#/subjects`);
   await until(() => page.getByRole("heading", { level: 1, name: "科目", exact: true }).isVisible(), "subjects");
   const entry = page.getByRole("link", { name: "不归类（2 条）" });
@@ -112,7 +74,7 @@ test("不归类固定在顶部且不能改，点进去筛出一条空科目和�
 test("改色菜单里恢复自动和灰色看得出不同", async () => {
   await reset();
   await createSubject("数学");
-  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  const page = await newPage({ viewport: { width: 1280, height: 800 } });
   await page.goto(`${server.origin}/#/subjects`);
   await until(() => page.getByRole("button", { name: "改色" }).isVisible(), "color");
   await page.getByRole("button", { name: "改色" }).click();
@@ -134,7 +96,7 @@ test("改色菜单里恢复自动和灰色看得出不同", async () => {
 
 test("粘贴带换行的名字会显示控制字符提示", async () => {
   await reset();
-  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  const page = await newPage({ viewport: { width: 1280, height: 800 } });
   await page.goto(`${server.origin}/#/subjects`);
   await until(() => page.getByLabel("科目名称").isVisible(), "name");
   await writeField(page.getByLabel("科目名称"), "甲\n乙");
@@ -148,7 +110,7 @@ test("粘贴带换行的名字会显示控制字符提示", async () => {
 test("科目库页面不出现数据库和序号", async () => {
   await reset();
   await createSubject("数学");
-  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  const page = await newPage({ viewport: { width: 1280, height: 800 } });
   await page.goto(`${server.origin}/#/subjects`);
   await until(() => page.getByRole("heading", { level: 1, name: "科目", exact: true }).isVisible(), "subjects");
   await until(() => page.getByText("数学", { exact: true }).isVisible(), "row");
@@ -160,10 +122,10 @@ test("科目库页面不出现数据库和序号", async () => {
 
 test("有复习行时对话框写明移到不归类且到期日和档位不变，删后提示用 movedCount", async () => {
   await reset();
-  await api("/api/review/library", { method: "POST", headers: { [CLOCK]: "1700000000000" } });
+  await api("/api/review/library", { method: "POST", headers: clock(1700000000000) });
   const subject = await createSubject("数学");
   await createItem({ subjectId: subject.id, source: "一行" });
-  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  const page = await newPage({ viewport: { width: 1280, height: 800 } });
   await page.goto(`${server.origin}/#/subjects`);
   await until(() => page.getByRole("button", { name: "删除" }).isVisible(), "delete");
   await page.getByRole("button", { name: "删除" }).click();
@@ -181,10 +143,10 @@ test("有复习行时对话框写明移到不归类且到期日和档位不变�
 
 test("没有行被移动时提示科目已删除且没有需要移动的复习行", async () => {
   await reset();
-  await api("/api/review/library", { method: "POST", headers: { [CLOCK]: "1700000000000" } });
+  await api("/api/review/library", { method: "POST", headers: clock(1700000000000) });
   const subject = await createSubject("数学");
   const item = await createItem({ subjectId: subject.id, source: "一行" });
-  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  const page = await newPage({ viewport: { width: 1280, height: 800 } });
   await page.goto(`${server.origin}/#/subjects`);
   await until(() => page.getByRole("button", { name: "删除" }).isVisible(), "delete");
   await page.getByRole("button", { name: "删除" }).click();
@@ -207,7 +169,7 @@ test("没有行被移动时提示科目已删除且没有需要移动的复习�
 test("零条复习行用不可恢复的确认文案，且不写移到不归类", async () => {
   await reset();
   await createSubject("数学");
-  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  const page = await newPage({ viewport: { width: 1280, height: 800 } });
   await page.goto(`${server.origin}/#/subjects`);
   await until(() => page.getByRole("button", { name: "删除" }).isVisible(), "delete");
   await page.getByRole("button", { name: "删除" }).click();
@@ -222,7 +184,7 @@ test("零条复习行用不可恢复的确认文案，且不写移到不归类",
 test("再次删除得到 404 时不弹错，列表里该科消失", async () => {
   await reset();
   const subject = await createSubject("数学");
-  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  const page = await newPage({ viewport: { width: 1280, height: 800 } });
   await page.goto(`${server.origin}/#/subjects`);
   await until(() => page.getByRole("button", { name: "删除" }).isVisible(), "delete");
   await page.getByRole("button", { name: "删除" }).click();
@@ -238,7 +200,7 @@ test("再次删除得到 404 时不弹错，列表里该科消失", async () => 
 
 test("下拉只有不归类和科目，悬空行选中不归类", async () => {
   await reset();
-  await api("/api/review/library", { method: "POST", headers: { [CLOCK]: "1700000000000" } });
+  await api("/api/review/library", { method: "POST", headers: clock(1700000000000) });
   const subject = await createSubject("数学");
   const dangling = await createItem({ source: "悬空行", subjectId: subject.id });
   const planted = await api("/api/x-workbench-test-review-dangle", {
@@ -246,7 +208,7 @@ test("下拉只有不归类和科目，悬空行选中不归类", async () => {
     body: JSON.stringify({ itemId: dangling.id, subjectId: "subj_missing" }),
   });
   assert.equal(planted.status, 200, planted.text);
-  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  const page = await newPage({ viewport: { width: 1280, height: 800 } });
   await page.goto(`${server.origin}/#/review/uncategorized`);
   await until(() => page.getByText("悬空行", { exact: true }).isVisible(), "row");
   const picker = page.getByRole("button", { name: "科目 悬空行" });
@@ -264,10 +226,10 @@ test("下拉只有不归类和科目，悬空行选中不归类", async () => {
 
 test("打开下拉而不改选不发 PATCH", async () => {
   await reset();
-  await api("/api/review/library", { method: "POST", headers: { [CLOCK]: "1700000000000" } });
+  await api("/api/review/library", { method: "POST", headers: clock(1700000000000) });
   const subject = await createSubject("数学");
   await createItem({ source: "一行", subjectId: subject.id });
-  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  const page = await newPage({ viewport: { width: 1280, height: 800 } });
   const patches = [];
   page.on("request", (request) => {
     if (request.method() === "PATCH") {
@@ -292,10 +254,10 @@ test("打开下拉而不改选不发 PATCH", async () => {
 
 test("主动选不归类会把科目写成空", async () => {
   await reset();
-  await api("/api/review/library", { method: "POST", headers: { [CLOCK]: "1700000000000" } });
+  await api("/api/review/library", { method: "POST", headers: clock(1700000000000) });
   const subject = await createSubject("数学");
   const item = await createItem({ source: "一行", subjectId: subject.id });
-  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  const page = await newPage({ viewport: { width: 1280, height: 800 } });
   await page.goto(`${server.origin}/#/review`);
   await until(() => page.getByRole("button", { name: "科目 一行" }).isVisible(), "picker");
   await page.getByRole("button", { name: "科目 一行" }).click();
@@ -309,7 +271,7 @@ test("主动选不归类会把科目写成空", async () => {
 
 test("设定和清空目标日期", async () => {
   await reset();
-  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  const page = await newPage({ viewport: { width: 1280, height: 800 } });
   await page.goto(`${server.origin}/#/settings`);
   await until(() => page.getByLabel("目标名称").isVisible(), "goal");
   await page.getByLabel("目标名称").fill("初试");
@@ -329,7 +291,7 @@ test("设定和清空目标日期", async () => {
 
 test("目标日期缺一项时提示要一起填写", async () => {
   await reset();
-  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  const page = await newPage({ viewport: { width: 1280, height: 800 } });
   await page.goto(`${server.origin}/#/settings`);
   await until(() => page.getByLabel("目标名称").isVisible(), "goal");
   await page.getByLabel("目标名称").fill("初试");
@@ -342,7 +304,7 @@ test("目标日期缺一项时提示要一起填写", async () => {
 
 test("目标日期无效时提示日期无效", async () => {
   await reset();
-  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  const page = await newPage({ viewport: { width: 1280, height: 800 } });
   await page.route("**/api/settings/goal", async (route) => {
     if (route.request().method() === "PUT") {
       const payload = JSON.parse(route.request().postData() ?? "{}");
@@ -370,7 +332,7 @@ test("目标日期无效时提示日期无效", async () => {
 
 test("目标名称含控制字符时提示不能有换行", async () => {
   await reset();
-  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  const page = await newPage({ viewport: { width: 1280, height: 800 } });
   await page.goto(`${server.origin}/#/settings`);
   await until(() => page.getByLabel("目标名称").isVisible(), "goal");
   await writeField(page.getByLabel("目标名称"), "初\n试");
@@ -384,7 +346,7 @@ test("目标名称含控制字符时提示不能有换行", async () => {
 
 test("目标名称超长时提示最多 40 个字", async () => {
   await reset();
-  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  const page = await newPage({ viewport: { width: 1280, height: 800 } });
   await page.goto(`${server.origin}/#/settings`);
   await until(() => page.getByLabel("目标名称").isVisible(), "goal");
   await page.getByLabel("目标名称").fill("a".repeat(41));
@@ -398,7 +360,7 @@ test("目标名称超长时提示最多 40 个字", async () => {
 
 test("目标日期不提交时刻", async () => {
   await reset();
-  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  const page = await newPage({ viewport: { width: 1280, height: 800 } });
   let payload = null;
   page.on("request", (request) => {
     if (request.method() === "PUT" && request.url().includes("/api/settings/goal")) {

@@ -6,6 +6,7 @@ import path from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createDirSymlink, tryCreateFileSymlink } from "../scripts/test-helpers.mjs";
+import { USER_A, USER_HEADER } from "./helpers/records.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 await register(pathToFileURL(path.join(root, "scripts", "load-ts.mjs")).href, import.meta.url);
@@ -307,7 +308,7 @@ test("storeUpload：复用同一 Uint8Array 缓冲区的流不会被后续分片
         method: "POST",
         headers: {
           "content-type": "application/json",
-          "x-workbench-test-user": "usr_test_a",
+          [USER_HEADER]: USER_A,
         },
         body: JSON.stringify({
           contentType: "text/plain",
@@ -341,7 +342,7 @@ test("storeUpload：复用同一 Uint8Array 缓冲区的流不会被后续分片
     const uploadRes = await runtime.fetch(
       new Request(`http://127.0.0.1${reserved.uploadPath}`, {
         method: "PUT",
-        headers: { "x-workbench-test-user": "usr_test_a" },
+        headers: { [USER_HEADER]: USER_A },
         body: reusedStream,
         duplex: "half",
       }),
@@ -350,7 +351,7 @@ test("storeUpload：复用同一 Uint8Array 缓冲区的流不会被后续分片
 
     const downloadRes = await runtime.fetch(
       new Request(`http://127.0.0.1/api/files/${reserved.id}/content`, {
-        headers: { "x-workbench-test-user": "usr_test_a" },
+        headers: { [USER_HEADER]: USER_A },
       }),
     );
     assert.equal(downloadRes.status, 200);
@@ -367,7 +368,7 @@ test("04 同一附件的失败上传不能删除另一笔已确认的内容，�
     dataDir, assetsDir: path.join(root, "apps/web/dist"), migrationsDir: path.join(root, "worker/migrations"), testHandler: createTestHandler,
   });
   const request = (url, method, body) => runtime.fetch(new Request("http://localhost" + url, {
-    method, body, headers: { "x-workbench-test-user": "usr_test_a", "Content-Type": "application/json" }, duplex: "half",
+    method, body, headers: { [USER_HEADER]: USER_A, "Content-Type": "application/json" }, duplex: "half",
   }));
   const release = Promise.withResolvers();
   try {
@@ -398,7 +399,7 @@ test("04 同一附件的失败上传不能删除另一笔已确认的内容，�
     });
     try {
       const saved = await reopened.fetch(new Request("http://localhost/api/files/" + id + "/content", {
-        headers: { "x-workbench-test-user": "usr_test_a" },
+        headers: { [USER_HEADER]: USER_A },
       }));
       assert.equal(saved.status, 200);
       assert.equal(await saved.text(), "safe");

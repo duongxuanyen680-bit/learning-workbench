@@ -1,108 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdir, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import path from "node:path";
-import { after, before, describe, test } from "node:test";
-import { launchBrowser } from "../scripts/browser.mjs";
-import { startLocalWorker } from "../scripts/local-worker.mjs";
-import { createTestArtifactsDir, shouldKeepTestArtifacts } from "../scripts/test-helpers.mjs";
+import { describe, test } from "node:test";
+import { paragraph } from "./helpers/records.mjs";
+import { noHorizontalScroll, openPageMenu, openUi, readDownload, sideSettled } from "./helpers/ui-suite.mjs";
+import { until } from "./helpers/wait.mjs";
 
-const shotDir = createTestArtifactsDir("import-ui");
-
-let server;
-let browser;
-
-async function until(check, message, ms = 10000) {
-  const deadline = performance.now() + ms;
-  let last = null;
-  while (performance.now() < deadline) {
-    try {
-      if (await check()) {
-        return;
-      }
-    } catch (error) {
-      last = error;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 40));
-  }
-  throw new Error(last ? `${message}: ${last}` : message);
-}
-
-async function api(pathname, options = {}) {
-  const response = await fetch(`${server.origin}${pathname}`, {
-    ...options,
-    headers: { "content-type": "application/json", ...(options.headers ?? {}) },
-  });
-  const text = await response.text();
-  let body = null;
-  if (text) {
-    body = JSON.parse(text);
-  }
-  return { status: response.status, text, body };
-}
-
-async function createPage(title) {
-  const result = await api("/api/pages", {
-    method: "POST",
-    body: JSON.stringify({ title, icon: null, parentId: null }),
-  });
-  assert.equal(result.status, 201, result.text);
-  return result.body;
-}
-
-async function putBlocks(pageId, upserts) {
-  const result = await api(`/api/pages/${pageId}/blocks`, {
-    method: "PUT",
-    body: JSON.stringify({ upserts, deletes: [] }),
-  });
-  assert.equal(result.status, 200, result.text);
-  return result.body.blocks;
-}
-
-function paragraph(id, sortKey, value) {
-  return {
-    id,
-    parentBlockId: null,
-    sortKey,
-    type: "paragraph",
-    props: {},
-    content: [{ type: "text", text: value, styles: {} }],
-    baseVersion: null,
-  };
-}
-
-async function openLibrary(page) {
-  await page.goto(`${server.origin}/#/library`);
-  await until(() => page.getByRole("heading", { level: 1, name: "资料", exact: true }).isVisible(), "资料");
-  await until(async () => (await page.locator("main [role=status]").count()) === 0, "资料就绪");
-}
-
-async function openPage(page, id) {
-  await page.goto(`${server.origin}/#/library/${encodeURIComponent(id)}`);
-  await page.locator("main .bn-editor").waitFor();
-}
-
-async function sideSettled(page) {
-  await until(
-    async () => page.locator("nav.side").evaluate((node) => getComputedStyle(node).visibility === "hidden"),
-    "窄屏侧栏收起",
-  );
-}
-
-async function noHorizontalScroll(page) {
-  const fits = await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1);
-  assert.equal(fits, true);
-}
-
-async function readDownload(download) {
-  const file = path.join(tmpdir(), `wb-download-${Date.now()}-${Math.random().toString(16).slice(2)}`);
-  await download.saveAs(file);
-  try {
-    return await readFile(file, "utf8");
-  } finally {
-    await rm(file, { force: true });
-  }
-}
+const { browser, shotDir, api, openPage, openLibrary, createPage, putBlocks } = await openUi("import-ui");
 
 async function nodeCounts(page) {
   return page.evaluate(() => ({
@@ -110,25 +13,6 @@ async function nodeCounts(page) {
     images: document.querySelectorAll("img").length,
   }));
 }
-
-async function openPageMenu(page) {
-  await page.locator("main").getByRole("textbox", { name: "页面标题", exact: true }).focus();
-  await page.keyboard.press("Shift+Tab");
-  await page.keyboard.press("Enter");
-  await page.getByLabel("搜索操作").waitFor();
-}
-
-before(async () => {
-  server = await startLocalWorker();
-  browser = await launchBrowser();
-  await mkdir(shotDir, { recursive: true });
-});
-
-after(async () => {
-  await browser?.close();
-  await server?.stop();
-  if (!shouldKeepTestArtifacts()) await rm(shotDir, { recursive: true, force: true });
-});
 
 describe("导入导出界面", { concurrency: false }, () => {
   test("键盘导出 Markdown 再导入，新页能看见原来的句子", async () => {

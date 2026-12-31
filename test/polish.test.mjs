@@ -1,41 +1,9 @@
 import assert from "node:assert/strict";
-import { after, before, test } from "node:test";
-import { launchBrowser } from "../scripts/browser.mjs";
-import { startLocalWorker } from "../scripts/local-worker.mjs";
+import { test } from "node:test";
+import { openUi } from "./helpers/ui-suite.mjs";
+import { until } from "./helpers/wait.mjs";
 
-let server;
-let browser;
-
-async function until(check, message) {
-  const deadline = performance.now() + 10000;
-  while (performance.now() < deadline) {
-    if (await check()) {
-      return;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 40));
-  }
-  throw new Error(message);
-}
-
-async function createPage(title) {
-  const response = await fetch(`${server.origin}/api/pages`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ title, icon: null, parentId: null }),
-  });
-  assert.equal(response.status, 201);
-  return response.json();
-}
-
-before(async () => {
-  server = await startLocalWorker();
-  browser = await launchBrowser();
-});
-
-after(async () => {
-  await browser?.close();
-  await server?.stop();
-});
+const { server, browser, createPage } = await openUi("polish");
 
 test("空标题在五个位置显示无标题，存储仍是空字符串", async () => {
   const created = await createPage("");

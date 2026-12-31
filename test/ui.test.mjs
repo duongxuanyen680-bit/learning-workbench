@@ -1,23 +1,12 @@
 import assert from "node:assert/strict";
-import { after, before, test } from "node:test";
-import { launchBrowser } from "../scripts/browser.mjs";
-import { startLocalWorker } from "../scripts/local-worker.mjs";
+import { test } from "node:test";
+import { USER_B, USER_HEADER } from "./helpers/records.mjs";
+import { openUi } from "./helpers/ui-suite.mjs";
+import { until } from "./helpers/wait.mjs";
+
+const { server, browser } = await openUi("ui");
 
 const banned = ["数学", "英语", "政治", "专业课", "考研", "分数"];
-
-let server;
-let browser;
-
-async function until(check, message) {
-  const deadline = performance.now() + 10000;
-  while (performance.now() < deadline) {
-    if (await check()) {
-      return;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 40));
-  }
-  throw new Error(message);
-}
 
 async function sampleTitle(origin) {
   const response = await fetch(`${origin}/api/modules`);
@@ -58,16 +47,6 @@ async function ink(page) {
     return { inkCount, hash };
   });
 }
-
-before(async () => {
-  server = await startLocalWorker();
-  browser = await launchBrowser();
-});
-
-after(async () => {
-  await browser?.close();
-  await server?.stop();
-});
 
 test("首页没有已开启模块时显示空状态", async () => {
   const disabled = await fetch(`${server.origin}/api/modules/sample.ping/disable`, { method: "POST" });
@@ -437,7 +416,7 @@ test("恢复默认后刷新仍是黑白，且不改其他用户", async () => {
     method: "PUT",
     headers: {
       "content-type": "application/json",
-      "x-workbench-test-user": "usr_test_b",
+      [USER_HEADER]: USER_B,
     },
     body: JSON.stringify({ accent: "#b42318" }),
   });
@@ -498,7 +477,7 @@ test("恢复默认后刷新仍是黑白，且不改其他用户", async () => {
   const mine = await fetch(`${server.origin}/api/preferences`);
   assert.deepEqual(await mine.json(), { accent: null });
   const other = await fetch(`${server.origin}/api/preferences`, {
-    headers: { "x-workbench-test-user": "usr_test_b" },
+    headers: { [USER_HEADER]: USER_B },
   });
   assert.deepEqual(await other.json(), { accent: "#b42318" });
   await page.close();

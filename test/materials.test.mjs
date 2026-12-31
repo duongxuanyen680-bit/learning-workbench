@@ -1,37 +1,9 @@
 import assert from "node:assert/strict";
-import { after, before, test } from "node:test";
-import { launchBrowser } from "../scripts/browser.mjs";
-import { startLocalWorker } from "../scripts/local-worker.mjs";
+import { test } from "node:test";
+import { openUi } from "./helpers/ui-suite.mjs";
+import { until } from "./helpers/wait.mjs";
 
-let server;
-let browser;
-
-async function until(check, message) {
-  const deadline = performance.now() + 10000;
-  while (performance.now() < deadline) {
-    if (await check()) {
-      return;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 40));
-  }
-  throw new Error(message);
-}
-
-async function createPage(title, parentId = null) {
-  const response = await fetch(`${server.origin}/api/pages`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ title, icon: null, parentId }),
-  });
-  assert.equal(response.status, 201);
-  return response.json();
-}
-
-async function openLibrary(page) {
-  await page.goto(`${server.origin}/#/library`);
-  await until(() => page.getByRole("heading", { level: 1, name: "资料", exact: true }).isVisible(), "library");
-  await until(async () => (await page.locator("main [role=status]").count()) === 0, "ready");
-}
+const { server, browser, openLibrary, createPage } = await openUi("materials");
 
 async function tabTo(page, locator) {
   for (let step = 0; step < 200; step += 1) {
@@ -82,16 +54,6 @@ async function keyboardGrab(page, label, key) {
   await page.keyboard.press("Space");
   await until(() => handle.getAttribute("aria-pressed").then((value) => value !== "true"), "dropped");
 }
-
-before(async () => {
-  server = await startLocalWorker();
-  browser = await launchBrowser();
-});
-
-after(async () => {
-  await browser?.close();
-  await server?.stop();
-});
 
 test("新建页面后重命名，刷新仍然在", async () => {
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });

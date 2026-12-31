@@ -1,69 +1,20 @@
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
-import { mkdir, rm } from "node:fs/promises";
 import path from "node:path";
 import vm from "node:vm";
-import { after, before, describe, test } from "node:test";
+import { describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 import { launchBrowser } from "../scripts/browser.mjs";
 import { queryLocalSql } from "../scripts/local-sql.mjs";
-import { startLocalWorker } from "../scripts/local-worker.mjs";
 import { TEXT_WORD, brokenPdf, scannedPdf, textPdf } from "../scripts/pdf-text-fixture.mjs";
-import { createTestArtifactsDir, shouldKeepTestArtifacts } from "../scripts/test-helpers.mjs";
+import { canvasHasInk, inView, noHorizontalScroll, openUi, sideSettled } from "./helpers/ui-suite.mjs";
+import { until } from "./helpers/wait.mjs";
 
-const shotDir = createTestArtifactsDir("pdf-text-ui");
+const { server, browser, shotDir, api, openPage, createPage, getBlocks } = await openUi("pdf-text-ui");
+
 const LOCAL_PROTOCOLS = new Set(["blob:", "data:", "about:"]);
 const CHROMIUM_140 = process.env.CHROMIUM_140_EXECUTABLE || null;
-
-let server;
-let browser;
-
-async function until(check, message, ms = 12000) {
-  const deadline = performance.now() + ms;
-  let last = null;
-  while (performance.now() < deadline) {
-    try {
-      if (await check()) {
-        return;
-      }
-    } catch (error) {
-      last = error;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 40));
-  }
-  throw new Error(last ? `${message}: ${last}` : message);
-}
-
-async function api(pathname, options = {}) {
-  const response = await fetch(`${server.origin}${pathname}`, options);
-  const text = await response.text();
-  let body = null;
-  if (text) {
-    try {
-      body = JSON.parse(text);
-    } catch {
-      body = null;
-    }
-  }
-  return { status: response.status, text, body };
-}
-
-async function createPage(title) {
-  const result = await api("/api/pages", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ title, icon: null, parentId: null }),
-  });
-  assert.equal(result.status, 201, result.text);
-  return result.body;
-}
-
-async function getBlocks(pageId) {
-  const response = await api(`/api/pages/${pageId}/blocks?pageSize=50`);
-  assert.equal(response.status, 200, response.text);
-  return response.body.blocks;
-}
 
 async function textState(fileId) {
   return api(`/api/files/${fileId}/text`);
@@ -73,28 +24,6 @@ function d1(sql) {
   queryLocalSql(server.persistDir, sql);
 }
 
-async function sideSettled(page) {
-  await until(
-    async () => page.locator("nav.side").evaluate((node) => getComputedStyle(node).visibility === "hidden"),
-    "窄屏侧栏收起",
-  );
-}
-
-async function noHorizontalScroll(page) {
-  const fits = await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1);
-  assert.equal(fits, true);
-}
-
-async function inView(locator, width) {
-  const box = await locator.boundingBox();
-  assert.ok(box);
-  assert.equal(box.x >= -1, true);
-  assert.equal(box.y >= -1, true);
-  assert.equal(box.x + box.width <= width + 1, true);
-  assert.equal(box.height >= 24, true);
-  return box;
-}
-
 function isLocal(url) {
   if (LOCAL_PROTOCOLS.has(url.protocol)) {
     return true;
@@ -102,7 +31,7 @@ function isLocal(url) {
   return url.host === new URL(server.origin).host;
 }
 
-async function openPage(holdTextPost, targetBrowser = browser) {
+async function newWatchedPage(holdTextPost, targetBrowser = browser) {
   const leaked = [];
   const page = await targetBrowser.newPage({ viewport: { width: 1280, height: 800 } });
   let releaseHold = () => {};
@@ -166,43 +95,12 @@ async function sendFiles(page, files) {
   assert.equal(prevented, true);
 }
 
-async function openEditor(page, id) {
-  await page.goto(`${server.origin}/#/library/${encodeURIComponent(id)}`);
-  await page.locator(".bn-editor").waitFor();
-}
-
 function statusNote(page, sentence) {
   return page.locator("[role=status]").filter({ hasText: sentence });
 }
 
 async function shot(page, name) {
   await page.screenshot({ path: path.join(shotDir, name) });
-}
-
-async function canvasHasInk(page) {
-  const canvas = page.locator(".pdf-view canvas");
-  if ((await canvas.count()) === 0) {
-    return false;
-  }
-  return canvas.evaluate((canvas) => {
-    if (!(canvas instanceof HTMLCanvasElement) || canvas.width === 0 || canvas.height === 0) {
-      return false;
-    }
-    const data = canvas.getContext("2d")?.getImageData(0, 0, canvas.width, canvas.height).data;
-    if (!data) {
-      return false;
-    }
-    for (let index = 0; index < data.length; index += 4) {
-      const alpha = data[index + 3] ?? 0;
-      const red = data[index] ?? 255;
-      const green = data[index + 1] ?? 255;
-      const blue = data[index + 2] ?? 255;
-      if (alpha > 8 && (red < 250 || green < 250 || blue < 250)) {
-        return true;
-      }
-    }
-    return false;
-  });
 }
 
 async function assertMutedCaption(note) {
@@ -219,25 +117,13 @@ async function assertMutedCaption(note) {
   assert.equal(muted, true);
 }
 
-before(async () => {
-  server = await startLocalWorker();
-  browser = await launchBrowser();
-  await mkdir(shotDir, { recursive: true });
-});
-
-after(async () => {
-  await browser?.close();
-  await server?.stop();
-  if (!shouldKeepTestArtifacts()) await rm(shotDir, { recursive: true, force: true });
-});
-
 describe("pdf text ui", { concurrency: false }, () => {
   test("带文字的 PDF 抽完后能搜到夹具里的词，说明在文件名旁边", async () => {
     const created = await createPage("抽文本页");
-    const session = await openPage(true);
+    const session = await newWatchedPage(true);
     const { page, leaked } = session;
     try {
-      await openEditor(page, created.id);
+      await openPage(page, created.id);
       await sendFiles(page, [{ name: "青石.pdf", bytes: textPdf(1) }]);
       const note = statusNote(page, "这份 PDF 的文字还没进搜索");
       await until(async () => (await note.count()) === 1 && (await note.innerText()).includes("青石.pdf"), "还没进搜索");
@@ -276,10 +162,10 @@ describe("pdf text ui", { concurrency: false }, () => {
 
   test("搜索框打开时完成 PDF 索引，无需重输关键词即可看到新文件", async () => {
     const created = await createPage("索引中搜索");
-    const session = await openPage(true);
+    const session = await newWatchedPage(true);
     const { page, leaked } = session;
     try {
-      await openEditor(page, created.id);
+      await openPage(page, created.id);
       const name = "新讲义.pdf";
       await sendFiles(page, [{ name, bytes: textPdf(1) }]);
       const fileId = await untilFile(created.id, name);
@@ -305,10 +191,10 @@ describe("pdf text ui", { concurrency: false }, () => {
 
   test("没有文字层时显示扫描件，暂不能搜索", async () => {
     const created = await createPage("扫描页");
-    const session = await openPage(false);
+    const session = await newWatchedPage(false);
     const { page, leaked } = session;
     try {
-      await openEditor(page, created.id);
+      await openPage(page, created.id);
       await sendFiles(page, [{ name: "扫描页.pdf", bytes: scannedPdf() }]);
       const note = statusNote(page, "扫描件，暂不能搜索");
       await until(async () => (await note.count()) === 1 && (await note.innerText()).includes("扫描页.pdf"), "扫描件说明");
@@ -330,10 +216,10 @@ describe("pdf text ui", { concurrency: false }, () => {
 
   test("损坏的 PDF 记失败，界面可重试，搜索里没有半截文字", async () => {
     const created = await createPage("坏页");
-    const session = await openPage(false);
+    const session = await newWatchedPage(false);
     const { page, leaked, posts } = session;
     try {
-      await openEditor(page, created.id);
+      await openPage(page, created.id);
       await sendFiles(page, [{ name: "坏页.pdf", bytes: brokenPdf() }]);
       const alert = page.getByRole("alert").filter({ hasText: "没能显示 PDF" });
       await alert.waitFor();
@@ -369,9 +255,9 @@ describe("pdf text ui", { concurrency: false }, () => {
 
   test("旧 PDF 只在打开预览时补抽", async () => {
     const created = await createPage("旧页");
-    const session = await openPage(false);
+    const session = await newWatchedPage(false);
     try {
-      await openEditor(session.page, created.id);
+      await openPage(session.page, created.id);
       await sendFiles(session.page, [{ name: "旧页.pdf", bytes: textPdf(1) }]);
       const fileId = await untilFile(created.id, "旧页.pdf");
       await until(async () => (await textState(fileId)).body?.state === "done", "第一次抽完");
@@ -382,9 +268,9 @@ describe("pdf text ui", { concurrency: false }, () => {
       const cleared = await textState(fileId);
       assert.equal(cleared.status, 200, cleared.text);
       assert.equal(cleared.body.state, "none");
-      const again = await openPage(false);
+      const again = await newWatchedPage(false);
       try {
-        await openEditor(again.page, created.id);
+        await openPage(again.page, created.id);
         await until(async () => (await textState(fileId)).body?.state === "done", "打开预览后补抽");
         const found = await api(`/api/search?q=${encodeURIComponent(TEXT_WORD)}`);
         assert.equal(found.status, 200, found.text);
@@ -400,10 +286,10 @@ describe("pdf text ui", { concurrency: false }, () => {
 
   test("二十页在五秒内抽完并提交，编辑器里打的字还在", async (t) => {
     const created = await createPage("二十页");
-    const session = await openPage(false);
+    const session = await newWatchedPage(false);
     const { page } = session;
     try {
-      await openEditor(page, created.id);
+      await openPage(page, created.id);
       const started = performance.now();
       await sendFiles(page, [{ name: "二十页.pdf", bytes: textPdf(20) }]);
       await page.locator(".bn-editor").click();
@@ -495,7 +381,7 @@ describe("pdf text ui", { concurrency: false }, () => {
         assert.equal(sandbox.wc, 30);
       }
       const created = await createPage("旧浏览器页");
-      const session = await openPage(false, oldBrowser);
+      const session = await newWatchedPage(false, oldBrowser);
       const { page, leaked } = session;
       if (usePolyfillProbe) {
         await page.addInitScript(() => {
@@ -506,7 +392,7 @@ describe("pdf text ui", { concurrency: false }, () => {
         });
       }
       try {
-        await openEditor(page, created.id);
+        await openPage(page, created.id);
         await sendFiles(page, [{ name: "旧浏览器.pdf", bytes: textPdf(1) }]);
         const alert = page.getByRole("alert").filter({ hasText: "没能显示 PDF" });
         await until(async () => (await alert.count()) === 1 || (await canvasHasInk(page)), "pdf 有结果");

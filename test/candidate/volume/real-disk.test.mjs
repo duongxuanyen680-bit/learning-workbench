@@ -5,9 +5,9 @@ import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, open, readdir, rm, statfs, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { test } from "node:test";
-import {
-  call, candidateSandbox, createPage, pageTitles, pointerOf, pointTo, recovery, retryOpen, shell,
-} from "../../../scripts/candidate-helpers.mjs";
+import { candidateSandbox, pageTitles, pointerOf, pointTo, recovery, retryOpen } from "../../helpers/candidate-suite.mjs";
+import { call, recordsIn, waitForShell } from "../../helpers/desktop-suite.mjs";
+import { until } from "../../helpers/wait.mjs";
 import { packagedApp } from "../../../scripts/desktop-session.mjs";
 import { realTmpdir } from "../../../scripts/test-helpers.mjs";
 
@@ -33,26 +33,18 @@ async function diskpart(...lines) {
   execFileSync("diskpart.exe", ["/s", script], { stdio: "inherit" });
 }
 
-async function until(check, message) {
-  const deadline = Date.now() + 20000;
-  while (!check()) {
-    if (Date.now() > deadline) throw new Error(message);
-    await new Promise((resolve) => setTimeout(resolve, 200));
-  }
-}
-
 const attach = async () => {
   await diskpart(`select vdisk file="${vhd}"`, "attach vdisk");
-  await until(() => existsSync(drive), "虚拟磁盘未重新出现");
+  await until(() => existsSync(drive), "虚拟磁盘未重新出现", 20000);
 };
 const detach = async () => {
   await diskpart(`select vdisk file="${vhd}"`, "detach vdisk");
-  await until(() => !existsSync(drive), "虚拟磁盘未移除");
+  await until(() => !existsSync(drive), "虚拟磁盘未移除", 20000);
 };
 
 await diskpart(`create vdisk file="${vhd}" maximum=128 type=expandable`, `select vdisk file="${vhd}"`, "attach vdisk",
   "create partition primary", "format fs=ntfs quick label=WBTEST", `assign letter=${letter}`);
-await until(() => existsSync(drive), "虚拟磁盘未就绪");
+await until(() => existsSync(drive), "虚拟磁盘未就绪", 20000);
 
 async function fillDisk(file) {
   const handle = await open(file, "w");
@@ -80,9 +72,9 @@ test("真实磁盘写满：保存和备份报告失败，已确认内容不丢�
   await writeFile(path.join(userData, "backup-settings.json"), JSON.stringify({ root: backups }));
   let session = await box.launch(userData);
   let { page } = session;
-  await shell(page);
+  await waitForShell(page);
   const confirmed = ["写满前"];
-  await createPage(page, "写满前");
+  await recordsIn(page).createPage({ title: "写满前" });
   const filler = drive + "filler.bin";
   await fillDisk(filler);
   t.diagnostic(`写满后可用 ${(await statfs(drive)).bavail} 簇`);
@@ -115,11 +107,11 @@ test("真实磁盘写满：保存和备份报告失败，已确认内容不丢�
 
   await rm(filler);
   confirmed.push("释放后");
-  await createPage(page, "释放后");
+  await recordsIn(page).createPage({ title: "释放后" });
   await session.close();
   session = await box.launch(userData);
   ({ page } = session);
-  await shell(page);
+  await waitForShell(page);
   assert.deepEqual((await pageTitles(page)).sort(), confirmed.sort());
   const retried = await page.evaluate(() => window.workbenchDesktop.createBackup());
   assert.equal(retried.status, "created", JSON.stringify(retried));
@@ -133,8 +125,8 @@ test("真实掉盘：运行中保存失败，重启进入恢复窗口，接回�
   await mkdir(data);
   await pointTo(userData, data);
   let session = await box.launch(userData);
-  await shell(session.page);
-  await createPage(session.page, "掉盘前");
+  await waitForShell(session.page);
+  await recordsIn(session.page).createPage({ title: "掉盘前" });
   await detach();
   const lost = await call(session.page, "/api/pages", "POST", { title: "掉盘后" });
   t.diagnostic(`掉盘后保存：${lost.status} ${lost.text}`);

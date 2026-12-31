@@ -1,119 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdir, rm } from "node:fs/promises";
 import path from "node:path";
-import { after, before, test } from "node:test";
-import { launchBrowser } from "../scripts/browser.mjs";
-import { startLocalWorker } from "../scripts/local-worker.mjs";
-import { createTestArtifactsDir, shouldKeepTestArtifacts } from "../scripts/test-helpers.mjs";
+import { test } from "node:test";
+import { paragraph, USER_B, USER_HEADER } from "./helpers/records.mjs";
+import { openUi } from "./helpers/ui-suite.mjs";
+import { until } from "./helpers/wait.mjs";
 
-const shotDir = createTestArtifactsDir("editor");
+const { server, browser, shotDir, api, openPage, waitSaved, createPage, getBlocks, putBlocks } = await openUi("editor");
+
 const digits = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
-
-let server;
-let browser;
-
-async function until(check, message, ms = 12000) {
-  const deadline = performance.now() + ms;
-  let last = null;
-  while (performance.now() < deadline) {
-    try {
-      if (await check()) {
-        return;
-      }
-    } catch (error) {
-      last = error;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 40));
-  }
-  throw new Error(last ? `${message}: ${last}` : message);
-}
-
-async function createPage(title, parentId = null, user = null) {
-  const headers = { "content-type": "application/json" };
-  if (user) {
-    headers["x-workbench-test-user"] = user;
-  }
-  const response = await fetch(`${server.origin}/api/pages`, {
-    method: "POST",
-    headers,
-    body: JSON.stringify({ title, icon: null, parentId }),
-  });
-  const text = await response.text();
-  assert.equal(response.status, 201, text);
-  return JSON.parse(text);
-}
-
-async function putBlocks(pageId, upserts, deletes = []) {
-  const response = await fetch(`${server.origin}/api/pages/${pageId}/blocks`, {
-    method: "PUT",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ upserts, deletes }),
-  });
-  const text = await response.text();
-  assert.equal(response.status, 200, text);
-  return JSON.parse(text);
-}
-
-async function getBlocks(pageId) {
-  const items = [];
-  let cursor = null;
-  for (let hop = 0; hop < 10; hop += 1) {
-    const url = new URL(`${server.origin}/api/pages/${pageId}/blocks`);
-    url.searchParams.set("pageSize", "50");
-    if (cursor) {
-      url.searchParams.set("cursor", cursor);
-    }
-    const response = await fetch(url);
-    const text = await response.text();
-    assert.equal(response.status, 200, text);
-    const body = JSON.parse(text);
-    items.push(...body.blocks);
-    if (!body.nextCursor) {
-      return items;
-    }
-    cursor = body.nextCursor;
-  }
-  return items;
-}
-
-function paragraph(id, sortKey, text) {
-  return {
-    id,
-    parentBlockId: null,
-    sortKey,
-    type: "paragraph",
-    props: {},
-    content: [{ type: "text", text, styles: {} }],
-    baseVersion: null,
-  };
-}
-
-async function openPage(page, id) {
-  await page.goto(`${server.origin}/#/library/${encodeURIComponent(id)}`);
-  await page.locator(".bn-editor").waitFor();
-}
-
-async function waitSaved(page, pageId, parts) {
-  await until(async () => {
-    if ((await page.getByText("已保存", { exact: true }).count()) === 0) {
-      return false;
-    }
-    const text = JSON.stringify(await getBlocks(pageId));
-    return parts.every((part) => text.includes(part));
-  }, `saved ${parts.join(",")}`);
-}
-
-before(async () => {
-  server = await startLocalWorker();
-  browser = await launchBrowser();
-  await mkdir(shotDir, { recursive: true });
-});
-
-after(async () => {
-  await browser?.close();
-  await server?.stop();
-  if (!shouldKeepTestArtifacts()) await rm(shotDir, { recursive: true, force: true });
-});
 
 test("打一段字，刷新后正文还在", async () => {
   const created = await createPage("正文");
@@ -327,7 +221,11 @@ test("斜杠菜单能看见段落，Esc 回到编辑器，Tab 不会困住", asy
 });
 
 test("@ 只能选自己的页，刷新后 page id 还在", async () => {
-  const other = await createPage("别人的笔记xyz", null, "usr_test_b");
+  const { body: other } = await api("/api/pages", {
+    method: "POST",
+    headers: { [USER_HEADER]: USER_B },
+    body: JSON.stringify({ title: "别人的笔记xyz", icon: null, parentId: null }),
+  });
   const own = await createPage("自己的笔记");
   const target = await createPage("目标页xyz");
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });

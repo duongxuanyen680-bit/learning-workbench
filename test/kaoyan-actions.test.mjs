@@ -1,26 +1,17 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { chmod, cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { register } from "node:module";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { resolveKaoyanRepo, resolvePythonBin } from "../scripts/desktop-session.mjs";
 import { createPythonAuditWrapper, realTmpdir } from "../scripts/test-helpers.mjs";
+import { sha256File } from "../scripts/pack-info.mjs";
+import { treeSha256 } from "./helpers/files.mjs";
+import { ACTIONS, bindKaoyan, BRIDGE_PY, copySkills, findPycache, KAOYAN_REPO, mathManifest, REAL_PYTHON_EXE, seedKaoyanWorkspace } from "./helpers/kaoyan.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const KAOYAN_REPO = resolveKaoyanRepo();
-const PYTHON_BIN = resolvePythonBin();
-const REAL_PYTHON_EXE = execFileSync(PYTHON_BIN, ["-B", "-c", "import sys; print(sys.executable)"], {
-  encoding: "utf8",
-  env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1", PYTHONUTF8: "1" },
-}).trim();
-const BRIDGE_PY = path.join(root, "apps", "desktop", "src", "kaoyan-bridge.py");
-const PY_ENV = { PYTHONDONTWRITEBYTECODE: "1", PYTHONUTF8: "1" };
 
 register(pathToFileURL(path.join(root, "scripts", "load-ts.mjs")));
 
@@ -31,82 +22,10 @@ const { KaoyanService, createKaoyanApiHandler } = await import(
   pathToFileURL(path.join(root, "apps", "desktop", "src", "kaoyan-api.ts")).href
 );
 
-const ACTIONS = ["vocab-grade", "vocab-upsert", "major-feedback", "reading-redo", "politics-upsert", "math-manifest", "weekly-build"];
-
-async function treeSha256(dir) {
-  const out = {};
-  async function walk(current) {
-    for (const entry of await readdir(current, { withFileTypes: true })) {
-      const full = path.join(current, entry.name);
-      const rel = path.relative(dir, full).replace(/\\/g, "/");
-      if (entry.isDirectory()) {
-        out[rel + "/"] = "dir";
-        await walk(full);
-      } else if (entry.isSymbolicLink()) {
-        out[rel] = "symlink";
-      } else {
-        out[rel] = createHash("sha256").update(await readFile(full)).digest("hex");
-      }
-    }
-  }
-  await walk(dir);
-  return out;
-}
-
-async function fileSha(file) {
-  return createHash("sha256").update(await readFile(file)).digest("hex");
-}
-
-async function findPycache(dir) {
-  const hits = [];
-  async function walk(current) {
-    for (const entry of await readdir(current, { withFileTypes: true })) {
-      const full = path.join(current, entry.name);
-      if (entry.name === "__pycache__" || entry.name.endsWith(".pyc")) hits.push(full);
-      if (entry.isDirectory()) await walk(full);
-    }
-  }
-  await walk(dir);
-  return hits;
-}
-
-/** 种子工作区：politics 默认停用；种子 major store 缺 batches 字段，这里补成 CLI 认识的空表；成功路径前由调用方移除 vocab/.grade-pending。 */
-async function seedWorkspace(ws, enabled) {
-  await mkdir(ws, { recursive: true });
-  execFileSync(
-    PYTHON_BIN,
-    [
-      "-B",
-      "-c",
-      [
-        "import sys, json",
-        "sys.path.insert(0, sys.argv[1])",
-        "import test_dashboard as t",
-        "from pathlib import Path",
-        "ws = Path(sys.argv[2])",
-        "t.seed_full_workspace(ws)",
-        "p = ws / 'profile.json'",
-        "d = json.loads(p.read_text(encoding='utf-8'))",
-        "d['enabled_subjects'] = json.loads(sys.argv[3])",
-        "p.write_text(json.dumps(d, ensure_ascii=False, indent=2) + '\\n', encoding='utf-8')",
-        "s = ws / 'data' / 'major' / 'recite-store.json'",
-        "m = json.loads(s.read_text(encoding='utf-8'))",
-        "m.setdefault('batches', {})",
-        "s.write_text(json.dumps(m, ensure_ascii=False), encoding='utf-8')",
-      ].join("\n"),
-      path.join(KAOYAN_REPO, "skills", "kaoyan-dashboard", "scripts"),
-      ws,
-      JSON.stringify(enabled),
-    ],
-    { env: { ...process.env, ...PY_ENV }, cwd: path.dirname(ws), encoding: "utf8" },
-  );
-  return { workspace: ws, profilePath: path.join(ws, "profile.json") };
-}
-
 async function makeService(dataDir, profilePath, skillsRoot, bridgeOptions = {}) {
   await mkdir(dataDir, { recursive: true });
   if (profilePath !== null) {
-    await writeFile(path.join(dataDir, "kaoyan-config.json"), JSON.stringify({ profilePath, skillsRoot }), "utf8");
+    await bindKaoyan(dataDir, { profilePath, skillsRoot });
   }
   const config = new KaoyanConfigStore();
   const service = new KaoyanService({ config, createBridge: () => new KaoyanBridge({ scriptPath: BRIDGE_PY, ...bridgeOptions }) });
@@ -133,54 +52,6 @@ async function postBound(api, action, body, method) {
 async function getModel(handler) {
   const response = await handler(new Request("workbench://app/api/kaoyan/model"));
   return response.json();
-}
-
-function mathManifest({ before, mastery }) {
-  const stable = "m3test|第3题";
-  const manifest = {
-    protocol: "kaoyan-math-write-manifest-v3",
-    batch_id: "m3-math-1",
-    operations: [
-      {
-        kind: "row",
-        stable_key: stable,
-        before,
-        expected: {
-          properties: {
-            题目: "M3 新题",
-            题号: "3",
-            题目标识: stable,
-            卷种: "数学二",
-            模块: "高等数学",
-            章节: "极限",
-            错误类型: "计算错误",
-            掌握等级: mastery,
-            "date:首次复盘:start": "2026-12-25",
-            "date:最近复盘:start": "2026-12-25",
-            复盘次数: 1,
-          },
-          body: "### 作答记录｜2026-12-25\n测试",
-        },
-      },
-    ],
-  };
-  manifest.manifest_hash = createHash("sha256")
-    .update(JSON.stringify(sortDeep(manifest)))
-    .digest("hex");
-  return manifest;
-}
-
-/** 与 Python json.dumps(sort_keys=True, separators=(',', ':'), ensure_ascii=False) 对齐：递归按键排序后紧凑序列化。 */
-function sortDeep(value) {
-  if (Array.isArray(value)) return value.map(sortDeep);
-  if (value !== null && typeof value === "object") {
-    return Object.fromEntries(
-      Object.keys(value)
-        .sort()
-        .map((k) => [k, sortDeep(value[k])]),
-    );
-  }
-  return value;
 }
 
 const POLITICS_RECORD = {
@@ -247,9 +118,7 @@ test("舱 2 受控写回：七类成功、五类冲突拒绝且哈希不变、�
   try {
     // skillsRoot 指向 kaoyan-skills 的临时副本，并删掉副本里已有的 __pycache__
     const skillsRoot = path.join(tmp, "kaoyan-skills-copy");
-    await cp(KAOYAN_REPO, skillsRoot, { recursive: true });
-    for (const hit of await findPycache(skillsRoot)) await rm(hit, { recursive: true, force: true });
-    assert.deepEqual(await findPycache(skillsRoot), []);
+    await copySkills(skillsRoot);
 
     const argvLog = path.join(tmp, "argv.log");
     process.env.KAOYAN_ARGV_LOG = argvLog;
@@ -257,8 +126,7 @@ test("舱 2 受控写回：七类成功、五类冲突拒绝且哈希不变、�
     applySiteDir(logWrapper.siteDir);
 
     // ---------- 成功路径（politics 启用的夹具） ----------
-    const all = await seedWorkspace(path.join(tmp, "ws-all"), ["math", "vocab", "reading", "writing", "politics", "major"]);
-    await rm(path.join(all.workspace, "data", "vocab", ".grade-pending"), { recursive: true, force: true });
+    const all = await seedKaoyanWorkspace(path.join(tmp, "ws-all"));
     process.env.WORKBENCH_ALLOW_TEST_CLOCK = "1";
     process.env.WORKBENCH_TEST_DATE = "2026-12-26";
     const svc = await makeService(path.join(tmp, "data-all"), all.profilePath, skillsRoot, { pythonBin: logWrapper.pythonBin });
@@ -281,7 +149,7 @@ test("舱 2 受控写回：七类成功、五类冲突拒绝且哈希不变、�
       "major-feedback": { date: "2026-12-25", batch_id: "ui-major-1", entries: [{ id: "Q1", rating: "模糊", complete: true, expected_version: 2, issue: "", raw: "" }] },
       "reading-redo": { exam: "en2", year: "2024", module: "新题型", unit: "新题型", variant: "多项对应", item: 41, status: "重做已对" },
       "politics-upsert": { records: [POLITICS_RECORD] },
-      "math-manifest": { manifest: mathManifest({ before: null, mastery: "C｜被动理解" }) },
+      "math-manifest": { manifest: mathManifest("m3|第3题") },
       "weekly-build": { now: "2026-12-25" },
     };
     const succeeded = [];
@@ -373,36 +241,36 @@ test("舱 2 受控写回：七类成功、五类冲突拒绝且哈希不变、�
     // 1. major 版本冲突
     {
       const store = path.join(ws, "data", "major", "recite-store.json");
-      const before = await fileSha(store);
+      const before = sha256File(store);
       const res = await postBound(api, "major-feedback", { date: "2026-12-25", batch_id: "ui-major-conflict", entries: [{ id: "Q1", rating: "模糊", complete: true, expected_version: 99, issue: "", raw: "" }] });
       assert.equal(res.status, 409, JSON.stringify(res.body));
       assert.equal(res.body.error.code, "VERSION_CONFLICT");
       assert.match(res.body.error.message, /答案版本已变化/);
-      assert.equal(await fileSha(store), before);
+      assert.equal(sha256File(store), before);
       conflicts.push("VERSION_CONFLICT");
     }
     // 2. vocab .grade-pending 锁冲突
     {
       const files = [path.join(ws, "data", "vocab", "vocab.csv"), path.join(ws, "data", "vocab", "review_log.csv")];
-      const before = await Promise.all(files.map(fileSha));
+      const before = files.map(sha256File);
       await mkdir(path.join(ws, "data", "vocab", ".grade-pending"));
       const res = await postBound(api, "vocab-grade", bodies["vocab-grade"]);
       assert.equal(res.status, 409, JSON.stringify(res.body));
       assert.equal(res.body.error.code, "LOCK_CONFLICT");
       assert.match(res.body.error.message, /存在未完成或正在执行的评分/);
-      assert.deepEqual(await Promise.all(files.map(fileSha)), before);
+      assert.deepEqual(files.map(sha256File), before);
       await rm(path.join(ws, "data", "vocab", ".grade-pending"), { recursive: true, force: true });
       conflicts.push("LOCK_CONFLICT");
     }
     // 3. reading 目标记录数不是 1
     {
       const errors = path.join(ws, "data", "reading", "errors.csv");
-      const before = await fileSha(errors);
+      const before = sha256File(errors);
       const res = await postBound(api, "reading-redo", { exam: "en1", year: "2020", module: "阅读", unit: "Text 1", item: 21, status: "重做已对" });
       assert.equal(res.status, 409, JSON.stringify(res.body));
       assert.equal(res.body.error.code, "RECORD_COUNT");
       assert.match(res.body.error.message, /目标记录数量应为 1/);
-      assert.equal(await fileSha(errors), before);
+      assert.equal(sha256File(errors), before);
       conflicts.push("RECORD_COUNT");
     }
     // 4. politics 未确认
@@ -420,13 +288,13 @@ test("舱 2 受控写回：七类成功、五类冲突拒绝且哈希不变、�
     {
       const dir = path.join(ws, "data", "math");
       const before = await treeSha256(dir);
-      const conflict = mathManifest({ before: { properties: { 题目: "旧基线" }, body: "旧" }, mastery: "B｜主动复述" });
+      const conflict = mathManifest("m3|第3题", { before: { properties: { 题目: "旧基线" }, body: "旧" }, mastery: "B｜主动复述" });
       const res = await postBound(api, "math-manifest", { manifest: conflict });
       assert.equal(res.status, 409, JSON.stringify(res.body));
       assert.equal(res.body.error.code, "MANIFEST_CONFLICT");
       assert.match(res.body.error.message, /CONFLICT:/);
       assert.deepEqual(await treeSha256(dir), before);
-      const bad = mathManifest({ before: null, mastery: "C｜被动理解" });
+      const bad = mathManifest("m3|第3题");
       bad.manifest_hash = "0".repeat(64);
       const res2 = await postBound(api, "math-manifest", { manifest: bad });
       assert.ok(res2.status === 409 || res2.status === 400, JSON.stringify(res2.body));
@@ -458,7 +326,7 @@ test("舱 2 受控写回：七类成功、五类冲突拒绝且哈希不变、�
     }
 
     // ---------- 停用科目零访问 ----------
-    const off = await seedWorkspace(path.join(tmp, "ws-off"), ["math", "vocab", "reading", "writing", "major"]);
+    const off = await seedKaoyanWorkspace(path.join(tmp, "ws-off"), { enabled: ["math", "vocab", "reading", "writing", "major"] });
     const disabledDir = path.join(off.workspace, "data", "politics");
     const auditLog = path.join(tmp, "audit.log");
     process.env.KAOYAN_AUDIT_LOG = auditLog;
@@ -523,7 +391,7 @@ test("P0-1：受控写回共用 resolvePythonLaunch（坏自定义路径返 400 
   const services = [];
   try {
     const ws = path.join(tmp, "ws");
-    const seeded = await seedWorkspace(ws, ["math", "vocab", "reading", "writing", "politics", "major"]);
+    const seeded = await seedKaoyanWorkspace(ws);
     let badPy;
     if (process.platform === "win32") {
       badPy = process.execPath;
@@ -568,7 +436,7 @@ function operation(model, requestId = crypto.randomUUID()) {
 }
 
 async function enableWrites(service, workspace, backup) {
-  const model = (await service.model("model")).body;
+  const { body: model } = await service.model("model");
   assert.equal(model.binding.writable, false);
   await cp(workspace, backup, { recursive: true });
   const result = await service.verifyBackup(model.binding.id, path.join(backup, "profile.json"));
@@ -579,9 +447,8 @@ const grade = { records: [{ word: "obscure", result: "uncertain", session_id: "w
 
 test("07：宿主指向 B，绑定 A 后读取、写回、重复点击、重启和切换均隔离", async (t) => {
   const tmp = await mkdtemp(path.join(realTmpdir(), "wo07-"));
-  const a = await seedWorkspace(path.join(tmp, "A"), ["vocab"]);
-  const b = await seedWorkspace(path.join(tmp, "B"), ["vocab"]);
-  for (const ws of [a, b]) await rm(path.join(ws.workspace, "data/vocab/.grade-pending"), { recursive: true });
+  const a = await seedKaoyanWorkspace(path.join(tmp, "A"), { enabled: ["vocab"] });
+  const b = await seedKaoyanWorkspace(path.join(tmp, "B"), { enabled: ["vocab"] });
   const bVocab = path.join(b.workspace, "data/vocab");
   await writeFile(path.join(bVocab, "vocab.csv"), (await readFile(path.join(bVocab, "vocab.csv"), "utf8")).replace("obscure", "other"));
   const beforeB = await treeSha256(b.workspace);
@@ -626,10 +493,9 @@ test("07：宿主指向 B，绑定 A 后读取、写回、重复点击、重启�
 
 test("07：正式命令落盘后超时，关闭进程树、重启只对账不重复提交", async (t) => {
   const tmp = await mkdtemp(path.join(realTmpdir(), "wo07-timeout-"));
-  const a = await seedWorkspace(path.join(tmp, "A"), ["vocab"]);
-  await rm(path.join(a.workspace, "data/vocab/.grade-pending"), { recursive: true });
+  const a = await seedKaoyanWorkspace(path.join(tmp, "A"), { enabled: ["vocab"] });
   const skillsRoot = path.join(tmp, "skills-copy");
-  await cp(KAOYAN_REPO, skillsRoot, { recursive: true });
+  await copySkills(skillsRoot);
   const script = path.join(skillsRoot, "skills/kaoyan-vocab/scripts/review.py");
   const cli = await readFile(script, "utf8");
   const marker = path.join(tmp, "child-alive");
@@ -641,7 +507,7 @@ test("07：正式命令落盘后超时，关闭进程树、重启只对账不重
   ].join("\n")));
   const dir = path.join(tmp, "desktop");
   await mkdir(dir);
-  await writeFile(path.join(dir, "kaoyan-config.json"), JSON.stringify({ profilePath: a.profilePath, skillsRoot }));
+  await bindKaoyan(dir, { profilePath: a.profilePath, skillsRoot });
   const svc = new KaoyanService({
     config: new KaoyanConfigStore(), createBridge: () => new KaoyanBridge({ scriptPath: BRIDGE_PY }), cliTimeoutMs: 1500,
   });
@@ -670,8 +536,8 @@ test("07：正式命令落盘后超时，关闭进程树、重启只对账不重
 
 test("07：写回和换库排队，A 的结果只来自 A，旧请求不能进入 B", async (t) => {
   const tmp = await mkdtemp(path.join(realTmpdir(), "wo07-switch-"));
-  const a = await seedWorkspace(path.join(tmp, "A"), ["reading"]);
-  const b = await seedWorkspace(path.join(tmp, "B"), ["reading"]);
+  const a = await seedKaoyanWorkspace(path.join(tmp, "A"), { enabled: ["reading"] });
+  const b = await seedKaoyanWorkspace(path.join(tmp, "B"), { enabled: ["reading"] });
   const beforeB = await treeSha256(b.workspace);
   const svc = await makeService(path.join(tmp, "desktop"), a.profilePath, KAOYAN_REPO);
   t.after(async () => { await svc.close(); await rm(tmp, { recursive: true, force: true }); });
@@ -699,8 +565,7 @@ test("07：写回和换库排队，A 的结果只来自 A，旧请求不能进�
 
 test("07：外置科目只用已核验的路径，空成功和无关变更均不能冒充写入", async (t) => {
   const tmp = await mkdtemp(path.join(realTmpdir(), "wo07-external-"));
-  const a = await seedWorkspace(path.join(tmp, "A"), ["vocab"]);
-  await rm(path.join(a.workspace, "data/vocab/.grade-pending"), { recursive: true });
+  const a = await seedKaoyanWorkspace(path.join(tmp, "A"), { enabled: ["vocab"] });
   const external = path.join(tmp, "external");
   await cp(path.join(a.workspace, "data/vocab"), external, { recursive: true });
   const backup = path.join(tmp, "backup");
@@ -709,7 +574,7 @@ test("07：外置科目只用已核验的路径，空成功和无关变更均不
   profile.paths.vocab_dir = external;
   await writeFile(a.profilePath, JSON.stringify(profile));
   const skillsRoot = path.join(tmp, "skills-copy");
-  await cp(KAOYAN_REPO, skillsRoot, { recursive: true });
+  await copySkills(skillsRoot);
   const script = path.join(skillsRoot, "skills/kaoyan-vocab/scripts/review.py");
   await writeFile(script, (await readFile(script, "utf8")).replace("    raise SystemExit(main())", [
     "    unrelated = Path(os.environ['KAOYAN_VOCAB_DATA_DIR']) / 'vocab.csv'",
@@ -730,5 +595,5 @@ test("07：外置科目只用已核验的路径，空成功和无关变更均不
   assert.notEqual(next.input_hash, current.input_hash);
   assert.equal(next.binding.writable, false);
   assert.equal((await svc.reconcile(next.binding.id, next.binding.pending)).body.error.code, "UNCERTAIN");
-  assert.equal(await fileSha(path.join(a.workspace, "data/vocab/vocab.csv")), await fileSha(path.join(backup, "data/vocab/vocab.csv")));
+  assert.equal(sha256File(path.join(a.workspace, "data/vocab/vocab.csv")), sha256File(path.join(backup, "data/vocab/vocab.csv")));
 });

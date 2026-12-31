@@ -1,97 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdir, rm } from "node:fs/promises";
 import path from "node:path";
-import { after, before, test } from "node:test";
-import { launchBrowser } from "../scripts/browser.mjs";
-import { startLocalWorker } from "../scripts/local-worker.mjs";
-import { createTestArtifactsDir, shouldKeepTestArtifacts } from "../scripts/test-helpers.mjs";
+import { test } from "node:test";
+import { openUi, sideSettled } from "./helpers/ui-suite.mjs";
+import { until } from "./helpers/wait.mjs";
 
-const shotDir = createTestArtifactsDir("table-scroll");
+const { server, browser, shotDir, createPage, createDatabase, addProperty, addRow, putBlocks } = await openUi("table-scroll");
+
 const HINT = "左右滑动查看其余列";
-
-let server;
-let browser;
-
-async function until(check, message, ms = 12000) {
-  const deadline = performance.now() + ms;
-  let last = null;
-  while (performance.now() < deadline) {
-    try {
-      if (await check()) {
-        return;
-      }
-    } catch (error) {
-      last = error;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 40));
-  }
-  throw new Error(last ? `${message}: ${last}` : message);
-}
-
-async function sideSettled(page) {
-  await until(
-    async () => page.locator("nav.side").evaluate((node) => getComputedStyle(node).visibility === "hidden"),
-    "窄屏侧栏收起",
-  );
-}
-
-async function api(pathname, options = {}) {
-  const response = await fetch(`${server.origin}${pathname}`, {
-    ...options,
-    headers: { "content-type": "application/json", ...(options.headers ?? {}) },
-  });
-  const text = await response.text();
-  let body = null;
-  if (text) {
-    body = JSON.parse(text);
-  }
-  return { status: response.status, text, body };
-}
-
-async function createPage(title) {
-  const result = await api("/api/pages", {
-    method: "POST",
-    body: JSON.stringify({ title, icon: null, parentId: null }),
-  });
-  assert.equal(result.status, 201, result.text);
-  return result.body;
-}
-
-async function createDatabase(pageId, placement = "page") {
-  const result = await api("/api/databases", {
-    method: "POST",
-    body: JSON.stringify({ pageId, placement }),
-  });
-  assert.equal(result.status, 201, result.text);
-  return result.body;
-}
-
-async function putBlocks(pageId, upserts) {
-  const result = await api(`/api/pages/${pageId}/blocks`, {
-    method: "PUT",
-    body: JSON.stringify({ upserts, deletes: [] }),
-  });
-  assert.equal(result.status, 200, result.text);
-  return result.body;
-}
-
-async function addProperty(databaseId, name) {
-  const result = await api(`/api/databases/${databaseId}/properties`, {
-    method: "POST",
-    body: JSON.stringify({ name, type: "text" }),
-  });
-  assert.equal(result.status, 201, result.text);
-  return result.body;
-}
-
-async function addRow(databaseId, title) {
-  const result = await api(`/api/databases/${databaseId}/rows`, {
-    method: "POST",
-    body: JSON.stringify({ title }),
-  });
-  assert.equal(result.status, 201, result.text);
-  return result.body;
-}
 
 function hintInfo(page) {
   return page.locator(".db-scroll").evaluate((el, text) => {
@@ -116,23 +31,11 @@ function hintInfo(page) {
   }, HINT);
 }
 
-before(async () => {
-  server = await startLocalWorker();
-  browser = await launchBrowser();
-  await mkdir(shotDir, { recursive: true });
-});
-
-after(async () => {
-  await browser?.close();
-  await server?.stop();
-  if (!shouldKeepTestArtifacts()) await rm(shotDir, { recursive: true, force: true });
-});
-
 test("560 宽下列多的表在表格里横滑，页面不被撑开，并写出提示", async () => {
   const created = await createPage("宽表");
   const database = await createDatabase(created.id);
   for (const name of ["甲", "乙", "丙", "丁"]) {
-    await addProperty(database.id, name);
+    await addProperty(database.id, { name: name, type: "text" });
   }
   await addRow(database.id, "一行");
   const page = await browser.newPage({ viewport: { width: 560, height: 800 } });
@@ -208,7 +111,7 @@ test("内嵌宽表的方向键在表格里横滑，光标还留在表格上", as
   const created = await createPage("内嵌宽表");
   const database = await createDatabase(created.id, "inline");
   for (const name of ["甲", "乙", "丙", "丁"]) {
-    await addProperty(database.id, name);
+    await addProperty(database.id, { name: name, type: "text" });
   }
   await addRow(database.id, "一行");
   await putBlocks(created.id, [

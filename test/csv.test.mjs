@@ -1,135 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import path from "node:path";
-import { after, before, describe, test } from "node:test";
-import { fileURLToPath } from "node:url";
-import { startLocalWorker } from "../scripts/local-worker.mjs";
-import { applyLocalMigrations } from "../scripts/local-sql.mjs";
+import { describe, test } from "node:test";
+import { assertError, openApi } from "./helpers/api-suite.mjs";
+import { optionId, USER_A, USER_B } from "./helpers/records.mjs";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const USER_A = "usr_test_a";
-const USER_B = "usr_test_b";
-const HEADER = "x-workbench-test-user";
+const { send, createPage, createDatabase, addProperty, addRow, writeCell, databaseOf, allRows } = await openApi();
 const EXPORT_NOTE = "关联、汇总、公式、创建时间、编辑时间和文件列是计算结果。导入不写回这些列，列名保持不变，导回后由源列重算。";
-
-let persistDir;
-let worker;
-let previousDir;
-
-function body(result) {
-  return JSON.parse(result.text);
-}
-
-function assertError(result, status, code, message) {
-  assert.equal(result.status, status, result.text);
-  const parsed = body(result);
-  assert.equal(parsed.error.code, code);
-  if (message !== undefined) {
-    assert.equal(parsed.error.message, message);
-  } else {
-    assert.equal(typeof parsed.error.message, "string");
-  }
-  assert.deepEqual(Object.keys(parsed.error).sort(), ["code", "message"]);
-  assert.equal(Object.hasOwn(parsed, "stack"), false);
-  assert.equal(result.text.includes("D1_ERROR"), false);
-}
-
-async function startWorker() {
-  return startLocalWorker({ persistDir });
-}
-
-async function send(user, pathname, options = {}) {
-  const headers = new Headers(options.headers);
-  if (user) {
-    headers.set(HEADER, user);
-  }
-  const response = await fetch(`${worker.origin}${pathname}`, {
-    method: options.method ?? "GET",
-    headers,
-    body: options.body,
-  });
-  const bytes = new Uint8Array(await response.arrayBuffer());
-  return {
-    status: response.status,
-    bytes,
-    headers: response.headers,
-    text: new TextDecoder().decode(bytes),
-  };
-}
-
-async function createPage(user, fields = {}) {
-  const result = await send(user, "/api/pages", {
-    method: "POST",
-    body: JSON.stringify({ title: "页", ...fields }),
-  });
-  assert.equal(result.status, 201, result.text);
-  return body(result);
-}
-
-async function createDatabase(user, pageId) {
-  const result = await send(user, "/api/databases", {
-    method: "POST",
-    body: JSON.stringify({ pageId, placement: "page" }),
-  });
-  assert.equal(result.status, 201, result.text);
-  return body(result);
-}
-
-async function addProperty(user, databaseId, fields) {
-  const result = await send(user, `/api/databases/${databaseId}/properties`, {
-    method: "POST",
-    body: JSON.stringify(fields),
-  });
-  assert.equal(result.status, 201, result.text);
-  return body(result);
-}
-
-async function addRow(user, databaseId, title) {
-  const result = await send(user, `/api/databases/${databaseId}/rows`, {
-    method: "POST",
-    body: JSON.stringify({ title }),
-  });
-  assert.equal(result.status, 201, result.text);
-  return body(result);
-}
-
-async function writeCell(user, databaseId, pageId, propertyId, value) {
-  const result = await send(user, `/api/databases/${databaseId}/rows/${pageId}/cells`, {
-    method: "PUT",
-    body: JSON.stringify({ propertyId, value }),
-  });
-  assert.equal(result.status, 200, result.text);
-  return body(result);
-}
-
-async function databaseOf(user, databaseId) {
-  const result = await send(user, `/api/databases/${databaseId}`);
-  assert.equal(result.status, 200, result.text);
-  return body(result);
-}
-
-async function allRows(user, databaseId) {
-  const rows = [];
-  let cursor = null;
-  for (;;) {
-    const pathname = cursor === null ? `/api/databases/${databaseId}/rows` : `/api/databases/${databaseId}/rows?cursor=${encodeURIComponent(cursor)}`;
-    const result = await send(user, pathname);
-    assert.equal(result.status, 200, result.text);
-    const page = body(result);
-    rows.push(...page.rows);
-    if (!page.nextCursor) {
-      return rows;
-    }
-    cursor = page.nextCursor;
-  }
-}
-
-function optionId(property, name) {
-  const option = property.options.find((item) => item.name === name);
-  assert.ok(option, name);
-  return option.id;
-}
 
 function columnNames(properties) {
   const used = new Set(["标题"]);
@@ -230,25 +105,6 @@ function rowById(rows, id) {
 }
 
 describe("csv import export", { concurrency: false }, () => {
-  before(async () => {
-    previousDir = process.cwd();
-    persistDir = await mkdtemp(path.join(tmpdir(), "workbench-csv-"));
-    applyLocalMigrations(persistDir);
-    worker = await startWorker();
-  });
-
-  after(async () => {
-    if (worker) {
-      await worker.stop();
-    }
-    if (persistDir) {
-      await rm(persistDir, { recursive: true, force: true });
-    }
-    if (previousDir) {
-      process.chdir(previousDir);
-    }
-  });
-
   test("文本、数字、复选框、日期、单选、多选、URL 追加后与文件一致，旧行还在", async () => {
     const database = await openDatabase(USER_A, "往返库");
     const textProp = await addProperty(USER_A, database.id, { name: "文本", type: "text" });
@@ -288,7 +144,7 @@ describe("csv import export", { concurrency: false }, () => {
     const csv = `${header.join(",")}\r\n${header.map((name) => values[name]).join(",")}\r\n`;
     const imported = await importCsv(USER_A, database.id, csv, "csv-round", "text/csv");
     assert.equal(imported.status, 201, imported.text);
-    const parsed = body(imported);
+    const parsed = imported.body;
     assert.deepEqual(Object.keys(parsed).sort(), ["rowIds"]);
     assert.equal(parsed.rowIds.length, 1);
     const rows = await allRows(USER_A, database.id);
@@ -453,7 +309,7 @@ describe("csv import export", { concurrency: false }, () => {
     const kept = await addRow(USER_A, database.id, "留下");
     const denied = await importCsv(USER_A, database.id, "标题\r\n\"甲\r\n", "csv-broken");
     assert.equal(denied.status, 400, denied.text);
-    const parsed = body(denied);
+    const parsed = denied.body;
     assert.equal(parsed.error.code, "VALIDATION_ERROR");
     assert.equal(parsed.error.message.startsWith("CSV line "), true);
     const rows = await allRows(USER_A, database.id);
@@ -484,11 +340,11 @@ describe("csv import export", { concurrency: false }, () => {
     const csv = "标题\r\n甲\r\n乙\r\n";
     const first = await importCsv(USER_A, database.id, csv, "csv-once");
     assert.equal(first.status, 201, first.text);
-    const ids = body(first).rowIds;
+    const ids = first.body.rowIds;
     assert.equal(ids.length, 2);
     const second = await importCsv(USER_A, database.id, csv, "csv-once");
     assert.equal(second.status, 201, second.text);
-    assert.deepEqual(body(second).rowIds, ids);
+    assert.deepEqual(second.body.rowIds, ids);
     const rows = await allRows(USER_A, database.id);
     assert.equal(rows.length, 3);
     assert.equal(rows.some((row) => row.id === kept.id), true);
@@ -510,10 +366,10 @@ describe("csv import export", { concurrency: false }, () => {
     const csv = "标题\r\n甲\r\n乙\r\n";
     const first = await importCsv(USER_A, database.id, csv, "csv-same-body");
     assert.equal(first.status, 201, first.text);
-    const ids = body(first).rowIds;
+    const ids = first.body.rowIds;
     const replay = await importCsv(USER_A, database.id, csv, "csv-same-body");
     assert.equal(replay.status, 201, replay.text);
-    assert.deepEqual(body(replay).rowIds, ids);
+    assert.deepEqual(replay.body.rowIds, ids);
     const other = await importCsv(USER_A, database.id, "标题\r\n丁\r\n", "csv-other-body");
     assert.equal(other.status, 201, other.text);
     const rows = await allRows(USER_A, database.id);
@@ -559,7 +415,7 @@ describe("csv import export", { concurrency: false }, () => {
       body: JSON.stringify({ name: "笔记.txt", contentType: "text/plain", byteCount: bytes.byteLength }),
     });
     assert.equal(reserved.status, 201, reserved.text);
-    const posted = body(reserved);
+    const posted = reserved.body;
     const uploaded = await send(USER_A, posted.uploadPath, { method: "PUT", body: bytes });
     assert.equal(uploaded.status, 200, uploaded.text);
     const sample = await addRow(USER_A, database.id, "样本");
@@ -597,7 +453,7 @@ describe("csv import export", { concurrency: false }, () => {
     assert.equal(still.cells[right.id], 2);
     assert.equal(still.cells[created.id], before.cells[created.id]);
     assert.deepEqual(still.cells[file.id], before.cells[file.id]);
-    const added = rowById(rows, body(imported).rowIds[0]);
+    const added = rowById(rows, imported.body.rowIds[0]);
     assert.equal(added.title, "样本");
     assert.equal(added.cells[left.id], 1);
     assert.equal(added.cells[right.id], 2);
@@ -651,7 +507,7 @@ describe("csv import export", { concurrency: false }, () => {
     const still = rowById(boardRows, card.id);
     assert.deepEqual(still.cells[link.id], [{ pageId: task.id, title: "任务甲" }]);
     assert.equal(still.cells[sum.id], 10);
-    const added = rowById(boardRows, body(imported).rowIds[0]);
+    const added = rowById(boardRows, imported.body.rowIds[0]);
     assert.deepEqual(added.cells[link.id], []);
     assert.equal(added.cells[sum.id], 0);
     assert.deepEqual(await allRows(USER_A, tasks.id), beforeTasks);
