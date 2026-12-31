@@ -1,17 +1,6 @@
 import { propertyOption, type DatabaseProperty } from "./properties";
-import {
-  textValue,
-  boolValue,
-  NULL_VALUE,
-  numberValue,
-  dateValue,
-  joinNames,
-  isError,
-  TYPE_ERROR,
-  publicValue,
-  evalAst,
-  type Value,
-} from "./formula";
+import { evalAst, joinNames, publicValue } from "./formula";
+import { boolValue, dateValue, isError, NULL_VALUE, numberValue, textValue, TYPE_ERROR, type Value } from "./formula-values";
 import type { RelationLink, PublicCell } from "./cells";
 import { formulaPropIds, parseSource, STORED_FORMULA_LIMIT, type Ast } from "./formula-syntax";
 import { ValidationError } from "./errors";

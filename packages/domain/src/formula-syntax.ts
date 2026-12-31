@@ -1,3 +1,4 @@
+import { FORMULA_FUNCTIONS, isFormulaFunction, type FormulaFunction } from "./formula-functions";
 import { invalid, REFUSALS, ValidationError } from "./errors";
 import { codePointLength } from "./values";
 
@@ -12,43 +13,9 @@ export type Ast =
   | { k: "num"; v: number }
   | { k: "str"; v: string }
   | { k: "bool"; v: boolean }
-  | { k: "call"; name: string; args: Ast[] }
+  | { k: "call"; name: FormulaFunction; args: Ast[] }
   | { k: "unary"; op: "-" | "!"; arg: Ast }
   | { k: "bin"; op: string; left: Ast; right: Ast };
-
-type FnSpec = {
-  min: number;
-  max: number;
-  lazy?: boolean;
-};
-
-const FUNCTIONS: Record<string, FnSpec> = {
-  abs: { min: 1, max: 1 },
-  round: { min: 1, max: 1 },
-  min: { min: 2, max: 64 },
-  max: { min: 2, max: 64 },
-  mod: { min: 2, max: 2 },
-  if: { min: 3, max: 3, lazy: true },
-  and: { min: 2, max: 64, lazy: true },
-  or: { min: 2, max: 64, lazy: true },
-  not: { min: 1, max: 1 },
-  empty: { min: 1, max: 1 },
-  concat: { min: 1, max: 64 },
-  length: { min: 1, max: 1 },
-  slice: { min: 3, max: 3 },
-  contains: { min: 2, max: 2 },
-  replace: { min: 3, max: 3 },
-  lower: { min: 1, max: 1 },
-  upper: { min: 1, max: 1 },
-  now: { min: 0, max: 0 },
-  dateAdd: { min: 3, max: 3 },
-  dateBetween: { min: 3, max: 3 },
-  formatDate: { min: 1, max: 1 },
-  year: { min: 1, max: 1 },
-  month: { min: 1, max: 1 },
-  day: { min: 1, max: 1 },
-  prop: { min: 1, max: 1 },
-};
 
 type Token =
   | { t: "num"; v: number }
@@ -200,10 +167,10 @@ export function parseSource(source: string, maxCodePoints = MAX_FORMULA_SOURCE):
     if (depth > MAX_FORMULA_NESTING) {
       invalid(REFUSALS.formulaSyntax);
     }
-    const spec = FUNCTIONS[name];
-    if (!spec) {
+    if (!isFormulaFunction(name)) {
       invalid(REFUSALS.formulaSyntax);
     }
+    const spec = FORMULA_FUNCTIONS[name];
     eat();
     const args: Ast[] = [];
     if (peek()?.t !== "rp") {

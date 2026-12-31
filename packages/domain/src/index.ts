@@ -124,6 +124,7 @@ export {
 } from "./computed-cells";
 export { compileFormula, displayFormula, formulaPropIds } from "./formula-syntax";
 export { evaluateFormula } from "./formula";
+export type { FormulaFunction } from "./formula-functions";
 export { DEFAULT_USER_ID, ROW_ID_PATTERN, asModuleId, asUserId, parseRowId, type ModuleId, type UserId } from "./ids";
 export { MAX_PAGE_SIZE, type CursorPage, type ListQuery } from "./listing";
 export {

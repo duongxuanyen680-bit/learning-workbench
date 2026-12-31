@@ -1,5 +1,5 @@
 // 新建和修改字段的对话框，含公式、关联和汇总的设置。
-import { ROLLUP_FNS, type DatabaseProperty, type RollupFn, type DatabaseQueryRow, type PropertyType } from "@workbench/domain";
+import { ROLLUP_FNS, type DatabaseProperty, type RollupFn, type DatabaseQueryRow, type FormulaFunction, type PropertyType } from "@workbench/domain";
 import { useRef, useId, useState, useEffect, useLayoutEffect } from "react";
 import {
   formulaResultText,
@@ -16,12 +16,20 @@ import { loadVisibleDatabases, loadDatabase, updateDatabaseProperty, type Proper
 import { pageLabel } from "../pages/page-tree";
 import { Modal, DialogCancel } from "../ui/dialog";
 
-const FORMULA_GROUPS = [
-  { label: "算术", note: "对数字取绝对值、四舍五入、最大最小和余数。", fns: ["abs", "round", "min", "max", "mod"] },
-  { label: "逻辑", note: "按条件选择，或者把几个是否组合起来。", fns: ["if", "and", "or", "not", "empty"] },
-  { label: "文本", note: "拼接、长度、截取、查找和大小写。", fns: ["concat", "length", "slice", "contains", "replace", "lower", "upper"] },
-  { label: "日期", note: "今天、加减日期、相隔多久。", fns: ["now", "dateAdd", "dateBetween", "formatDate", "year", "month", "day"] },
-] as const;
+const FORMULA_GROUPS = {
+  算术: "对数字取绝对值、四舍五入、最大最小和余数。",
+  逻辑: "按条件选择，或者把几个是否组合起来。",
+  文本: "拼接、长度、截取、查找和大小写。",
+  日期: "今天、加减日期、相隔多久。",
+} as const;
+
+/** 每个函数归在哪一组。漏掉一个时编译不过。引用属性另有按钮，不列 prop。 */
+const FORMULA_GROUP_OF: Record<Exclude<FormulaFunction, "prop">, keyof typeof FORMULA_GROUPS> = {
+  abs: "算术", round: "算术", min: "算术", max: "算术", mod: "算术",
+  if: "逻辑", and: "逻辑", or: "逻辑", not: "逻辑", empty: "逻辑",
+  concat: "文本", length: "文本", slice: "文本", contains: "文本", replace: "文本", lower: "文本", upper: "文本",
+  now: "日期", dateAdd: "日期", dateBetween: "日期", formatDate: "日期", year: "日期", month: "日期", day: "日期",
+};
 
 export const GROUP_LABEL = { todo: "未开始", doing: "进行中", done: "完成" } as const;
 
@@ -109,13 +117,13 @@ function FormulaFields({
       <p className="db-result" aria-live="polite" aria-labelledby={resultId}>
         {preview}
       </p>
-      {FORMULA_GROUPS.map((group) => (
-        <div key={group.label}>
+      {Object.entries(FORMULA_GROUPS).map(([group, note]) => (
+        <div key={group}>
           <p className="db-label">
-            {group.label}。{group.note}
+            {group}。{note}
           </p>
           <div className="db-chips">
-            {group.fns.map((fn) => (
+            {Object.entries(FORMULA_GROUP_OF).filter(([, of]) => of === group).map(([fn]) => (
               <button key={fn} type="button" className="db-chip" onClick={() => insert(`${fn}()`)}>
                 {fn}
               </button>
