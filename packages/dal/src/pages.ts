@@ -2,7 +2,6 @@ import { fileReferences } from "./file-references";
 import {
   CSV_EXPORT_NOTE,
   MAX_FORMULA_HOPS,
-  MAX_PAGE_SIZE,
   MAX_PROPERTIES,
   MAX_RECORD_JSON_BYTES,
   MAX_RELATION_LINKS,
@@ -28,6 +27,7 @@ import {
   indexText,
   isPropertyType,
   orderRows,
+  parseRowId,
   pageToMarkdown,
   planCsvImport,
   projectComputedCells,
@@ -43,7 +43,6 @@ import {
   viewWithoutProperty,
   zipSafeSegment,
   type Backlink,
-  type ChangeKind,
   type ChangeRow,
   type CsvPlannedCell,
   type CsvPlannedRow,
@@ -88,114 +87,17 @@ import {
   type ViewConfig,
   type WorkspaceExportPart,
 } from "@workbench/domain";
-
-type Row = Record<string, unknown>;
-
-type PageRequest = {
-  pageSize: number;
-  cursor: string | null;
-};
+import { CURSOR_ID, CURSOR_PARENT, CURSOR_SORT_KEY, CURSOR_TIME, encodeCursor, pageOf, resolvePage } from "./paging";
+import { asInt, asIsoTime, asText, asTextOrNull, parseJson, type Row } from "./rows";
 
 const LIVE_COLUMNS = "id, parent_id, title, icon, is_favorite, created_at, updated_at, version";
 
-function validation(message: string): ValidationError {
-  return new ValidationError(message);
-}
-
-function encodeCursor(value: string): string {
-  const bytes = new TextEncoder().encode(value);
-  let binary = "";
-  for (const byte of bytes) {
-    binary += String.fromCharCode(byte);
-  }
-  return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
-}
-
-function decodeCursor(cursor: string): string {
-  if (!/^[A-Za-z0-9_-]+$/.test(cursor)) {
-    throw validation("Invalid cursor");
-  }
-  const padded = cursor.replaceAll("-", "+").replaceAll("_", "/") + "=".repeat((4 - (cursor.length % 4)) % 4);
-  let binary: string;
-  try {
-    binary = atob(padded);
-  } catch {
-    throw validation("Invalid cursor");
-  }
-  const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
-  return new TextDecoder().decode(bytes);
-}
-
-function resolvePage(query: ListQuery | undefined): PageRequest {
-  const pageSize = query?.pageSize ?? MAX_PAGE_SIZE;
-  if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > MAX_PAGE_SIZE) {
-    throw validation(`pageSize must be an integer from 1 to ${MAX_PAGE_SIZE}`);
-  }
-  const cursor = query?.cursor ?? null;
-  if (cursor === null || cursor === "") {
-    return { pageSize, cursor: null };
-  }
-  if (typeof cursor !== "string" || cursor.length > 512) {
-    throw validation("Invalid cursor");
-  }
-  return { pageSize, cursor: decodeCursor(cursor) };
-}
-
-function takenRows(rows: Row[], pageSize: number): { kept: Row[]; hasMore: boolean } {
-  const hasMore = rows.length > pageSize;
-  return { kept: hasMore ? rows.slice(0, pageSize) : rows, hasMore };
-}
-
-function asText(value: unknown): string {
-  if (typeof value !== "string") {
-    throw new Error("Unexpected text column");
-  }
-  return value;
-}
-
-function asInt(value: unknown): number {
-  if (typeof value !== "number" || !Number.isInteger(value)) {
-    throw new Error("Unexpected integer column");
-  }
-  return value;
-}
-
-function asId(value: string): string {
-  if (!ROW_ID_PATTERN.test(value)) {
-    throw validation("Invalid id");
-  }
-  return value;
-}
-
-function changeKind(value: string): ChangeKind {
-  if (value === "block" || value === "file" || value === "page") {
-    return value;
-  }
-  throw validation("Invalid cursor");
-}
-
-function parseChangeCursor(cursor: string): { updatedAt: number; kind: ChangeKind; id: string } {
-  const [stamp, kind, id, extra] = cursor.split("\n");
-  if (
-    stamp === undefined
-    || kind === undefined
-    || id === undefined
-    || extra !== undefined
-    || !/^(0|[1-9][0-9]*)$/.test(stamp)
-    || !Number.isSafeInteger(Number(stamp))
-  ) {
-    throw validation("Invalid cursor");
-  }
-  return { updatedAt: Number(stamp), kind: changeKind(kind), id: asId(id) };
-}
-
 function changeRow(row: Row): ChangeRow {
-  return {
-    kind: changeKind(asText(row.kind)),
-    id: asText(row.id),
-    updatedAt: new Date(asInt(row.updated_at)).toISOString(),
-    deleted: asInt(row.deleted) === 1,
-  };
+  const kind = asText(row.kind);
+  if (kind !== "block" && kind !== "file" && kind !== "page") {
+    throw new Error("Unexpected change kind");
+  }
+  return { kind, id: asText(row.id), updatedAt: asIsoTime(row.updated_at), deleted: asInt(row.deleted) === 1 };
 }
 
 function exportEntryId(value: string): string {
@@ -208,12 +110,12 @@ function exportEntryId(value: string): string {
 function livePage(row: Row): LivePage {
   return {
     id: asText(row.id),
-    parentId: row.parent_id === null ? null : asText(row.parent_id),
+    parentId: asTextOrNull(row.parent_id),
     title: asText(row.title),
-    icon: row.icon === null ? null : asText(row.icon),
+    icon: asTextOrNull(row.icon),
     isFavorite: asInt(row.is_favorite) === 1,
-    createdAt: new Date(asInt(row.created_at)).toISOString(),
-    updatedAt: new Date(asInt(row.updated_at)).toISOString(),
+    createdAt: asIsoTime(row.created_at),
+    updatedAt: asIsoTime(row.updated_at),
     version: asInt(row.version),
   };
 }
@@ -309,7 +211,7 @@ type StoredBlock = {
 function storedBlock(row: Row): StoredBlock {
   return {
     id: asText(row.id),
-    parentBlockId: row.parent_block_id === null || row.parent_block_id === undefined ? null : asText(row.parent_block_id),
+    parentBlockId: asTextOrNull(row.parent_block_id),
     sortKey: asText(row.sort_key),
     type: asText(row.type),
     contentJson: asText(row.content_json),
@@ -679,10 +581,10 @@ function remapBlockDatabase(block: StoredBlock, databaseIds: ReadonlyMap<string,
 }
 
 function snapshotBlock(row: Row, createdAt: string): PageBlock {
-  const stored = readBlockContent(JSON.parse(asText(row.content_json)));
+  const stored = readBlockContent(parseJson(row.content_json));
   return {
     id: asText(row.block_id),
-    parentBlockId: row.parent_block_id === null || row.parent_block_id === undefined ? null : asText(row.parent_block_id),
+    parentBlockId: asTextOrNull(row.parent_block_id),
     sortKey: asText(row.sort_key),
     type: asText(row.type),
     props: stored.props,
@@ -695,44 +597,11 @@ function snapshotBlock(row: Row, createdAt: string): PageBlock {
 function trashPage(row: Row): TrashPage {
   return {
     id: asText(row.id),
-    parentId: row.parent_id === null ? null : asText(row.parent_id),
+    parentId: asTextOrNull(row.parent_id),
     title: asText(row.title),
-    icon: row.icon === null ? null : asText(row.icon),
-    deletedAt: new Date(asInt(row.deleted_at)).toISOString(),
+    icon: asTextOrNull(row.icon),
+    deletedAt: asIsoTime(row.deleted_at),
   };
-}
-
-function treeCursor(parentId: string | null, sortKey: string, id: string): string {
-  return encodeCursor(`${parentId ?? ""}\n${sortKey}\n${id}`);
-}
-
-function favoriteCursor(sortKey: string, id: string): string {
-  return encodeCursor(`${sortKey}\n${id}`);
-}
-
-function parseTreeCursor(cursor: string): { parentId: string; sortKey: string; id: string } {
-  const [parentId, sortKey, id, extra] = cursor.split("\n");
-  if (parentId === undefined || sortKey === undefined || id === undefined || extra !== undefined) {
-    throw validation("Invalid cursor");
-  }
-  if (parentId !== "") {
-    asId(parentId);
-  }
-  if (!/^[0-9A-Za-z]+$/.test(sortKey) || !ROW_ID_PATTERN.test(id)) {
-    throw validation("Invalid cursor");
-  }
-  return { parentId, sortKey, id };
-}
-
-function parseFavoriteCursor(cursor: string): { sortKey: string; id: string } {
-  const [sortKey, id, extra] = cursor.split("\n");
-  if (sortKey === undefined || id === undefined || extra !== undefined) {
-    throw validation("Invalid cursor");
-  }
-  if (!/^[0-9A-Za-z]+$/.test(sortKey) || !ROW_ID_PATTERN.test(id)) {
-    throw validation("Invalid cursor");
-  }
-  return { sortKey, id };
 }
 
 type SearchKind = "page" | "block" | "file";
@@ -851,7 +720,7 @@ function trashBlock(row: Row): TrashBlock {
   return {
     id: asText(row.id),
     pageId: asText(row.page_id),
-    pageTitle: row.page_title === null || row.page_title === undefined ? "" : asText(row.page_title),
+    pageTitle: asTextOrNull(row.page_title) ?? "",
     type,
     title: blockTrashTitle(type, asText(row.content_json)),
     deletedAt: typeof row.deleted_at === "number" ? new Date(row.deleted_at).toISOString() : new Date(0).toISOString(),
@@ -921,7 +790,7 @@ async function rebuildSearch(db: D1Database, userId: UserId, pageIds: readonly s
     }
   }
   for (const block of blockRows.results) {
-    const stored = readBlockContent(JSON.parse(asText(block.content_json)));
+    const stored = readBlockContent(parseJson(block.content_json));
     const text = extractBlockText(stored.content);
     if (text !== "") {
       statements.push(searchUpsert(db, userId, "block", asText(block.id), asText(block.page_id), text));
@@ -935,17 +804,6 @@ async function rebuildSearch(db: D1Database, userId: UserId, pageIds: readonly s
     }
   }
   await db.batch(statements);
-}
-
-function parseTrashCursor(cursor: string): { deletedAt: number; id: string } {
-  const [deletedAt, id, extra] = cursor.split("\n");
-  if (deletedAt === undefined || id === undefined || extra !== undefined) {
-    throw validation("Invalid cursor");
-  }
-  if (!/^[0-9]+$/.test(deletedAt) || !ROW_ID_PATTERN.test(id)) {
-    throw validation("Invalid cursor");
-  }
-  return { deletedAt: Number(deletedAt), id };
 }
 
 export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore, now: () => number) {
@@ -1178,17 +1036,9 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
     }
     return {
       id: asText(row.id),
-      createdAt: new Date(asInt(row.created_at)).toISOString(),
+      createdAt: asIsoTime(row.created_at),
       source,
     };
-  }
-
-  function parseStampCursor(cursor: string): { stamp: number; id: string } {
-    const [stamp, id, extra] = cursor.split("\n");
-    if (stamp === undefined || id === undefined || extra !== undefined || !/^[0-9]+$/.test(stamp)) {
-      throw validation("Invalid cursor");
-    }
-    return { stamp: Number(stamp), id: asId(id) };
   }
 
   async function createTemplate(input: TemplateCreate, createKey: string | null = null): Promise<TemplateCreated | null> {
@@ -1236,7 +1086,7 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
     if (input.databaseId === null) {
       return null;
     }
-    const databaseId = asId(input.databaseId);
+    const databaseId = parseRowId(input.databaseId);
     for (let attempt = 0; attempt < 5; attempt += 1) {
       const host = await db
         .prepare(
@@ -1317,8 +1167,8 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
     filter: { kind: "page" } | { databaseId: string },
     query?: ListQuery,
   ): Promise<CursorPage<TemplateSummary>> {
-    const page = resolvePage(query);
-    const after = page.cursor === null ? "" : asId(page.cursor);
+    const page = resolvePage(query, CURSOR_ID);
+    const [after] = page.start ?? [""];
     const result =
       "kind" in filter
         ? await db
@@ -1339,27 +1189,27 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
                ORDER BY id ASC
                LIMIT ?`,
             )
-            .bind(userId, asId(filter.databaseId), after, page.pageSize + 1)
+            .bind(userId, parseRowId(filter.databaseId), after, page.pageSize + 1)
             .all<Row>();
-    const taken = takenRows(result.results, page.pageSize);
-    const last = taken.kept[taken.kept.length - 1];
-    return {
-      items: taken.kept.map((row) => ({
+    return pageOf(
+      result.results,
+      page.pageSize,
+      (row) => ({
         id: asText(row.id),
         title: asText(row.title),
         kind: "kind" in filter ? "page" : "database",
         databaseId: "kind" in filter ? null : asText(row.database_id),
-      })),
-      nextCursor: taken.hasMore && last !== undefined ? encodeCursor(asText(last.id)) : null,
-    };
+      }),
+      (row) => encodeCursor(asText(row.id)),
+    );
   }
 
   async function listBacklinks(pageId: string, query?: ListQuery): Promise<CursorPage<Backlink> | null> {
     if (!(await getPage(pageId))) {
       return null;
     }
-    const page = resolvePage(query);
-    const start = page.cursor === null ? null : parseStampCursor(page.cursor);
+    const page = resolvePage(query, CURSOR_TIME, CURSOR_ID);
+    const [stamp, afterId] = page.start ?? ["0", ""];
     const result = await db
       .prepare(
         `SELECT source.id AS page_id, source.title AS title, source.updated_at AS updated_at,
@@ -1404,32 +1254,31 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
         pageId,
         userId,
         pageId,
-        start === null ? null : 0,
-        start?.stamp ?? 0,
-        start?.stamp ?? 0,
-        start?.id ?? "",
+        page.start === null ? null : 0,
+        Number(stamp),
+        Number(stamp),
+        afterId,
         page.pageSize + 1,
       )
       .all<Row>();
-    const taken = takenRows(result.results, page.pageSize);
-    const last = taken.kept[taken.kept.length - 1];
-    return {
-      items: taken.kept.map((row) => ({
+    return pageOf(
+      result.results,
+      page.pageSize,
+      (row) => ({
         pageId: asText(row.page_id),
         title: asText(row.title),
-        snippet: blockSnippet(row.content_json === null || row.content_json === undefined ? "" : asText(row.content_json)),
-      })),
-      nextCursor:
-        taken.hasMore && last !== undefined ? encodeCursor(`${asInt(last.updated_at)}\n${asText(last.page_id)}`) : null,
-    };
+        snippet: blockSnippet(asTextOrNull(row.content_json) ?? ""),
+      }),
+      (row) => encodeCursor(asInt(row.updated_at), asText(row.page_id)),
+    );
   }
 
   async function listSnapshots(pageId: string, query?: ListQuery): Promise<CursorPage<SnapshotHead> | null> {
     if (!(await getPage(pageId))) {
       return null;
     }
-    const page = resolvePage(query);
-    const start = page.cursor === null ? null : parseStampCursor(page.cursor);
+    const page = resolvePage(query, CURSOR_TIME, CURSOR_ID);
+    const [stamp, afterId] = page.start ?? ["0", ""];
     const result = await db
       .prepare(
         `SELECT id, created_at, source
@@ -1442,20 +1291,14 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
       .bind(
         userId,
         pageId,
-        start === null ? null : 0,
-        start?.stamp ?? 0,
-        start?.stamp ?? 0,
-        start?.id ?? "",
+        page.start === null ? null : 0,
+        Number(stamp),
+        Number(stamp),
+        afterId,
         page.pageSize + 1,
       )
       .all<Row>();
-    const taken = takenRows(result.results, page.pageSize);
-    const last = taken.kept[taken.kept.length - 1];
-    return {
-      items: taken.kept.map(snapshotHead),
-      nextCursor:
-        taken.hasMore && last !== undefined ? encodeCursor(`${asInt(last.created_at)}\n${asText(last.id)}`) : null,
-    };
+    return pageOf(result.results, page.pageSize, snapshotHead, (row) => encodeCursor(asInt(row.created_at), asText(row.id)));
   }
 
   async function createSnapshot(pageId: string, source: SnapshotSource, protectId: string | null = null): Promise<SnapshotSaved | null> {
@@ -1564,8 +1407,8 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
     if (!header) {
       return null;
     }
-    const page = resolvePage(query);
-    const start = page.cursor === null ? { parentId: "", sortKey: "", id: "" } : parseTreeCursor(page.cursor);
+    const page = resolvePage(query, CURSOR_PARENT, CURSOR_SORT_KEY, CURSOR_ID);
+    const [afterParent, afterKey, afterId] = page.start ?? ["", "", ""];
     const result = await db
       .prepare(
         `SELECT block_id, parent_block_id, sort_key, type, content_json
@@ -1584,30 +1427,27 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
       .bind(
         userId,
         snapshotId,
-        start.parentId,
-        start.parentId,
-        start.sortKey,
-        start.sortKey,
-        start.id,
+        afterParent,
+        afterParent,
+        afterKey,
+        afterKey,
+        afterId,
         page.pageSize + 1,
       )
       .all<Row>();
-    const taken = takenRows(result.results, page.pageSize);
     const head = snapshotHead(header);
-    const last = taken.kept[taken.kept.length - 1];
+    const blocks = pageOf(
+      result.results,
+      page.pageSize,
+      (row) => snapshotBlock(row, head.createdAt),
+      (row) => encodeCursor(asTextOrNull(row.parent_block_id) ?? "", asText(row.sort_key), asText(row.block_id)),
+    );
     return {
       ...head,
       title: snapshotText(header.title),
       icon: snapshotText(header.icon),
-      blocks: taken.kept.map((row) => snapshotBlock(row, head.createdAt)),
-      nextCursor:
-        taken.hasMore && last !== undefined
-          ? treeCursor(
-              last.parent_block_id === null || last.parent_block_id === undefined ? null : asText(last.parent_block_id),
-              asText(last.sort_key),
-              asText(last.block_id),
-            )
-          : null,
+      blocks: blocks.items,
+      nextCursor: blocks.nextCursor,
     };
   }
 
@@ -1987,7 +1827,7 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
     if (!row) {
       return null;
     }
-    const origin = row.origin_page_id === null || row.origin_page_id === undefined ? null : asText(row.origin_page_id);
+    const origin = asTextOrNull(row.origin_page_id);
     if (origin !== originPageId || (asInt(row.is_template) === 1) !== isTemplate) {
       throw new ValidationError("Idempotency key was reused with a different page");
     }
@@ -2067,7 +1907,7 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
     }
     let parsed: unknown;
     try {
-      parsed = JSON.parse(asText(row.block_ids_json));
+      parsed = parseJson(row.block_ids_json);
     } catch {
       throw new ConflictError("Inserted blocks are gone");
     }
@@ -2192,8 +2032,9 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
 
   return {
     async listChanges(since: number, query?: ListQuery): Promise<CursorPage<ChangeRow>> {
-      const page = resolvePage(query);
-      const cursor = page.cursor === null ? null : parseChangeCursor(page.cursor);
+      const page = resolvePage(query, CURSOR_TIME, /^(block|file|page)$/, CURSOR_ID);
+      const [time, afterKind, afterId] = page.start ?? ["0", "", ""];
+      const updatedAt = Number(time);
       const result = await db
         .prepare(
           `SELECT kind, id, updated_at, deleted
@@ -2234,32 +2075,24 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
           since,
           userId,
           since,
-          cursor === null ? null : 0,
-          cursor?.updatedAt ?? 0,
-          cursor?.updatedAt ?? 0,
-          cursor?.kind ?? "",
-          cursor?.updatedAt ?? 0,
-          cursor?.kind ?? "",
-          cursor?.id ?? "",
+          page.start === null ? null : 0,
+          updatedAt,
+          updatedAt,
+          afterKind,
+          updatedAt,
+          afterKind,
+          afterId,
           page.pageSize + 1,
         )
         .all<Row>();
-      const taken = takenRows(result.results, page.pageSize);
-      const last = taken.kept[taken.kept.length - 1];
-      return {
-        items: taken.kept.map(changeRow),
-        nextCursor:
-          taken.hasMore && last !== undefined
-            ? encodeCursor(`${asInt(last.updated_at)}\n${asText(last.kind)}\n${asText(last.id)}`)
-            : null,
-      };
+      return pageOf(result.results, page.pageSize, changeRow, (row) =>
+        encodeCursor(asInt(row.updated_at), asText(row.kind), asText(row.id)),
+      );
     },
 
     async listPageTree(query?: ListQuery): Promise<CursorPage<LivePage>> {
-      const page = resolvePage(query);
-      const start = page.cursor === null
-        ? { parentId: "", sortKey: "", id: "" }
-        : parseTreeCursor(page.cursor);
+      const page = resolvePage(query, CURSOR_PARENT, CURSOR_SORT_KEY, CURSOR_ID);
+      const [afterParent, afterKey, afterId] = page.start ?? ["", "", ""];
       const result = await db
         .prepare(
           `SELECT ${LIVE_COLUMNS}, sort_key
@@ -2272,22 +2105,16 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
            ORDER BY COALESCE(parent_id, ''), sort_key, id
            LIMIT ?`,
         )
-        .bind(userId, start.parentId, start.parentId, start.sortKey, start.sortKey, start.id, page.pageSize + 1)
+        .bind(userId, afterParent, afterParent, afterKey, afterKey, afterId, page.pageSize + 1)
         .all<Row>();
-      const taken = takenRows(result.results, page.pageSize);
-      const last = taken.kept[taken.kept.length - 1];
-      return {
-        items: taken.kept.map(livePage),
-        nextCursor:
-          taken.hasMore && last !== undefined
-            ? treeCursor(last.parent_id === null ? null : asText(last.parent_id), asText(last.sort_key), asText(last.id))
-            : null,
-      };
+      return pageOf(result.results, page.pageSize, livePage, (row) =>
+        encodeCursor(asTextOrNull(row.parent_id) ?? "", asText(row.sort_key), asText(row.id)),
+      );
     },
 
     async listFavoritePages(query?: ListQuery): Promise<CursorPage<LivePage>> {
-      const page = resolvePage(query);
-      const start = page.cursor === null ? { sortKey: "", id: "" } : parseFavoriteCursor(page.cursor);
+      const page = resolvePage(query, CURSOR_SORT_KEY, CURSOR_ID);
+      const [afterKey, afterId] = page.start ?? ["", ""];
       const result = await db
         .prepare(
           `SELECT ${LIVE_COLUMNS}, favorite_sort_key
@@ -2298,23 +2125,17 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
            ORDER BY favorite_sort_key, id
            LIMIT ?`,
         )
-        .bind(userId, start.sortKey, start.sortKey, start.id, page.pageSize + 1)
+        .bind(userId, afterKey, afterKey, afterId, page.pageSize + 1)
         .all<Row>();
-      const taken = takenRows(result.results, page.pageSize);
-      const last = taken.kept[taken.kept.length - 1];
-      return {
-        items: taken.kept.map(livePage),
-        nextCursor:
-          taken.hasMore && last !== undefined
-            ? favoriteCursor(asText(last.favorite_sort_key), asText(last.id))
-            : null,
-      };
+      return pageOf(result.results, page.pageSize, livePage, (row) =>
+        encodeCursor(asText(row.favorite_sort_key), asText(row.id)),
+      );
     },
 
     async listTrash(query?: ListQuery): Promise<CursorPage<TrashPage>> {
-      const page = resolvePage(query);
+      const page = resolvePage(query, CURSOR_TIME, CURSOR_ID);
+      const [deletedAt, afterId] = page.start ?? ["0", ""];
       await purgeExpired();
-      const start = page.cursor === null ? null : parseTrashCursor(page.cursor);
       const result = await db
         .prepare(
           `SELECT id, parent_id, title, icon, deleted_at
@@ -2326,22 +2147,16 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
         )
         .bind(
           userId,
-          start === null ? null : 0,
-          start?.deletedAt ?? 0,
-          start?.deletedAt ?? 0,
-          start?.id ?? "",
+          page.start === null ? null : 0,
+          Number(deletedAt),
+          Number(deletedAt),
+          afterId,
           page.pageSize + 1,
         )
         .all<Row>();
-      const taken = takenRows(result.results, page.pageSize);
-      const last = taken.kept[taken.kept.length - 1];
-      return {
-        items: taken.kept.map(trashPage),
-        nextCursor:
-          taken.hasMore && last !== undefined
-            ? encodeCursor(`${asInt(last.deleted_at)}\n${asText(last.id)}`)
-            : null,
-      };
+      return pageOf(result.results, page.pageSize, trashPage, (row) =>
+        encodeCursor(asInt(row.deleted_at), asText(row.id)),
+      );
     },
 
     async listTrashBlocks(): Promise<TrashBlock[]> {
@@ -2447,7 +2262,7 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
         ),
       ];
       for (const block of group.results) {
-        const stored = readBlockContent(JSON.parse(asText(block.content_json)));
+        const stored = readBlockContent(parseJson(block.content_json));
         statements.push(searchUpsert(db, userId, "block", asText(block.id), asText(block.page_id), extractBlockText(stored.content)));
       }
       if (asText(row.type) === "databaseBlock") {
@@ -2622,7 +2437,7 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
         return null;
       }
       if (rowMark.database_id !== null && rowMark.database_id !== undefined) {
-        throw validation("Database row cannot be moved");
+        throw new ValidationError("Database row cannot be moved");
       }
       if (move.parentId !== null) {
         const parent = await db
@@ -2640,7 +2455,7 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
       let upper: string | null = null;
       if (move.beforeId !== null) {
         if (move.beforeId === id) {
-          throw validation("beforeId must be a different page");
+          throw new ValidationError("beforeId must be a different page");
         }
         const before = await db
           .prepare(
@@ -2653,9 +2468,9 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
         if (!before) {
           return null;
         }
-        const beforeParent = before.parent_id === null ? null : asText(before.parent_id);
+        const beforeParent = asTextOrNull(before.parent_id);
         if (beforeParent !== move.parentId) {
-          throw validation("beforeId is not under parentId");
+          throw new ValidationError("beforeId is not under parentId");
         }
         upper = asText(before.sort_key);
       }
@@ -2710,7 +2525,7 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
       let upper: string | null = null;
       if (beforeId !== null) {
         if (beforeId === id) {
-          throw validation("beforeId must be a different page");
+          throw new ValidationError("beforeId must be a different page");
         }
         const before = await db
           .prepare(
@@ -2724,7 +2539,7 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
           return null;
         }
         if (asInt(before.is_favorite) !== 1 || before.favorite_sort_key === null) {
-          throw validation("beforeId is not in favorites");
+          throw new ValidationError("beforeId is not in favorites");
         }
         upper = asText(before.favorite_sort_key);
       }
@@ -2806,7 +2621,7 @@ export function pageMethods(db: D1Database, userId: UserId, objects: ObjectStore
       if (!root) {
         return null;
       }
-      const parentId = root.parent_id === null ? null : asText(root.parent_id);
+      const parentId = asTextOrNull(root.parent_id);
       const restored = await db
         .prepare(
           `UPDATE pages
@@ -3640,7 +3455,7 @@ export function databaseMethods(db: D1Database, userId: UserId, objects: ObjectS
       }
       let stored: unknown = null;
       try {
-        stored = JSON.parse(asText(row.config_json));
+        stored = parseJson(row.config_json);
       } catch {
         stored = null;
       }
@@ -3677,7 +3492,7 @@ export function databaseMethods(db: D1Database, userId: UserId, objects: ObjectS
     }
     let stored: unknown = null;
     try {
-      stored = JSON.parse(asText(row.config_json));
+      stored = parseJson(row.config_json);
     } catch {
       stored = null;
     }
@@ -3727,7 +3542,7 @@ export function databaseMethods(db: D1Database, userId: UserId, objects: ObjectS
       .bind(userId, userId, userId, databaseId)
       .all<Row>();
     for (const row of fileResult.results) {
-      names.set(asText(row.id), row.name === null || row.name === undefined ? null : asText(row.name));
+      names.set(asText(row.id), asTextOrNull(row.name));
     }
     const byType = new Map(properties.map((property) => [property.id, property]));
     const cellsByPage = new Map<string, Map<string, NonNullable<ReturnType<typeof cellFromJson>>>>();
@@ -3996,7 +3811,7 @@ export function databaseMethods(db: D1Database, userId: UserId, objects: ObjectS
     getDatabase: detail,
 
     async pageDatabaseLink(pageId: string): Promise<PageDatabaseLink | null> {
-      const id = asId(pageId);
+      const id = parseRowId(pageId);
       const row = await db
         .prepare(
           `SELECT pages.database_id AS row_database_id,
@@ -4299,7 +4114,7 @@ export function databaseMethods(db: D1Database, userId: UserId, objects: ObjectS
         for (const cell of stored.results) {
           let parsed: unknown;
           try {
-            parsed = JSON.parse(asText(cell.value_json));
+            parsed = parseJson(cell.value_json);
           } catch {
             continue;
           }
@@ -4718,24 +4533,22 @@ export function databaseMethods(db: D1Database, userId: UserId, objects: ObjectS
     },
 
     async queryDatabase(databaseId: string, query?: ListQuery): Promise<CursorPage<DatabaseQueryRow> | null> {
-      const id = asId(databaseId);
+      const id = parseRowId(databaseId);
       if (!(await visibleDatabase(id))) {
         return null;
       }
-      const page = resolvePage(query);
-      if (page.cursor !== null && !ROW_ID_PATTERN.test(page.cursor)) {
-        throw validation("Invalid cursor");
-      }
+      const page = resolvePage(query, CURSOR_ID);
       const properties = await propertyRows(id);
       const view = await viewConfig(id, properties);
       const loaded = await loadRows(id, properties);
       const computed = await computedTable(id, properties, loaded);
       const ordered = orderRows(loaded, properties, query?.unfiltered ? { filters: [], sorts: [] } : view.config, computed);
       let start = 0;
-      if (page.cursor !== null) {
-        const index = ordered.findIndex((row) => row.id === page.cursor);
+      if (page.start !== null) {
+        const [after] = page.start;
+        const index = ordered.findIndex((row) => row.id === after);
         if (index < 0) {
-          throw validation("Invalid cursor");
+          throw new ValidationError("Invalid cursor");
         }
         start = index + 1;
       }
@@ -4748,8 +4561,8 @@ export function databaseMethods(db: D1Database, userId: UserId, objects: ObjectS
     },
 
     async listVisibleDatabases(query?: ListQuery): Promise<CursorPage<{ id: string; pageId: string; title: string }>> {
-      const page = resolvePage(query);
-      const after = page.cursor === null ? "" : asId(page.cursor);
+      const page = resolvePage(query, CURSOR_ID);
+      const [after] = page.start ?? [""];
       const result = await db
         .prepare(
           `SELECT databases.id AS id, databases.page_id AS page_id, host.title AS title
@@ -4767,19 +4580,16 @@ export function databaseMethods(db: D1Database, userId: UserId, objects: ObjectS
         )
         .bind(userId, after, page.pageSize + 1)
         .all<Row>();
-      const items = result.results.map((row) => ({
-        id: asText(row.id),
-        pageId: asText(row.page_id),
-        title: asText(row.title),
-      }));
-      const hasMore = items.length > page.pageSize;
-      const kept = hasMore ? items.slice(0, page.pageSize) : items;
-      const last = kept[kept.length - 1];
-      return { items: kept, nextCursor: hasMore && last ? encodeCursor(last.id) : null };
+      return pageOf(
+        result.results,
+        page.pageSize,
+        (row) => ({ id: asText(row.id), pageId: asText(row.page_id), title: asText(row.title) }),
+        (row) => encodeCursor(asText(row.id)),
+      );
     },
 
     async databaseCsv(databaseId: string): Promise<{ csv: string; note: string } | null> {
-      const id = asId(databaseId);
+      const id = parseRowId(databaseId);
       if (!(await visibleDatabase(id))) {
         return null;
       }
@@ -4891,7 +4701,7 @@ export function databaseMethods(db: D1Database, userId: UserId, objects: ObjectS
       }
       for (const row of fileRows.results) {
         const id = exportEntryId(asText(row.id));
-        const storedName = row.name === null || row.name === undefined ? "" : asText(row.name);
+        const storedName = asTextOrNull(row.name) ?? "";
         parts.push({ name: `files/${id}/${zipSafeSegment(storedName)}`, r2Key: fileObjectKey(userId, id) });
       }
       return parts;

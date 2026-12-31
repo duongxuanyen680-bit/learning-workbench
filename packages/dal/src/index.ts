@@ -1,12 +1,10 @@
 import { fileReferences } from "./file-references";
 import {
-  MAX_PAGE_SIZE,
   MAX_RECORD_JSON_BYTES,
   MAX_SEARCH_RESULTS,
   MAX_USER_FILE_BYTES,
   PENDING_FILE_MS,
   ModuleDisabledError,
-  ROW_ID_PATTERN,
   ValidationError,
   extractBlockText,
   fileObjectKey,
@@ -45,7 +43,7 @@ import {
   dueItems,
   libraryView,
   parseLadder,
-  parseRowId as parseAnyId,
+  parseRowId,
   scheduleForgot,
   scheduleOpen,
   scheduleRemember,
@@ -72,84 +70,11 @@ import {
   type SubjectId,
   type TaipeiDate,
 } from "@workbench/domain";
+import { CURSOR_ID, CURSOR_PARENT, CURSOR_SORT_KEY, CURSOR_TIME, encodeCursor, pageOf, resolvePage } from "./paging";
+import { asInt, asIsoTime, asText, asTextOrNull, parseJson, type Row } from "./rows";
 import { databaseMethods, pageMethods, purgeExpiredPages, replaceBlockLinkStatements, restoreRowStatements, searchUpsert, trashRowsForBlock } from "./pages";
 
 export { purgeExpiredPages };
-
-type Row = Record<string, unknown>;
-
-type PageRequest = {
-  pageSize: number;
-  cursor: string | null;
-};
-
-function validation(message: string): ValidationError {
-  return new ValidationError(message);
-}
-
-function resolvePage(query: ListQuery | undefined, maxCursor = 256): PageRequest {
-  const pageSize = query?.pageSize ?? MAX_PAGE_SIZE;
-  if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > MAX_PAGE_SIZE) {
-    throw validation(`pageSize must be an integer from 1 to ${MAX_PAGE_SIZE}`);
-  }
-  const cursor = query?.cursor ?? null;
-  if (cursor === null || cursor === "") {
-    return { pageSize, cursor: null };
-  }
-  if (typeof cursor !== "string" || cursor.length > maxCursor) {
-    throw validation("Invalid cursor");
-  }
-  return { pageSize, cursor: decodeCursor(cursor) };
-}
-
-function encodeCursor(value: string): string {
-  const bytes = new TextEncoder().encode(value);
-  let binary = "";
-  for (const byte of bytes) {
-    binary += String.fromCharCode(byte);
-  }
-  return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
-}
-
-function decodeCursor(cursor: string): string {
-  if (!/^[A-Za-z0-9_-]+$/.test(cursor)) {
-    throw validation("Invalid cursor");
-  }
-  const padded = cursor.replaceAll("-", "+").replaceAll("_", "/") + "=".repeat((4 - (cursor.length % 4)) % 4);
-  let binary: string;
-  try {
-    binary = atob(padded);
-  } catch {
-    throw validation("Invalid cursor");
-  }
-  const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
-  return new TextDecoder().decode(bytes);
-}
-
-function parseRowId(value: string): string {
-  if (!ROW_ID_PATTERN.test(value)) {
-    throw validation("Invalid id");
-  }
-  return value;
-}
-
-function asText(value: unknown): string {
-  if (typeof value !== "string") {
-    throw new Error("Unexpected text column");
-  }
-  return value;
-}
-
-function asInt(value: unknown): number {
-  if (typeof value !== "number" || !Number.isInteger(value)) {
-    throw new Error("Unexpected integer column");
-  }
-  return value;
-}
-
-function parseJson(value: unknown): unknown {
-  return JSON.parse(asText(value));
-}
 
 function asStatus(value: unknown): ModuleStatus {
   if (value === "installed" || value === "enabled" || value === "disabled") {
@@ -172,61 +97,17 @@ function asAccent(value: unknown): AccentHex | null {
   }
 }
 
-function slicePage<T>(rows: T[], pageSize: number, cursorOf: (row: T) => string): CursorPage<T> {
-  const hasMore = rows.length > pageSize;
-  const items = hasMore ? rows.slice(0, pageSize) : rows;
-  const last = items[items.length - 1];
-  return {
-    items,
-    nextCursor: hasMore && last !== undefined ? cursorOf(last) : null,
-  };
-}
-
-// 80-character parent, 256-character sort key, 80-character id, and two separators encode to 558 characters.
-const MAX_BLOCK_CURSOR = 768;
-
-function blockCursor(parentId: string | null, sortKey: string, id: string): string {
-  return encodeCursor(`${parentId ?? ""}\n${sortKey}\n${id}`);
-}
-
-function blockStart(query: ListQuery | undefined): {
-  pageSize: number;
-  parentId: string;
-  sortKey: string;
-  id: string;
-} {
-  const page = resolvePage(query, MAX_BLOCK_CURSOR);
-  if (page.cursor === null) {
-    return { pageSize: page.pageSize, parentId: "", sortKey: "", id: "" };
-  }
-  const parts = page.cursor.split("\n");
-  if (parts.length !== 3) {
-    throw validation("Invalid cursor");
-  }
-  const [parentId, sortKey, id] = parts;
-  if (parentId === undefined || sortKey === undefined || id === undefined) {
-    throw validation("Invalid cursor");
-  }
-  if (parentId !== "" && !ROW_ID_PATTERN.test(parentId)) {
-    throw validation("Invalid cursor");
-  }
-  if (!/^[0-9A-Za-z]+$/.test(sortKey) || !ROW_ID_PATTERN.test(id)) {
-    throw validation("Invalid cursor");
-  }
-  return { pageSize: page.pageSize, parentId, sortKey, id };
-}
-
 function mapPageBlock(row: Row): PageBlock {
   const stored = readBlockContent(parseJson(row.content_json));
   return {
     id: asText(row.id),
-    parentBlockId: row.parent_block_id === null ? null : asText(row.parent_block_id),
+    parentBlockId: asTextOrNull(row.parent_block_id),
     sortKey: asText(row.sort_key),
     type: asText(row.type),
     props: stored.props,
     content: stored.content,
     version: asInt(row.version),
-    updatedAt: new Date(asInt(row.updated_at)).toISOString(),
+    updatedAt: asIsoTime(row.updated_at),
   };
 }
 
@@ -235,17 +116,17 @@ function storedJson(body: unknown): string {
   try {
     const encoded = JSON.stringify(body);
     if (typeof encoded !== "string") {
-      throw validation("Record body must be JSON");
+      throw new ValidationError("Record body must be JSON");
     }
     text = encoded;
   } catch (error) {
     if (error instanceof ValidationError) {
       throw error;
     }
-    throw validation("Record body must be JSON");
+    throw new ValidationError("Record body must be JSON");
   }
   if (new TextEncoder().encode(text).byteLength > MAX_RECORD_JSON_BYTES) {
-    throw validation("Record JSON is too large");
+    throw new ValidationError("Record JSON is too large");
   }
   return text;
 }
@@ -254,7 +135,7 @@ function mapRecord(row: Row): StoredRecord {
   return {
     id: asText(row.id),
     body: parseJson(row.body_json),
-    updatedAt: new Date(asInt(row.updated_at)).toISOString(),
+    updatedAt: asIsoTime(row.updated_at),
   };
 }
 
@@ -264,10 +145,10 @@ function fileMeta(row: Row): FileMeta {
   const status = row.status === "pending" ? "pending" : "ready";
   return {
     id: asText(row.id),
-    name: row.name === null || row.name === undefined ? "" : asText(row.name),
+    name: asTextOrNull(row.name) ?? "",
     contentType: asText(row.content_type),
     byteCount: asInt(row.byte_count),
-    pageId: row.page_id === null || row.page_id === undefined ? null : asText(row.page_id),
+    pageId: asTextOrNull(row.page_id),
     status,
     createdAt: new Date(created).toISOString(),
     updatedAt: new Date(updated).toISOString(),
@@ -303,7 +184,7 @@ function searchHits(rows: readonly Row[], needle: string): SearchHit[] {
     return {
       kind,
       id: asText(row.doc_id),
-      pageId: row.page_id === null || row.page_id === undefined ? null : asText(row.page_id),
+      pageId: asTextOrNull(row.page_id),
       title: asText(row.title),
       snippet: searchSnippet(asText(row.text), needle),
     };
@@ -362,14 +243,14 @@ function subjectOf(value: unknown): SubjectId | null {
   if (value === null) {
     return null;
   }
-  return parseAnyId(value) as SubjectId;
+  return parseRowId(value) as SubjectId;
 }
 
 function itemFrom(row: Row): ReviewItem {
   const shared = {
-    id: parseAnyId(row.id) as ReviewItemId,
+    id: parseRowId(row.id) as ReviewItemId,
     kind: kindOf(row.kind),
-    source: row.source === null ? null : asText(row.source),
+    source: asTextOrNull(row.source),
     subjectId: subjectOf(row.subject_id),
     createdOn: dayOf(row.created_on),
     createdAt: asInt(row.created_at),
@@ -393,8 +274,8 @@ function logFrom(row: Row): ReviewLog {
   const result = resultOf(row.result);
   const causeKey = causeOf(row.cause_key);
   const shared = {
-    id: parseAnyId(row.id) as ReviewLogId,
-    itemId: parseAnyId(row.item_id) as ReviewItemId,
+    id: parseRowId(row.id) as ReviewLogId,
+    itemId: parseRowId(row.item_id) as ReviewItemId,
     subjectId: subjectOf(row.subject_id),
     createdAt: asInt(row.created_at),
     taipeiOn: dayOf(row.taipei_on),
@@ -403,7 +284,7 @@ function logFrom(row: Row): ReviewLog {
     statusBefore: statusOf(row.status_before),
     dueBefore: dayOf(row.due_before),
     dueAfter: row.due_after === null ? null : dayOf(row.due_after),
-    sessionId: parseAnyId(row.session_id) as ReviewSessionId,
+    sessionId: parseRowId(row.session_id) as ReviewSessionId,
   };
   if (result === "remember") {
     if (causeKey !== null) {
@@ -453,7 +334,7 @@ function reviewMethods(db: D1Database, userId: UserId, now: () => number) {
     if (!row) {
       return null;
     }
-    const parsed: unknown = JSON.parse(asText(row.ladder_json));
+    const parsed: unknown = parseJson(row.ladder_json);
     return { ladder: parseLadder(parsed), dailyCap: asInt(row.daily_cap) };
   }
 
@@ -463,7 +344,7 @@ function reviewMethods(db: D1Database, userId: UserId, now: () => number) {
         `SELECT id, kind, interval_days, due_on, status, source, subject_id, created_on, created_at, trashed_at
          FROM review_items WHERE user_id = ? AND id = ?`,
       )
-      .bind(userId, parseAnyId(id))
+      .bind(userId, parseRowId(id))
       .first<Row>();
     return row ? itemFrom(row) : null;
   }
@@ -527,7 +408,7 @@ function reviewMethods(db: D1Database, userId: UserId, now: () => number) {
                 status_before, due_before, due_after, cause_key, session_id
          FROM review_logs WHERE user_id = ? AND id = ?`,
       )
-      .bind(userId, parseAnyId(id))
+      .bind(userId, parseRowId(id))
       .first<Row>();
     return row ? logFrom(row) : null;
   }
@@ -538,8 +419,8 @@ function reviewMethods(db: D1Database, userId: UserId, now: () => number) {
       return null;
     }
     return {
-      id: parseAnyId(row.id) as ReviewSessionId,
-      lastLogId: row.last_log_id === null ? null : (parseAnyId(row.last_log_id) as ReviewLogId),
+      id: parseRowId(row.id) as ReviewSessionId,
+      lastLogId: row.last_log_id === null ? null : (parseRowId(row.last_log_id) as ReviewLogId),
     };
   }
 
@@ -614,7 +495,7 @@ function reviewMethods(db: D1Database, userId: UserId, now: () => number) {
       const today = todayTaipei(now());
       const opened = scheduleOpen(library.ladder, today);
       const item: ReviewItem = {
-        id: parseAnyId(crypto.randomUUID()) as ReviewItemId,
+        id: parseRowId(crypto.randomUUID()) as ReviewItemId,
         kind: input.kind,
         source: input.source,
         subjectId: input.subjectId,
@@ -708,7 +589,7 @@ function reviewMethods(db: D1Database, userId: UserId, now: () => number) {
     },
 
     async purgeReviewItem(id: string): Promise<boolean> {
-      const written = await db.prepare("DELETE FROM review_items WHERE user_id = ? AND id = ?").bind(userId, parseAnyId(id)).run();
+      const written = await db.prepare("DELETE FROM review_items WHERE user_id = ? AND id = ?").bind(userId, parseRowId(id)).run();
       return (written.meta?.changes ?? 0) > 0;
     },
 
@@ -731,7 +612,7 @@ function reviewMethods(db: D1Database, userId: UserId, now: () => number) {
     },
 
     async openReviewSession(): Promise<ReviewSessionId> {
-      const id = parseAnyId(crypto.randomUUID()) as ReviewSessionId;
+      const id = parseRowId(crypto.randomUUID()) as ReviewSessionId;
       const written = await db
         .prepare(
           `INSERT INTO review_sessions (user_id, id, last_log_id)
@@ -766,7 +647,7 @@ function reviewMethods(db: D1Database, userId: UserId, now: () => number) {
         answer.result === "forgot" ? scheduleForgot(library.ladder, today) : scheduleRemember(item.intervalDays, library.ladder, today);
       const next = scheduled.status === "mastered" ? masteredFrom(item, scheduled.intervalDays) : learningFrom(item, scheduled.intervalDays, scheduled.dueOn);
       const shared = {
-        id: parseAnyId(crypto.randomUUID()) as ReviewLogId,
+        id: parseRowId(crypto.randomUUID()) as ReviewLogId,
         itemId: item.id,
         subjectId: item.subjectId,
         createdAt: nowMs,
@@ -900,10 +781,10 @@ function reviewMethods(db: D1Database, userId: UserId, now: () => number) {
         .first<Row>();
       return {
         subjects: listed.results.map((row) => ({
-          id: parseAnyId(row.id),
+          id: parseRowId(row.id),
           name: asText(row.name),
           colorSeq: asInt(row.color_seq),
-          color: row.color === null ? null : asText(row.color),
+          color: asTextOrNull(row.color),
           itemCount: asInt(row.item_count),
         })),
         uncategorizedCount: asInt(bare?.n ?? 0),
@@ -912,11 +793,11 @@ function reviewMethods(db: D1Database, userId: UserId, now: () => number) {
 
     async getSubject(id: string): Promise<{ id: string; name: string; colorSeq: number; color: string | null; itemCount: number } | null> {
       const listed = await this.listSubjects();
-      return listed.subjects.find((item) => item.id === parseAnyId(id)) ?? null;
+      return listed.subjects.find((item) => item.id === parseRowId(id)) ?? null;
     },
 
     async createSubject(input: { name: string; nameKey: string }): Promise<{ id: string; name: string; colorSeq: number; color: string | null; itemCount: number }> {
-      const id = parseAnyId(crypto.randomUUID());
+      const id = parseRowId(crypto.randomUUID());
       try {
         const written = await db.batch([
           db.prepare("UPDATE users SET created_at = created_at WHERE id = ?").bind(userId),
@@ -949,7 +830,7 @@ function reviewMethods(db: D1Database, userId: UserId, now: () => number) {
       id: string,
       patch: { name?: { name: string; nameKey: string }; color?: string | null },
     ): Promise<{ id: string; name: string; colorSeq: number; color: string | null; itemCount: number } | null> {
-      const subjectId = parseAnyId(id);
+      const subjectId = parseRowId(id);
       const current = await this.getSubject(subjectId);
       if (!current) {
         return null;
@@ -981,7 +862,7 @@ function reviewMethods(db: D1Database, userId: UserId, now: () => number) {
     },
 
     async deleteSubject(id: string, moveToNone: boolean): Promise<{ movedCount: number } | { itemCount: number } | null> {
-      const subjectId = parseAnyId(id);
+      const subjectId = parseRowId(id);
       const current = await this.getSubject(subjectId);
       if (!current) {
         return null;
@@ -1063,11 +944,8 @@ export function forUser(db: D1Database, userId: UserId, objects: ObjectStore, no
 
     return {
       async list(query) {
-        const page = resolvePage(query);
-        let after = "";
-        if (page.cursor !== null) {
-          after = parseRowId(page.cursor);
-        }
+        const page = resolvePage(query, CURSOR_ID);
+        const [after] = page.start ?? [""];
         const result = await db
           .prepare(
             `SELECT id, body_json, updated_at
@@ -1078,7 +956,7 @@ export function forUser(db: D1Database, userId: UserId, objects: ObjectStore, no
           )
           .bind(userId, moduleId, after, page.pageSize + 1)
           .all<Row>();
-        return slicePage(result.results.map(mapRecord), page.pageSize, (row) => encodeCursor(row.id));
+        return pageOf(result.results, page.pageSize, mapRecord, (row) => encodeCursor(asText(row.id)));
       },
 
       async get(recordId) {
@@ -1231,7 +1109,8 @@ export function forUser(db: D1Database, userId: UserId, objects: ObjectStore, no
       if (!page) {
         return null;
       }
-      const start = blockStart(query);
+      const { pageSize, start } = resolvePage(query, CURSOR_PARENT, CURSOR_SORT_KEY, CURSOR_ID);
+      const [afterParent, afterKey, afterId] = start ?? ["", "", ""];
       const result = await db
         .prepare(
           `SELECT id, parent_block_id, sort_key, type, content_json, version, updated_at
@@ -1250,16 +1129,16 @@ export function forUser(db: D1Database, userId: UserId, objects: ObjectStore, no
         .bind(
           userId,
           id,
-          start.parentId,
-          start.parentId,
-          start.sortKey,
-          start.sortKey,
-          start.id,
-          start.pageSize + 1,
+          afterParent,
+          afterParent,
+          afterKey,
+          afterKey,
+          afterId,
+          pageSize + 1,
         )
         .all<Row>();
-      return slicePage(result.results.map(mapPageBlock), start.pageSize, (row) =>
-        blockCursor(row.parentBlockId, row.sortKey, row.id),
+      return pageOf(result.results, pageSize, mapPageBlock, (row) =>
+        encodeCursor(asTextOrNull(row.parent_block_id) ?? "", asText(row.sort_key), asText(row.id)),
       );
     },
 
@@ -1283,7 +1162,7 @@ export function forUser(db: D1Database, userId: UserId, objects: ObjectStore, no
       const storedById = new Map(stored.results.map((row) => [asText(row.id), row]));
       const existing = stored.results.map((row) => ({
         id: asText(row.id),
-        parentBlockId: row.parent_block_id === null ? null : asText(row.parent_block_id),
+        parentBlockId: asTextOrNull(row.parent_block_id),
         type: asText(row.type),
         version: asInt(row.version),
         deleted: row.deleted_at !== null && row.deleted_at !== undefined,
@@ -1500,7 +1379,7 @@ async function assertFileReferences(
     .all<Row>();
   const previous = new Map<string, { fileId: string; type: string; contentType: string }>();
   for (const row of existing.results) {
-    const stored = readBlockContent(JSON.parse(asText(row.content_json)));
+    const stored = readBlockContent(parseJson(row.content_json));
     if (typeof stored.props.fileId === "string") {
       previous.set(asText(row.id), {
         fileId: stored.props.fileId,
@@ -1562,7 +1441,7 @@ async function assertDatabaseBlocks(
     .all<Row>();
   const previous = new Map<string, string>();
   for (const row of existing.results) {
-    const stored = readBlockContent(JSON.parse(asText(row.content_json)));
+    const stored = readBlockContent(parseJson(row.content_json));
     if (typeof stored.props.databaseId === "string") {
       previous.set(asText(row.id), stored.props.databaseId);
     }
@@ -1577,7 +1456,7 @@ async function assertDatabaseBlocks(
       .bind(userId, databaseId)
       .first<Row>();
     if (!database || database.placement !== "inline" || database.page_id !== pageId) {
-      throw validation("Database block is not allowed");
+      throw new ValidationError("Database block is not allowed");
     }
   }
 }
@@ -1818,21 +1697,8 @@ async function getFile(db: D1Database, userId: UserId, id: string): Promise<File
 }
 
 async function listFiles(db: D1Database, userId: UserId, query: ListQuery | undefined): Promise<CursorPage<FileMeta>> {
-  const page = resolvePage(query);
-  let createdAt = -1;
-  let cursorId = "";
-  if (page.cursor !== null) {
-    const parts = page.cursor.split("\n");
-    if (parts.length !== 2) {
-      throw validation("Invalid cursor");
-    }
-    const [created, id] = parts;
-    if (created === undefined || id === undefined || !/^[0-9]+$/.test(created) || !ROW_ID_PATTERN.test(id)) {
-      throw validation("Invalid cursor");
-    }
-    createdAt = Number(created);
-    cursorId = id;
-  }
+  const page = resolvePage(query, CURSOR_TIME, CURSOR_ID);
+  const [createdAt, afterId] = page.start ?? ["-1", ""];
   const result = await db
     .prepare(
       `SELECT id, name, content_type, byte_count, page_id, status, created_at, updated_at
@@ -1842,11 +1708,9 @@ async function listFiles(db: D1Database, userId: UserId, query: ListQuery | unde
        ORDER BY COALESCE(created_at, 0), id
        LIMIT ?`,
     )
-    .bind(userId, createdAt, createdAt, cursorId, page.pageSize + 1)
+    .bind(userId, Number(createdAt), Number(createdAt), afterId, page.pageSize + 1)
     .all<Row>();
-  return slicePage(result.results.map(fileMeta), page.pageSize, (file) =>
-    encodeCursor(`${Date.parse(file.createdAt)}\n${file.id}`),
-  );
+  return pageOf(result.results, page.pageSize, fileMeta, (row) => encodeCursor(asInt(row.created_at ?? 0), asText(row.id)));
 }
 
 async function removeFile(db: D1Database, userId: UserId, objects: ObjectStore, id: string): Promise<boolean> {

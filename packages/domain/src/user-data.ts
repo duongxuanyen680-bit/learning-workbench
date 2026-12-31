@@ -80,7 +80,7 @@ export function parseWorkspaceExport(value: unknown): boolean {
   return body.includeFiles;
 }
 
-export type ChangeKind = "block" | "file" | "page";
+type ChangeKind = "block" | "file" | "page";
 
 export type ChangeRow = {
   kind: ChangeKind;

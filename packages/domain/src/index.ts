@@ -203,7 +203,6 @@ export {
 export {
   parseChangesSince,
   parseWorkspaceExport,
-  type ChangeKind,
   type ChangeRow,
   type FileSlot,
   type UserData,
