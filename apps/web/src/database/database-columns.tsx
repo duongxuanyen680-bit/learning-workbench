@@ -1,6 +1,6 @@
 // 新建和修改字段的对话框，含公式、关联和汇总的设置。
 import { ROLLUP_FNS, type DatabaseProperty, type RollupFn, type DatabaseQueryRow, type FormulaFunction, type PropertyType } from "@workbench/domain";
-import { useRef, useId, useState, useEffect, useLayoutEffect } from "react";
+import { useCallback, useRef, useId, useState, useEffect, useLayoutEffect } from "react";
 import {
   formulaResultText,
   formulaLiteral,
@@ -8,7 +8,6 @@ import {
   CHOICE_TYPES,
   formulaPreviewFailed,
   formulaFailureText,
-  formulaAlertText,
   CREATABLE_TYPES,
   TYPE_LABEL,
 } from "./database-cells";
@@ -51,20 +50,18 @@ function FormulaFields({
   onSource,
   properties,
   row,
-  invalid,
   alert,
-  alertId,
 }: {
   source: string;
   onSource: (next: string) => void;
   properties: readonly DatabaseProperty[];
   row: DatabaseQueryRow | null;
-  invalid: boolean;
+  /** 公式还不能用的原因。 */
   alert: string | null;
-  alertId?: string;
 }) {
   const box = useRef<HTMLTextAreaElement>(null);
   const resultId = useId();
+  const alertId = useId();
   const preview = formulaResultText(source, properties, row);
 
   function insert(snippet: string) {
@@ -99,8 +96,8 @@ function FormulaFields({
         <textarea
           ref={box}
           aria-label="公式"
-          aria-invalid={invalid || undefined}
-          aria-describedby={invalid && alertId ? alertId : undefined}
+          aria-invalid={alert !== null || undefined}
+          aria-describedby={alert !== null ? alertId : undefined}
           value={source}
           onChange={(event) => onSource(event.currentTarget.value)}
         />
@@ -205,23 +202,45 @@ function RelationTargetFields({
   );
 }
 
-function RollupFields({
-  properties,
-  relationPropertyId,
-  onRelation,
-  fn,
-  onFn,
-  targetPropertyId,
-  onTarget,
-}: {
+/** 汇总列的三项设置。fn 是 count 时用不到目标属性。 */
+type RollupDraft = { relationPropertyId: string; fn: RollupFn; targetPropertyId: string };
+
+/** 还不能保存时要说的话。formula 为真时说的是公式，显示在公式旁边。 */
+type Problem = { text: string; formula?: true };
+
+const isProblem = (value: object): value is Problem => "text" in value;
+
+function rollupChange({ relationPropertyId, fn, targetPropertyId }: RollupDraft): Pick<PropertyWrite, "rollup"> | Problem {
+  if (relationPropertyId === "") {
+    return { text: "先有一列关联" };
+  }
+  if (fn !== "count" && targetPropertyId === "") {
+    return { text: "先选对方的一列" };
+  }
+  return { rollup: { relationPropertyId, targetPropertyId: fn === "count" ? null : targetPropertyId, fn } };
+}
+
+function formulaChange(source: string, properties: readonly DatabaseProperty[], row: DatabaseQueryRow | null): Pick<PropertyWrite, "formula"> | Problem {
+  if (source.trim() === "") {
+    return { text: "先写公式", formula: true };
+  }
+  const preview = formulaResultText(source, properties, row);
+  return formulaPreviewFailed(preview) ? { text: preview, formula: true } : { formula: { source } };
+}
+
+function useRollupDraft(initial: RollupDraft) {
+  const [draft, setDraft] = useState(initial);
+  // RollupFields 读到对方的列之后会在 effect 里改目标属性，所以这个函数要保持不变。
+  const change = useCallback((next: Partial<RollupDraft>) => setDraft((current) => ({ ...current, ...next })), []);
+  return [draft, change] as const;
+}
+
+function RollupFields({ properties, draft, onChange }: {
   properties: readonly DatabaseProperty[];
-  relationPropertyId: string;
-  onRelation: (id: string) => void;
-  fn: RollupFn;
-  onFn: (fn: RollupFn) => void;
-  targetPropertyId: string;
-  onTarget: (id: string) => void;
+  draft: RollupDraft;
+  onChange: (change: Partial<RollupDraft>) => void;
 }) {
+  const { relationPropertyId, fn, targetPropertyId } = draft;
   const relations = properties.filter((item) => item.type === "relation" && item.relation);
   const relation = relations.find((item) => item.id === relationPropertyId) ?? null;
   const targetDatabaseId = relation?.relation?.targetDatabaseId ?? null;
@@ -263,15 +282,15 @@ function RollupFields({
     if (next.some((item) => item.id === targetPropertyId)) {
       return;
     }
-    onTarget(next[0]?.id ?? "");
-  }, [fn, loadedFor, onTarget, targetDatabaseId, targetProperties, targetPropertyId]);
+    onChange({ targetPropertyId: next[0]?.id ?? "" });
+  }, [fn, loadedFor, onChange, targetDatabaseId, targetProperties, targetPropertyId]);
   return (
     <>
       {failed ? <p role="alert">{failed}</p> : null}
       {relations.length === 0 ? <p className="note">先有一列关联，才能汇总。</p> : null}
       <label className="db-field">
         关联列
-        <select aria-label="关联列" value={relationPropertyId} onChange={(event) => onRelation(event.currentTarget.value)}>
+        <select aria-label="关联列" value={relationPropertyId} onChange={(event) => onChange({ relationPropertyId: event.currentTarget.value })}>
           {relations.map((item) => (
             <option key={item.id} value={item.id}>
               {item.name}
@@ -282,7 +301,7 @@ function RollupFields({
       {fn === "count" ? null : (
         <label className="db-field">
           目标属性
-          <select aria-label="目标属性" value={targetPropertyId} onChange={(event) => onTarget(event.currentTarget.value)}>
+          <select aria-label="目标属性" value={targetPropertyId} onChange={(event) => onChange({ targetPropertyId: event.currentTarget.value })}>
             {eligible.map((item) => (
               <option key={item.id} value={item.id}>
                 {item.name}
@@ -300,7 +319,7 @@ function RollupFields({
           onChange={(event) => {
             const next = ROLLUP_FNS.find((item) => item === event.currentTarget.value);
             if (next) {
-              onFn(next);
+              onChange({ fn: next });
             }
           }}
         >
@@ -333,96 +352,64 @@ export function ColumnDialog({
   const [options, setOptions] = useState("");
   const [targetId, setTargetId] = useState("");
   const [twoWay, setTwoWay] = useState(true);
-  const [relationPropertyId, setRelationPropertyId] = useState(properties.find((item) => item.type === "relation")?.id ?? "");
-  const [fn, setFn] = useState<RollupFn>("count");
-  const [targetPropertyId, setTargetPropertyId] = useState("");
+  const [rollup, changeRollup] = useRollupDraft({
+    relationPropertyId: properties.find((item) => item.type === "relation")?.id ?? "",
+    fn: "count",
+    targetPropertyId: "",
+  });
   const [formula, setFormula] = useState("");
-  const [formulaInvalid, setFormulaInvalid] = useState(false);
-  const [failed, setFailed] = useState<string | null>(null);
+  const [problem, setProblem] = useState<Problem | null>(null);
   const [busy, setBusy] = useState(false);
-  const alertId = useId();
 
-  async function create() {
+  /** 按现在填的内容拼出要新建的列，没填全时返回要提示的话。 */
+  function draft(): PropertyWrite | Problem {
     const trimmed = name.trim();
     if (trimmed === "") {
-      setFailed("先写下列名");
-      return;
+      return { text: "先写下列名" };
     }
-    if (CHOICE_TYPES.has(type) && options.split(",").every((item) => item.trim() === "")) {
-      setFailed("先写下选项");
-      return;
-    }
-    let input: PropertyWrite;
     if (type === "relation") {
-      if (targetId === "") {
-        setFailed("先选一个数据库");
-        return;
-      }
-      input = { name: trimmed, type, relation: { targetDatabaseId: targetId, twoWay } };
-    } else if (type === "rollup") {
-      if (relationPropertyId === "") {
-        setFailed("先有一列关联");
-        return;
-      }
-      if (fn !== "count" && targetPropertyId === "") {
-        setFailed("先选对方的一列");
-        return;
-      }
-      input = {
-        name: trimmed,
-        type,
-        rollup: { relationPropertyId, targetPropertyId: fn === "count" ? null : targetPropertyId, fn },
-      };
-    } else if (type === "formula") {
-      if (formula.trim() === "") {
-        setFailed("先写公式");
-        setFormulaInvalid(true);
-        return;
-      }
-      const preview = formulaResultText(formula, properties, previewRow);
-      if (formulaPreviewFailed(preview)) {
-        setFailed(preview);
-        setFormulaInvalid(true);
-        return;
-      }
-      input = { name: trimmed, type, formula: { source: formula } };
-    } else if (CHOICE_TYPES.has(type)) {
-      const names = options
-        .split(",")
-        .map((item) => item.trim())
-        .filter((item) => item !== "");
-      const groups = ["todo", "doing", "done"] as const;
-      input = {
-        name: trimmed,
-        type,
-        options: names.map((optionName, index) =>
-          type === "status" ? { name: optionName, group: groups[Math.min(index, groups.length - 1)] ?? "done" } : { name: optionName },
-        ),
-      };
-    } else {
-      input = { name: trimmed, type };
+      return targetId === "" ? { text: "先选一个数据库" } : { name: trimmed, type, relation: { targetDatabaseId: targetId, twoWay } };
+    }
+    if (type === "rollup" || type === "formula") {
+      const change = type === "rollup" ? rollupChange(rollup) : formulaChange(formula, properties, previewRow);
+      return isProblem(change) ? change : { name: trimmed, type, ...change };
+    }
+    if (!CHOICE_TYPES.has(type)) {
+      return { name: trimmed, type };
+    }
+    const names = options.split(",").map((item) => item.trim()).filter((item) => item !== "");
+    if (names.length === 0) {
+      return { text: "先写下选项" };
+    }
+    const groups = ["todo", "doing", "done"] as const;
+    return {
+      name: trimmed,
+      type,
+      options: names.map((optionName, index) =>
+        type === "status" ? { name: optionName, group: groups[Math.min(index, groups.length - 1)] ?? "done" } : { name: optionName },
+      ),
+    };
+  }
+
+  async function create() {
+    const input = draft();
+    if (isProblem(input)) {
+      setProblem(input);
+      return;
     }
     setBusy(true);
-    setFailed(null);
+    setProblem(null);
     try {
       await onCreate(input);
     } catch (error) {
-      setFailed(type === "formula" ? formulaFailureText(error) : "没能新建列");
-      if (type === "formula") {
-        setFormulaInvalid(true);
-      }
+      setProblem(type === "formula" ? { text: formulaFailureText(error), formula: true } : { text: "没能新建列" });
       setBusy(false);
     }
   }
 
-  const formulaAlert = formulaAlertText(failed, type === "formula");
   return (
     <Modal title="新列" onClose={onClose}>
-      {failed && !formulaAlert ? (
-        <p id={alertId} role="alert">
-          {failed}
-        </p>
-      ) : null}
+      {problem && !problem.formula ? <p role="alert">{problem.text}</p> : null}
       <label className="db-field">
         列名
         <input aria-label="列名" value={name} onChange={(event) => setName(event.currentTarget.value)} />
@@ -436,8 +423,7 @@ export function ColumnDialog({
             const next = event.currentTarget.value;
             if (isPropertyTypeValue(next)) {
               setType(next);
-              setFailed(null);
-              setFormulaInvalid(false);
+              setProblem(null);
             }
           }}
         >
@@ -461,12 +447,8 @@ export function ColumnDialog({
       {type === "rollup" ? (
         <RollupFields
           properties={properties}
-          relationPropertyId={relationPropertyId}
-          onRelation={setRelationPropertyId}
-          fn={fn}
-          onFn={setFn}
-          targetPropertyId={targetPropertyId}
-          onTarget={setTargetPropertyId}
+          draft={rollup}
+          onChange={changeRollup}
         />
       ) : null}
       {type === "formula" ? (
@@ -474,17 +456,13 @@ export function ColumnDialog({
           source={formula}
           onSource={(next) => {
             setFormula(next);
-            const preview = formulaResultText(next, properties, previewRow);
-            if (next.trim() !== "" && !formulaPreviewFailed(preview)) {
-              setFormulaInvalid(false);
-              setFailed(null);
+            if (!isProblem(formulaChange(next, properties, previewRow))) {
+              setProblem(null);
             }
           }}
           properties={properties}
           row={previewRow}
-          invalid={formulaInvalid}
-          alert={formulaAlert}
-          alertId={alertId}
+          alert={problem?.formula ? problem.text : null}
         />
       ) : null}
       <div className="dialog-actions">
@@ -514,14 +492,14 @@ export function PropertyEditDialog({
 }) {
   const [twoWay, setTwoWay] = useState(property.relation?.twoWay ?? true);
   const [targetTitle, setTargetTitle] = useState("");
-  const [relationPropertyId, setRelationPropertyId] = useState(property.rollup?.relationPropertyId ?? "");
-  const [fn, setFn] = useState<RollupFn>(property.rollup?.fn ?? "count");
-  const [targetPropertyId, setTargetPropertyId] = useState(property.rollup?.targetPropertyId ?? "");
+  const [rollup, changeRollup] = useRollupDraft({
+    relationPropertyId: property.rollup?.relationPropertyId ?? "",
+    fn: property.rollup?.fn ?? "count",
+    targetPropertyId: property.rollup?.targetPropertyId ?? "",
+  });
   const [formula, setFormula] = useState(property.formula?.source ?? "");
-  const [formulaInvalid, setFormulaInvalid] = useState(false);
-  const [failed, setFailed] = useState<string | null>(null);
+  const [problem, setProblem] = useState<Problem | null>(null);
   const [busy, setBusy] = useState(false);
-  const alertId = useId();
   useEffect(() => {
     const targetDatabaseId = property.relation?.targetDatabaseId;
     if (!targetDatabaseId) {
@@ -547,59 +525,30 @@ export function PropertyEditDialog({
   }, [property.relation?.targetDatabaseId]);
 
   async function save() {
+    const change = property.type === "relation" ? { relation: { twoWay } }
+      : property.type === "rollup" ? rollupChange(rollup)
+      : property.type === "formula" ? formulaChange(formula, properties, previewRow)
+      : null;
+    if (change && isProblem(change)) {
+      setProblem(change);
+      return;
+    }
     setBusy(true);
-    setFailed(null);
+    setProblem(null);
     try {
-      if (property.type === "relation") {
-        await updateDatabaseProperty(databaseId, property.id, { relation: { twoWay } });
-      } else if (property.type === "rollup") {
-        if (relationPropertyId === "") {
-          setFailed("先有一列关联");
-          setBusy(false);
-          return;
-        }
-        if (fn !== "count" && targetPropertyId === "") {
-          setFailed("先选对方的一列");
-          setBusy(false);
-          return;
-        }
-        await updateDatabaseProperty(databaseId, property.id, {
-          rollup: { relationPropertyId, targetPropertyId: fn === "count" ? null : targetPropertyId, fn },
-        });
-      } else if (property.type === "formula") {
-        if (formula.trim() === "") {
-          setFailed("先写公式");
-          setFormulaInvalid(true);
-          setBusy(false);
-          return;
-        }
-        const preview = formulaResultText(formula, properties, previewRow);
-        if (formulaPreviewFailed(preview)) {
-          setFailed(preview);
-          setFormulaInvalid(true);
-          setBusy(false);
-          return;
-        }
-        await updateDatabaseProperty(databaseId, property.id, { formula: { source: formula } });
+      if (change) {
+        await updateDatabaseProperty(databaseId, property.id, change);
       }
       await onSaved();
     } catch (error) {
-      setFailed(property.type === "formula" ? formulaFailureText(error) : "没能保存这一列");
-      if (property.type === "formula") {
-        setFormulaInvalid(true);
-      }
+      setProblem(property.type === "formula" ? { text: formulaFailureText(error), formula: true } : { text: "没能保存这一列" });
       setBusy(false);
     }
   }
 
-  const formulaAlert = formulaAlertText(failed, property.type === "formula");
   return (
     <Modal title={`编辑${property.name}`} onClose={onClose}>
-      {failed && !formulaAlert ? (
-        <p id={alertId} role="alert">
-          {failed}
-        </p>
-      ) : null}
+      {problem && !problem.formula ? <p role="alert">{problem.text}</p> : null}
       {property.type === "relation" ? (
         <>
           <p className="note">目标库是{targetTitle === "" ? "…" : targetTitle}</p>
@@ -613,12 +562,8 @@ export function PropertyEditDialog({
       {property.type === "rollup" ? (
         <RollupFields
           properties={properties}
-          relationPropertyId={relationPropertyId}
-          onRelation={setRelationPropertyId}
-          fn={fn}
-          onFn={setFn}
-          targetPropertyId={targetPropertyId}
-          onTarget={setTargetPropertyId}
+          draft={rollup}
+          onChange={changeRollup}
         />
       ) : null}
       {property.type === "formula" ? (
@@ -626,17 +571,13 @@ export function PropertyEditDialog({
           source={formula}
           onSource={(next) => {
             setFormula(next);
-            const preview = formulaResultText(next, properties, previewRow);
-            if (next.trim() !== "" && !formulaPreviewFailed(preview)) {
-              setFormulaInvalid(false);
-              setFailed(null);
+            if (!isProblem(formulaChange(next, properties, previewRow))) {
+              setProblem(null);
             }
           }}
           properties={properties}
           row={previewRow}
-          invalid={formulaInvalid}
-          alert={formulaAlert}
-          alertId={alertId}
+          alert={problem?.formula ? problem.text : null}
         />
       ) : null}
       <div className="dialog-actions">

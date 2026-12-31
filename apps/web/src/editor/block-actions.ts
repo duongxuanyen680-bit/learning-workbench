@@ -129,26 +129,27 @@ export async function moveBlockTo(editor: BlockNoteEditor<any, any, any>, blockI
   const written = await putBlockDiff(targetPageId, { upserts, deletes: [] });
   const versions = new Map(written.map((item) => [item.id, item.version]));
   const api = sessionOf(editor);
-  const remoteDeletes = () => ({
-    upserts: [],
-    deletes: upserts.map((item) => ({ id: item.id, baseVersion: versions.get(item.id) ?? 1 })),
-  });
+  const removeCopy = () =>
+    putBlockDiff(targetPageId, {
+      upserts: [],
+      deletes: upserts.map((item) => ({ id: item.id, baseVersion: versions.get(item.id) ?? 1 })),
+    });
+  const restoreCopy = async () => {
+    for (const item of await putBlockDiff(targetPageId, { upserts, deletes: [] })) {
+      versions.set(item.id, item.version);
+    }
+  };
   try {
     editor.removeBlocks([blockId]);
   } catch {
     try {
-      await putBlockDiff(targetPageId, remoteDeletes());
+      await removeCopy();
     } catch {
       api?.push({
         async undo() {
-          await putBlockDiff(targetPageId, remoteDeletes());
+          await removeCopy();
         },
-        async redo() {
-          const again = await putBlockDiff(targetPageId, { upserts, deletes: [] });
-          for (const item of again) {
-            versions.set(item.id, item.version);
-          }
-        },
+        redo: restoreCopy,
       });
     }
     throw new Error("move");
@@ -159,13 +160,10 @@ export async function moveBlockTo(editor: BlockNoteEditor<any, any, any>, blockI
     at: undoDepth(editor.prosemirrorState),
     async undo() {
       editor.undo();
-      await putBlockDiff(targetPageId, remoteDeletes());
+      await removeCopy();
     },
     async redo() {
-      const again = await putBlockDiff(targetPageId, { upserts, deletes: [] });
-      for (const item of again) {
-        versions.set(item.id, item.version);
-      }
+      await restoreCopy();
       editor.redo();
     },
   });

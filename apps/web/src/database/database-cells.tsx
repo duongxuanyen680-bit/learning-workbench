@@ -141,16 +141,6 @@ export function formulaPreviewFailed(text: string): boolean {
   return FORMULA_ERROR_SENTENCES.includes(text);
 }
 
-export function formulaAlertText(failed: string | null, formula: boolean): string | null {
-  if (!formula || failed === null) {
-    return null;
-  }
-  if (failed === "先写公式" || failed === "没能保存公式" || formulaPreviewFailed(failed)) {
-    return failed;
-  }
-  return null;
-}
-
 export function formulaFailureText(error: unknown): string {
   const message = error instanceof ApiError ? error.message : "";
   if (message === REFUSALS.formulaCycle) {

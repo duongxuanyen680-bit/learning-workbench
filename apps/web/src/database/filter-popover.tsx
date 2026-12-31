@@ -1,5 +1,5 @@
 import { useRef, useEffect, type ReactNode } from "react";
-import { usePressOutside } from "../ui/menu";
+import { keepTabInside, usePressOutside } from "../ui/menu";
 import { useLeave } from "../ui/motion";
 
 function placeBox(anchor: HTMLElement | null): { top: number; left: number } {
@@ -72,26 +72,7 @@ export function Popover({
           onSubmit();
           return;
         }
-        if (event.key !== "Tab") {
-          return;
-        }
-        const node = ref.current;
-        if (!node) {
-          return;
-        }
-        const items = Array.from(node.querySelectorAll<HTMLElement>("input, select, button, [role=menuitem], [href]")).filter((item) => !item.hasAttribute("disabled"));
-        const first = items[0];
-        const last = items[items.length - 1];
-        if (!first || !last) {
-          return;
-        }
-        if (event.shiftKey && document.activeElement === first) {
-          event.preventDefault();
-          last.focus();
-        } else if (!event.shiftKey && document.activeElement === last) {
-          event.preventDefault();
-          first.focus();
-        }
+        keepTabInside(event, event.currentTarget);
       }}
     >
       {children}

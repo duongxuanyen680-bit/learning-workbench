@@ -4,7 +4,8 @@ import { duplicateBlock, moveBlockTo } from "./block-actions";
 import { PagePicker } from "./block-menu";
 import { Plugin, TextSelection } from "prosemirror-state";
 import { mathDollar, FORMULA_CAP, schema, PageListContext } from "./editor-schema";
-import { Component, useContext, useState, useRef, useEffect, type ReactNode, type ChangeEvent } from "react";
+import { ErrorBoundary } from "../ui/error-boundary";
+import { useContext, useState, useRef, useEffect, type ChangeEvent } from "react";
 import type { PageBlock, FileBlockType, LivePage } from "@workbench/domain";
 import { removeDraft, downloadDraft, draftPrefix, readDrafts, type Draft } from "../pages/editor-save";
 import { databaseNotSaved, useAutoSnapshot, useEditorSaving } from "./editor-saving";
@@ -165,21 +166,6 @@ const workbenchExtension = createExtension({
     }),
   ],
 });
-
-class EditorGuard extends Component<{ children: ReactNode }, { failed: boolean }> {
-  state = { failed: false };
-
-  static getDerivedStateFromError(): { failed: boolean } {
-    return { failed: true };
-  }
-
-  render() {
-    if (this.state.failed) {
-      return <p role="alert">{UNREADABLE}</p>;
-    }
-    return this.props.children;
-  }
-}
 
 function paragraphIsSlashSlot(block: { type: string; content: unknown }): boolean {
   if (block.type !== "paragraph" || !Array.isArray(block.content)) {
@@ -575,9 +561,9 @@ export function PageEditor({
   }
   return (
     <PageListContext.Provider value={pages}>
-      <EditorGuard key={pageId}>
+      <ErrorBoundary key={pageId} label={UNREADABLE}>
         <EditorSession pageId={pageId} draftKey={recovery?.key ?? key} recovery={recovery} blocks={state.blocks} onTemplate={onTemplate} />
-      </EditorGuard>
+      </ErrorBoundary>
     </PageListContext.Provider>
   );
 }

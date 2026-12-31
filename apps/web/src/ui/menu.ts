@@ -1,4 +1,4 @@
-// 各种弹出菜单共用的操作习惯：方向键循环选择，按在外面就关。
+// 各种弹出菜单共用的操作习惯：方向键循环选择，Tab 不离开，按在外面就关。
 import { useEffect, useRef } from "react";
 
 /** 按上下键时把焦点移到菜单里的上一项或下一项，到头后绕回去。处理了就返回 true。 */
@@ -15,6 +15,20 @@ export function moveInMenu(event: { key: string; preventDefault(): void }, menu:
   const next = event.key === "ArrowDown" ? at + 1 : at <= 0 ? items.length - 1 : at - 1;
   items[next % items.length]?.focus();
   return true;
+}
+
+/** 按 Tab 走到头时绕回另一端，焦点不离开 box。 */
+export function keepTabInside(event: { key: string; shiftKey: boolean; preventDefault(): void }, box: Element): void {
+  if (event.key !== "Tab") {
+    return;
+  }
+  const items = box.querySelectorAll<HTMLElement>("input:not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled]), [href]");
+  const from = event.shiftKey ? items[0] : items[items.length - 1];
+  const to = event.shiftKey ? items[items.length - 1] : items[0];
+  if (from && document.activeElement === from) {
+    event.preventDefault();
+    to?.focus();
+  }
 }
 
 /**

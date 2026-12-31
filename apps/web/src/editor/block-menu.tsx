@@ -13,7 +13,7 @@ import {
 } from "./block-actions";
 import { Icon, Grip, type IconId } from "../ui/icon";
 import { useRef, useEffect, useState, useLayoutEffect, useContext, type RefObject } from "react";
-import { moveInMenu, usePressOutside } from "../ui/menu";
+import { keepTabInside, moveInMenu, usePressOutside } from "../ui/menu";
 import { useLeave } from "../ui/motion";
 import { createPortal } from "react-dom";
 import { useBlockNoteEditor, useExtension, useExtensionState } from "@blocknote/react";
@@ -297,21 +297,8 @@ function BlockMenuPanel({
       style={{ top: spot.top, left: spot.left, maxHeight: spot.maxHeight, visibility: spot.ready ? "visible" : "hidden" }}
       onPointerDown={(event) => event.stopPropagation()}
       onKeyDown={(event) => {
-        if (!trapTab || event.key !== "Tab") {
-          return;
-        }
-        const nodes = Array.from(event.currentTarget.querySelectorAll<HTMLElement>("input, button")).filter((item) => !item.hasAttribute("disabled"));
-        const first = nodes[0];
-        const last = nodes[nodes.length - 1];
-        if (!first || !last) {
-          return;
-        }
-        if (event.shiftKey && document.activeElement === first) {
-          event.preventDefault();
-          last.focus();
-        } else if (!event.shiftKey && document.activeElement === last) {
-          event.preventDefault();
-          first.focus();
+        if (trapTab) {
+          keepTabInside(event, event.currentTarget);
         }
       }}
     >
