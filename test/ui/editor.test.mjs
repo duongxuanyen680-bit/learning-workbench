@@ -461,12 +461,14 @@ test("行内公式插入、渲染、再编辑，刷新后是新内容", async ()
     assert.equal(storedSources.some((item) => item.includes("\\alpha+\\beta=\\gamma")), true);
     assert.equal(storedText.includes("同行"), true);
     await page.locator(".bn-editor").click();
+    // prosemirror-view 在获得焦点 20 毫秒后校正一次光标，会盖掉恰好同时按下的方向键；同样时长、更晚登记的定时器必在它之后。
+    await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 20)));
     await page.keyboard.press("Control+End");
     await page.keyboard.type("越过");
     await page.keyboard.press("ArrowLeft");
     await page.keyboard.press("ArrowLeft");
     await page.keyboard.type("前");
-    await waitSaved(page, created.id, ["越过"]);
+    await waitSaved(page, created.id, ["前越过"]);
   } finally {
     await page.close();
   }

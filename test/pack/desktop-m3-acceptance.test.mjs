@@ -161,9 +161,9 @@ test("M3 硬验收 1：七类写回只经白名单原生 CLI、写后界面回�
 
     // 2. 其余四类经同一桌面接口写回，各自目标文件变化、回读 model 与 GET model 同形
     const targets = {
-      "reading-redo": [path.join(ws, "data", "reading", "errors.csv")],
-      "politics-upsert": [path.join(ws, "data", "politics", "data", "questions.csv")],
-      "math-manifest": [path.join(ws, "data", "math", "记录快照.json")],
+      "reading-redo": "data/reading/errors.csv",
+      "politics-upsert": "data/politics/data/questions.csv",
+      "math-manifest": "data/math/记录快照.json",
     };
     for (const action of ["reading-redo", "politics-upsert", "math-manifest", "weekly-build"]) {
       const beforeFiles = await treeSha256(ws);
@@ -177,13 +177,12 @@ test("M3 硬验收 1：七类写回只经白名单原生 CLI、写后界面回�
       assert.deepEqual(res.body.model, await modelOf(page), action + " 回读模型与 GET model 不一致");
       const afterFiles = await treeSha256(ws);
       if (action === "weekly-build") {
-        const added = Object.keys(afterFiles).filter((k) => k.replace(/\\/g, "/").startsWith("weekly-reviews/") && !(k in beforeFiles));
+        const added = Object.keys(afterFiles).filter((k) => k.startsWith("weekly-reviews/") && !(k in beforeFiles));
         assert.ok(added.some((k) => k.endsWith(".md")) && added.some((k) => k.includes("manifest-2026-12-25.json")), "weekly 未生成新文件：" + JSON.stringify(added));
       } else {
-        for (const target of targets[action]) {
-          const rel = path.relative(ws, target);
-          assert.notEqual(afterFiles[rel], beforeFiles[rel], action + " 未改变 " + rel);
-        }
+        const target = targets[action];
+        assert.ok(beforeFiles[target], action + " 的目标文件不在夹具里：" + target);
+        assert.notEqual(afterFiles[target], beforeFiles[target], action + " 未改变 " + target);
       }
     }
     // 外部接口已更新台账，刷新基线后经抽屉再次写回。
