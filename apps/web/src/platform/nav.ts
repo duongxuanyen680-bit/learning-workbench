@@ -55,28 +55,34 @@ function pathParts(hash: string): string[] {
   return name.split("/");
 }
 
-function secondPart(hash: string, head: string): string | null {
+/** head 栏目下第 at 段的内容。 */
+function partAfter(hash: string, head: string, at: number): string | null {
   const parts = pathParts(hash);
-  if (parts[0] !== head || parts.length < 2 || parts[1] === "") {
+  if (parts[0] !== head) {
     return null;
   }
   try {
-    return decodeURIComponent(parts[1] ?? "");
+    return decodeURIComponent(parts[at] ?? "") || null;
   } catch {
     return null;
   }
 }
 
 export function libraryPageId(hash: string): string | null {
-  return secondPart(hash, "library");
+  return partAfter(hash, "library", 1);
+}
+
+/** 块链接指向的块。 */
+export function libraryBlockId(hash: string): string | null {
+  return partAfter(hash, "library", 2);
 }
 
 export function filesFileId(hash: string): string | null {
-  return secondPart(hash, "files");
+  return partAfter(hash, "files", 1);
 }
 
 export function reviewSubjectFilter(hash: string): "none" | null {
-  return secondPart(hash, "review") === "uncategorized" ? "none" : null;
+  return partAfter(hash, "review", 1) === "uncategorized" ? "none" : null;
 }
 
 export const studyPages = ["today", "skills", "weak", "trend"] as const;

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { test } from "node:test";
-import { paragraph, USER_B, USER_HEADER } from "../helpers/records.mjs";
+import { block, paragraph, USER_B, USER_HEADER } from "../helpers/records.mjs";
 import { openUi } from "../helpers/ui-suite.mjs";
 import { until } from "../helpers/wait.mjs";
 
@@ -792,6 +792,128 @@ test("拷贝链接放进剪贴板，创建副本后撤销能去掉副本", async
     await until(async () => (await page.getByText("只此一句", { exact: true }).count()) === 2, "重做副本");
   } finally {
     await page.close();
+    await context.close();
+  }
+});
+
+/** 一页很长的正文，最后一段收在折叠列表里。 */
+async function longPage(title, id) {
+  const created = await createPage(title);
+  const text = (value) => [{ type: "text", text: value, styles: {} }];
+  await putBlocks(created.id, Array.from({ length: 30 }, (_, index) => paragraph(`${id}-${index}`, `a${digits[index]}`, `${title}第 ${index} 段`)));
+  await putBlocks(created.id, [
+    block({ id: `${id}-fold`, sortKey: `a${digits[30]}`, type: "toggleListItem", content: text(`${title}折叠`) }),
+    block({ id: `${id}-inner`, parentBlockId: `${id}-fold`, sortKey: "a0", content: text(`${title}里层`) }),
+    ...Array.from({ length: 30 }, (_, index) => paragraph(`${id}-tail-${index}`, `a${digits[31 + index]}`, `${title}尾 ${index}`)),
+  ]);
+  return created;
+}
+
+/** 这一段紧挨着顶栏下沿。 */
+async function atTop(page, text) {
+  const top = await page.getByText(text, { exact: true }).evaluate((node) => node.getBoundingClientRect().top);
+  const bar = await page.locator(".top").evaluate((node) => node.getBoundingClientRect().bottom);
+  return top >= bar && top < bar + 60;
+}
+
+test("块链接打开后停在那一块，后退回到原处，刷新重新定位", async () => {
+  const from = await longPage("出发页", "jump-from");
+  const to = await longPage("到达页", "jump-to");
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  const go = (hash) => page.evaluate((value) => {
+    const link = document.createElement("a");
+    link.href = value;
+    document.body.append(link);
+    link.click();
+    link.remove();
+  }, hash);
+  const scrolled = () => page.evaluate(() => window.scrollY);
+  try {
+    // 直接用地址打开。
+    await page.goto(`${server.origin}/#/library/${from.id}/jump-from-20`);
+    await until(() => atTop(page, "出发页第 20 段"), "打开就停在第 20 段");
+    await page.waitForTimeout(1100);
+
+    // 人滚动以后留在人停下的地方，刷新后重新停在那一块。
+    await page.mouse.move(700, 400);
+    await page.mouse.wheel(0, -300);
+    await until(async () => !(await atTop(page, "出发页第 20 段")), "离开第 20 段");
+    await page.waitForTimeout(200);
+    assert.equal(await atTop(page, "出发页第 20 段"), false);
+    await page.reload();
+    await until(() => atTop(page, "出发页第 20 段"), "刷新后停在第 20 段");
+    await page.waitForTimeout(1100);
+    await page.mouse.wheel(0, -300);
+    await until(async () => !(await atTop(page, "出发页第 20 段")), "再次离开第 20 段");
+
+    // 同一条链接再点一次，重新定位。
+    await go(`#/library/${from.id}/jump-from-20`);
+    await until(() => atTop(page, "出发页第 20 段"), "再点一次又回到第 20 段");
+
+    // 同一页的另一块，再后退。
+    await page.waitForTimeout(1100);
+    const before = await scrolled();
+    await go(`#/library/${from.id}/jump-from-3`);
+    await until(() => atTop(page, "出发页第 3 段"), "同一页的第 3 段");
+    await page.waitForTimeout(1100);
+    await page.goBack();
+    await until(async () => Math.abs((await scrolled()) - before) < 4, "后退回到第 20 段");
+
+    // 另一页里收在折叠列表里的一块。
+    await go(`#/library/${to.id}/jump-to-inner`);
+    await until(() => atTop(page, "到达页里层"), "展开折叠并停在里层");
+    await page.waitForTimeout(1100);
+    await page.goBack();
+    await page.getByText("出发页第 20 段", { exact: true }).waitFor();
+    await until(async () => Math.abs((await scrolled()) - before) < 4, "跨页后退回到原处");
+
+    await go(`#/library/${to.id}/gone`);
+    await page.getByText("链接指向的内容已经不在这一页。", { exact: true }).waitFor();
+    await go(`#/library/${to.id}`);
+    await until(async () => (await page.getByText("链接指向的内容已经不在这一页。", { exact: true }).count()) === 0, "提示收起");
+    const blocks = await getBlocks(to.id);
+    assert.equal(blocks.every((item) => item.version === 1), true);
+  } finally {
+    await page.close();
+  }
+});
+
+test("贴进来的块链接能点开，在新窗口停在那一块", async () => {
+  const target = await longPage("被链接页", "linked");
+  const source = await createPage("贴链接页");
+  await putBlocks(source.id, [paragraph("paste1", "a0", "看这里")]);
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: server.origin });
+  const page = await context.newPage();
+  try {
+    await openPage(page, target.id);
+    await openHandle(page, "被链接页第 8 段");
+    await page.getByRole("menuitem", { name: "拷贝链接", exact: true }).click();
+    await page.getByText("已拷贝链接", { exact: true }).waitFor();
+    const url = await page.evaluate(() => navigator.clipboard.readText());
+    assert.equal(url.endsWith(`#/library/${target.id}/linked-8`), true);
+
+    await openPage(page, source.id);
+    // 选中文字再贴，文字变成链接。
+    await page.getByText("看这里", { exact: true }).click({ clickCount: 3 });
+    await page.keyboard.press("Control+v");
+    const link = page.locator(".bn-editor a", { hasText: "看这里" });
+    await link.waitFor();
+    assert.equal(await link.getAttribute("href"), url);
+    // 没有选中文字，贴进来就是链接本身。
+    await page.keyboard.press("End");
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Control+v");
+    const bare = page.locator(".bn-editor a", { hasText: url });
+    await bare.waitFor();
+    await waitSaved(page, source.id, ["linked-8"]);
+
+    // 光标在第二条链接里，编辑器的链接工具条盖着第一条，点第二条。
+    const opened = context.waitForEvent("page");
+    await bare.click();
+    const next = await opened;
+    await until(() => atTop(next, "被链接页第 8 段"), "新窗口停在第 8 段");
+  } finally {
     await context.close();
   }
 });

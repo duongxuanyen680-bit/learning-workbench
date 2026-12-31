@@ -2,6 +2,7 @@
 import { pageHref } from "../platform/nav";
 import { siblingsOf, placeBlocks, type BlockTree } from "@workbench/domain";
 import type { BlockNoteEditor } from "@blocknote/core";
+import { VALID_LINK_PROTOCOLS } from "@blocknote/core/extensions";
 import { loadPageBlocks, putBlockDiff } from "../api/blocks";
 import { sessionOf } from "./block-session";
 import { closeHistory, undoDepth } from "prosemirror-history";
@@ -107,6 +108,29 @@ function propsFor(type: string, level: number | undefined, block: LooseBlock): R
 /** 可以贴到别处的完整地址。 */
 export function pageUrl(pageId: string, blockId?: string): string {
   return `${location.origin}${location.pathname}${location.search}${pageHref(pageId, blockId)}`;
+}
+
+// 桌面版的页面地址用自己的协议。不加进来，编辑链接时前面会被补上 https://。
+VALID_LINK_PROTOCOLS.push(location.protocol.slice(0, -1));
+
+/** 能点开的链接。javascript: 这类协议不行。 */
+export function isSafeLink(href: string): boolean {
+  try {
+    return VALID_LINK_PROTOCOLS.includes(new URL(href, location.href).protocol.slice(0, -1));
+  } catch {
+    return false;
+  }
+}
+
+/** 贴进来的只有一条页面地址时做成链接。编辑器自己只认网址和邮箱，不认桌面版的地址。 */
+export function pastePageLink(editor: BlockNoteEditor<any, any, any>, event: ClipboardEvent): boolean {
+  const url = event.clipboardData?.getData("text/plain").trim() ?? "";
+  const { selection, schema } = editor.prosemirrorState;
+  if (!url.startsWith(pageUrl("")) || /\s/.test(url) || !selection.$from.parent.type.allowsMarkType(schema.marks.link!)) {
+    return false;
+  }
+  editor.createLink(url, selection.empty ? url : undefined);
+  return true;
 }
 
 export async function writeLink(url: string): Promise<void> {

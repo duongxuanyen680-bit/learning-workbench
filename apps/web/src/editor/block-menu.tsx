@@ -27,6 +27,7 @@ import { createOnce, createProblem } from "../api/intents";
 import { afterSaved } from "../pages/editor-save";
 import { savePageAsTemplate } from "../api/templates";
 import { loadPageMarkdown } from "../api/pages";
+import { desktopBridge } from "../platform/desktop";
 import { downloadText, downloadName } from "../platform/download";
 import { TemplateInsertMenu } from "../pages/template-menu";
 import { loadPageBlocks } from "../api/blocks";
@@ -607,7 +608,8 @@ export function PageBlockMenu({
     },
     { id: "favorite", label: favorite ? "从最爱移除" : "添加到最爱", icon: "star", run: onFavorite },
     { id: "rename", label: "重命名", icon: "rename", run: onRename },
-    { id: "tab", label: "在新选项卡中打开", icon: "tab", run: () => openLibraryTab(page.id) },
+    // 桌面版只有一个窗口，没有选项卡。
+    ...(desktopBridge() ? [] : [{ id: "tab", label: "在新选项卡中打开", icon: "tab", run: () => openLibraryTab(page.id) } as const]),
     { id: "preview", label: "在侧边预览中打开", icon: "preview", run: onPreview },
     {
       id: "link",

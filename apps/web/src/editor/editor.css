@@ -50,6 +50,11 @@
   --level: 15px;
 }
 
+/* 块链接定位时让开顶栏。 */
+.bn-editor [data-id] {
+  scroll-margin-top: calc(var(--bar) + 12px);
+}
+
 .bn-editor a {
   color: var(--accent);
 }

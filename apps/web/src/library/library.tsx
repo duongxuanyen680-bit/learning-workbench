@@ -327,7 +327,7 @@ function tableVisible(index: PageIndex, folded: ReadonlySet<string>): { page: Li
 export function LibraryPage({ hash }: { hash: string }) {
   const id = libraryPageId(hash);
   if (id) {
-    return <PageDetail key={id} id={id} />;
+    return <PageDetail key={id} id={id} hash={hash} />;
   }
   return <LibraryList />;
 }
