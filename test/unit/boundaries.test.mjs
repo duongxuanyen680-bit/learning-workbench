@@ -113,6 +113,15 @@ test("SQL 只写在数据层和运行时的数据库入口", () => {
   assert.deepEqual(used.sort(), SQL_FILES);
 });
 
+test("数据目录里的文件名只写在 data-files，备份和搬移才不会漏掉", () => {
+  const home = "packages/local-runtime/src/data-files.ts";
+  const names = Array.from(readFileSync(path.join(root, home), "utf8").matchAll(/_FILE = "([^"]+)"/g), (match) => match[1]);
+  assert.ok(names.length > 0);
+  const problems = allSources.filter((source) => source.file !== home)
+    .flatMap((source) => names.filter((name) => source.text.includes(`"${name}"`)).map((name) => `${source.file} 写了 ${name}`));
+  assert.deepEqual(problems, []);
+});
+
 test("页面只在 api 目录里发请求", () => {
   const used = sourcesOf("apps/web").filter((source) => /\bfetch\(|XMLHttpRequest\(/.test(source.text)).map((source) => source.file);
   assert.deepEqual(used.sort(), ["apps/web/src/api/files.ts", "apps/web/src/api/http.ts"], "在 apps/web/src/api 里按业务加函数，页面调用它");

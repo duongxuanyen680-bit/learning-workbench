@@ -1,11 +1,11 @@
 import type { HtmlAuthMode, HtmlAuthorizationPatch, HtmlEntry, HtmlEntryKind, HtmlEntryView } from "@workbench/desktop-contract";
+import { HTML_REGISTRY_FILE } from "@workbench/local-runtime/data-files";
 import { isInside, normalizeCompareKey } from "@workbench/local-runtime/paths";
 import { replaceFile } from "@workbench/local-runtime/workspace-files";
 import { randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, relative, resolve, sep } from "node:path";
 
-const HTML_REGISTRY_FILE = "html-registry.json";
 
 interface HtmlRelocateInput {
   path: string;

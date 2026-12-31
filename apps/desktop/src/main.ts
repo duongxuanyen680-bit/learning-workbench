@@ -38,6 +38,7 @@ import {
   type LocalRuntime,
   type WorkspaceLockHandle,
 } from "@workbench/local-runtime";
+import { DATABASE_FILE } from "@workbench/local-runtime/data-files";
 import { normalizeCompareKey } from "@workbench/local-runtime/paths";
 import { createAssistant } from "./assistant";
 import { BackupService } from "./backup-service";
@@ -187,7 +188,6 @@ async function openRuntime(dataDir: string, lock: WorkspaceLockHandle): Promise<
     dataDir: paths.dataDir,
     assetsDir: paths.assetsDir,
     migrationsDir: paths.migrationsDir,
-    sqliteFileName: "workbench.sqlite",
     upgradeBackup: { root: await backups.upgradeRoot(), appVersion: app.getVersion() },
     onMirrorStatus(status) {
       const code = status.errorCode ?? (status.conflicts.length ? "MIRROR_CONFLICT" : undefined);
@@ -833,7 +833,7 @@ async function pickRecoveryDirectory(event: IpcMainInvokeEvent, create: boolean)
   if (!create) {
     let database;
     try {
-      database = await lstat(join(valid, "workbench.sqlite"));
+      database = await lstat(join(valid, DATABASE_FILE));
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
         return { status: "rejected", message: classifyOpenFailure(error).message };

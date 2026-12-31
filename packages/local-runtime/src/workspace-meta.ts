@@ -2,9 +2,9 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { hasCode, lstatIfPresent, MIRROR_MANIFEST_FILE, writeAtomic } from "./workspace-files";
+import { DATABASE_FILE, DEFAULT_MIRROR_DIR, WORKSPACE_META_FILE } from "./data-files";
 import { WORKSPACE_LOCK_FILE } from "./workspace-lock";
 
-export const WORKSPACE_META_FILE = "workbench-workspace.json";
 const WORKSPACE_META_VERSION = 1;
 
 export class WorkspaceVersionTooNewError extends Error {
@@ -86,11 +86,11 @@ export async function inspectWorkspaceDirectory(dataDir: string): Promise<Worksp
   });
   const existingEntries = entries.filter((name) => !ignored.has(name) && !name.startsWith(WORKSPACE_LOCK_FILE + ".stale."));
   const meta = await readMetadata(join(dataDir, WORKSPACE_META_FILE));
-  const root = join(dataDir, meta.metadata?.mirrorDir ?? "mirror");
+  const root = join(dataDir, meta.metadata?.mirrorDir ?? DEFAULT_MIRROR_DIR);
   const hasMirrorDir = (await lstatIfPresent(root))?.isDirectory() ?? false;
   const hasMirrorManifest = hasMirrorDir && !!(await lstatIfPresent(join(root, MIRROR_MANIFEST_FILE)))?.isFile();
   const recognized = meta.metadata || meta.versionTooNew ||
-    existingEntries.includes("workbench.sqlite") || existingEntries.includes("main.sqlite");
+    existingEntries.includes(DATABASE_FILE);
   return {
     ...meta, existingEntries, hasMirrorDir, hasMirrorManifest,
     ownership: recognized ? "workbench" : existingEntries.length === 0 ? "empty" : "stranger-non-empty",

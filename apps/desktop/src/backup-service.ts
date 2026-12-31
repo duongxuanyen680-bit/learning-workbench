@@ -6,6 +6,7 @@ import {
   restoreWorkspace, sameVolume, SchemaVersionTooNewError, writeRestoreRecord,
   type LocalRuntime,
 } from "@workbench/local-runtime";
+import { KAOYAN_PENDING_FILE } from "@workbench/local-runtime/data-files";
 import { isInside, normalizeCompareKey } from "@workbench/local-runtime/paths";
 import { replaceFile } from "@workbench/local-runtime/workspace-files";
 import { access, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
@@ -211,7 +212,7 @@ export class BackupService {
         if (enable && kind === "kaoyan") {
           if (this.host.hasKaoyanConfig()) return rejected("当前已有考研配置，请先清除，或选择不启用");
           const { config, pending } = record.pending.kaoyan!;
-          if (pending !== undefined) await replaceFile(join(active.dataDir, "kaoyan-pending.json"), pending);
+          if (pending !== undefined) await replaceFile(join(active.dataDir, KAOYAN_PENDING_FILE), pending);
           if (config !== undefined) await replaceFile(kaoyanConfigPath(active.dataDir), config);
           await this.host.reloadKaoyan(active.dataDir);
         }

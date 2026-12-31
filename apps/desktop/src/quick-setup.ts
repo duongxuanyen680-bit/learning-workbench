@@ -1,6 +1,7 @@
 import type { KaoyanConfig, KaoyanConnection } from "@workbench/desktop-contract";
 import { lstat, readFile, realpath, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative } from "node:path";
+import { KAOYAN_PENDING_FILE } from "@workbench/local-runtime/data-files";
 import { writeAtomic } from "@workbench/local-runtime/workspace-files";
 import { KaoyanBridge } from "./kaoyan-bridge";
 import { KAOYAN_BUILDER_RELATIVE, kaoyanConfigPath, validateKaoyanConfig } from "./kaoyan-config";
@@ -82,7 +83,7 @@ export async function connectKaoyan(
   if (service.config.state.kind === "invalid") return "invalid";
   const { dataDir } = locations;
   try {
-    await lstat(join(dataDir, "kaoyan-pending.json"));
+    await lstat(join(dataDir, KAOYAN_PENDING_FILE));
     return "pending";
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") return "failed";

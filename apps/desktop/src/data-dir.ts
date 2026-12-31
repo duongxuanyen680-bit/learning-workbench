@@ -1,3 +1,4 @@
+import { ATTACHMENTS_DIR, DATABASE_FILE, RESTORE_REPORT_FILE, SETTINGS_FILES } from "@workbench/local-runtime/data-files";
 import {
   assertFreeSpace, copyVerified, createStaging, removeStaleStaging, removeTree, renameSettled, type CopyIo,
 } from "@workbench/local-runtime/verified-copy";
@@ -20,15 +21,6 @@ type MigrateDataDirResult =
   | { ok: true; copied: string[] }
   | { ok: false; message: string };
 
-const MIGRATE_DATABASE = "workbench.sqlite";
-const MIGRATE_FILES = [
-  "workbench-workspace.json",
-  "html-registry.json",
-  "kaoyan-config.json",
-  "kaoyan-pending.json",
-  "workbench-restore.json",
-  "restore-report.md",
-];
 const MIGRATE_STAGING = ".workbench-migrate-";
 
 function settingsFilePath(userDataDir: string): string {
@@ -147,14 +139,14 @@ export async function migrateDataDir(fromDir: string, toDir: string, io?: CopyIo
   if (isInside(toReal, fromReal)) {
     return { ok: false, message: "不能迁移到当前数据目录的上级目录" };
   }
-  if (await pathExists(join(toReal, "workbench.sqlite"))) {
-    return { ok: false, message: "目标目录已存在工作台数据（workbench.sqlite），请选择空目录或仅切换目录" };
+  if (await pathExists(join(toReal, DATABASE_FILE))) {
+    return { ok: false, message: `目标目录已存在工作台数据（${DATABASE_FILE}），请选择空目录或仅切换目录` };
   }
 
   let staging: string | undefined;
   const placed: string[] = [];
   try {
-    const log = await stat(join(fromReal, MIGRATE_DATABASE + "-wal")).catch((error: NodeJS.ErrnoException) => {
+    const log = await stat(join(fromReal, DATABASE_FILE + "-wal")).catch((error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT") return null;
       throw error;
     });
@@ -163,18 +155,18 @@ export async function migrateDataDir(fromDir: string, toDir: string, io?: CopyIo
     }
     const files: { path: string; size: number }[] = [];
     const tops: string[] = [];
-    for (const name of MIGRATE_FILES) {
+    for (const name of [...SETTINGS_FILES, RESTORE_REPORT_FILE]) {
       if (!(await pathExists(join(fromReal, name)))) continue;
       files.push({ path: name, size: (await stat(join(fromReal, name))).size });
       tops.push(name);
     }
-    if (await pathExists(join(fromReal, "blobs"))) {
-      files.push(...await listAttachments(fromReal, "blobs"));
-      tops.push("blobs");
+    if (await pathExists(join(fromReal, ATTACHMENTS_DIR))) {
+      files.push(...await listAttachments(fromReal, ATTACHMENTS_DIR));
+      tops.push(ATTACHMENTS_DIR);
     }
-    if (await pathExists(join(fromReal, MIGRATE_DATABASE))) {
-      files.push({ path: MIGRATE_DATABASE, size: (await stat(join(fromReal, MIGRATE_DATABASE))).size });
-      tops.push(MIGRATE_DATABASE);
+    if (await pathExists(join(fromReal, DATABASE_FILE))) {
+      files.push({ path: DATABASE_FILE, size: (await stat(join(fromReal, DATABASE_FILE))).size });
+      tops.push(DATABASE_FILE);
     }
     for (const name of tops) {
       if (await pathExists(join(toReal, name))) throw new Error(`目标目录已存在 ${name}`);
@@ -184,7 +176,7 @@ export async function migrateDataDir(fromDir: string, toDir: string, io?: CopyIo
     staging = await createStaging(toReal, MIGRATE_STAGING, "migrate");
     const data = join(staging, "data");
     await mkdir(data);
-    if (tops.includes("blobs")) await mkdir(join(data, "blobs"));
+    if (tops.includes(ATTACHMENTS_DIR)) await mkdir(join(data, ATTACHMENTS_DIR));
     for (const file of files) {
       await mkdir(dirname(join(data, file.path)), { recursive: true });
       await copyVerified(join(fromReal, file.path), join(data, file.path));

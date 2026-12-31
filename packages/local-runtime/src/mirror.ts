@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, rm, rmdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { DatabaseQueryRow, LivePage, UserData } from "@workbench/domain";
+import { DEFAULT_MIRROR_DIR } from "./data-files";
 import { hasCode, lstatIfPresent, MIRROR_MANIFEST_FILE, writeAtomic } from "./workspace-files";
 import { isValidMirrorDirName } from "./workspace-meta";
 
@@ -429,7 +430,7 @@ async function exportMirror(
  * close() 拒绝新的调度，取消定时器，把尚未导出的变更冲刷一次，并等正在进行的导出结束。
  */
 export function createMirrorWriter(options: MirrorWriterOptions): MirrorWriter {
-  const mirrorDirName = options.mirrorDirName ?? "mirror";
+  const mirrorDirName = options.mirrorDirName ?? DEFAULT_MIRROR_DIR;
   if (!isValidMirrorDirName(mirrorDirName)) throw new Error("镜像目录名无效");
   const rootPath = join(options.dataDir, mirrorDirName);
   const emptyStatus = (): MirrorStatus => ({

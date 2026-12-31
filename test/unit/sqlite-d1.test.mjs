@@ -12,7 +12,7 @@ let db;
 
 before(async () => {
   dir = await mkdtemp(path.join(tmpdir(), "workbench-sqlite-d1-"));
-  db = openSqliteD1(path.join(dir, "main.sqlite"));
+  db = openSqliteD1(path.join(dir, "workbench.sqlite"));
 });
 
 after(async () => {
@@ -27,10 +27,10 @@ test("17 个迁移按文件名顺序应用，二次应用幂等", async () => {
   const first = applyMigrations(db, MIGRATIONS_DIR);
   assert.deepEqual(first.applied, files);
   assert.deepEqual(
-    querySqlite(path.join(dir, "main.sqlite"), "SELECT name FROM schema_migrations ORDER BY name").map((row) => row.name),
+    querySqlite(path.join(dir, "workbench.sqlite"), "SELECT name FROM schema_migrations ORDER BY name").map((row) => row.name),
     files,
   );
-  assert.equal(querySqlite(path.join(dir, "main.sqlite"), "SELECT count(*) AS c FROM sqlite_master WHERE name = 'search_fts'")[0].c, 1);
+  assert.equal(querySqlite(path.join(dir, "workbench.sqlite"), "SELECT count(*) AS c FROM sqlite_master WHERE name = 'search_fts'")[0].c, 1);
 
   const second = applyMigrations(db, MIGRATIONS_DIR);
   assert.deepEqual(second.applied, []);
@@ -170,7 +170,7 @@ test("search_fts trigram 支持中文子串检索", async () => {
 });
 
 test("querySqlite 可执行写入并返回空数组", async () => {
-  const file = path.join(dir, "main.sqlite");
+  const file = path.join(dir, "workbench.sqlite");
   assert.deepEqual(querySqlite(file, "UPDATE users SET created_at = 8 WHERE id = 'usr_changes'"), []);
   assert.deepEqual(querySqlite(file, "SELECT created_at FROM users WHERE id = 'usr_changes'"), [{ created_at: 8 }]);
 });
@@ -197,7 +197,7 @@ test("querySqlite 多语句脚本逐条执行，单语句查询仍返回行", as
 
 test("页面与搜索索引一起写入：索引写入失败时整笔回滚，恢复后可重试且能搜到", async () => {
   const dataDir = path.join(dir, "atomic");
-  const file = path.join(dataDir, "main.sqlite");
+  const file = path.join(dataDir, "workbench.sqlite");
   const runtime = await openLocalRuntime({ dataDir, assetsDir: path.join(dataDir, "assets"), migrationsDir: MIGRATIONS_DIR });
   const call = async (method, pathname, body) => {
     const response = await runtime.fetch(new Request("http://127.0.0.1" + pathname, {

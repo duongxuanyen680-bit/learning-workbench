@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { createAssetsFetcher } from "./assets";
+import { ATTACHMENTS_DIR, DATABASE_FILE, DEFAULT_MIRROR_DIR } from "./data-files";
 import { forUser } from "@workbench/dal";
 import { DEFAULT_USER_ID } from "@workbench/domain";
 import { keyedQueue } from "./workspace-files";
@@ -59,7 +60,6 @@ interface LocalRuntimeOptions {
   dataDir: string;
   assetsDir: string;
   migrationsDir: string;
-  sqliteFileName?: string;
   lock?: WorkspaceLockHandle;
   onMirrorStatus?: (status: MirrorStatus) => void;
   /** 已有数据库需要升级时，先在此位置生成完整备份。备份失败则不升级。 */
@@ -122,13 +122,13 @@ async function openLockedRuntime(
   options: LocalRuntimeOptions, inspection: WorkspaceInspection, lock: WorkspaceLockHandle, ownsLock: boolean,
 ): Promise<LocalRuntime> {
   const dataDir = lock.canonicalDir;
-  const sqlitePath = join(dataDir, options.sqliteFileName ?? "main.sqlite");
+  const sqlitePath = join(dataDir, DATABASE_FILE);
   inspectSqliteBeforeOpen(sqlitePath, options.migrationsDir);
 
   const metadata = inspection.metadata ?? (inspection.corruptMeta ? null : (await ensureWorkspaceMetadata(dataDir)).metadata);
   const workspaceId = metadata?.workspaceId ?? randomUUID().toLowerCase();
-  let mirrorDirName = metadata?.mirrorDir ?? "mirror";
-  const blobsDir = join(dataDir, "blobs");
+  let mirrorDirName = metadata?.mirrorDir ?? DEFAULT_MIRROR_DIR;
+  const blobsDir = join(dataDir, ATTACHMENTS_DIR);
   await mkdir(blobsDir, { recursive: true });
   const db = openSqliteD1(sqlitePath);
   try {
@@ -280,7 +280,7 @@ export function restoreWorkspace(options: RestoreOptions & { assetsDir: string }
   return restoreBackup(options, async (lock) => {
     const opened = await openLocalRuntime({
       dataDir: lock.canonicalDir, assetsDir: options.assetsDir, migrationsDir: options.migrationsDir,
-      sqliteFileName: "workbench.sqlite", lock,
+      lock,
     });
     try {
       const response = await opened.fetch(new Request("http://127.0.0.1/api/pages"));

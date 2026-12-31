@@ -3,9 +3,9 @@ import { isRecord } from "@workbench/domain";
 import { join, resolve, isAbsolute } from "node:path";
 import { stat, readFile, rm } from "node:fs/promises";
 import { isExecutableCandidate, isWindowsBatch } from "./kaoyan-process";
+import { KAOYAN_CONFIG_FILE } from "@workbench/local-runtime/data-files";
 import { replaceFile, serializeFile } from "@workbench/local-runtime/workspace-files";
 
-const KAOYAN_CONFIG_FILE = "kaoyan-config.json";
 export const KAOYAN_BUILDER_RELATIVE = join("skills", "kaoyan-dashboard", "scripts", "dashboard_core", "builder.py");
 
 export function kaoyanConfigPath(dataDir: string): string {

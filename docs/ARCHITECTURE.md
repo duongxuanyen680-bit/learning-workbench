@@ -54,9 +54,11 @@
 | 实例占用、工作区身份 | `local-runtime/workspace-lock`、`workspace-meta` | 数据目录 |
 | 备份 | `local-runtime/backup` | 备份目录 |
 | 数据目录位置、窗口位置 | `desktop/data-dir`、`window-state` | 系统的应用数据目录 |
-| 考研配置 | `desktop/kaoyan-config` | 系统的应用数据目录 |
+| 考研配置、离线网页登记 | `desktop/kaoyan-config`、`html-registry` | 数据目录 |
 | 还没保存的正文和标题 | `web/pages/editor-save` | IndexedDB |
 | 主题、边栏布局、卷种范围 | `web/ui/appearance`、`shell/sidebar`、`kaoyan/kaoyan-scope` | localStorage |
+
+数据目录里的文件名都在 `packages/local-runtime/src/data-files.ts`。备份、恢复和搬移数据目录按这份清单走，新增设置文件时加进去即可。
 
 ## 要改什么，改哪里
 
