@@ -1,5 +1,6 @@
 // 技能页：各科的待办队列和明细。
-import { entryFromItem, KaoyanDrawer, type KaoyanDrawerEntry, type KaoyanWriteContext } from "./kaoyan-drawer";
+import { entryFromItem, KaoyanDrawer, type KaoyanDrawerEntry } from "./kaoyan-drawer";
+import type { KaoyanWriteContext } from "./kaoyan-writeback";
 import type { KaoyanModel, KaoyanItem } from "../api/kaoyan-model";
 import { examOf, membersFromHash, labelOf, subjectSkillsHref } from "./kaoyan-navigation";
 import { useMemo, useState, useRef, useEffect, useCallback, useLayoutEffect } from "react";

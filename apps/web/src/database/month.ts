@@ -1,13 +1,4 @@
-export function localToday(): { year: number; month: number; key: string } {
-  const now = new Date();
-  const year = now.getFullYear();
-  const month = now.getMonth() + 1;
-  return { year, month, key: iso(year, month, now.getDate()) };
-}
-
-function iso(year: number, month: number, day: number): string {
-  return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
-}
+import { dayKey } from "../platform/local-day";
 
 export function shiftMonth(year: number, month: number, delta: number): { year: number; month: number } {
   const next = new Date(Date.UTC(year, month - 1 + delta, 1));
@@ -20,7 +11,7 @@ export function monthCells(year: number, month: number): { key: string; inMonth:
   const days = new Date(Date.UTC(year, month, 0)).getUTCDate();
   return Array.from({ length: Math.ceil((lead + days) / 7) * 7 }, (_, index) => {
     const day = new Date(Date.UTC(year, month - 1, 1 - lead + index));
-    return { key: iso(day.getUTCFullYear(), day.getUTCMonth() + 1, day.getUTCDate()), inMonth: day.getUTCMonth() === month - 1 };
+    return { key: dayKey(day.getUTCFullYear(), day.getUTCMonth() + 1, day.getUTCDate()), inMonth: day.getUTCMonth() === month - 1 };
   });
 }
 

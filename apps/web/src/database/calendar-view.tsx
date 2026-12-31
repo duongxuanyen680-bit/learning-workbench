@@ -2,7 +2,8 @@ import type { DatabaseQueryRow, DatabaseProperty } from "@workbench/domain";
 import { pageLabel } from "../pages/page-tree";
 import { cellString, DRAW_CAP, takeWithPin, drawn, DropSpot, DragCard, MoreCards } from "./record-cards";
 import { useState } from "react";
-import { localToday, monthCells, shiftMonth, shortDateLabel } from "./month";
+import { localToday } from "../platform/local-day";
+import { monthCells, shiftMonth, shortDateLabel } from "./month";
 import { Modal, DialogCancel } from "../ui/dialog";
 
 const WEEKDAYS = ["一", "二", "三", "四", "五", "六", "日"] as const;
