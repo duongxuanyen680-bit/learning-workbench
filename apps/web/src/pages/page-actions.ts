@@ -5,7 +5,7 @@ import { duplicatePage, trashPage, updatePage } from "../api/pages";
 import { restorePage } from "../api/trash";
 import { flushEditors } from "./editor-save";
 import { usePages } from "./page-store";
-import { CYCLE } from "./page-tree";
+import { CYCLE, siblingAfter } from "./page-tree";
 
 export type PageActions = ReturnType<typeof usePageActions>;
 
@@ -62,19 +62,22 @@ export function usePageActions() {
           () => restore(page.id),
         ),
       ),
-    move: (page: LivePage, parentId: string) =>
-      attempt("没能移动页面", () =>
+    /** 放到 parentId 下面、beforeId 前面。beforeId 省略时放在最后，撤销时回到原来的位置。 */
+    move(page: LivePage, parentId: string | null, beforeId: string | null = null): Promise<void> {
+      const back = siblingAfter(store.index, page.id);
+      return attempt("没能移动页面", () =>
         store.undoable(
           async () => {
-            if ((await store.move(page.id, parentId, null)) === "cycle") {
+            if ((await store.move(page.id, parentId, beforeId)) === "cycle") {
               throw new Error(CYCLE);
             }
           },
           async () => {
-            await store.move(page.id, page.parentId, null);
+            await store.move(page.id, page.parentId, back);
           },
         ),
-      ),
+      );
+    },
     duplicate: (page: LivePage) =>
       attempt("没能创建副本", async () => {
         if (!(await flushEditors())) {

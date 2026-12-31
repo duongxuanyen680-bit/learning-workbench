@@ -54,91 +54,56 @@ export function PageProvider({ children }: { children: ReactNode }) {
   const pendingTitle = useRef<string | null>(null);
   const undoStack = useRef<PageUndo[]>([]);
   const redoStack = useRef<PageUndo[]>([]);
-  const applying = useRef(false);
   const pushUndo = useCallback((entry: PageUndo) => {
-    if (applying.current) {
-      return;
-    }
     undoStack.current.push(entry);
     redoStack.current = [];
   }, []);
   const undoable = useCallback(async (run: () => Promise<void>, undo: () => Promise<void>) => {
-    let phase: "pending" | "done" | "failed" = "pending";
-    let cancelled = false;
-    const entry: PageUndo = {
-      undo: async () => {
-        if (phase === "pending") {
-          cancelled = true;
-        } else if (phase === "done") {
-          await undo();
-        }
-      },
-      redo: run,
-    };
+    const running = run();
+    const entry: PageUndo = { undo: () => running.then(undo, () => undefined), redo: run };
     pushUndo(entry);
     try {
-      await run();
-      phase = "done";
+      await running;
     } catch (error) {
-      phase = "failed";
-      if (cancelled) {
-        return;
+      if (undoStack.current.includes(entry)) {
+        undoStack.current = undoStack.current.filter((item) => item !== entry);
+        throw error;
       }
-      undoStack.current = undoStack.current.filter((item) => item !== entry);
-      throw error;
-    }
-    if (cancelled) {
-      await undo().catch(() => undefined);
     }
   }, [pushUndo]);
 
   useEffect(() => {
+    // 按键一到就换栈，保存排队做。上一步还没存完时，下一次按键也算数。
+    let queue = Promise.resolve();
+    function step(direction: "undo" | "redo"): boolean {
+      const [from, to] = direction === "undo" ? [undoStack, redoStack] : [redoStack, undoStack];
+      const entry = from.current.pop();
+      if (!entry) {
+        return false;
+      }
+      to.current.push(entry);
+      queue = queue.then(entry[direction]).catch(() => {
+        if (to.current.includes(entry)) {
+          to.current = to.current.filter((item) => item !== entry);
+          from.current.push(entry);
+        }
+      });
+      return true;
+    }
     function onKey(event: KeyboardEvent) {
       const target = event.target;
       if (target instanceof Element && target.closest("input, textarea, .bn-editor, [role=menu], [role=dialog]")) {
         return;
       }
-      const mod = event.metaKey || event.ctrlKey;
-      if (!mod) {
+      if (!event.metaKey && !event.ctrlKey) {
         return;
       }
       const key = event.key.toLowerCase();
-      if (key === "z" && !event.shiftKey) {
-        const entry = undoStack.current.pop();
-        if (!entry) {
-          return;
-        }
-        event.preventDefault();
-        applying.current = true;
-        void entry.undo().then(
-          () => {
-            redoStack.current.push(entry);
-          },
-          () => {
-            undoStack.current.push(entry);
-          },
-        ).finally(() => {
-          applying.current = false;
-        });
+      if (key !== "z" && key !== "y") {
         return;
       }
-      if ((key === "z" && event.shiftKey) || key === "y") {
-        const entry = redoStack.current.pop();
-        if (!entry) {
-          return;
-        }
+      if (step(key === "y" || event.shiftKey ? "redo" : "undo")) {
         event.preventDefault();
-        applying.current = true;
-        void entry.redo().then(
-          () => {
-            undoStack.current.push(entry);
-          },
-          () => {
-            redoStack.current.push(entry);
-          },
-        ).finally(() => {
-          applying.current = false;
-        });
       }
     }
     window.addEventListener("keydown", onKey);

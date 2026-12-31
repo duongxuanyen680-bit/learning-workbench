@@ -34,14 +34,14 @@ async function keyboardGrab(page, label, key) {
   await handle.focus();
   await page.keyboard.press("Space");
   await until(() => handle.getAttribute("aria-pressed").then((value) => value === "true"), "picked up");
-  const resting = await row.evaluate((element) => getComputedStyle(element).transform);
+  // 拿起时 transform 会从 none 变成零位移，只有真的挪开才算动了。
+  const moved = () => row.evaluate((element) => !new DOMMatrix(getComputedStyle(element).transform).isIdentity);
   let dragged = false;
   for (let attempt = 0; attempt < 4 && !dragged; attempt += 1) {
     await page.keyboard.press(key);
     const deadline = performance.now() + 800;
     while (performance.now() < deadline) {
-      const next = await row.evaluate((element) => getComputedStyle(element).transform);
-      if (next !== resting) {
+      if (await moved()) {
         dragged = true;
         break;
       }
@@ -117,6 +117,46 @@ test("键盘拖动调整顺序后刷新不变", async () => {
     const labels = await treeLabels(page);
     return labels.indexOf("排序乙") < labels.indexOf("排序甲");
   }, "order kept");
+  await page.close();
+});
+
+test("侧栏里拖动、改名和移到垃圾箱都能撤销和重做，拖动退回原来的位置", async () => {
+  for (const title of ["退回甲", "退回乙", "退回丙"]) await createPage(title);
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  await openLibrary(page);
+  const mine = async () => (await treeLabels(page)).filter((label) => /^退回|^改过的乙/.test(label)).join();
+  const settled = (expected, message) => until(async () => (await mine()) === expected, message);
+  await settled("退回甲,退回乙,退回丙", "初始顺序");
+
+  await keyboardGrab(page, "退回乙", "ArrowUp");
+  await settled("退回乙,退回甲,退回丙", "拖动后的顺序");
+  await page.keyboard.press("Control+z");
+  await settled("退回甲,退回乙,退回丙", "撤销拖动");
+  await page.keyboard.press("Control+y");
+  await settled("退回乙,退回甲,退回丙", "重做拖动");
+  await page.keyboard.press("Control+z");
+  await settled("退回甲,退回乙,退回丙", "再撤销拖动");
+
+  await page.getByRole("button", { name: "退回乙的菜单", exact: true }).click();
+  await page.getByRole("menuitem", { name: "重命名", exact: true }).click();
+  await page.keyboard.type("改过的乙");
+  await page.keyboard.press("Enter");
+  await settled("退回甲,改过的乙,退回丙", "改名");
+  await until(() => page.evaluate(() => document.activeElement?.getAttribute("role") === "treeitem"), "焦点回到这一行");
+  await page.keyboard.press("Control+z");
+  await settled("退回甲,退回乙,退回丙", "撤销改名");
+
+  await page.getByRole("treeitem", { name: "退回乙", exact: true }).getByRole("link").click();
+  await page.locator("main .bn-editor").waitFor();
+  await page.getByRole("button", { name: "退回乙的菜单", exact: true }).click();
+  await page.getByRole("menuitem", { name: "移到垃圾箱", exact: true }).click();
+  await settled("退回甲,退回丙", "移到垃圾箱");
+  await until(() => page.evaluate(() => window.location.hash === "#/library"), "离开已删除的页面");
+  await page.keyboard.press("Control+z");
+  await settled("退回甲,退回乙,退回丙", "撤销移到垃圾箱");
+
+  await page.reload();
+  await settled("退回甲,退回乙,退回丙", "刷新后不变");
   await page.close();
 });
 

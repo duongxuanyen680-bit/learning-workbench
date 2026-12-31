@@ -18,6 +18,7 @@ import {
   type ReactNode,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
+import { usePageActions } from "./page-actions";
 import { usePages } from "./page-store";
 import { moveInMenu, usePressOutside } from "../ui/menu";
 import { useFlip, useLeave } from "../ui/motion";
@@ -69,12 +70,12 @@ export function SidebarPages({ hash, showTree = true, renderGroup }: {
   renderGroup?: (id: "tree" | "favorites", children: ReactNode, count: number) => ReactNode;
 }) {
   const store = usePages();
-  const { index, favorites, status, problem } = store;
+  const actions = usePageActions();
+  const { index, favorites, status } = store;
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
   const [menuId, setMenuId] = useState<string | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [activeItem, setActiveItem] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const depthOffset = useRef(0);
   const treeRef = useRef<HTMLDivElement>(null);
@@ -104,11 +105,11 @@ export function SidebarPages({ hash, showTree = true, renderGroup }: {
 
   async function onCreateChild(parentId: string) {
     if (busy) {
-      setNotice("正在新建，稍等一下");
+      actions.setProblem("正在新建，稍等一下");
       return;
     }
     setBusy(true);
-    setNotice(null);
+    actions.setProblem(null);
     try {
       const created = await store.create(parentId);
       setCollapsed((current) => {
@@ -123,7 +124,7 @@ export function SidebarPages({ hash, showTree = true, renderGroup }: {
       setRenamingId(created.id);
       setActiveItem(created.id);
     } catch {
-      setNotice("没能新建页面");
+      actions.setProblem("没能新建页面");
     } finally {
       setBusy(false);
     }
@@ -139,37 +140,23 @@ export function SidebarPages({ hash, showTree = true, renderGroup }: {
       focusRow(id);
       return;
     }
-    try {
-      await store.rename(id, title);
-      focusRow(id);
-    } catch {
-      setNotice("没能保存标题");
-    }
+    await actions.rename(current, title);
+    focusRow(id);
   }
 
-  async function onTrash(id: string) {
-    const openId = libraryPageId(window.location.hash);
-    const opened = openId === id || (openId !== null && isUnder(index, id, openId));
+  function onTrash(page: LivePage) {
     setMenuId(null);
-    setNotice(null);
-    try {
-      await store.trash(id);
-      if (opened) {
+    void actions.trash(page, () => {
+      const openId = libraryPageId(window.location.hash);
+      if (openId === page.id || (openId !== null && isUnder(index, page.id, openId))) {
         window.location.hash = "#/library";
       }
-    } catch {
-      setNotice("没能移到垃圾箱");
-    }
+    });
   }
 
-  async function onFavorite(page: LivePage) {
+  function onFavorite(page: LivePage) {
     setMenuId(null);
-    setNotice(null);
-    try {
-      await store.setFavorite(page.id, !page.isFavorite);
-    } catch {
-      setNotice("没能保存收藏");
-    }
+    void actions.toggleFavorite(page);
   }
 
   function onTreeKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
@@ -228,24 +215,16 @@ export function SidebarPages({ hash, showTree = true, renderGroup }: {
     depthOffset.current = 0;
     const activeId = String(event.active.id);
     const overId = dropId(event);
+    const page = index.byId.get(activeId);
     const plan = planMove(index, rows, activeId, overId, offset);
     holdTree();
-    if (!plan.ok) {
-      setNotice(plan.reason === "cycle" ? CYCLE : "没能移动页面");
+    if (!page || !plan.ok) {
+      actions.setProblem(!plan.ok && plan.reason === "cycle" ? CYCLE : "没能移动页面");
       return;
     }
-    if (!plan.changed) {
-      return;
+    if (plan.changed) {
+      void actions.move(page, plan.parentId, plan.beforeId);
     }
-    setNotice(null);
-    void store.move(activeId, plan.parentId, plan.beforeId).then(
-      (result) => {
-        if (result === "cycle") {
-          setNotice(CYCLE);
-        }
-      },
-      () => setNotice("没能移动页面"),
-    );
   }
 
   const firstId = rows[0]?.id ?? null;
@@ -258,7 +237,7 @@ export function SidebarPages({ hash, showTree = true, renderGroup }: {
       accessibility={{ announcements: dragAnnouncements, screenReaderInstructions: dragInstructions }}
       onDragStart={() => {
         depthOffset.current = 0;
-        setNotice(null);
+        actions.setProblem(null);
       }}
       onDragEnd={onDragEnd}
       onDragCancel={() => {
@@ -308,8 +287,8 @@ export function SidebarPages({ hash, showTree = true, renderGroup }: {
   return (
     <>
       {status === "loading" ? <p className="side-note loading" role="status">正在读取</p> : null}
-      {problem ? <p className="side-note" role="alert">{problem}</p> : null}
-      {notice ? <p className="side-note" role="alert">{notice}</p> : null}
+      {store.problem ? <p className="side-note" role="alert">{store.problem}</p> : null}
+      {actions.problem ? <p className="side-note" role="alert">{actions.problem}</p> : null}
       {tree && renderGroup ? renderGroup("tree", tree, rows.length) : tree}
       {renderGroup ? renderGroup("favorites", favoriteLinks, favorites.length) : (
         <section aria-label="收藏">
@@ -421,7 +400,7 @@ function TreeBranch(props: {
   currentId: string | null;
   onCreateChild: (parentId: string) => void;
   onRename: (id: string, title: string | null) => void;
-  onTrash: (id: string) => void;
+  onTrash: (page: LivePage) => void;
   onFavorite: (page: LivePage) => void;
   onDepthKey: (code: string) => void;
 }) {
@@ -514,7 +493,7 @@ function TreeBranch(props: {
           onClose={() => props.setMenuId(null)}
           onRename={() => props.setRenamingId(page.id)}
           onFavorite={() => props.onFavorite(page)}
-          onTrash={() => props.onTrash(page.id)}
+          onTrash={() => props.onTrash(page)}
         />
       ) : null}
       {expanded ? (
