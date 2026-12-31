@@ -18,10 +18,9 @@ import {
   useEffect,
   type ReactNode,
   type KeyboardEvent as ReactKeyboardEvent,
-  type Ref,
-  type RefObject,
 } from "react";
 import { usePages } from "./page-store";
+import { moveInMenu, usePressOutside } from "../ui/menu";
 import { useFlip, useLeave } from "../ui/motion";
 import { libraryPageId, pageHref } from "../platform/nav";
 import type { LivePage } from "@workbench/domain";
@@ -79,45 +78,11 @@ export function SidebarPages({ hash, showTree = true, renderGroup }: {
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const depthOffset = useRef(0);
-  const skipBlur = useRef(false);
-  const menuRef = useRef<HTMLDivElement>(null);
   const treeRef = useRef<HTMLDivElement>(null);
   const holdTree = useFlip(treeRef);
-  const treeMenu = useLeave(menuRef, "menu");
   const currentId = libraryPageId(hash);
   const rows = useMemo(() => visibleRows(index, collapsed), [index, collapsed]);
   const sensors = useSensors(useSensor(PointerSensor, pointerSensor), useSensor(KeyboardSensor, keyboardSensor));
-
-  useEffect(() => {
-    if (!menuId) {
-      return;
-    }
-    const menu = menuRef.current;
-    menu?.querySelector<HTMLElement>("[role=menuitem]")?.focus();
-    const onPointer = (event: PointerEvent) => {
-      const target = event.target;
-      if (!(target instanceof Node) || menu?.contains(target)) {
-        return;
-      }
-      if (target instanceof Element && target.closest("[aria-haspopup='menu']")) {
-        return;
-      }
-      setMenuId(null);
-    };
-    window.addEventListener("pointerdown", onPointer);
-    return () => window.removeEventListener("pointerdown", onPointer);
-  }, [menuId]);
-
-  useEffect(() => {
-    if (!renamingId) {
-      return;
-    }
-    const input = document.getElementById(`rename-${renamingId}`);
-    if (input instanceof HTMLInputElement) {
-      input.focus();
-      input.select();
-    }
-  }, [renamingId]);
 
   function focusRow(id: string) {
     setActiveItem(id);
@@ -165,9 +130,12 @@ export function SidebarPages({ hash, showTree = true, renderGroup }: {
     }
   }
 
-  async function commitRename(id: string, title: string) {
+  async function onRename(id: string, title: string | null) {
     const current = index.byId.get(id);
     setRenamingId(null);
+    if (title === null) {
+      return;
+    }
     if (!current || current.title === title) {
       focusRow(id);
       return;
@@ -311,14 +279,12 @@ export function SidebarPages({ hash, showTree = true, renderGroup }: {
               toggle={toggle}
               menuId={menuId}
               setMenuId={setMenuId}
-              menuRef={treeMenu}
               renamingId={renamingId}
               setRenamingId={setRenamingId}
               activeItem={activeItem ?? firstId}
               currentId={currentId}
-              skipBlur={skipBlur}
               onCreateChild={onCreateChild}
-              commitRename={commitRename}
+              onRename={onRename}
               onTrash={onTrash}
               onFavorite={onFavorite}
               onDepthKey={(code) => {
@@ -357,6 +323,91 @@ export function SidebarPages({ hash, showTree = true, renderGroup }: {
   );
 }
 
+/** 回车或失去焦点时交出新标题，按 Esc 时交出 null。 */
+function TreeRename({ page, onDone }: { page: LivePage; onDone: (title: string | null) => void }) {
+  const ref = useRef<HTMLInputElement>(null);
+  const canceled = useRef(false);
+  useEffect(() => {
+    ref.current?.focus();
+    ref.current?.select();
+  }, []);
+  return (
+    <input
+      ref={ref}
+      className="tree-rename"
+      aria-label="页面标题"
+      defaultValue={page.title}
+      placeholder={pageLabel("")}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") {
+          event.preventDefault();
+          event.currentTarget.blur();
+        } else if (event.key === "Escape") {
+          event.preventDefault();
+          // 输入框移走时也会失去焦点，那一次不能当成确认。
+          canceled.current = true;
+          onDone(null);
+        }
+      }}
+      onBlur={(event) => {
+        if (!canceled.current) {
+          onDone(event.currentTarget.value);
+        }
+      }}
+    />
+  );
+}
+
+const treeMenuButtonId = (pageId: string) => `menu-btn-${pageId}`;
+
+function TreeMenu({ page, onClose, onRename, onFavorite, onTrash }: {
+  page: LivePage;
+  onClose: () => void;
+  onRename: () => void;
+  onFavorite: () => void;
+  onTrash: () => void;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const menu = useLeave(ref, "menu");
+  useEffect(() => {
+    ref.current?.querySelector<HTMLElement>("[role=menuitem]")?.focus();
+  }, []);
+  usePressOutside(true, (target) => ref.current?.contains(target) || target.closest("[aria-haspopup='menu']") !== null, onClose);
+  return (
+    <div
+      ref={menu}
+      role="menu"
+      aria-label={`${pageLabel(page.title)}的菜单`}
+      className="tree-menu"
+      onKeyDown={(event) => {
+        event.stopPropagation();
+        if (!moveInMenu(event, event.currentTarget) && event.key === "Escape") {
+          event.preventDefault();
+          onClose();
+          document.getElementById(treeMenuButtonId(page.id))?.focus();
+        }
+      }}
+    >
+      <button
+        type="button"
+        role="menuitem"
+        onClick={() => {
+          onClose();
+          onRename();
+        }}
+      >
+        重命名
+      </button>
+      <button type="button" role="menuitem" onClick={onFavorite}>
+        {page.isFavorite ? "取消收藏" : "收藏"}
+      </button>
+      <button type="button" role="menuitem" onClick={onTrash}>
+        移到垃圾箱
+      </button>
+    </div>
+  );
+}
+
 function TreeBranch(props: {
   id: string;
   depth: number;
@@ -365,14 +416,12 @@ function TreeBranch(props: {
   toggle: (id: string) => void;
   menuId: string | null;
   setMenuId: (id: string | null) => void;
-  menuRef: Ref<HTMLDivElement>;
   renamingId: string | null;
   setRenamingId: (id: string | null) => void;
   activeItem: string | null;
   currentId: string | null;
-  skipBlur: RefObject<boolean>;
   onCreateChild: (parentId: string) => void;
-  commitRename: (id: string, title: string) => void;
+  onRename: (id: string, title: string | null) => void;
   onTrash: (id: string) => void;
   onFavorite: (page: LivePage) => void;
   onDepthKey: (code: string) => void;
@@ -420,30 +469,7 @@ function TreeBranch(props: {
           <span className="twist-spacer" aria-hidden="true" />
         )}
         {props.renamingId === page.id ? (
-          <input
-            id={`rename-${page.id}`}
-            className="tree-rename"
-            aria-label="页面标题"
-            defaultValue={page.title}
-            placeholder={pageLabel("")}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") {
-                event.preventDefault();
-                event.currentTarget.blur();
-              } else if (event.key === "Escape") {
-                event.preventDefault();
-                props.skipBlur.current = true;
-                props.setRenamingId(null);
-              }
-            }}
-            onBlur={(event) => {
-              if (props.skipBlur.current) {
-                props.skipBlur.current = false;
-                return;
-              }
-              props.commitRename(page.id, event.currentTarget.value);
-            }}
-          />
+          <TreeRename page={page} onDone={(title) => props.onRename(page.id, title)} />
         ) : (
           <a className="tree-link" href={pageHref(page.id)} aria-label={label}>
             <Icon id="note" />
@@ -473,7 +499,7 @@ function TreeBranch(props: {
           <button
             type="button"
             className="icon-btn"
-            id={`menu-btn-${page.id}`}
+            id={treeMenuButtonId(page.id)}
             aria-label={`${label}的菜单`}
             aria-expanded={props.menuId === page.id}
             aria-haspopup="menu"
@@ -484,46 +510,13 @@ function TreeBranch(props: {
         </span>
       </div>
       {props.menuId === page.id ? (
-        <div
-          ref={props.menuRef}
-          id={`menu-${page.id}`}
-          role="menu"
-          aria-label={`${label}的菜单`}
-          className="tree-menu"
-          onKeyDown={(event) => {
-            event.stopPropagation();
-            const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("[role=menuitem]"));
-            const at = items.indexOf(document.activeElement as HTMLButtonElement);
-            if (event.key === "ArrowDown") {
-              event.preventDefault();
-              items[(at + 1) % items.length]?.focus();
-            } else if (event.key === "ArrowUp") {
-              event.preventDefault();
-              items[(at - 1 + items.length) % items.length]?.focus();
-            } else if (event.key === "Escape") {
-              event.preventDefault();
-              props.setMenuId(null);
-              document.getElementById(`menu-btn-${page.id}`)?.focus();
-            }
-          }}
-        >
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              props.setMenuId(null);
-              props.setRenamingId(page.id);
-            }}
-          >
-            重命名
-          </button>
-          <button type="button" role="menuitem" onClick={() => props.onFavorite(page)}>
-            {page.isFavorite ? "取消收藏" : "收藏"}
-          </button>
-          <button type="button" role="menuitem" onClick={() => props.onTrash(page.id)}>
-            移到垃圾箱
-          </button>
-        </div>
+        <TreeMenu
+          page={page}
+          onClose={() => props.setMenuId(null)}
+          onRename={() => props.setRenamingId(page.id)}
+          onFavorite={() => props.onFavorite(page)}
+          onTrash={() => props.onTrash(page.id)}
+        />
       ) : null}
       {expanded ? (
         <div role="group">

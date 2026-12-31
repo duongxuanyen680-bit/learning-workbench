@@ -1,0 +1,41 @@
+// 各种弹出菜单共用的操作习惯：方向键循环选择，按在外面就关。
+import { useEffect, useRef } from "react";
+
+/** 按上下键时把焦点移到菜单里的上一项或下一项，到头后绕回去。处理了就返回 true。 */
+export function moveInMenu(event: { key: string; preventDefault(): void }, menu: Element): boolean {
+  if (event.key !== "ArrowDown" && event.key !== "ArrowUp") {
+    return false;
+  }
+  const items = Array.from(menu.querySelectorAll<HTMLElement>("[role=menuitem]:not([disabled])"));
+  if (items.length === 0) {
+    return false;
+  }
+  event.preventDefault();
+  const at = items.findIndex((item) => item === document.activeElement);
+  const next = event.key === "ArrowDown" ? at + 1 : at <= 0 ? items.length - 1 : at - 1;
+  items[next % items.length]?.focus();
+  return true;
+}
+
+/**
+ * active 期间，按在 isInside 认不出的地方就调用 onOutside。
+ * 打开菜单的按钮也要算在里面，否则按它时会先关再开。
+ */
+export function usePressOutside(active: boolean, isInside: (target: Element) => boolean, onOutside: () => void): void {
+  const latest = useRef({ isInside, onOutside });
+  latest.current = { isInside, onOutside };
+  useEffect(() => {
+    if (!active) {
+      return;
+    }
+    // 在捕获阶段听，内容自己拦下事件时也能收到。
+    const onPress = (event: PointerEvent) => {
+      const target = event.target;
+      if (target instanceof Element && !latest.current.isInside(target)) {
+        latest.current.onOutside();
+      }
+    };
+    document.addEventListener("pointerdown", onPress, true);
+    return () => document.removeEventListener("pointerdown", onPress, true);
+  }, [active]);
+}

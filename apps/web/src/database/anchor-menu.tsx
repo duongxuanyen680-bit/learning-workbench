@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
+import { moveInMenu, usePressOutside } from "../ui/menu";
 import { useLeave } from "../ui/motion";
 
 type MenuKind = "row" | "column";
@@ -88,21 +89,7 @@ export function AnchorMenu({
   useEffect(() => {
     ref.current?.querySelector<HTMLElement>("[role=menuitem]")?.focus();
   }, []);
-  useEffect(() => {
-    function onPointer(event: PointerEvent) {
-      const target = event.target;
-      if (target instanceof Node && ref.current?.contains(target)) {
-        return;
-      }
-      const element = target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
-      if (element?.closest(".db-row-handle, .db-col-btn")) {
-        return;
-      }
-      onDismiss();
-    }
-    document.addEventListener("pointerdown", onPointer, true);
-    return () => document.removeEventListener("pointerdown", onPointer, true);
-  }, [onDismiss]);
+  usePressOutside(true, (target) => ref.current?.contains(target) || target.closest(".db-row-handle, .db-col-btn") !== null, onDismiss);
   return (
     <div
       ref={menu}
@@ -112,13 +99,7 @@ export function AnchorMenu({
       className="db-menu"
       style={{ top, left }}
       onKeyDown={(event) => {
-        const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("[role=menuitem]"));
-        const at = items.indexOf(document.activeElement as HTMLButtonElement);
-        if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-          event.preventDefault();
-          const next = event.key === "ArrowDown" ? (at + 1) % items.length : (at - 1 + items.length) % items.length;
-          items[next]?.focus();
-        } else if (event.key === "Escape") {
+        if (!moveInMenu(event, event.currentTarget) && event.key === "Escape") {
           event.preventDefault();
           onEscape();
         }

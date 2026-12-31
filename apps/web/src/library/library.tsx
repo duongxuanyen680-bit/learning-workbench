@@ -1,11 +1,12 @@
 // 笔记库列表和导入 Markdown。
-import { useRef, useState, useLayoutEffect, useEffect } from "react";
+import { useRef, useState, useLayoutEffect } from "react";
 import type { LivePage } from "@workbench/domain";
 import { useCreate } from "../api/intents";
 import { importPageMarkdown } from "../api/pages";
 import { Modal } from "../ui/dialog";
 import { pageHref, libraryPageId } from "../platform/nav";
 import { usePages } from "../pages/page-store";
+import { usePressOutside } from "../ui/menu";
 import { useThumb, useFlip } from "../ui/motion";
 import { createTemplate } from "../api/templates";
 import { TemplateMenu, usePageTemplates } from "../pages/template-menu";
@@ -110,18 +111,7 @@ function LibraryList() {
   const foldedSet = folded ?? new Set<string>();
   const tableRows = filter === "favorites" ? store.favorites.map((page) => ({ page, depth: 0 })) : tableVisible(store.index, foldedSet);
 
-  useEffect(() => {
-    if (!templateOpen) {
-      return;
-    }
-    function onPointer(event: PointerEvent) {
-      if (!templateRef.current?.contains(event.target as Node)) {
-        setTemplateOpen(false);
-      }
-    }
-    document.addEventListener("pointerdown", onPointer);
-    return () => document.removeEventListener("pointerdown", onPointer);
-  }, [templateOpen]);
+  usePressOutside(templateOpen, (target) => templateRef.current?.contains(target) ?? false, () => setTemplateOpen(false));
 
   function onCreate() {
     return create(

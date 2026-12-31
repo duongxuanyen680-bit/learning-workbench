@@ -13,6 +13,7 @@ import {
 } from "./block-actions";
 import { Icon, Grip, type IconId } from "../ui/icon";
 import { useRef, useEffect, useState, useLayoutEffect, useContext, type RefObject } from "react";
+import { moveInMenu, usePressOutside } from "../ui/menu";
 import { useLeave } from "../ui/motion";
 import { createPortal } from "react-dom";
 import { useBlockNoteEditor, useExtension, useExtensionState } from "@blocknote/react";
@@ -106,16 +107,11 @@ function useMenuKeys(onEscape: () => void, closeOnEscape: boolean) {
       if (!node) {
         return;
       }
-      const items = Array.from(node.querySelectorAll<HTMLElement>("[role=menuitem]:not([disabled])"));
-      const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      const index = active ? items.indexOf(active) : -1;
-      if ((event.key === "ArrowDown" || event.key === "ArrowUp") && items.length > 0) {
-        event.preventDefault();
+      if (moveInMenu(event, node)) {
         event.stopPropagation();
-        const next = index < 0 ? (event.key === "ArrowDown" ? 0 : items.length - 1) : event.key === "ArrowDown" ? (index + 1) % items.length : (index - 1 + items.length) % items.length;
-        items[next]?.focus();
         return;
       }
+      const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       if (event.key === "ArrowRight" && active && node.contains(active) && active.getAttribute("aria-haspopup") === "menu") {
         event.preventDefault();
         event.stopPropagation();
@@ -225,8 +221,6 @@ function BlockMenuPanel({
   const [query, setQuery] = useState("");
   const [sub, setSub] = useState<string | null>(null);
   const [spot, setSpot] = useState({ top: VIEW_MARGIN, left: VIEW_MARGIN, maxHeight: 320, ready: false });
-  const closeRef = useRef(onClose);
-  closeRef.current = onClose;
   useMenuKeys(onEscape ?? onClose, closeOnEscape);
   useEffect(() => {
     panelRef.current?.querySelector<HTMLElement>("input")?.focus();
@@ -237,20 +231,7 @@ function BlockMenuPanel({
     }
     panelRef.current?.querySelector<HTMLElement>("[role=menu] [role=menuitem]")?.focus();
   }, [sub]);
-  useEffect(() => {
-    function onPointer(event: PointerEvent) {
-      const target = event.target;
-      if (!(target instanceof Node)) {
-        return;
-      }
-      if (panelRef.current?.contains(target) || anchorRef.current?.contains(target)) {
-        return;
-      }
-      closeRef.current();
-    }
-    window.addEventListener("pointerdown", onPointer, true);
-    return () => window.removeEventListener("pointerdown", onPointer, true);
-  }, [anchorRef]);
+  usePressOutside(true, (target) => (panelRef.current?.contains(target) || anchorRef.current?.contains(target)) ?? false, onClose);
   useLayoutEffect(() => {
     const node = panelRef.current;
     const anchor = anchorRef.current;

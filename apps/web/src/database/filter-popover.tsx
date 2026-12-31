@@ -1,4 +1,5 @@
 import { useRef, useEffect, type ReactNode } from "react";
+import { usePressOutside } from "../ui/menu";
 import { useLeave } from "../ui/motion";
 
 function placeBox(anchor: HTMLElement | null): { top: number; left: number } {
@@ -35,16 +36,6 @@ export function Popover({
     const node = ref.current;
     const focusable = node?.querySelector<HTMLElement>("input, select, button, [role=menuitem]");
     focusable?.focus();
-    function onPointer(event: PointerEvent) {
-      const target = event.target;
-      if (!(target instanceof Node) || node?.contains(target)) {
-        return;
-      }
-      if (target instanceof Element && target.closest("[data-filter-anchor]")) {
-        return;
-      }
-      closeRef.current();
-    }
     function onKey(event: KeyboardEvent) {
       if (event.key !== "Escape") {
         return;
@@ -53,13 +44,10 @@ export function Popover({
       event.stopPropagation();
       closeRef.current();
     }
-    window.addEventListener("pointerdown", onPointer);
     window.addEventListener("keydown", onKey);
-    return () => {
-      window.removeEventListener("pointerdown", onPointer);
-      window.removeEventListener("keydown", onKey);
-    };
+    return () => window.removeEventListener("keydown", onKey);
   }, []);
+  usePressOutside(true, (target) => ref.current?.contains(target) || target.closest("[data-filter-anchor]") !== null, onClose);
   return (
     <div
       ref={menu}

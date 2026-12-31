@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { insertPageTemplate, listTemplates } from "../api/templates";
 import { afterSaved } from "./editor-save";
 import { useCreate } from "../api/intents";
+import { moveInMenu } from "../ui/menu";
 import { useLeave } from "../ui/motion";
 
 /** 页面模板列表。每次打开都重新读，读回来之前先给上一次的。 */
@@ -86,15 +87,7 @@ export function TemplateMenu({
       onClose();
       return;
     }
-    const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("[role=menuitem]:not([disabled])"));
-    const at = items.indexOf(document.activeElement as HTMLButtonElement);
-    if (event.key === "ArrowDown") {
-      event.preventDefault();
-      items[(at + 1) % items.length]?.focus();
-    } else if (event.key === "ArrowUp") {
-      event.preventDefault();
-      items[(at - 1 + items.length) % items.length]?.focus();
-    }
+    moveInMenu(event, event.currentTarget);
   }
 
   return (

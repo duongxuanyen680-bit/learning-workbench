@@ -1,5 +1,6 @@
 // 窄屏时侧栏变成抽屉：按钮、手势、Esc、点外面和焦点离开都能开关它。
 import { useEffect, useRef, useState, type RefObject } from "react";
+import { usePressOutside } from "../ui/menu";
 import { SMOOTH, SNAPPY, project, rubber, speedOf, springTo } from "../ui/motion";
 
 /** held 为真时（正在自定义侧栏）抽屉不会自己关上，也不响应手势。 */
@@ -50,23 +51,11 @@ export function useNavDrawer({
       }
       close();
     };
-    const onPointer = (event: PointerEvent) => {
-      const target = event.target;
-      if (!(target instanceof Node)) {
-        return;
-      }
-      if (navRef.current?.contains(target) || toggleRef.current?.contains(target)) {
-        return;
-      }
-      close();
-    };
     window.addEventListener("keydown", onKey);
-    document.addEventListener("pointerdown", onPointer);
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      document.removeEventListener("pointerdown", onPointer);
-    };
+    return () => window.removeEventListener("keydown", onKey);
   }, [open, held]);
+
+  usePressOutside(open && !held, (target) => (navRef.current?.contains(target) || toggleRef.current?.contains(target)) ?? false, close);
 
   useEffect(() => {
     if (!open || !narrow || held) {
