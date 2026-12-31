@@ -199,7 +199,7 @@ export function SidebarPages({ hash, showTree = true, renderGroup }: {
     setMenuId(null);
     setNotice(null);
     try {
-      await store.rememberFavorite(page.id, !page.isFavorite);
+      await store.setFavorite(page.id, !page.isFavorite);
     } catch {
       setNotice("没能保存收藏");
     }

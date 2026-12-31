@@ -3,7 +3,7 @@ import type { LivePage } from "@workbench/domain";
 import { useEffect, useRef, useState } from "react";
 import { draftPrefix, readDrafts, registerEditor, removeDraft, writeDraft, type Draft } from "./editor-save";
 
-type PageTitle = {
+export type PageTitle = {
   /** 输入框里的文字。 */
   text: string;
   dirty: boolean;

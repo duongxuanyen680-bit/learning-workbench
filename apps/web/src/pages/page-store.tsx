@@ -26,8 +26,8 @@ type PageStore = {
   create: (parentId: string | null, focusTitle?: boolean, from?: PageTemplate) => Promise<LivePage>;
   rename: (id: string, title: string) => Promise<void>;
   move: (id: string, parentId: string | null, beforeId: string | null) => Promise<"ok" | "cycle">;
+  /** 保存后登记撤销。 */
   setFavorite: (id: string, favorite: boolean) => Promise<void>;
-  rememberFavorite: (id: string, favorite: boolean) => Promise<void>;
   pushUndo: (entry: PageUndo) => void;
   /** 先登记撤销再执行。执行期间按了撤销，就在执行完后立刻退回。失败时抛出，已经撤销的不抛。 */
   undoable: (run: () => Promise<void>, undo: () => Promise<void>) => Promise<void>;
@@ -252,9 +252,6 @@ export function PageProvider({ children }: { children: ReactNode }) {
         return result;
       },
       async setFavorite(id, favorite) {
-        await writeFavorite(id, favorite);
-      },
-      async rememberFavorite(id, favorite) {
         await writeFavorite(id, favorite);
         pushUndo({
           undo: async () => {
