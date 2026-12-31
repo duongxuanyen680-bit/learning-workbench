@@ -160,19 +160,25 @@ test("侧栏里拖动、改名和移到垃圾箱都能撤销和重做，拖动�
   await page.close();
 });
 
-/** 拦下第一次改标题的响应：服务器已经写好，页面要等 release 才知道。 */
-async function holdRename(page) {
+/**
+ * 拦下第一次把标题写成 title 的响应：服务器已经写好，页面要等 release 才知道。
+ * 要在操作页面之前调用。刚装上时浏览器还没开始拦截，紧接着发的请求会漏过去。
+ */
+async function holdRename(page, title) {
   let release;
   const held = new Promise((resolve) => { release = resolve; });
   let caught;
   const written = new Promise((resolve) => { caught = resolve; });
+  let waiting = true;
   await page.route(/\/api\/pages\/[^/]+$/, async (route) => {
-    if (route.request().method() !== "PATCH") return route.fallback();
+    const request = route.request();
+    if (!waiting || request.method() !== "PATCH" || request.postDataJSON().title !== title) return route.fallback();
+    waiting = false;
     const response = await route.fetch();
     caught();
     await held;
     await route.fulfill({ response });
-  }, { times: 1 });
+  });
   return { release, written };
 }
 
@@ -195,10 +201,10 @@ test("撤销还没存完时按重做再改名，最后留下的是新名字", as
   const created = await createPage("抢先甲");
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   await openLibrary(page);
+  const undo = await holdRename(page, "抢先甲");
   await renameInSidebar(page, "抢先甲", "抢先乙");
   await renamed(page, "抢先乙");
 
-  const undo = await holdRename(page);
   await page.keyboard.press("Control+z");
   await undo.written;
   await page.keyboard.press("Control+y");
@@ -213,17 +219,72 @@ test("撤销还没存完时按重做再改名，最后留下的是新名字", as
   await page.close();
 });
 
+test("第一次没存上、重做才存上的操作，照样能撤销", async () => {
+  const created = await createPage("再存一次");
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  await openLibrary(page);
+  const row = page.getByRole("treeitem", { name: "再存一次", exact: true });
+  const isFavorite = async () => (await (await fetch(`${server.origin}/api/pages/${created.id}`)).json()).isFavorite;
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  await page.route(/\/favorite$/, async (route) => {
+    await held;
+    await route.abort();
+  }, { times: 1 });
+  await page.getByRole("button", { name: "再存一次的菜单", exact: true }).click();
+  await Promise.all([
+    page.waitForRequest(/\/favorite$/),
+    page.getByRole("menuitem", { name: "收藏", exact: true }).click(),
+  ]);
+  await row.first().focus();
+  await page.keyboard.press("Control+z");
+  const failed = page.waitForEvent("requestfailed");
+  release();
+  await failed;
+  assert.equal(await isFavorite(), false);
+
+  await page.keyboard.press("Control+y");
+  await until(isFavorite, "重做后收藏");
+  await page.keyboard.press("Control+z");
+  await until(async () => !(await isFavorite()), "撤销收藏");
+  await page.close();
+});
+
+test("刚写的内容还没存完时重做移到垃圾箱，先存完再移走", async () => {
+  const created = await createPage("写完再扔");
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  await openLibrary(page);
+  const row = page.getByRole("treeitem", { name: "写完再扔", exact: true });
+  await row.getByRole("link").click();
+  await page.locator("main .bn-editor").waitFor();
+  await page.getByRole("button", { name: "写完再扔的菜单", exact: true }).click();
+  await page.getByRole("menuitem", { name: "移到垃圾箱", exact: true }).click();
+  await row.waitFor({ state: "detached" });
+  await page.keyboard.press("Control+z");
+  await row.getByRole("link").click();
+  await page.locator("main .bn-editor").click();
+  await page.keyboard.type("最后一句");
+  await row.focus();
+  await page.keyboard.press("Control+y");
+  await row.waitFor({ state: "detached" });
+  await page.keyboard.press("Control+z");
+  await row.waitFor();
+  const { blocks } = await (await fetch(`${server.origin}/api/pages/${created.id}/blocks`)).json();
+  assert.match(JSON.stringify(blocks), /最后一句/);
+  await page.close();
+});
+
 test("移到垃圾箱还在排队时又改了标题，标题照常保存，页面留着", async () => {
   await createPage("排队甲");
   const kept = await createPage("排队乙");
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   await openLibrary(page);
+  const undo = await holdRename(page, "排队甲");
   await page.getByRole("treeitem", { name: "排队乙", exact: true }).getByRole("link").click();
   await page.locator("main .bn-editor").waitFor();
   await renameInSidebar(page, "排队甲", "排队丙");
   await renamed(page, "排队丙");
 
-  const undo = await holdRename(page);
   await page.keyboard.press("Control+z");
   await undo.written;
   await page.getByRole("button", { name: "排队乙的菜单", exact: true }).click();

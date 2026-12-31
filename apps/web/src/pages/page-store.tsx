@@ -12,7 +12,7 @@ import {
   type PageTemplate,
 } from "../api/pages";
 import { createContext, useContext, useState, useRef, useCallback, useEffect, useMemo, type ReactNode } from "react";
-import { hasPendingEdits } from "./editor-save";
+import { flushEditors, hasPendingEdits } from "./editor-save";
 
 type PageUndo = { undo: () => Promise<void>; redo: () => Promise<void> };
 
@@ -69,11 +69,21 @@ export function PageProvider({ children }: { children: ReactNode }) {
     return running;
   }, []);
   const undoable = useCallback(async (run: () => Promise<void>, undo: () => Promise<void>) => {
-    const running = enqueue(run);
-    const entry: PageUndo = { undo: () => running.then(undo, () => undefined), redo: run };
+    // 第一次可能没存上，重做才存上。只有改动生效时才需要退回。
+    let applied = false;
+    const entry: PageUndo = {
+      async undo() {
+        if (applied) await undo();
+        applied = false;
+      },
+      async redo() {
+        await run();
+        applied = true;
+      },
+    };
     pushUndo(entry);
     try {
-      await running;
+      await enqueue(entry.redo);
     } catch (error) {
       if (undoStack.current.includes(entry)) {
         undoStack.current = undoStack.current.filter((item) => item !== entry);
@@ -111,7 +121,12 @@ export function PageProvider({ children }: { children: ReactNode }) {
       if (key !== "z" && key !== "y") {
         return;
       }
-      if (step(key === "y" || event.shiftKey ? "redo" : "undo")) {
+      const direction = key === "y" || event.shiftKey ? "redo" : "undo";
+      if (hasPendingEdits()) {
+        // 先存完再换栈：刚写的标题也算一次改动，而移到垃圾箱要等内容存完才能做。
+        event.preventDefault();
+        void flushEditors().then(() => step(direction));
+      } else if (step(direction)) {
         event.preventDefault();
       }
     }
