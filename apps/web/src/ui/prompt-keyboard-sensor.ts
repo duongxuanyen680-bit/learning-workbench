@@ -1,4 +1,4 @@
-import { KeyboardSensor, type DragEndEvent } from "@dnd-kit/core";
+import { KeyboardSensor, type DragEndEvent, type KeyboardSensorProps } from "@dnd-kit/core";
 
 /** 方向键之后马上按空格时，event.over 还是上一格，碰撞结果已经是眼前这一格。 */
 export function dropId(event: DragEndEvent): string {
@@ -22,7 +22,12 @@ type KeySensor = {
 
 const ARROWS = ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"];
 
-export class PromptKeyboardSensor extends KeyboardSensor {}
+export class PromptKeyboardSensor extends KeyboardSensor {
+  // 平滑滚动要几百毫秒才到位，这期间按空格会放回原处，再按方向键会少走一格。
+  constructor(props: KeyboardSensorProps) {
+    super({ ...props, options: { ...props.options, scrollBehavior: "instant" } });
+  }
+}
 
 (PromptKeyboardSensor.prototype as unknown as { attach: () => void }).attach = function attach(this: KeyboardSensor) {
   const self = this as unknown as KeySensor;

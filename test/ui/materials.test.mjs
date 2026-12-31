@@ -123,10 +123,12 @@ test("键盘拖动调整顺序后刷新不变", async () => {
 test("方向键之后马上按空格，页面落在眼前的位置", async () => {
   await createPage("急放甲");
   await createPage("急放乙");
-  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  // 窗口矮，这一行在边栏中间，往上挪一格要先滚动边栏。
+  const page = await browser.newPage({ viewport: { width: 1280, height: 360 } });
   await openLibrary(page);
   const handle = page.getByRole("button", { name: "拖动急放乙", exact: true });
   await handle.waitFor();
+  await handle.evaluate((element) => element.scrollIntoView({ block: "center" }));
   await handle.focus();
   await page.keyboard.press("Space");
   await until(() => handle.getAttribute("aria-pressed").then((value) => value === "true"), "picked up");

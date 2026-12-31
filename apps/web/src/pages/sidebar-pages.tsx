@@ -3,7 +3,6 @@ import {
   useSensors,
   useSensor,
   PointerSensor,
-  KeyboardSensor,
   DndContext,
   closestCenter,
   type KeyboardCoordinateGetter,
@@ -24,7 +23,7 @@ import { moveInMenu, usePressOutside } from "../ui/menu";
 import { useFlip, useLeave } from "../ui/motion";
 import { libraryPageId, pageHref } from "../platform/nav";
 import type { LivePage } from "@workbench/domain";
-import { dropId } from "../ui/prompt-keyboard-sensor";
+import { PromptKeyboardSensor, dropId } from "../ui/prompt-keyboard-sensor";
 import { Icon, Grip, Dots } from "../ui/icon";
 import { CSS } from "@dnd-kit/utilities";
 import { PageIcon } from "./page-icon";
@@ -82,7 +81,7 @@ export function SidebarPages({ hash, showTree = true, renderGroup }: {
   const holdTree = useFlip(treeRef);
   const currentId = libraryPageId(hash);
   const rows = useMemo(() => visibleRows(index, collapsed), [index, collapsed]);
-  const sensors = useSensors(useSensor(PointerSensor, pointerSensor), useSensor(KeyboardSensor, keyboardSensor));
+  const sensors = useSensors(useSensor(PointerSensor, pointerSensor), useSensor(PromptKeyboardSensor, keyboardSensor));
 
   function focusRow(id: string) {
     setActiveItem(id);
