@@ -1,5 +1,6 @@
 import { readFile, realpath, stat } from "node:fs/promises";
-import { isAbsolute, relative, resolve, sep } from "node:path";
+import { resolve } from "node:path";
+import { isInside, relativePathFromUrl } from "./paths";
 
 const MIME_BY_EXTENSION: Record<string, string> = {
   html: "text/html; charset=utf-8",
@@ -41,34 +42,6 @@ function notFound(): Response {
   return new Response("Not Found", { status: 404, headers: { "content-type": "text/plain; charset=utf-8" } });
 }
 
-function escapes(root: string, target: string): boolean {
-  const rel = relative(root, target);
-  return rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel);
-}
-
-// 返回相对 assetsDir 的安全路径；null 表示路径非法。
-function safeRelativePath(pathname: string): string | null {
-  let decoded: string;
-  try {
-    decoded = decodeURIComponent(pathname);
-  } catch {
-    return null;
-  }
-  if (decoded === "/") {
-    return "index.html";
-  }
-  for (const candidate of [pathname, decoded]) {
-    if (candidate.includes("\0") || candidate.includes("\\")) {
-      return null;
-    }
-  }
-  const segments = decoded.slice(1).split("/");
-  if (segments.some((segment) => segment === "" || segment === "." || segment === "..")) {
-    return null;
-  }
-  return segments.join("/");
-}
-
 export function createAssetsFetcher(assetsDir: string): {
   fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
 } {
@@ -79,18 +52,18 @@ export function createAssetsFetcher(assetsDir: string): {
       if (request.method !== "GET" && request.method !== "HEAD") {
         return new Response("Method Not Allowed", { status: 405, headers: { allow: "GET, HEAD" } });
       }
-      const rel = safeRelativePath(new URL(request.url).pathname);
+      const rel = relativePathFromUrl(new URL(request.url).pathname);
       if (rel === null) {
         return notFound();
       }
       const target = resolve(root, rel);
-      if (escapes(root, target)) {
+      if (!isInside(root, target)) {
         return notFound();
       }
       let bytes: Uint8Array;
       try {
         const [realRootDir, realTarget] = await Promise.all([realpath(root), realpath(target)]);
-        if (escapes(realRootDir, realTarget) || !(await stat(realTarget)).isFile()) {
+        if (!isInside(realRootDir, realTarget) || !(await stat(realTarget)).isFile()) {
           return notFound();
         }
         bytes = await readFile(realTarget);

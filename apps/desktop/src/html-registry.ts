@@ -1,4 +1,5 @@
 import type { HtmlAuthMode, HtmlAuthorizationPatch, HtmlEntry, HtmlEntryKind, HtmlEntryView } from "@workbench/desktop-contract";
+import { isInside, normalizeCompareKey } from "@workbench/local-runtime/paths";
 import { replaceFile } from "@workbench/local-runtime/workspace-files";
 import { randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile, realpath, stat } from "node:fs/promises";
@@ -40,16 +41,6 @@ function isHtmlFileName(name: string): boolean {
 export function isFilesystemRoot(dirPath: string): boolean {
   const absolute = resolve(dirPath);
   return dirname(absolute) === absolute;
-}
-
-export function normalizeComparePath(p: string): string {
-  const path = p.replace(/^\\\\\?\\UNC\\/i, "\\\\").replace(/^\\\\\?\\/, "");
-  return process.platform === "win32" ? path.toLowerCase() : path;
-}
-
-export function escapesRoot(root: string, target: string): boolean {
-  const rel = relative(normalizeComparePath(root), normalizeComparePath(target));
-  return rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel);
 }
 
 function isAbsolutePath(value: unknown): value is string {
@@ -219,7 +210,7 @@ async function scanDirectoryHtmlFiles(
     let info;
     try {
       realTarget = await realpath(candidate);
-      if (escapesRoot(realRoot, realTarget)) {
+      if (!isInside(realRoot, realTarget)) {
         continue;
       }
       info = await stat(realTarget);
@@ -257,7 +248,7 @@ async function describeHtmlEntry(entry: HtmlEntry): Promise<HtmlEntryView> {
     realRoot = await realpath(entry.path);
     const info = await stat(realRoot);
     if (!info.isDirectory() || isFilesystemRoot(realRoot) ||
-        normalizeComparePath(realRoot) !== normalizeComparePath(entry.path)) {
+        normalizeCompareKey(realRoot) !== normalizeCompareKey(entry.path)) {
       return { ...entry, files: [], missing: true };
     }
   } catch {
@@ -293,7 +284,7 @@ async function validateCompanionFiles(paths: string[]): Promise<string[] | null>
       if (!isAbsolutePath(path)) return null;
       const real = await realpath(path);
       if (!(await stat(real)).isFile()) return null;
-      files.set(normalizeComparePath(real), real);
+      files.set(normalizeCompareKey(real), real);
     }
   } catch {
     return null;

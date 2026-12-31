@@ -7,6 +7,7 @@ import process from "node:process";
 import { clearInterval, setInterval } from "node:timers";
 import { setTimeout as delay } from "node:timers/promises";
 import { hasCode, lstatIfPresent, writeAtomic } from "./workspace-files";
+import { normalizeCompareKey } from "./paths";
 
 export const WORKSPACE_LOCK_FILE = ".workbench.lock";
 
@@ -33,11 +34,6 @@ type AcquireWorkspaceLockResult =
   | { ok: false; reason: "locked"; holder: WorkspaceLockInfo | null; canonicalDir: string };
 
 const activeLocks = new Map<string, WorkspaceLockHandle>();
-
-export function normalizeCompareKey(canonicalPath: string): string {
-  const path = canonicalPath.replace(/^\\\\\?\\UNC\\/i, "\\\\").replace(/^\\\\\?\\/, "");
-  return process.platform === "win32" ? path.toLowerCase() : path;
-}
 
 export function canonicalDataDir(dir: string): Promise<string> {
   return realpath(resolve(dir));

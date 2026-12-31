@@ -2,15 +2,16 @@ import type {
   BackupActionResult, BackupKind, BackupProgress, BackupStatus, ExternalKind, LastRestore,
 } from "@workbench/desktop-contract";
 import {
-  BackupDamagedError, configFingerprint, hasDailyBackupOn, isInside, listBackups, pruneDailyBackups, readRestoreRecord,
+  BackupDamagedError, configFingerprint, hasDailyBackupOn, listBackups, pruneDailyBackups, readRestoreRecord,
   restoreWorkspace, sameVolume, SchemaVersionTooNewError, writeRestoreRecord,
   type LocalRuntime,
 } from "@workbench/local-runtime";
+import { isInside, normalizeCompareKey } from "@workbench/local-runtime/paths";
 import { replaceFile } from "@workbench/local-runtime/workspace-files";
 import { access, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
-import { htmlRegistryPath, normalizeComparePath, readHtmlRegistry, writeHtmlRegistry } from "./html-registry";
+import { htmlRegistryPath, readHtmlRegistry, writeHtmlRegistry } from "./html-registry";
 import { kaoyanConfigPath } from "./kaoyan-config";
 
 const BACKUP_SETTINGS_FILE = "backup-settings.json";
@@ -230,10 +231,10 @@ export class BackupService {
       const [restored, current] = await Promise.all([readHtmlRegistry(temp), readHtmlRegistry(dataDir)]);
       if (restored.error || current.error) return restored.error ? "备份中的网页登记已损坏，无法启用" : current.error;
       const ids = new Set(current.entries.map((entry) => entry.id));
-      const paths = new Set(current.entries.map((entry) => normalizeComparePath(entry.path)));
+      const paths = new Set(current.entries.map((entry) => normalizeCompareKey(entry.path)));
       await writeHtmlRegistry(dataDir, [
         ...current.entries,
-        ...restored.entries.filter((entry) => !ids.has(entry.id) && !paths.has(normalizeComparePath(entry.path))),
+        ...restored.entries.filter((entry) => !ids.has(entry.id) && !paths.has(normalizeCompareKey(entry.path))),
       ]);
       return null;
     } finally {

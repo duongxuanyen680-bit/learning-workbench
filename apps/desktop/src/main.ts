@@ -31,7 +31,6 @@ import {
   createAssetsFetcher,
   DatabaseCorruptError,
   isBackupData,
-  normalizeCompareKey,
   openLocalRuntime,
   SchemaVersionTooNewError,
   UpgradeBackupError,
@@ -39,6 +38,7 @@ import {
   type LocalRuntime,
   type WorkspaceLockHandle,
 } from "@workbench/local-runtime";
+import { normalizeCompareKey } from "@workbench/local-runtime/paths";
 import { createAssistant } from "./assistant";
 import { BackupService } from "./backup-service";
 import { inspectDataDir, migrateDataDir, validateDataDir, writeDataDir } from "./data-dir";

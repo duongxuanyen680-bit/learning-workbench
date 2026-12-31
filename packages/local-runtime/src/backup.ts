@@ -3,7 +3,7 @@ import type {
 } from "@workbench/desktop-contract";
 import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, readdir, readFile, realpath } from "node:fs/promises";
-import { dirname, isAbsolute, join, relative } from "node:path";
+import { dirname, join } from "node:path";
 import { backup as sqliteBackup, type DatabaseSync } from "node:sqlite";
 import type { ObjectStore } from "@workbench/domain";
 import { resolveInside } from "./fs-object-store";
@@ -15,7 +15,8 @@ import {
   assertFreeSpace, clearStagingMarker, codedError, copyVerified, createStaging, hashFile, removeStaleStaging,
   removeTree, renameSettled, SourceReadError, writeNewFile, type CopyIo, type FileDigest,
 } from "./verified-copy";
-import { acquireWorkspaceLock, normalizeCompareKey, type WorkspaceLockHandle } from "./workspace-lock";
+import { isInside, normalizeCompareKey } from "./paths";
+import { acquireWorkspaceLock, type WorkspaceLockHandle } from "./workspace-lock";
 import { inspectWorkspaceDirectory, WORKSPACE_META_FILE } from "./workspace-meta";
 
 const BACKUP_MANIFEST_FILE = "manifest.json";
@@ -84,11 +85,6 @@ export class UpgradeBackupError extends Error {
     super("升级前备份失败，数据库未升级", { cause });
     this.code = cause && typeof cause === "object" && "code" in cause ? String(cause.code) : "WRITE_FAILED";
   }
-}
-
-export function isInside(parent: string, child: string): boolean {
-  const rel = relative(normalizeCompareKey(parent), normalizeCompareKey(child));
-  return rel === "" || (!/^\.\.(?:[/\\]|$)/.test(rel) && !isAbsolute(rel));
 }
 
 /** 备份期间推迟附件删除，已删除的键对读取方立即不可见。 */

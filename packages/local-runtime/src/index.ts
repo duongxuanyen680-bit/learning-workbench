@@ -15,7 +15,8 @@ import {
   type BackupOptions, type BackupResult, type BackupSource, type RestoreOptions, type RestoreRecord,
 } from "./backup";
 import { createMirrorWriter } from "./mirror";
-import { acquireWorkspaceLock, canonicalDataDir, normalizeCompareKey, type WorkspaceLockHandle } from "./workspace-lock";
+import { acquireWorkspaceLock, canonicalDataDir, type WorkspaceLockHandle } from "./workspace-lock";
+import { normalizeCompareKey } from "./paths";
 import {
   ensureWorkspaceMetadata, inspectWorkspaceDirectory, isValidMirrorDirName, setWorkspaceMirrorDir,
   WorkspaceVersionTooNewError, type DirectoryOwnership, type WorkspaceInspection,
@@ -31,7 +32,6 @@ export {
   expiredDailyBackups,
   hasDailyBackupOn,
   isBackupData,
-  isInside,
   listBackups,
   pruneDailyBackups,
   readRestoreRecord,

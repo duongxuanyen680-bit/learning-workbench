@@ -2,7 +2,8 @@ import type { HtmlBlockedEvent, HtmlBlockedSummary, HtmlBlockReason, HtmlEntry }
 import type { CustomScheme, Protocol } from "electron";
 import { open, readFile, realpath, stat } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
-import { escapesRoot, isFilesystemRoot, normalizeComparePath } from "./html-registry";
+import { isInside, normalizeCompareKey, relativePathFromUrl } from "@workbench/local-runtime/paths";
+import { isFilesystemRoot } from "./html-registry";
 
 const LOCAL_HTML_SCHEME = "local-html";
 
@@ -93,7 +94,8 @@ export class HtmlBlockedTracker {
   }
 }
 
-const MIME_BY_EXTENSION: Record<string, string> = {
+/** 展台能读取的文件类型。这是白名单，和程序自身资源的类型表无关。 */
+const STAND_FILE_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
   ".htm": "text/html; charset=utf-8",
   ".css": "text/css; charset=utf-8",
@@ -126,7 +128,7 @@ const MIME_BY_EXTENSION: Record<string, string> = {
 
 const DATA_ASSET_EXTENSIONS = new Set([".json", ".csv"]);
 const LOCAL_HTML_ALLOWED_EXTENSIONS = new Set(
-  Object.keys(MIME_BY_EXTENSION).filter((ext) => !DATA_ASSET_EXTENSIONS.has(ext)),
+  Object.keys(STAND_FILE_TYPES).filter((ext) => !DATA_ASSET_EXTENSIONS.has(ext)),
 );
 
 function withOfflineHeaders(response: Response, method: string): Response {
@@ -143,30 +145,6 @@ function withOfflineHeaders(response: Response, method: string): Response {
 
 function notFound(): Response {
   return new Response("Not Found", { status: 404 });
-}
-
-/** 先解码并检查所有路径段，拒绝 Windows 盘符和备用数据流。 */
-function safeRelativePath(pathname: string): string | null {
-  let decoded: string;
-  try {
-    decoded = decodeURIComponent(pathname);
-  } catch {
-    return null;
-  }
-  if (decoded.includes(":")) return null;
-  if (decoded === "/") {
-    return "index.html";
-  }
-  for (const candidate of [pathname, decoded]) {
-    if (candidate.includes("\0") || candidate.includes("\\")) {
-      return null;
-    }
-  }
-  const segments = decoded.slice(1).split("/");
-  if (segments.some((segment) => segment === "" || segment === "." || segment === "..")) {
-    return null;
-  }
-  return segments.join("/");
 }
 
 /** 取文件名后缀（小写，含点）；无后缀或点开头的隐藏文件（如 .env）返回空串。 */
@@ -219,12 +197,12 @@ function grantedFile(entry: HtmlEntry, rel: string): string | undefined {
   if (entry.kind !== "file" || entry.authMode !== "companion-assets") return undefined;
   const segments = rel.split("/");
   if (segments.length === 2 && segments[0] === "_assets") {
-    const name = normalizeComparePath(segments[1]);
-    const match = entry.allowedFiles.find((file) => normalizeComparePath(basename(file)) === name);
+    const name = normalizeCompareKey(segments[1]);
+    const match = entry.allowedFiles.find((file) => normalizeCompareKey(basename(file)) === name);
     if (match) return match;
   }
-  const candidate = normalizeComparePath(resolve(dirname(entry.path), rel));
-  return entry.allowedFiles.find((file) => normalizeComparePath(file) === candidate);
+  const candidate = normalizeCompareKey(resolve(dirname(entry.path), rel));
+  return entry.allowedFiles.find((file) => normalizeCompareKey(file) === candidate);
 }
 
 function isDataExtensionAllowed(entry: HtmlEntry, relativePath: string): boolean {
@@ -238,31 +216,31 @@ async function resolveTarget(entry: HtmlEntry, rel: string, indexRequest: boolea
   let realRoot: string;
   let candidate: string;
   if (entry.kind === "file") {
-    const exact = !rel.includes("/") && normalizeComparePath(rel) === normalizeComparePath(basename(entry.path));
+    const exact = !rel.includes("/") && normalizeCompareKey(rel) === normalizeCompareKey(basename(entry.path));
     if (indexRequest && !exact) return "unauthorized-sibling";
     const file = exact ? entry.path : grantedFile(entry, rel);
     if (file) {
       const real = await realpath(file);
-      return normalizeComparePath(real) === normalizeComparePath(file) ? { path: real } : "path-escape";
+      return normalizeCompareKey(real) === normalizeCompareKey(file) ? { path: real } : "path-escape";
     }
     if (entry.authMode !== "companion-assets" || !entry.assetsDir) return "unauthorized-sibling";
 
     const root = resolve(entry.assetsDir);
     const mounted = rel.startsWith("_assets/");
     candidate = mounted ? resolve(root, rel.slice("_assets/".length)) : resolve(dirname(entry.path), rel);
-    if (escapesRoot(root, candidate)) return mounted ? "path-escape" : "unauthorized-sibling";
+    if (!isInside(root, candidate)) return mounted ? "path-escape" : "unauthorized-sibling";
     realRoot = await realpath(root);
-    if (normalizeComparePath(realRoot) !== normalizeComparePath(root)) return "path-escape";
+    if (normalizeCompareKey(realRoot) !== normalizeCompareKey(root)) return "path-escape";
   } else {
     realRoot = await realpath(entry.path);
-    if (normalizeComparePath(realRoot) !== normalizeComparePath(entry.path)) return "path-escape";
+    if (normalizeCompareKey(realRoot) !== normalizeCompareKey(entry.path)) return "path-escape";
     candidate = resolve(realRoot, rel);
-    if (escapesRoot(realRoot, candidate)) return "path-escape";
+    if (!isInside(realRoot, candidate)) return "path-escape";
   }
 
   if (isFilesystemRoot(realRoot)) return "path-escape";
   const real = await realpath(candidate);
-  return escapesRoot(realRoot, real) ? "path-escape" : { path: real };
+  return !isInside(realRoot, real) ? "path-escape" : { path: real };
 }
 
 function parseRange(header: string, size: number): { start: number; end: number } | null {
@@ -277,7 +255,7 @@ async function serveFile(request: Request, path: string, ext: string): Promise<R
   const info = await stat(path);
   if (!info.isFile()) return notFound();
   const { size } = info;
-  const headers = new Headers({ "content-type": MIME_BY_EXTENSION[ext], "accept-ranges": "bytes" });
+  const headers = new Headers({ "content-type": STAND_FILE_TYPES[ext], "accept-ranges": "bytes" });
   const range = request.headers.get("range");
   if (range === null) {
     const bytes = request.method === "HEAD" ? null : await readFile(path);
@@ -350,7 +328,7 @@ async function resolveLocalHtmlRequest(
       status: 405, headers: { allow: "GET, HEAD" },
     }));
   }
-  const rel = safeRelativePath(url.pathname);
+  const rel = relativePathFromUrl(url.pathname);
   if (rel === null) return block("path-escape", notFound());
   const ext = extensionOf(rel);
   if (!LOCAL_HTML_ALLOWED_EXTENSIONS.has(ext) &&

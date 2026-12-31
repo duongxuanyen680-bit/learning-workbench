@@ -6,6 +6,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./paths": "./src/paths.ts",
     "./testing": "./src/testing/index.ts",
     "./verified-copy": "./src/verified-copy.ts",
     "./workspace-files": "./src/workspace-files.ts"

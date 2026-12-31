@@ -1,10 +1,11 @@
 import {
   assertFreeSpace, copyVerified, createStaging, removeStaleStaging, removeTree, renameSettled, type CopyIo,
 } from "@workbench/local-runtime/verified-copy";
+import { isInside, normalizeCompareKey } from "@workbench/local-runtime/paths";
 import { replaceFile } from "@workbench/local-runtime/workspace-files";
 import { constants } from "node:fs";
 import { access, lstat, mkdir, readdir, readFile, realpath, stat } from "node:fs/promises";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 
 const DESKTOP_SETTINGS_FILE = "desktop-settings.json";
 
@@ -105,15 +106,6 @@ export async function writeDataDir(userDataDir: string, dataDir: string): Promis
   });
 }
 
-function normalizeForCompare(target: string): string {
-  return process.platform === "win32" ? target.toLowerCase() : target;
-}
-
-function isNestedPath(parentDir: string, childDir: string): boolean {
-  const rel = relative(normalizeForCompare(parentDir), normalizeForCompare(childDir));
-  return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
-}
-
 async function pathExists(target: string): Promise<boolean> {
   try {
     await lstat(target);
@@ -146,13 +138,13 @@ export async function migrateDataDir(fromDir: string, toDir: string, io?: CopyIo
   if (fromReal === null || toReal === null) {
     return { ok: false, message: "所选位置不是可用的目录" };
   }
-  if (normalizeForCompare(fromReal) === normalizeForCompare(toReal)) {
+  if (normalizeCompareKey(fromReal) === normalizeCompareKey(toReal)) {
     return { ok: false, message: "目标目录与当前数据目录相同" };
   }
-  if (isNestedPath(fromReal, toReal)) {
+  if (isInside(fromReal, toReal)) {
     return { ok: false, message: "不能迁移到当前数据目录的子目录" };
   }
-  if (isNestedPath(toReal, fromReal)) {
+  if (isInside(toReal, fromReal)) {
     return { ok: false, message: "不能迁移到当前数据目录的上级目录" };
   }
   if (await pathExists(join(toReal, "workbench.sqlite"))) {
