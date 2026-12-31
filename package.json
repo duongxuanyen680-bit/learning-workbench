@@ -24,6 +24,7 @@
     "test:desktop": "node --test --test-concurrency=1 \"test/desktop/*.test.mjs\"",
     "test:pack": "node --test --test-concurrency=1 \"test/pack/*.test.mjs\"",
     "test:candidate": "node scripts/test-candidate.mjs",
+    "screenshots": "node scripts/screenshots.mjs",
     "check-hygiene": "node scripts/check-repo-hygiene.mjs",
     "check-licenses": "node scripts/check-licenses.mjs",
     "check-design": "node scripts/check-design-md.mjs && node scripts/check-subject-contrast.mjs",
