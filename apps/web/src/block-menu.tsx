@@ -825,7 +825,8 @@ export function TemplateInsertMenu({
   const [templates, setTemplates] = useState<TemplateSummary[] | null>(null);
   const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState(false);
-  const gate = useRef(false);
+  /** 正在插入的模板。同一个模板的连点由幂等键拦下。 */
+  const inserting = useRef<string | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const menu = useLeave(menuRef, "menu");
   useEffect(() => {
@@ -878,7 +879,7 @@ export function TemplateInsertMenu({
     }
   }
   function choose(templateId: string) {
-    if (busy || gate.current) {
+    if (busy || (inserting.current !== null && inserting.current !== templateId)) {
       onResult({ role: "alert", text: "正在插入，稍等一下" });
       return;
     }
@@ -888,7 +889,7 @@ export function TemplateInsertMenu({
       onResult({ role: "alert", text: "上一次还在处理，稍后再试" });
       return;
     }
-    gate.current = true;
+    inserting.current = templateId;
     setBusy(true);
     void afterSaved(() => insertPageTemplate(pageId, templateId, afterBlockId, key)).then(
       () => {
@@ -901,7 +902,7 @@ export function TemplateInsertMenu({
       },
       (error) => {
         failIntent(intentId, error);
-        gate.current = false;
+        inserting.current = null;
         setBusy(false);
         onResult({ role: "alert", text: "没能插入模板" });
       },
