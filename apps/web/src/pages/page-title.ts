@@ -25,7 +25,7 @@ export type PageTitle = {
 export function usePageTitle(
   id: string,
   page: LivePage | null,
-  rename: (page: LivePage, from: string, to: string) => Promise<void>,
+  rename: (page: LivePage, title: string) => Promise<void>,
 ): PageTitle {
   const [text, setText] = useState(page?.title ?? "");
   const [dirty, setDirty] = useState(false);
@@ -120,7 +120,7 @@ export function usePageTitle(
       const written = revision.current;
       try {
         if (next !== stored) {
-          await latest.current.rename(target, stored, next);
+          await latest.current.rename(target, next);
           stored = next;
         }
         if (written !== revision.current) continue;

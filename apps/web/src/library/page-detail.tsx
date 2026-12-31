@@ -153,10 +153,10 @@ export function PageDetail({ id, hash }: { id: string; hash: string }) {
   const [slashAt, setSlashAt] = useState<string | null>(null);
   const [insertStatus, setInsertStatus] = useState<{ role: "status" | "alert"; text: string } | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-  const title = usePageTitle(id, page, async (target, from, to) => {
-    await actions.saveTitle(target.id, from, to);
+  const title = usePageTitle(id, page, async (target, title) => {
+    await actions.saveTitle(target.id, title);
     if (!listed) {
-      unlisted.retitle(target, to);
+      unlisted.retitle(target, title);
     }
   });
 

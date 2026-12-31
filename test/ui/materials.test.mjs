@@ -219,6 +219,56 @@ test("撤销还没存完时按重做再改名，最后留下的是新名字", as
   await page.close();
 });
 
+test("撤销还没存完时直接改名，再撤销退回撤销之后的名字", async () => {
+  const created = await createPage("原名甲");
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  await openLibrary(page);
+  const undo = await holdRename(page, "原名甲");
+  await renameInSidebar(page, "原名甲", "原名乙");
+  await renamed(page, "原名乙");
+
+  await page.keyboard.press("Control+z");
+  await undo.written;
+  await renameInSidebar(page, "原名乙", "原名丙");
+  undo.release();
+  await renamed(page, "原名丙");
+  await page.keyboard.press("Control+z");
+  await until(async () => (await titleOf(created.id)) !== "原名丙", "撤销改名");
+  assert.equal(await titleOf(created.id), "原名甲");
+  await page.close();
+});
+
+test("模板页不在页面列表里，撤销还没存完时改名也退回撤销之后的名字", async () => {
+  const response = await fetch(`${server.origin}/api/templates`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ kind: "page", title: "模板甲", databaseId: null }),
+  });
+  assert.equal(response.status, 201);
+  const { pageId } = await response.json();
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  await page.goto(`${server.origin}/#/library/${pageId}`);
+  const title = page.locator("main").getByRole("textbox", { name: "页面标题", exact: true });
+  await until(async () => (await title.inputValue()) === "模板甲", "打开模板页");
+  const undo = await holdRename(page, "模板甲");
+  await title.fill("模板乙");
+  await title.blur();
+  await until(async () => (await titleOf(pageId)) === "模板乙", "第一次改名");
+  await page.waitForLoadState("networkidle");
+
+  await page.keyboard.press("Control+z");
+  await undo.written;
+  await title.fill("模板丙");
+  await title.blur();
+  undo.release();
+  await until(async () => (await titleOf(pageId)) === "模板丙", "第二次改名");
+  await page.waitForLoadState("networkidle");
+  await page.keyboard.press("Control+z");
+  await until(async () => (await titleOf(pageId)) !== "模板丙", "撤销改名");
+  assert.equal(await titleOf(pageId), "模板甲");
+  await page.close();
+});
+
 test("第一次没存上、重做才存上的操作，照样能撤销", async () => {
   const created = await createPage("再存一次");
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });

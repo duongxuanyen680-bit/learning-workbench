@@ -22,17 +22,20 @@ type PageStore = {
   pages: LivePage[];
   favorites: LivePage[];
   index: PageIndex;
+  /** 此刻最新的页面数据，不用等重画。 */
+  latest: () => PageIndex;
   refresh: () => Promise<void>;
   create: (parentId: string | null, focusTitle?: boolean, from?: PageTemplate) => Promise<LivePage>;
-  rename: (id: string, title: string) => Promise<void>;
+  update: (id: string, change: { title?: string; icon?: string | null }) => Promise<void>;
   move: (id: string, parentId: string | null, beforeId: string | null) => Promise<"ok" | "cycle">;
   setFavorite: (id: string, favorite: boolean) => Promise<void>;
   pushUndo: (entry: PageUndo) => void;
   /**
    * 登记撤销，然后排队执行。执行完之前按了撤销，就在执行完后立刻退回。失败时抛出，已经撤销的不抛。
-   * run 和 undo 里不能等编辑器保存：标题保存也在这条队列里，会互相等。
+   * run 返回退回的办法。原值要在 run 里取：按下的时候，前面排队的改动还没落定。
+   * run 里不能等编辑器保存：标题保存也在这条队列里，会互相等。
    */
-  undoable: (run: () => Promise<void>, undo: () => Promise<void>) => Promise<void>;
+  undoable: (run: () => Promise<() => Promise<void>>) => Promise<void>;
   /** 有内容还没存完时抛出，不移动。 */
   trash: (id: string) => Promise<void>;
   takeTitleFocus: (id: string) => boolean;
@@ -51,7 +54,12 @@ export function usePages(): PageStore {
 export function PageProvider({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
   const [problem, setProblem] = useState<string | null>(null);
-  const [pages, setPages] = useState<LivePage[]>([]);
+  const [pages, showPages] = useState<LivePage[]>([]);
+  const latestPages = useRef(pages);
+  const setPages = useCallback((change: (current: LivePage[]) => LivePage[]) => {
+    latestPages.current = change(latestPages.current);
+    showPages(latestPages.current);
+  }, []);
   const [favorites, setFavorites] = useState<LivePage[]>([]);
   const refreshSeq = useRef(0);
   const pendingTitle = useRef<string | null>(null);
@@ -68,17 +76,16 @@ export function PageProvider({ children }: { children: ReactNode }) {
     queue.current = running.catch(() => undefined);
     return running;
   }, []);
-  const undoable = useCallback(async (run: () => Promise<void>, undo: () => Promise<void>) => {
-    // 第一次可能没存上，重做才存上。只有改动生效时才需要退回。
-    let applied = false;
+  const undoable = useCallback(async (run: () => Promise<() => Promise<void>>) => {
+    // 第一次可能没存上，重做才存上。只有改动生效时才有东西要退回。
+    let revert: (() => Promise<void>) | null = null;
     const entry: PageUndo = {
       async undo() {
-        if (applied) await undo();
-        applied = false;
+        await revert?.();
+        revert = null;
       },
       async redo() {
-        await run();
-        applied = true;
+        revert = await run();
       },
     };
     pushUndo(entry);
@@ -142,7 +149,7 @@ export function PageProvider({ children }: { children: ReactNode }) {
         if (seq !== refreshSeq.current) {
           return;
         }
-        setPages(nextPages);
+        setPages(() => nextPages);
         setFavorites(nextFavorites);
         setProblem(null);
         setStatus("ready");
@@ -155,7 +162,7 @@ export function PageProvider({ children }: { children: ReactNode }) {
         throw error;
       }
     };
-  }, []);
+  }, [setPages]);
 
   useEffect(() => {
     let alive = true;
@@ -178,6 +185,7 @@ export function PageProvider({ children }: { children: ReactNode }) {
       pages,
       favorites,
       index,
+      latest: () => indexPages(latestPages.current),
       refresh,
       async create(parentId, focusTitle, from) {
         const created = await createPage(parentId, from);
@@ -191,29 +199,28 @@ export function PageProvider({ children }: { children: ReactNode }) {
         }
         return created;
       },
-      async rename(id, title) {
-        const renamed = await updatePage(id, { title });
-        try {
-          await refresh();
-        } catch {
-          setPages((current) => current.map((page) => (page.id === id ? renamed : page)));
-          setFavorites((current) => current.map((page) => (page.id === id ? renamed : page)));
-        }
+      async update(id, change) {
+        const updated = await updatePage(id, change);
+        // 先改手里的列表：重读可能失败，也可能被更新的一次重读顶掉，而下一步操作马上要用这个值。
+        setPages((current) => current.map((page) => (page.id === id ? updated : page)));
+        setFavorites((current) => current.map((page) => (page.id === id ? updated : page)));
+        await refresh().catch(() => undefined);
       },
       async move(id, parentId, beforeId) {
         // 松手就落位，保存在后台走。没存上时重新读一遍，回到服务器上的顺序。
         refreshSeq.current += 1;
+        const before = latestPages.current;
         setPages((current) => placePage(current, id, parentId, beforeId));
         let result: "ok" | "cycle";
         try {
           result = await movePage(id, parentId, beforeId);
         } catch (error) {
-          setPages(pages);
+          setPages(() => before);
           await refresh().catch(() => undefined);
           throw error;
         }
         if (result === "cycle") {
-          setPages(pages);
+          setPages(() => before);
           await refresh().catch(() => undefined);
         }
         if (result === "ok") {
@@ -227,18 +234,13 @@ export function PageProvider({ children }: { children: ReactNode }) {
       },
       async setFavorite(id, favorite) {
         await favoritePage(id, favorite);
-        try {
-          await refresh();
-        } catch {
-          setPages((current) => current.map((page) => (page.id === id ? { ...page, isFavorite: favorite } : page)));
-          setFavorites((current) => {
-            if (favorite) {
-              const page = pages.find((item) => item.id === id);
-              return page && !current.some((item) => item.id === id) ? [...current, { ...page, isFavorite: true }] : current;
-            }
-            return current.filter((page) => page.id !== id);
-          });
-        }
+        setPages((current) => current.map((page) => (page.id === id ? { ...page, isFavorite: favorite } : page)));
+        const page = latestPages.current.find((item) => item.id === id);
+        setFavorites((current) => {
+          const others = current.filter((item) => item.id !== id);
+          return favorite && page ? [...others, page] : others;
+        });
+        await refresh().catch(() => undefined);
       },
       pushUndo,
       undoable,
@@ -249,8 +251,9 @@ export function PageProvider({ children }: { children: ReactNode }) {
           await refresh();
         } catch {
           const gone = new Set<string>([id]);
-          for (const page of pages) {
-            if (page.parentId !== null && (gone.has(page.parentId) || isUnder(index, id, page.id))) {
+          const before = indexPages(latestPages.current);
+          for (const page of latestPages.current) {
+            if (page.parentId !== null && (gone.has(page.parentId) || isUnder(before, id, page.id))) {
               gone.add(page.id);
             }
           }
@@ -266,7 +269,7 @@ export function PageProvider({ children }: { children: ReactNode }) {
         return true;
       },
     };
-  }, [status, problem, pages, favorites, index, refresh, pushUndo, undoable]);
+  }, [status, problem, pages, favorites, index, refresh, setPages, pushUndo, undoable]);
 
   return <PageContext.Provider value={store}>{children}</PageContext.Provider>;
 }
