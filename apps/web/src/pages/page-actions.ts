@@ -1,11 +1,11 @@
 // 对单个页面做的、可以撤销的操作。失败时把原因写进 problem。
 import type { LivePage } from "@workbench/domain";
 import { useState } from "react";
-import { duplicatePage, trashPage, updatePage } from "../api/pages";
+import { duplicatePage, loadPage, trashPage } from "../api/pages";
 import { restorePage } from "../api/trash";
-import { flushEditors } from "./editor-save";
+import { afterSaved, flushEditors } from "./editor-save";
 import { usePages } from "./page-store";
-import { CYCLE } from "./page-tree";
+import { CYCLE, siblingAfter } from "./page-tree";
 
 export type PageActions = ReturnType<typeof usePageActions>;
 
@@ -22,58 +22,74 @@ export function usePageActions() {
     }
   }
 
-  /** 做完以后登记撤销。run 要能重复执行，重做时再跑一次。 */
-  async function record(run: () => Promise<void>, undo: () => Promise<void>): Promise<void> {
-    await run();
-    store.pushUndo({ undo, redo: run });
-  }
-
-  async function saveIcon(id: string, icon: string | null): Promise<void> {
-    await updatePage(id, { icon });
-    await store.refresh();
-  }
-
   async function restore(id: string): Promise<void> {
     await restorePage(id);
     await store.refresh();
   }
 
+  /** 排到自己时，页面此刻的样子。撤销就退回到这里。模板不在页面列表里，要单独读。 */
+  async function settled(id: string): Promise<LivePage> {
+    const page = store.latest().byId.get(id) ?? (await loadPage(id));
+    if (!page) {
+      throw new Error("页面不存在");
+    }
+    return page;
+  }
+
   /** 失败时抛出，由标题的保存流程处理。 */
-  async function saveTitle(id: string, from: string, to: string): Promise<void> {
-    await record(() => store.rename(id, to), () => store.rename(id, from));
+  async function saveTitle(id: string, title: string): Promise<void> {
+    await store.undoable(async () => {
+      const before = await settled(id);
+      await store.update(id, { title });
+      return () => store.update(id, { title: before.title });
+    });
   }
 
   return {
     problem,
     setProblem,
     saveTitle,
-    rename: (page: LivePage, title: string) => attempt("没能保存标题", () => saveTitle(page.id, page.title, title)),
+    rename: (page: LivePage, title: string) => attempt("没能保存标题", () => saveTitle(page.id, title)),
     changeIcon: (page: LivePage, icon: string | null) =>
-      attempt("没能保存图标", () => record(() => saveIcon(page.id, icon), () => saveIcon(page.id, page.icon))),
-    toggleFavorite: (page: LivePage) => attempt("没能保存收藏", () => store.setFavorite(page.id, !page.isFavorite)),
+      attempt("没能保存图标", () =>
+        store.undoable(async () => {
+          const before = await settled(page.id);
+          await store.update(page.id, { icon });
+          return () => store.update(page.id, { icon: before.icon });
+        }),
+      ),
+    toggleFavorite: (page: LivePage) =>
+      attempt("没能保存收藏", () =>
+        store.undoable(async () => {
+          const before = await settled(page.id);
+          await store.setFavorite(page.id, !page.isFavorite);
+          return () => store.setFavorite(page.id, before.isFavorite);
+        }),
+      ),
     /** 移到垃圾箱后调用 onGone，重做时也会调用。 */
     trash: (page: LivePage, onGone: () => void) =>
       attempt("没能移到垃圾箱", () =>
-        store.undoable(
-          async () => {
+        afterSaved(() =>
+          store.undoable(async () => {
             await store.trash(page.id);
             onGone();
-          },
-          () => restore(page.id),
+            return () => restore(page.id);
+          }),
         ),
       ),
-    move: (page: LivePage, parentId: string) =>
+    /** 放到 parentId 下面、beforeId 前面。beforeId 省略时放在最后，撤销时回到原来的位置。 */
+    move: (page: LivePage, parentId: string | null, beforeId: string | null = null) =>
       attempt("没能移动页面", () =>
-        store.undoable(
-          async () => {
-            if ((await store.move(page.id, parentId, null)) === "cycle") {
-              throw new Error(CYCLE);
-            }
-          },
-          async () => {
-            await store.move(page.id, page.parentId, null);
-          },
-        ),
+        store.undoable(async () => {
+          const before = await settled(page.id);
+          const back = siblingAfter(store.latest(), page.id);
+          if ((await store.move(page.id, parentId, beforeId)) === "cycle") {
+            throw new Error(CYCLE);
+          }
+          return async () => {
+            await store.move(page.id, before.parentId, back);
+          };
+        }),
       ),
     duplicate: (page: LivePage) =>
       attempt("没能创建副本", async () => {

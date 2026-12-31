@@ -154,9 +154,11 @@ function searchHits(rows: readonly Row[], needle: string): SearchHit[] {
 export function searchMethods(db: D1Database, userId: UserId) {
   return {
     async search(query: SearchQuery): Promise<SearchHit[]> {
-      const title = `CASE WHEN d.kind = 'block' THEN COALESCE((
-        SELECT p.title FROM pages p WHERE p.user_id = d.user_id AND p.id = d.page_id
-      ), '') ELSE d.text END`;
+      // 索引里的文件文字是文件名加正文，标题只取文件名。
+      const title = `CASE d.kind
+        WHEN 'block' THEN COALESCE((SELECT p.title FROM pages p WHERE p.user_id = d.user_id AND p.id = d.page_id), '')
+        WHEN 'file' THEN COALESCE((SELECT f.name FROM files f WHERE f.user_id = d.user_id AND f.id = d.doc_id), '')
+        ELSE d.text END`;
       const sql = query.mode === "match"
         ? `SELECT d.kind, d.doc_id, d.page_id, d.text, ${title} AS title
            FROM search_fts

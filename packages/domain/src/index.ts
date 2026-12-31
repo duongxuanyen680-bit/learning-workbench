@@ -16,6 +16,7 @@ export {
 } from "./blocks";
 export {
   CSV_EXPORT_NOTE,
+  csvExportNote,
   MAX_IMPORT_TEXT_BYTES,
   databaseToCsv,
   planCsvImport,

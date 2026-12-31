@@ -1,5 +1,5 @@
 import type { TemplateCreated, TemplateSummary } from "@workbench/domain";
-import { load, path } from "./http";
+import { load, pagesOf, path } from "./http";
 import { listOf, nullable, oneOf, shape, text } from "./read";
 
 const summary = { id: text, title: text, kind: oneOf(["page", "database"]), databaseId: nullable(text) };
@@ -7,8 +7,14 @@ const readTemplateCreated = shape<TemplateCreated>({ ...summary, pageId: text })
 const readTemplates = shape<{ templates: TemplateSummary[] }>({ templates: listOf(shape<TemplateSummary>(summary)) });
 const readInserted = shape<{ blockIds: string[] }>({ blockIds: listOf(text) });
 
+const byTitle = new Intl.Collator("zh-Hans-CN", { numeric: true });
+
+/** 全部模板，按名称排，没有名称的排在最后。 */
 export async function listTemplates(filter: { kind: "page" } | { databaseId: string }): Promise<TemplateSummary[]> {
-  return (await load("/api/templates", readTemplates, { query: filter })).templates;
+  const templates: TemplateSummary[] = [];
+  for await (const page of pagesOf("/api/templates", readTemplates, filter)) templates.push(...page.templates);
+  return templates.sort((left, right) =>
+    Number(left.title === "") - Number(right.title === "") || byTitle.compare(left.title, right.title));
 }
 
 export function createTemplate(

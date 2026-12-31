@@ -40,7 +40,7 @@ A1 至 A5 全部通过后才可试用。启用考研写回还需 B1，启用网�
 
 ## 便携包如何验证
 
-`npm run test:candidate` 把 zip 解压到含中文和空格的路径，核对校验清单和提交号，再对解压出的 `workbench.exe` 运行 11 个桌面套件和 `test/candidate/`。包来自旧提交或未提交的改动时直接失败。结束后再次核对程序目录。
+`npm run test:candidate` 把 zip 解压到含中文和空格的路径，核对校验清单和提交号，再对解压出的 `workbench.exe` 运行 12 个桌面套件和 `test/candidate/`。包来自旧提交或未提交的改动时直接失败。结束后再次核对程序目录。
 
 - 四个套件需要固定测试日期：`desktop-kaoyan`、`desktop-kaoyan-write-ui`、`desktop-m2-acceptance`、`desktop-m3-acceptance`。便携包会忽略测试时钟，因此它们用开发构建运行，其中 M3 另含便携包的冷启动检查。
 - 每日备份用例在便携包上等待真实的 60 秒检查间隔。

@@ -34,14 +34,14 @@ async function keyboardGrab(page, label, key) {
   await handle.focus();
   await page.keyboard.press("Space");
   await until(() => handle.getAttribute("aria-pressed").then((value) => value === "true"), "picked up");
-  const resting = await row.evaluate((element) => getComputedStyle(element).transform);
+  // 拿起时 transform 会从 none 变成零位移，只有真的挪开才算动了。
+  const moved = () => row.evaluate((element) => !new DOMMatrix(getComputedStyle(element).transform).isIdentity);
   let dragged = false;
   for (let attempt = 0; attempt < 4 && !dragged; attempt += 1) {
     await page.keyboard.press(key);
     const deadline = performance.now() + 800;
     while (performance.now() < deadline) {
-      const next = await row.evaluate((element) => getComputedStyle(element).transform);
-      if (next !== resting) {
+      if (await moved()) {
         dragged = true;
         break;
       }
@@ -117,6 +117,233 @@ test("键盘拖动调整顺序后刷新不变", async () => {
     const labels = await treeLabels(page);
     return labels.indexOf("排序乙") < labels.indexOf("排序甲");
   }, "order kept");
+  await page.close();
+});
+
+test("侧栏里拖动、改名和移到垃圾箱都能撤销和重做，拖动退回原来的位置", async () => {
+  for (const title of ["退回甲", "退回乙", "退回丙"]) await createPage(title);
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  await openLibrary(page);
+  const mine = async () => (await treeLabels(page)).filter((label) => /^退回|^改过的乙/.test(label)).join();
+  const settled = (expected, message) => until(async () => (await mine()) === expected, message);
+  await settled("退回甲,退回乙,退回丙", "初始顺序");
+
+  await keyboardGrab(page, "退回乙", "ArrowUp");
+  await settled("退回乙,退回甲,退回丙", "拖动后的顺序");
+  await page.keyboard.press("Control+z");
+  await settled("退回甲,退回乙,退回丙", "撤销拖动");
+  await page.keyboard.press("Control+y");
+  await settled("退回乙,退回甲,退回丙", "重做拖动");
+  await page.keyboard.press("Control+z");
+  await settled("退回甲,退回乙,退回丙", "再撤销拖动");
+
+  await page.getByRole("button", { name: "退回乙的菜单", exact: true }).click();
+  await page.getByRole("menuitem", { name: "重命名", exact: true }).click();
+  await page.keyboard.type("改过的乙");
+  await page.keyboard.press("Enter");
+  await settled("退回甲,改过的乙,退回丙", "改名");
+  await until(() => page.evaluate(() => document.activeElement?.getAttribute("role") === "treeitem"), "焦点回到这一行");
+  await page.keyboard.press("Control+z");
+  await settled("退回甲,退回乙,退回丙", "撤销改名");
+
+  await page.getByRole("treeitem", { name: "退回乙", exact: true }).getByRole("link").click();
+  await page.locator("main .bn-editor").waitFor();
+  await page.getByRole("button", { name: "退回乙的菜单", exact: true }).click();
+  await page.getByRole("menuitem", { name: "移到垃圾箱", exact: true }).click();
+  await settled("退回甲,退回丙", "移到垃圾箱");
+  await until(() => page.evaluate(() => window.location.hash === "#/library"), "离开已删除的页面");
+  await page.keyboard.press("Control+z");
+  await settled("退回甲,退回乙,退回丙", "撤销移到垃圾箱");
+
+  await page.reload();
+  await settled("退回甲,退回乙,退回丙", "刷新后不变");
+  await page.close();
+});
+
+/**
+ * 拦下第一次把标题写成 title 的响应：服务器已经写好，页面要等 release 才知道。
+ * 要在操作页面之前调用。刚装上时浏览器还没开始拦截，紧接着发的请求会漏过去。
+ */
+async function holdRename(page, title) {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  let caught;
+  const written = new Promise((resolve) => { caught = resolve; });
+  let waiting = true;
+  await page.route(/\/api\/pages\/[^/]+$/, async (route) => {
+    const request = route.request();
+    if (!waiting || request.method() !== "PATCH" || request.postDataJSON().title !== title) return route.fallback();
+    waiting = false;
+    const response = await route.fetch();
+    caught();
+    await held;
+    await route.fulfill({ response });
+  });
+  return { release, written };
+}
+
+async function renameInSidebar(page, from, to) {
+  await page.getByRole("button", { name: `${from}的菜单`, exact: true }).click();
+  await page.getByRole("menuitem", { name: "重命名", exact: true }).click();
+  await page.keyboard.type(to);
+  await page.keyboard.press("Enter");
+}
+
+/** 改名存完，焦点才从输入框回到这一行。 */
+async function renamed(page, title) {
+  await page.getByRole("treeitem", { name: title, exact: true }).waitFor();
+  await until(() => page.evaluate(() => document.activeElement?.getAttribute("role") === "treeitem"), "焦点回到这一行");
+}
+
+const titleOf = async (id) => (await (await fetch(`${server.origin}/api/pages/${id}`)).json()).title;
+
+test("撤销还没存完时按重做再改名，最后留下的是新名字", async () => {
+  const created = await createPage("抢先甲");
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  await openLibrary(page);
+  const undo = await holdRename(page, "抢先甲");
+  await renameInSidebar(page, "抢先甲", "抢先乙");
+  await renamed(page, "抢先乙");
+
+  await page.keyboard.press("Control+z");
+  await undo.written;
+  await page.keyboard.press("Control+y");
+  await renameInSidebar(page, "抢先乙", "抢先丙");
+  undo.release();
+  await renamed(page, "抢先丙");
+  await page.waitForLoadState("networkidle");
+  assert.equal(await titleOf(created.id), "抢先丙");
+
+  await page.keyboard.press("Control+z");
+  await until(async () => (await titleOf(created.id)) === "抢先乙", "撤销最后一次改名");
+  await page.close();
+});
+
+test("撤销还没存完时直接改名，再撤销退回撤销之后的名字", async () => {
+  const created = await createPage("原名甲");
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  await openLibrary(page);
+  const undo = await holdRename(page, "原名甲");
+  await renameInSidebar(page, "原名甲", "原名乙");
+  await renamed(page, "原名乙");
+
+  await page.keyboard.press("Control+z");
+  await undo.written;
+  await renameInSidebar(page, "原名乙", "原名丙");
+  undo.release();
+  await renamed(page, "原名丙");
+  await page.keyboard.press("Control+z");
+  await until(async () => (await titleOf(created.id)) !== "原名丙", "撤销改名");
+  assert.equal(await titleOf(created.id), "原名甲");
+  await page.close();
+});
+
+test("模板页不在页面列表里，撤销还没存完时改名也退回撤销之后的名字", async () => {
+  const response = await fetch(`${server.origin}/api/templates`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ kind: "page", title: "模板甲", databaseId: null }),
+  });
+  assert.equal(response.status, 201);
+  const { pageId } = await response.json();
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  await page.goto(`${server.origin}/#/library/${pageId}`);
+  const title = page.locator("main").getByRole("textbox", { name: "页面标题", exact: true });
+  await until(async () => (await title.inputValue()) === "模板甲", "打开模板页");
+  const undo = await holdRename(page, "模板甲");
+  await title.fill("模板乙");
+  await title.blur();
+  await until(async () => (await titleOf(pageId)) === "模板乙", "第一次改名");
+  await page.waitForLoadState("networkidle");
+
+  await page.keyboard.press("Control+z");
+  await undo.written;
+  await title.fill("模板丙");
+  await title.blur();
+  undo.release();
+  await until(async () => (await titleOf(pageId)) === "模板丙", "第二次改名");
+  await page.waitForLoadState("networkidle");
+  await page.keyboard.press("Control+z");
+  await until(async () => (await titleOf(pageId)) !== "模板丙", "撤销改名");
+  assert.equal(await titleOf(pageId), "模板甲");
+  await page.close();
+});
+
+test("第一次没存上、重做才存上的操作，照样能撤销", async () => {
+  const created = await createPage("再存一次");
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  await openLibrary(page);
+  const row = page.getByRole("treeitem", { name: "再存一次", exact: true });
+  const isFavorite = async () => (await (await fetch(`${server.origin}/api/pages/${created.id}`)).json()).isFavorite;
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  await page.route(/\/favorite$/, async (route) => {
+    await held;
+    await route.abort();
+  }, { times: 1 });
+  await page.getByRole("button", { name: "再存一次的菜单", exact: true }).click();
+  await Promise.all([
+    page.waitForRequest(/\/favorite$/),
+    page.getByRole("menuitem", { name: "收藏", exact: true }).click(),
+  ]);
+  await row.first().focus();
+  await page.keyboard.press("Control+z");
+  const failed = page.waitForEvent("requestfailed");
+  release();
+  await failed;
+  assert.equal(await isFavorite(), false);
+
+  await page.keyboard.press("Control+y");
+  await until(isFavorite, "重做后收藏");
+  await page.keyboard.press("Control+z");
+  await until(async () => !(await isFavorite()), "撤销收藏");
+  await page.close();
+});
+
+test("刚写的内容还没存完时重做移到垃圾箱，先存完再移走", async () => {
+  const created = await createPage("写完再扔");
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  await openLibrary(page);
+  const row = page.getByRole("treeitem", { name: "写完再扔", exact: true });
+  await row.getByRole("link").click();
+  await page.locator("main .bn-editor").waitFor();
+  await page.getByRole("button", { name: "写完再扔的菜单", exact: true }).click();
+  await page.getByRole("menuitem", { name: "移到垃圾箱", exact: true }).click();
+  await row.waitFor({ state: "detached" });
+  await page.keyboard.press("Control+z");
+  await row.getByRole("link").click();
+  await page.locator("main .bn-editor").click();
+  await page.keyboard.type("最后一句");
+  await row.focus();
+  await page.keyboard.press("Control+y");
+  await row.waitFor({ state: "detached" });
+  await page.keyboard.press("Control+z");
+  await row.waitFor();
+  const { blocks } = await (await fetch(`${server.origin}/api/pages/${created.id}/blocks`)).json();
+  assert.match(JSON.stringify(blocks), /最后一句/);
+  await page.close();
+});
+
+test("移到垃圾箱还在排队时又改了标题，标题照常保存，页面留着", async () => {
+  await createPage("排队甲");
+  const kept = await createPage("排队乙");
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  await openLibrary(page);
+  const undo = await holdRename(page, "排队甲");
+  await page.getByRole("treeitem", { name: "排队乙", exact: true }).getByRole("link").click();
+  await page.locator("main .bn-editor").waitFor();
+  await renameInSidebar(page, "排队甲", "排队丙");
+  await renamed(page, "排队丙");
+
+  await page.keyboard.press("Control+z");
+  await undo.written;
+  await page.getByRole("button", { name: "排队乙的菜单", exact: true }).click();
+  await page.getByRole("menuitem", { name: "移到垃圾箱", exact: true }).click();
+  await page.getByLabel("页面标题").fill("排队乙改");
+  await page.getByLabel("页面标题").blur();
+  undo.release();
+  await until(async () => (await titleOf(kept.id)) === "排队乙改", "标题已保存");
+  await page.getByRole("treeitem", { name: "排队乙改", exact: true }).waitFor();
   await page.close();
 });
 

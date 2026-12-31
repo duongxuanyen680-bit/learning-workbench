@@ -123,7 +123,8 @@ function nextSiblingId(
   return null;
 }
 
-function siblingAfter(index: PageIndex, id: string): string | null {
+/** 同级里排在它后面的一页，它在最后时为 null。 */
+export function siblingAfter(index: PageIndex, id: string): string | null {
   const page = index.byId.get(id);
   if (!page) {
     return null;

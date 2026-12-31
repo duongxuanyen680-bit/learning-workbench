@@ -6,10 +6,16 @@ import { parsePageTitle } from "./pages";
 export const MAX_IMPORT_TEXT_BYTES = 1_000_000;
 const MAX_CSV_ROWS = 1000;
 const MAX_CSV_COLUMNS = 40;
+/** 说明哪些列导出后不能原样导回。 */
 export const CSV_EXPORT_NOTE =
   "关联、汇总、公式、创建时间、编辑时间和文件列是计算结果。导入不写回这些列，列名保持不变，导回后由源列重算。";
 
 const IGNORED_TYPES = new Set(["relation", "rollup", "formula", "created_time", "edited_time", "file"]);
+
+/** 表里有不能导回的列时返回说明，没有时返回 null。 */
+export function csvExportNote(properties: readonly DatabaseProperty[]): string | null {
+  return properties.some((property) => IGNORED_TYPES.has(property.type)) ? CSV_EXPORT_NOTE : null;
+}
 
 // A leading apostrophe is added only while the remainder is still dangerous, so "'=x" and "'-3" round-trip.
 const FORMULA_TRIGGERS = new Set(["=", "+", "@", "\t", "\r"]);

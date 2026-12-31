@@ -90,11 +90,11 @@ export async function orNull<T>(request: Promise<T>): Promise<T | null> {
 }
 
 /** 逐页读到底。游标重复说明服务出错，抛错而不是把不完整的结果当成全部。 */
-export async function* pagesOf<T>(url: string, read: Reader<T>): AsyncGenerator<T> {
+export async function* pagesOf<T>(url: string, read: Reader<T>, query?: Call["query"]): AsyncGenerator<T> {
   const seen = new Set<string>();
   let cursor: string | null = null;
   do {
-    const body: Record<string, unknown> = await load(url, record, { query: { pageSize: "50", cursor } });
+    const body: Record<string, unknown> = await load(url, record, { query: { ...query, pageSize: "50", cursor } });
     yield read(body);
     cursor = nextCursor(body.nextCursor);
     if (cursor !== null && seen.has(cursor)) throw new Error("接口返回了重复的翻页位置");

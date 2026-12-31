@@ -1,5 +1,6 @@
 // 窗口外壳的手感：切页方向、滚动位置、大标题收拢、边栏折叠。
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { libraryPageId } from "../platform/nav";
 import { SMOOTH, calm, springTiming } from "../ui/motion";
 
 interface Trail {
@@ -97,7 +98,14 @@ export function usePageMotion(ref: RefObject<HTMLElement | null>, hash: string):
     if (pathOf(from) === pathOf(hash)) {
       return;
     }
-    const target = places.current.get(here.current) ?? 0;
+    const saved = places.current.get(here.current);
+    // 同一页里的块链接：第一次去由那一块自己定位，回来时回到原处，都不算换页。
+    const pageId = libraryPageId(hash);
+    const samePage = pageId !== null && pageId === libraryPageId(from);
+    if (samePage && saved === undefined) {
+      return;
+    }
+    const target = saved ?? 0;
 
     let stop = false;
     let frame = 0;
@@ -132,7 +140,7 @@ export function usePageMotion(ref: RefObject<HTMLElement | null>, hash: string):
     }
 
     const node = ref.current;
-    if (node && !calm()) {
+    if (node && !samePage && !calm()) {
       const same = sectionOf(from) === sectionOf(hash);
       const deeper = depthOf(hash) - depthOf(from);
       const way = !same ? 0 : deeper !== 0 ? Math.sign(deeper) : returning ? -1 : 1;

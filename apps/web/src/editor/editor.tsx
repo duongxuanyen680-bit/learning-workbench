@@ -1,6 +1,6 @@
 import { createExtension, insertOrUpdateBlockForSlashMenu } from "@blocknote/core";
 import { sessionOf, bindEditorSession, remoteHistory, EditorPageContext } from "./block-session";
-import { duplicateBlock, moveBlockTo } from "./block-actions";
+import { duplicateBlock, isSafeLink, moveBlockTo, pastePageLink } from "./block-actions";
 import { PagePicker } from "./block-menu";
 import { Plugin, TextSelection } from "prosemirror-state";
 import { mathDollar, FORMULA_CAP, schema, PageListContext } from "./editor-schema";
@@ -207,6 +207,8 @@ function EditorSession({
       tabBehavior: "prefer-navigate-ui",
       tables: { splitCells: false, cellBackgroundColor: false, cellTextColor: false, headers: false },
       extensions: [workbenchExtension],
+      links: { isValidLink: isSafeLink },
+      pasteHandler: ({ event, editor: target, defaultPasteHandler }) => pastePageLink(target, event) || defaultPasteHandler(),
       ...(initial.length > 0 ? { initialContent: initial as never } : {}),
     },
     [],

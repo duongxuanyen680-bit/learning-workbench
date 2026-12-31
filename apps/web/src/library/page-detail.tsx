@@ -16,6 +16,7 @@ import { desktopBridge } from "../platform/desktop";
 import { pageHref } from "../platform/nav";
 import { useLeave } from "../ui/motion";
 import { PageChildren } from "./page-children";
+import { LinkedBlock } from "./linked-block";
 import { PageSurface } from "./page-surface";
 
 /** 不在页面列表里的页面，例如模板，要单独读取。page 是 undefined 时还没读完，是 null 时没有这一页。 */
@@ -139,7 +140,7 @@ function TitleDraft({ page, title, onKept }: { page: LivePage; title: PageTitle;
   );
 }
 
-export function PageDetail({ id }: { id: string }) {
+export function PageDetail({ id, hash }: { id: string; hash: string }) {
   const store = usePages();
   const actions = usePageActions();
   const listed = store.index.byId.get(id);
@@ -152,10 +153,10 @@ export function PageDetail({ id }: { id: string }) {
   const [slashAt, setSlashAt] = useState<string | null>(null);
   const [insertStatus, setInsertStatus] = useState<{ role: "status" | "alert"; text: string } | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-  const title = usePageTitle(id, page, async (target, from, to) => {
-    await actions.saveTitle(target.id, from, to);
+  const title = usePageTitle(id, page, async (target, title) => {
+    await actions.saveTitle(target.id, title);
     if (!listed) {
-      unlisted.retitle(target, to);
+      unlisted.retitle(target, title);
     }
   });
 
@@ -296,6 +297,7 @@ export function PageDetail({ id }: { id: string }) {
       </div>
       {unlisted.isTemplate ? <p className="note template-note">这是模板，资料列表里不会出现</p> : null}
       <PageChildren parentId={page.id} actions={actions} onTrash={trash} onMove={setMoving} onPreview={(child) => void changePreview(child.id)} />
+      <LinkedBlock hash={hash} />
       <PageSurface key={`${page.id}:${epoch}`} page={page} pages={pages} onTemplate={setSlashAt} />
       {previewId ? (
         <aside ref={previewPanel} className="side-preview" aria-label="侧边预览">

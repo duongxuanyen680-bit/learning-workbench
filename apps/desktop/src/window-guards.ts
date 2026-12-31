@@ -42,16 +42,23 @@ function hasProtocol(url: string, protocols: readonly string[]): boolean {
   }
 }
 
+/** 两个地址只差 # 后面的部分。 */
+function sameDocument(left: string, right: string): boolean {
+  return left.split("#", 1)[0] === right.split("#", 1)[0];
+}
+
 /** 窗口只能停在工作台自己的页面，展台网页只能在自己的登记项里跳转，外部链接交给系统浏览器。 */
 export function guardWindow(win: BrowserWindow, { registry, blocked }: HtmlStand): void {
-  win.webContents.setWindowOpenHandler((details) => {
-    if (
-      process.env.WORKBENCH_DISABLE_EXTERNAL_OPEN !== "1" &&
-      hasProtocol(details.url, ["http:", "https:"]) &&
-      !isLocalHtml(details.referrer.url) &&
-      isAllowedNavigationUrl(win.webContents.getURL())
-    ) {
-      void shell.openExternal(details.url);
+  win.webContents.setWindowOpenHandler(({ url, referrer }) => {
+    const here = win.webContents.getURL();
+    if (isLocalHtml(referrer.url) || !isAllowedNavigationUrl(here)) {
+      return { action: "deny" };
+    }
+    if (sameDocument(url, here)) {
+      // 只有一个窗口，工作台自己的链接就在这里打开。由网页自己跳转，地址相同时也不会重新载入。
+      void win.webContents.executeJavaScript(`window.location.href = ${JSON.stringify(url)}; undefined`);
+    } else if (process.env.WORKBENCH_DISABLE_EXTERNAL_OPEN !== "1" && hasProtocol(url, ["http:", "https:"])) {
+      void shell.openExternal(url);
     }
     return { action: "deny" };
   });

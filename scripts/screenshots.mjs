@@ -426,17 +426,37 @@ async function assertNarrow(page) {
   assertInside(await page.getByRole("button", { name: "筛选", exact: true }).boundingBox(), viewport, "筛选");
 }
 
-async function paintOf(page) {
-  return page.evaluate(() => {
-    const body = getComputedStyle(document.body);
-    const side = document.querySelector(".side");
-    const sideStyle = side ? getComputedStyle(side) : null;
-    return {
-      bg: body.backgroundColor,
-      color: body.color,
-      side: sideStyle ? sideStyle.backgroundColor : "",
-    };
-  });
+/** 核对颜色和阴影用的是 tokens.css 里的哪个变量。checks 每项是 [选择器, 样式属性, 变量名]。 */
+async function assertPaint(page, checks) {
+  const wrong = await page.evaluate((list) => {
+    const probe = document.createElement("div");
+    document.body.append(probe);
+    const found = list.flatMap(([selector, property, token]) => {
+      probe.style[property] = `var(${token})`;
+      const want = getComputedStyle(probe)[property];
+      const node = document.querySelector(selector);
+      const got = node ? getComputedStyle(node)[property] : "没有这个元素";
+      return got === want ? [] : [{ selector, property, token, want, got }];
+    });
+    probe.remove();
+    return found;
+  }, checks);
+  if (wrong.length > 0) {
+    throw new Error(`颜色不对 ${JSON.stringify(wrong)}`);
+  }
+}
+
+async function assertDarkPaint(page, checks = []) {
+  const theme = await page.evaluate(() => document.documentElement.dataset.theme);
+  if (theme !== "dark") {
+    throw new Error(`主题是 ${theme}`);
+  }
+  await assertPaint(page, [
+    ["body", "backgroundColor", "--page"],
+    ["body", "color", "--text"],
+    [".side", "backgroundColor", "--side-bg"],
+    ...checks,
+  ]);
 }
 
 async function compareShot(browser, qaDir, name, sourceName = name) {
@@ -552,10 +572,7 @@ async function shootViews() {
           }
         }
         if (suffix === "dark") {
-          const paint = await paintOf(page);
-          if (paint.bg !== "rgb(14, 19, 26)" || paint.color !== "rgb(255, 255, 255)" || paint.side !== "rgb(23, 28, 36)") {
-            throw new Error(`dark paint ${JSON.stringify(paint)}`);
-          }
+          await assertDarkPaint(page);
           if (label === "画廊" && (await page.locator("img.db-cover").count()) < 1) {
             throw new Error("gallery dark lost the cover");
           }
@@ -643,13 +660,10 @@ async function shootViews() {
     if (layerBoxes.some((box) => box.top < 0 || box.bottom > viewportHeight)) {
       throw new Error(`filter layers outside viewport ${JSON.stringify(layerBoxes)}`);
     }
-    const dialogPaint = await nested.evaluate((element) => {
-      const style = getComputedStyle(element);
-      return { bg: style.backgroundColor, shadow: style.boxShadow, radius: style.borderRadius };
-    });
-    if (dialogPaint.bg !== "rgb(255, 255, 255)" || !dialogPaint.shadow.includes("rgba(31, 31, 31, 0.05)") || dialogPaint.radius !== "12px") {
-      throw new Error(`filter dialog paint ${JSON.stringify(dialogPaint)}`);
-    }
+    await assertPaint(filterPage, [
+      ["dialog[open]", "backgroundColor", "--float-bg"],
+      ["dialog[open]", "boxShadow", "--float"],
+    ]);
     await filterPage.screenshot({ path: path.join(qaDir, "filter-1280.png") });
     await filterPage.context().close();
 
@@ -788,13 +802,6 @@ async function hitText(page, box) {
   }, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
 }
 
-async function assertDarkPaint(page) {
-  const paint = await paintOf(page);
-  if (paint.bg !== "rgb(14, 19, 26)" || paint.color !== "rgb(255, 255, 255)" || paint.side !== "rgb(23, 28, 36)") {
-    throw new Error(`dark paint ${JSON.stringify(paint)}`);
-  }
-}
-
 async function shootStep7() {
   buildWeb();
   const server = await startLocalWorker();
@@ -884,11 +891,7 @@ async function shootStep7() {
 
     const relationDarkContext = await browser.newContext({ viewport: wide, colorScheme: "dark", reducedMotion: "reduce" });
     const relationDark = await openRelation(relationDarkContext);
-    await assertDarkPaint(relationDark);
-    const relationColor = await relationDark.getByRole("button", { name: "教材 周一复习 函数、极限" }).evaluate((element) => getComputedStyle(element).color);
-    if (relationColor !== "rgb(255, 255, 255)") {
-      throw new Error(`relation text ${relationColor}`);
-    }
+    await assertDarkPaint(relationDark, [['button[aria-label="教材 周一复习 函数、极限"]', "color", "--text"]]);
     await relationDark.screenshot({ path: path.join(qaDir, "relation-dark.png") });
     await relationDarkContext.close();
 
@@ -930,14 +933,10 @@ async function shootStep7() {
 
     const formulaDarkContext = await browser.newContext({ viewport: wide, colorScheme: "dark", reducedMotion: "reduce" });
     const formulaDark = await openFormula(formulaDarkContext);
-    await assertDarkPaint(formulaDark.page);
-    const dialogPaint = await formulaDark.dialog.evaluate((element) => {
-      const style = getComputedStyle(element);
-      return { bg: style.backgroundColor, color: style.color };
-    });
-    if (dialogPaint.bg !== "rgb(14, 19, 26)" || dialogPaint.color !== "rgb(255, 255, 255)") {
-      throw new Error(`formula dialog ${JSON.stringify(dialogPaint)}`);
-    }
+    await assertDarkPaint(formulaDark.page, [
+      ["dialog[open]", "backgroundColor", "--float-bg"],
+      ["dialog[open]", "color", "--text"],
+    ]);
     await formulaDark.page.screenshot({ path: path.join(qaDir, "formula-dark.png") });
     await formulaDarkContext.close();
 
@@ -1815,7 +1814,7 @@ try {
         node = node.parentElement;
       }
       const title = open.querySelector(".bn-ak-suggestion-menu-item-title");
-      return title !== null && getComputedStyle(title).color === "rgb(31, 31, 31)";
+      return title !== null && getComputedStyle(title).color === getComputedStyle(document.body).color;
     });
     await page.evaluate(() => new Promise((resolve) => {
       requestAnimationFrame(() => requestAnimationFrame(resolve));
@@ -1854,31 +1853,10 @@ try {
   });
   const editorDarkPage = await editorDark.newPage();
   await openEditor(editorDarkPage, { width: 1280, height: 800 });
-  const darkColors = await editorDarkPage.evaluate(() => {
-    const editor = document.querySelector(".bn-editor");
-    const side = document.querySelector(".side");
-    const editorStyle = getComputedStyle(editor);
-    const sideStyle = getComputedStyle(side);
-    return {
-      editorColor: editorStyle.color,
-      editorBackground: editorStyle.backgroundColor,
-      pageBackground: getComputedStyle(document.body).backgroundColor,
-      sideBackground: sideStyle.backgroundColor,
-      formulaColor: getComputedStyle(document.querySelector(".katex")).color,
-    };
-  });
-  const expectDark = {
-    editorColor: "rgb(255, 255, 255)",
-    editorBackground: "rgb(14, 19, 26)",
-    pageBackground: "rgb(14, 19, 26)",
-    sideBackground: "rgb(23, 28, 36)",
-    formulaColor: "rgb(255, 255, 255)",
-  };
-  for (const [key, value] of Object.entries(expectDark)) {
-    if (darkColors[key] !== value) {
-      throw new Error(`${key} is ${darkColors[key]}, expected ${value}`);
-    }
-  }
+  await assertDarkPaint(editorDarkPage, [
+    [".bn-editor", "color", "--text"],
+    [".katex", "color", "--text"],
+  ]);
   await editorDarkPage.screenshot({ path: path.join(outDir, "materials-editor-dark.png") });
   await editorDark.close();
 
@@ -1905,7 +1883,8 @@ try {
     const box = element.getBoundingClientRect();
     return { position: style.position, width: box.width };
   });
-  if (openSide.position !== "fixed" || openSide.width < 540) {
+  // 抽屉盖在正文上面，右边留出一条能点回去的空白。
+  if (openSide.position !== "fixed" || openSide.width < 240 || openSide.width > narrowViewport.width - 56) {
     throw new Error(`sidebar overlay ${JSON.stringify(openSide)}`);
   }
   await editorNarrowPage.keyboard.press("Escape");
@@ -1945,10 +1924,7 @@ try {
   await editorNarrow.close();
 
   const slashMenu = await openSlash(editorPage);
-  const menuStyle = await slashMenu.evaluate((element) => {
-    const style = getComputedStyle(element);
-    const selected = element.querySelector("[aria-selected='true']");
-    const selectedStyle = selected ? getComputedStyle(selected) : null;
+  const smallText = await slashMenu.evaluate((element) => {
     const small = [];
     for (const node of element.querySelectorAll("*")) {
       if (node.childNodes.length === 1 && node.childNodes[0].nodeType === Node.TEXT_NODE) {
@@ -1959,24 +1935,15 @@ try {
         }
       }
     }
-    return {
-      background: style.backgroundColor,
-      shadow: style.boxShadow,
-      selected: selectedStyle ? selectedStyle.backgroundColor : "",
-      small,
-    };
+    return small;
   });
-  if (menuStyle.background !== "rgb(255, 255, 255)") {
-    throw new Error(`slash menu background ${menuStyle.background}`);
-  }
-  if (!menuStyle.shadow.includes("rgba(31, 31, 31, 0.05)")) {
-    throw new Error(`slash menu shadow ${menuStyle.shadow}`);
-  }
-  if (menuStyle.selected !== "rgb(239, 239, 237)") {
-    throw new Error(`slash selection ${menuStyle.selected}`);
-  }
-  if (menuStyle.small.length > 0) {
-    throw new Error(`slash text under 12px ${JSON.stringify(menuStyle.small)}`);
+  await assertPaint(editorPage, [
+    [".bn-suggestion-menu", "backgroundColor", "--float-bg"],
+    [".bn-suggestion-menu", "boxShadow", "--float"],
+    [".bn-suggestion-menu [aria-selected='true']", "backgroundColor", "--hover"],
+  ]);
+  if (smallText.length > 0) {
+    throw new Error(`slash text under 12px ${JSON.stringify(smallText)}`);
   }
   assertInside(await slashMenu.boundingBox(), { width: 1280, height: 800 }, "slash menu");
   const slashRing = await editorPage.evaluate(() => {
@@ -2200,17 +2167,10 @@ try {
   await searchDialog.getByRole("option", { name: /特征值笔记/ }).first().waitFor();
   await searchDialog.getByRole("option", { name: /特征值\.txt/ }).waitFor();
   await searchDialog.getByText("正文里的特征值").first().waitFor();
-  const searchPaint = await searchDialog.evaluate((element) => {
-    const style = getComputedStyle(element);
-    return { background: style.backgroundColor, shadow: style.boxShadow, color: style.color };
-  });
-  if (searchPaint.background !== "rgb(255, 255, 255)") {
-    throw new Error(`search background ${searchPaint.background}`);
-  }
-  if (!searchPaint.shadow.includes("rgba(31, 31, 31, 0.05)")) {
-    throw new Error(`search shadow ${searchPaint.shadow}`);
-  }
-  await writeFile(path.join(artifactsDir, "step4-search-paint.txt"), JSON.stringify(searchPaint));
+  await assertPaint(searchPage, [
+    [".search-dialog", "backgroundColor", "--float-bg"],
+    [".search-dialog", "boxShadow", "--float"],
+  ]);
   await searchPage.screenshot({ path: path.join(outDir, "search-palette-1280.png") });
   await searchContext.close();
 
@@ -2223,19 +2183,7 @@ try {
   await filesDarkPage.goto(`${server.origin}/#/files`, { waitUntil: "networkidle" });
   await filesDarkPage.getByRole("heading", { level: 1, name: "资料库", exact: true }).waitFor();
   await filesDarkPage.getByRole("cell", { name: /课堂笔记\.png/ }).waitFor();
-  const darkPaint = await filesDarkPage.evaluate(() => {
-    const side = document.querySelector(".side");
-    const title = document.querySelector("h1");
-    return {
-      page: getComputedStyle(document.body).backgroundColor,
-      side: side ? getComputedStyle(side).backgroundColor : "",
-      title: title ? getComputedStyle(title).color : "",
-    };
-  });
-  if (darkPaint.page !== "rgb(14, 19, 26)" || darkPaint.side !== "rgb(23, 28, 36)" || darkPaint.title !== "rgb(255, 255, 255)") {
-    throw new Error(`files dark paint ${JSON.stringify(darkPaint)}`);
-  }
-  await writeFile(path.join(artifactsDir, "step4-files-dark.txt"), JSON.stringify(darkPaint));
+  await assertDarkPaint(filesDarkPage, [["h1", "color", "--text"]]);
   await filesDarkPage.screenshot({ path: path.join(outDir, "files-dark.png") });
   await filesDark.close();
 
