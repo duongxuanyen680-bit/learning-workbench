@@ -4,7 +4,7 @@ import { describe, test } from "node:test";
 import { noHorizontalScroll, openUi, readDownload, sideSettled } from "../helpers/ui-suite.mjs";
 import { until } from "../helpers/wait.mjs";
 
-const { server, browser, shotDir, api, createPage } = await openUi("csv-ui");
+const { server, browser, shotDir, api, createPage, createDatabase, addProperty } = await openUi("csv-ui");
 
 async function openDatabase(page, pageId) {
   await page.goto(`${server.origin}/#/library/${encodeURIComponent(pageId)}`);
@@ -61,6 +61,7 @@ describe("导入导出 CSV", { concurrency: false }, () => {
       const csv = await readDownload(download);
       assert.equal(csv.includes("旧行"), true);
       assert.equal(csv.includes("标题"), true);
+      assert.equal(await page.getByText("导入不写回这些列").count(), 0);
       await importButton.focus();
       await page.keyboard.press("Enter");
       const dialog = page.getByRole("dialog", { name: "导入 CSV" });
@@ -81,6 +82,24 @@ describe("导入导出 CSV", { concurrency: false }, () => {
       assert.equal(rows.body.rows.some((item) => item.title === "旧行"), true);
       assert.equal(rows.body.rows.some((item) => item.title === "追加的一行"), true);
       assert.equal(rows.body.rows.length, 2);
+    } finally {
+      await page.close();
+    }
+  });
+
+  test("有计算列时，导出后说明这些列导不回来", async () => {
+    const created = await createPage("计算列表");
+    const database = await createDatabase(created.id);
+    await addProperty(database.id, { name: "建于", type: "created_time" });
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    try {
+      await openDatabase(page, created.id);
+      const [download] = await Promise.all([
+        page.waitForEvent("download"),
+        page.getByRole("button", { name: "导出 CSV", exact: true }).click(),
+      ]);
+      assert.equal((await readDownload(download)).includes("建于"), true);
+      await page.getByRole("status").filter({ hasText: "导入不写回这些列" }).waitFor();
     } finally {
       await page.close();
     }

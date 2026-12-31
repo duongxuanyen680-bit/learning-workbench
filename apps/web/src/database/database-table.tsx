@@ -1,4 +1,4 @@
-import type { DatabaseDetail } from "@workbench/domain";
+import { csvExportNote, type DatabaseDetail } from "@workbench/domain";
 import { useRef, useState } from "react";
 import { loadDatabaseCsv } from "../api/databases";
 import { downloadText } from "../platform/download";
@@ -49,7 +49,7 @@ function OpenDatabase({ databaseId, variant }: TableProps) {
 function Sheet({ databaseId, variant, sheet }: TableProps & { sheet: DatabaseSheet }) {
   const { detail, rows } = sheet;
   const [csvOpen, setCsvOpen] = useState(false);
-  const [imported, setImported] = useState<string | null>(null);
+  const [outcome, setOutcome] = useState<string | null>(null);
   const [dialog, setDialog] = useState<SheetDialog | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
 
@@ -75,7 +75,7 @@ function Sheet({ databaseId, variant, sheet }: TableProps & { sheet: DatabaseShe
       onPointerDown={(event) => event.stopPropagation()}
       onMouseDown={(event) => event.stopPropagation()}
     >
-      {imported ? <p role="status">{imported}</p> : null}
+      {outcome ? <p role="status">{outcome}</p> : null}
       {sheet.notice ? <p role="alert">{sheet.notice}</p> : null}
       {csvOpen ? (
         <CsvImportDialog
@@ -84,7 +84,7 @@ function Sheet({ databaseId, variant, sheet }: TableProps & { sheet: DatabaseShe
           onImported={async () => {
             await sheet.reloadRows();
             setCsvOpen(false);
-            setImported("已追加到这个库");
+            setOutcome("已追加到这个库");
           }}
         />
       ) : null}
@@ -108,7 +108,10 @@ function Sheet({ databaseId, variant, sheet }: TableProps & { sheet: DatabaseShe
               className="ghost"
               onClick={() => {
                 void loadDatabaseCsv(databaseId).then(
-                  (csv) => downloadText("数据库.csv", csv, "text/csv;charset=utf-8"),
+                  (csv) => {
+                    downloadText("数据库.csv", csv, "text/csv;charset=utf-8");
+                    setOutcome(csvExportNote(detail.properties));
+                  },
                   () => sheet.setNotice("没能导出"),
                 );
               }}
