@@ -2,6 +2,7 @@ import {
   filterOperators,
   isFilterGroup,
   publishFilterTree,
+  topFilters,
   type ViewFilter,
   type DatabaseDetail,
   type DatabaseProperty,
@@ -107,22 +108,16 @@ export function advancedPatch(detail: DatabaseDetail, tree: DraftGroup | null): 
 }
 
 export function leafAt(detail: DatabaseDetail, index: number): ViewFilter | undefined {
-  if (detail.filter?.op === "and") {
-    const item = detail.filter.items[index];
-    return item && !isFilterGroup(item) ? item : undefined;
-  }
-  return detail.filters[index];
+  const item = topFilters(detail)?.[index];
+  return item && !isFilterGroup(item) ? item : undefined;
 }
 
 type FilterChip = { kind: "leaf"; index: number; filter: ViewFilter } | { kind: "group"; key: string };
 
 export function filterChips(detail: DatabaseDetail): FilterChip[] {
-  const tree = detail.filter;
-  if (!tree) {
-    return detail.filters.map((filter, index) => ({ kind: "leaf", index, filter }));
-  }
-  if (tree.op === "or") {
-    return [{ kind: "group", key: "or" }];
-  }
-  return tree.items.map((item, index) => (isFilterGroup(item) ? { kind: "group", key: String(index) } : { kind: "leaf", index, filter: item }));
+  return (
+    topFilters(detail)?.map((item, index) => (isFilterGroup(item) ? { kind: "group", key: String(index) } : { kind: "leaf", index, filter: item })) ?? [
+      { kind: "group", key: "or" },
+    ]
+  );
 }

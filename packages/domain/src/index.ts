@@ -58,11 +58,11 @@ export {
 export {
   VIEW_TYPES,
   appendViewFilter,
+  changeViewFilter,
+  topFilters,
   isViewType,
   parseViewConfig,
   readViewConfig,
-  removeViewFilterLeaf,
-  replaceViewFilterLeaf,
   viewJson,
   viewWithoutProperty,
   MAX_FILTER_DEPTH,

@@ -3,8 +3,7 @@ import {
   MAX_FILTER_NODES,
   propertyOption,
   appendViewFilter,
-  replaceViewFilterLeaf,
-  removeViewFilterLeaf,
+  changeViewFilter,
   type DatabaseProperty,
   type ViewFilter,
   type DatabaseDetail,
@@ -92,8 +91,6 @@ export function FilterControls({
     setPop(next);
   }
 
-  const needle = query.trim().toLowerCase();
-  const properties = detail.properties.filter((property) => needle === "" || property.name.toLowerCase().includes(needle));
   const showChips = detail.filters.length > 0 || detail.sorts.length > 0 || detail.filter !== null;
 
   async function commit(patch: Partial<ViewConfig>) {
@@ -125,33 +122,19 @@ export function FilterControls({
 
   async function saveFilter(index: number, draft: DraftFilter) {
     const one = packFilter(detail, draft);
-    if (!one) {
+    const next = one && changeViewFilter(detail, index, one);
+    if (!next) {
       setFailed("把条件填完整");
       return;
     }
-    if (detail.filter) {
-      const next = replaceViewFilterLeaf(detail, index, one);
-      if (!next) {
-        setFailed("把条件填完整");
-        return;
-      }
-      await commit(next);
-      return;
-    }
-    const filters = detail.filters.map((item, itemIndex) => (itemIndex === index ? one : item));
-    await commit({ filters });
+    await commit(next);
   }
 
   async function removeFilter(index: number) {
-    if (detail.filter) {
-      const next = removeViewFilterLeaf(detail, index);
-      if (!next) {
-        return;
-      }
+    const next = changeViewFilter(detail, index, null);
+    if (next) {
       await commit(next);
-      return;
     }
-    await commit({ filters: detail.filters.filter((_, itemIndex) => itemIndex !== index) });
   }
 
   async function addSort() {
@@ -271,29 +254,12 @@ export function FilterControls({
         </div>
       ) : null}
       {pop?.kind === "add-filter" && !picked ? (
-        <Popover anchor={anchor} label="筛选" role="menu" onClose={closePop}>
-          <label className="db-field">
-            搜索属性
-            <input aria-label="搜索属性" value={query} placeholder="搜索属性" onChange={(event) => setQuery(event.currentTarget.value)} />
-          </label>
-          {properties.length === 0 ? <p className="note">没有匹配的属性</p> : null}
-          {properties.map((property) => (
-            <button
-              key={property.id}
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                setPicked(blankDraft(property));
-              }}
-            >
-              {property.name}
-            </button>
-          ))}
+        <PropertyMenu detail={detail} label="筛选" anchor={anchor} query={query} onQuery={setQuery} onPick={(property) => setPicked(blankDraft(property))} onClose={closePop}>
           <div className="block-menu-rule" role="separator" />
           <button type="button" role="menuitem" onClick={() => setPop({ kind: "advanced" })}>
             高级筛选
           </button>
-        </Popover>
+        </PropertyMenu>
       ) : null}
       {pop?.kind === "add-filter" && picked ? (
         <Popover anchor={anchor} label="添加筛选条件" role="dialog" onClose={closePop} onSubmit={() => void addFilter()}>
@@ -311,34 +277,21 @@ export function FilterControls({
         </Popover>
       ) : null}
       {pop?.kind === "add-sort" && sortDraft && !sortDraft.propertyId ? (
-        <Popover anchor={anchor} label="排序" role="menu" onClose={closePop}>
-          <label className="db-field">
-            搜索属性
-            <input aria-label="搜索属性" value={query} placeholder="搜索属性" onChange={(event) => setQuery(event.currentTarget.value)} />
-          </label>
-          {properties.length === 0 ? <p className="note">没有匹配的属性</p> : null}
-          {properties.map((property) => (
-            <button key={property.id} type="button" role="menuitem" onClick={() => setSortDraft({ propertyId: property.id, direction: "asc" })}>
-              {property.name}
-            </button>
-          ))}
-        </Popover>
+        <PropertyMenu
+          detail={detail}
+          label="排序"
+          anchor={anchor}
+          query={query}
+          onQuery={setQuery}
+          onPick={(property) => setSortDraft({ propertyId: property.id, direction: "asc" })}
+          onClose={closePop}
+        />
       ) : null}
       {pop?.kind === "add-sort" && sortDraft?.propertyId ? (
         <Popover anchor={anchor} label="添加排序" role="dialog" onClose={closePop} onSubmit={() => void addSort()}>
           <p className="db-label">{detail.properties.find((item) => item.id === sortDraft.propertyId)?.name}</p>
           {failed ? <p role="alert">{failed}</p> : null}
-          <label className="db-field">
-            方向
-            <select
-              aria-label={`排序 ${detail.sorts.length + 1} 方向`}
-              value={sortDraft.direction}
-              onChange={(event) => setSortDraft({ ...sortDraft, direction: event.currentTarget.value === "desc" ? "desc" : "asc" })}
-            >
-              <option value="asc">升序</option>
-              <option value="desc">降序</option>
-            </select>
-          </label>
+          <DirectionField index={detail.sorts.length} value={sortDraft.direction} onChange={(direction) => setSortDraft({ ...sortDraft, direction })} />
           <div className="dialog-actions">
             <button type="button" className="ghost db-hit" onClick={() => setSortDraft({ propertyId: "", direction: sortDraft.direction })}>
               返回
@@ -375,6 +328,56 @@ export function FilterControls({
       ) : null}
       {pop?.kind === "advanced" ? <AdvancedDialog detail={detail} onClose={closePop} onSave={onSave} /> : null}
     </>
+  );
+}
+
+function PropertyMenu({
+  detail,
+  label,
+  anchor,
+  query,
+  onQuery,
+  onPick,
+  onClose,
+  children,
+}: {
+  detail: DatabaseDetail;
+  label: string;
+  anchor: HTMLElement | null;
+  query: string;
+  onQuery: (query: string) => void;
+  onPick: (property: DatabaseProperty) => void;
+  onClose: () => void;
+  children?: ReactNode;
+}) {
+  const needle = query.trim().toLowerCase();
+  const properties = detail.properties.filter((property) => property.name.toLowerCase().includes(needle));
+  return (
+    <Popover anchor={anchor} label={label} role="menu" onClose={onClose}>
+      <label className="db-field">
+        搜索属性
+        <input aria-label="搜索属性" value={query} placeholder="搜索属性" onChange={(event) => onQuery(event.currentTarget.value)} />
+      </label>
+      {properties.length === 0 ? <p className="note">没有匹配的属性</p> : null}
+      {properties.map((property) => (
+        <button key={property.id} type="button" role="menuitem" onClick={() => onPick(property)}>
+          {property.name}
+        </button>
+      ))}
+      {children}
+    </Popover>
+  );
+}
+
+function DirectionField({ index, value, onChange }: { index: number; value: ViewSort["direction"]; onChange: (value: ViewSort["direction"]) => void }) {
+  return (
+    <label className="db-field">
+      方向
+      <select aria-label={`排序 ${index + 1} 方向`} value={value} onChange={(event) => onChange(event.currentTarget.value === "desc" ? "desc" : "asc")}>
+        <option value="asc">升序</option>
+        <option value="desc">降序</option>
+      </select>
+    </label>
   );
 }
 
@@ -438,27 +441,14 @@ function SortChipEditor({
   onRemove: () => void;
 }) {
   const current = detail.sorts[index];
-  const [direction, setDirection] = useState<"asc" | "desc">(current?.direction ?? "asc");
+  const [direction, setDirection] = useState(current?.direction ?? "asc");
   if (!current) {
     return null;
   }
   return (
     <Popover anchor={anchor} label={sortLabel(detail, current)} role="dialog" onClose={onClose}>
       {failed ? <p role="alert">{failed}</p> : null}
-      <label className="db-field">
-        方向
-        <select
-          aria-label={`排序 ${index + 1} 方向`}
-          value={direction}
-          onChange={(event) => {
-            const next = event.currentTarget.value === "desc" ? "desc" : "asc";
-            setDirection(next);
-          }}
-        >
-          <option value="asc">升序</option>
-          <option value="desc">降序</option>
-        </select>
-      </label>
+      <DirectionField index={index} value={direction} onChange={setDirection} />
       <div className="db-rule">
         <button type="button" className="ghost db-hit" aria-label={`排序 ${index + 1} 上移`} disabled={index === 0} onClick={() => onMove(-1)}>
           上移

@@ -256,60 +256,36 @@ export function publishFilterTree(tree: FilterGroup): { filters: ViewFilter[]; f
   return { filters: [], filter: tree };
 }
 
-export function appendViewFilter(
-  config: { filters: readonly ViewFilter[]; filter?: FilterGroup | null },
-  leaf: ViewFilter,
-): { filters: ViewFilter[]; filter?: FilterGroup | null } | null {
-  const tree = config.filter ?? null;
-  if (!tree) {
-    return { filters: [...config.filters, leaf] };
+/** 视图的筛选条件有两种存法，见 publishFilterTree。下面三个函数让调用方不用区分。 */
+type StoredFilters = { filters: readonly ViewFilter[]; filter?: FilterGroup | null };
+
+/** 顶层要同时满足的条件。顶层是“任一满足”时只能整组修改，返回 null。 */
+export function topFilters({ filters, filter }: StoredFilters): readonly FilterNode[] | null {
+  if (!filter) {
+    return filters;
   }
-  const extras: FilterNode[] = [...config.filters, leaf];
-  const next: FilterGroup = tree.op === "and" ? { op: "and", items: [...tree.items, ...extras] } : { op: "and", items: [tree, ...extras] };
-  if (!filterTreeFits(next)) {
-    return null;
-  }
-  return publishFilterTree(next);
+  return filter.op === "and" ? filter.items : null;
 }
 
-export function replaceViewFilterLeaf(
-  config: { filter?: FilterGroup | null },
-  index: number,
-  leaf: ViewFilter,
-): { filters: ViewFilter[]; filter: FilterGroup | null } | null {
-  const tree = config.filter;
-  if (!tree || tree.op !== "and") {
-    return null;
+/** 再加一个要满足的条件。超过层数或数量上限时返回 null。 */
+export function appendViewFilter(config: StoredFilters, leaf: ViewFilter): ReturnType<typeof publishFilterTree> | null {
+  const { filter } = config;
+  if (!filter) {
+    return { filters: [...config.filters, leaf], filter: null };
   }
-  const current = tree.items[index];
-  if (!current || isFilterGroup(current)) {
-    return null;
-  }
-  const items = tree.items.map((item, itemIndex) => (itemIndex === index ? leaf : item));
-  const next: FilterGroup = { op: "and", items };
-  if (!filterTreeFits(next)) {
-    return null;
-  }
-  return publishFilterTree(next);
+  const added = [...config.filters, leaf];
+  const next: FilterGroup = { op: "and", items: filter.op === "and" ? [...filter.items, ...added] : [filter, ...added] };
+  return filterTreeFits(next) ? publishFilterTree(next) : null;
 }
 
-export function removeViewFilterLeaf(
-  config: { filter?: FilterGroup | null },
-  index: number,
-): { filters: ViewFilter[]; filter: FilterGroup | null } | null {
-  const tree = config.filter;
-  if (!tree || tree.op !== "and") {
+/** 换掉顶层的第 index 个条件，leaf 是 null 时删掉它。那里没有单个条件时返回 null。 */
+export function changeViewFilter(config: StoredFilters, index: number, leaf: ViewFilter | null): ReturnType<typeof publishFilterTree> | null {
+  const items = topFilters(config);
+  const current = items?.[index];
+  if (!items || !current || isFilterGroup(current)) {
     return null;
   }
-  const current = tree.items[index];
-  if (!current || isFilterGroup(current)) {
-    return null;
-  }
-  const items = tree.items.filter((_, itemIndex) => itemIndex !== index);
-  if (items.length === 0) {
-    return { filters: [], filter: null };
-  }
-  return publishFilterTree({ op: "and", items });
+  return publishFilterTree({ op: "and", items: items.flatMap((item, at) => (at === index ? (leaf ?? []) : item)) });
 }
 
 function filterJson(filter: ViewFilter): ViewFilter {

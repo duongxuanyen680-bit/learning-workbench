@@ -4,6 +4,7 @@ import { loadSource } from "../../scripts/repo.mjs";
 
 const { monthCells, shiftMonth, shortDateLabel } = await loadSource("apps/web/src/database/month.ts");
 const { advancedPatch, blankDraft, draftFromDetail, filterChips, leafAt, packFilter } = await loadSource("apps/web/src/database/filter-draft.ts");
+const { MAX_FILTER_NODES, appendViewFilter, changeViewFilter } = await loadSource("packages/domain/src/views.ts");
 
 const properties = [
   { id: "name", name: "名称", type: "text", options: [] },
@@ -70,4 +71,27 @@ test("条件标签的序号对应条件树里的位置，分组不能当单条�
   ]);
   assert.deepEqual(leafAt(detail, 1), contains("b"));
   assert.equal(leafAt(detail, 0), undefined);
+});
+
+test("改、删和追加筛选条件时，不用管条件存成列表还是条件树", () => {
+  const nested = { op: "or", items: [contains("甲"), contains("乙")] };
+  const flat = { filters: [contains("一"), contains("二")], filter: null };
+  const tree = { filters: [], filter: { op: "and", items: [contains("一"), nested] } };
+  const either = { filters: [], filter: nested };
+
+  assert.deepEqual(changeViewFilter(flat, 1, contains("三")), { filters: [contains("一"), contains("三")], filter: null });
+  assert.deepEqual(changeViewFilter(flat, 0, null), { filters: [contains("二")], filter: null });
+  assert.deepEqual(changeViewFilter(tree, 0, contains("三")), { filters: [], filter: { op: "and", items: [contains("三"), nested] } });
+  // 剩下的是一组“任一满足”，仍要保持成条件树。
+  assert.deepEqual(changeViewFilter(tree, 0, null), { filters: [], filter: { op: "and", items: [nested] } });
+  assert.deepEqual(changeViewFilter({ filters: [], filter: { op: "and", items: [contains("一")] } }, 0, null), { filters: [], filter: null });
+  // 整组条件和不存在的位置不能当成单个条件改。
+  assert.equal(changeViewFilter(tree, 1, contains("三")), null);
+  assert.equal(changeViewFilter(either, 0, null), null);
+  assert.equal(changeViewFilter(flat, 2, null), null);
+
+  assert.deepEqual(appendViewFilter(flat, contains("三")), { filters: [contains("一"), contains("二"), contains("三")], filter: null });
+  assert.deepEqual(appendViewFilter(either, contains("三")), { filters: [], filter: { op: "and", items: [nested, contains("三")] } });
+  const full = { filters: [], filter: { op: "or", items: Array.from({ length: MAX_FILTER_NODES }, () => contains("满")) } };
+  assert.equal(appendViewFilter(full, contains("三")), null);
 });
