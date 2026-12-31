@@ -1,11 +1,12 @@
-import { ValidationError } from "./index";
-import { todayTaipei } from "./review";
+import { isCalendarDate, todayTaipei } from "./dates";
+import { ValidationError } from "./errors";
+import { codePointLength } from "./values";
 import type { DatabaseProperty, PublicCell, PublicOption, RelationLink } from "./databases";
 
-export const MAX_FORMULA_SOURCE = 1000;
-export const MAX_FORMULA_NODES = 64;
-export const MAX_FORMULA_NESTING = 8;
-export const MAX_FORMULA_STRING = 500;
+const MAX_FORMULA_SOURCE = 1000;
+const MAX_FORMULA_NODES = 64;
+const MAX_FORMULA_NESTING = 8;
+const MAX_FORMULA_STRING = 500;
 export const MAX_FORMULA_HOPS = 8;
 const STORED_FORMULA_LIMIT = 4096;
 
@@ -52,7 +53,7 @@ export type FormulaDatabase = {
   rows: readonly FormulaRow[];
 };
 
-type LivePage = { title: string; databaseId: string };
+type LinkedPage = { title: string; databaseId: string };
 
 type FnSpec = {
   min: number;
@@ -90,10 +91,6 @@ const FUNCTIONS: Record<string, FnSpec> = {
 
 function fail(message: string): never {
   throw new ValidationError(message);
-}
-
-function codePoints(value: string): number {
-  return Array.from(value).length;
 }
 
 type Token =
@@ -167,7 +164,7 @@ function tokenize(source: string): Token[] {
         value += next;
         index += 1;
       }
-      if (!closed || codePoints(value) > MAX_FORMULA_STRING) {
+      if (!closed || codePointLength(value) > MAX_FORMULA_STRING) {
         fail(FORMULA_ERROR);
       }
       tokens.push({ t: "str", v: value, start, end: index });
@@ -218,7 +215,7 @@ function tokenize(source: string): Token[] {
 }
 
 function parseSource(source: string, maxCodePoints = MAX_FORMULA_SOURCE): Ast {
-  if (codePoints(source) < 1 || codePoints(source) > maxCodePoints) {
+  if (codePointLength(source) < 1 || codePointLength(source) > maxCodePoints) {
     fail(FORMULA_ERROR);
   }
   const tokens = tokenize(source);
@@ -379,7 +376,7 @@ export function compileFormula(source: string, propertyId: (name: string) => str
     },
     MAX_FORMULA_SOURCE,
   );
-  if (codePoints(stored) > STORED_FORMULA_LIMIT) {
+  if (codePointLength(stored) > STORED_FORMULA_LIMIT) {
     fail(FORMULA_ERROR);
   }
   return stored;
@@ -492,25 +489,10 @@ function asText(value: Value): Value | null {
   return value.k === "s" ? value : null;
 }
 
-const DATE_PARTS = /^(\d{4})-(\d{2})-(\d{2})/;
-
-export function calendarDay(ms: number): string {
-  return todayTaipei(ms);
-}
-
-function realDate(value: string): string | null {
-  const match = DATE_PARTS.exec(value);
-  if (!match) {
-    return null;
-  }
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
-  const utc = new Date(Date.UTC(year, month - 1, day));
-  if (utc.getUTCFullYear() !== year || utc.getUTCMonth() !== month - 1 || utc.getUTCDate() !== day) {
-    return null;
-  }
-  return `${match[1]}-${match[2]}-${match[3]}`;
+/** 取日期或日期时间文本开头的自然日。 */
+function leadingDate(value: string): string | null {
+  const day = value.slice(0, 10);
+  return isCalendarDate(day) ? day : null;
 }
 
 function asDate(value: Value): Value | "bad" | null {
@@ -524,7 +506,7 @@ function asDate(value: Value): Value | "bad" | null {
   if (raw === null) {
     return "bad";
   }
-  const date = realDate(raw);
+  const date = leadingDate(raw);
   return date === null ? "bad" : dateValue(date);
 }
 
@@ -792,7 +774,7 @@ function evalCall(ast: Extract<Ast, { k: "call" }>, ctx: EvalCtx): Value {
     return ctx.prop(key.v);
   }
   if (ast.name === "now") {
-    return dateValue(calendarDay(ctx.nowMs));
+    return dateValue(todayTaipei(ctx.nowMs));
   }
   if (ast.name === "abs" || ast.name === "round") {
     const value = asNumber(args[0]!);
@@ -891,7 +873,7 @@ function evalCall(ast: Extract<Ast, { k: "call" }>, ctx: EvalCtx): Value {
     if (value.k !== "s") {
       return value;
     }
-    return num(codePoints(value.v));
+    return num(codePointLength(value.v));
   }
   if (ast.name === "slice") {
     const value = asText(args[0]!);
@@ -1035,7 +1017,7 @@ function joinNames(names: readonly string[]): Value {
   return names.length === 0 ? NULL_VALUE : text(names.join("、"));
 }
 
-function leafValue(row: FormulaRow, property: DatabaseProperty, live: ReadonlyMap<string, LivePage>): Value {
+function leafValue(row: FormulaRow, property: DatabaseProperty, live: ReadonlyMap<string, LinkedPage>): Value {
   if (property.type === "created_time") {
     return text(row.createdAt);
   }
@@ -1092,7 +1074,7 @@ function leafValue(row: FormulaRow, property: DatabaseProperty, live: ReadonlyMa
   return NULL_VALUE;
 }
 
-function relationLinks(row: FormulaRow, property: DatabaseProperty, live: ReadonlyMap<string, LivePage>): RelationLink[] {
+function relationLinks(row: FormulaRow, property: DatabaseProperty, live: ReadonlyMap<string, LinkedPage>): RelationLink[] {
   const cell = row.cells.get(property.id);
   if (cell?.kind !== "relation" || !property.relation) {
     return [];
@@ -1282,7 +1264,7 @@ function rollupOf(
 
 export function projectComputedCells(
   databases: readonly FormulaDatabase[],
-  live: ReadonlyMap<string, LivePage>,
+  live: ReadonlyMap<string, LinkedPage>,
   nowMs: number,
   hopCycles?: ReadonlySet<string>,
 ): Map<string, Map<string, PublicCell | null>> {
@@ -1437,11 +1419,8 @@ function publicToValue(value: PublicCell | null, asDate: boolean): Value {
     return bool(value);
   }
   if (typeof value === "string") {
-    if (asDate) {
-      const date = realDate(value);
-      if (date === value) {
-        return dateValue(value);
-      }
+    if (asDate && isCalendarDate(value)) {
+      return dateValue(value);
     }
     return text(value);
   }

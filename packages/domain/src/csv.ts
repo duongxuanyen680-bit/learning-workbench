@@ -1,14 +1,10 @@
-import { ValidationError, parsePageTitle } from "./index";
-import type { DatabaseProperty, PublicCell } from "./databases";
-import { encodeCell } from "./databases";
-
-declare const TextEncoder: {
-  new (): { encode(input?: string): Uint8Array };
-};
+import { encodeCell, type DatabaseProperty, type PublicCell } from "./databases";
+import { ValidationError } from "./errors";
+import { parsePageTitle } from "./pages";
 
 export const MAX_IMPORT_TEXT_BYTES = 1_000_000;
-export const MAX_CSV_ROWS = 1000;
-export const MAX_CSV_COLUMNS = 40;
+const MAX_CSV_ROWS = 1000;
+const MAX_CSV_COLUMNS = 40;
 export const CSV_EXPORT_NOTE =
   "关联、汇总、公式、创建时间、编辑时间和文件列是计算结果。导入不写回这些列，列名保持不变，导回后由源列重算。";
 
@@ -34,7 +30,7 @@ type CsvColumn =
   | { kind: "ignore" }
   | { kind: "value"; property: DatabaseProperty };
 
-export function csvColumnNames(properties: readonly { name: string }[]): string[] {
+function csvColumnNames(properties: readonly { name: string }[]): string[] {
   const used = new Set<string>(["标题"]);
   const names = ["标题"];
   for (const property of properties) {
@@ -112,10 +108,6 @@ export function planCsvImport(text: string, properties: readonly DatabasePropert
     planned.push({ title: parsePageTitle(title), cells });
   }
   return planned;
-}
-
-export function importTextByteLength(value: string): number {
-  return new TextEncoder().encode(value).byteLength;
 }
 
 function columnsFor(header: readonly string[], properties: readonly DatabaseProperty[]): CsvColumn[] {

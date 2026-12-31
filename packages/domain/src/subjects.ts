@@ -1,11 +1,13 @@
-import { ValidationError, type TaipeiDate } from "./index";
+import { isCalendarDate, type TaipeiDate } from "./dates";
+import { ValidationError } from "./errors";
+import { codePointLength, hasControlCharacter, readRecord } from "./values";
 
-export const SUBJECT_COLOR_KEYS = ["brown", "red", "orange", "yellow", "green", "blue"] as const;
-export type SubjectColorKey = (typeof SUBJECT_COLOR_KEYS)[number];
-export const MANUAL_SWATCHES = [...SUBJECT_COLOR_KEYS, "gray"] as const;
-export type ManualSwatch = (typeof MANUAL_SWATCHES)[number];
+const SUBJECT_COLOR_KEYS = ["brown", "red", "orange", "yellow", "green", "blue"] as const;
+type SubjectColorKey = (typeof SUBJECT_COLOR_KEYS)[number];
+const MANUAL_SWATCHES = [...SUBJECT_COLOR_KEYS, "gray"] as const;
+type ManualSwatch = (typeof MANUAL_SWATCHES)[number];
 
-export type SubjectPaint =
+type SubjectPaint =
   | { mode: "auto"; swatch: SubjectColorKey }
   | { mode: "manual"; swatch: ManualSwatch }
   | { mode: "default" };
@@ -25,7 +27,7 @@ export type SubjectList = {
   uncategorizedCount: number;
 };
 
-export type SubjectPublic = {
+type SubjectPublic = {
   id: string;
   name: string;
   colorSeq: number;
@@ -44,23 +46,10 @@ export type GoalValue = { kind: "unset" } | { kind: "set"; name: string; on: Tai
 
 export type GoalRecord = { name: string; on: string };
 
-const CONTROL = /[\u0000-\u001F\u007F-\u009F]/;
-const DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const NAME_LIMIT = 40;
 
 function isManual(value: string): value is ManualSwatch {
   return MANUAL_SWATCHES.some((key) => key === value);
-}
-
-function readObject(value: unknown, message: string, code: string): Record<string, unknown> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new ValidationError(message, code);
-  }
-  const record: Record<string, unknown> = {};
-  for (const key of Object.keys(value)) {
-    record[key] = Reflect.get(value, key);
-  }
-  return record;
 }
 
 export function swatchFor(seq: number, stored: string | null): SubjectPaint {
@@ -83,37 +72,24 @@ export function nameOf(input: string): SubjectName {
     throw new ValidationError("Name is required", "name_required");
   }
   const normalized = name.normalize("NFKC");
-  if (CONTROL.test(normalized)) {
+  if (hasControlCharacter(normalized)) {
     throw new ValidationError("Name has control characters", "name_invalid_chars");
   }
-  if (Array.from(normalized).length > NAME_LIMIT) {
+  if (codePointLength(normalized) > NAME_LIMIT) {
     throw new ValidationError("Name is too long", "name_too_long");
   }
   return { name, nameKey: name.replaceAll("\u3000", " ").normalize("NFKC").toLowerCase() };
 }
 
-export function isUncategorized(id: string | null, known: ReadonlySet<string>): boolean {
-  return id === null || id === "" || !known.has(id);
-}
-
 function goalDate(value: string): TaipeiDate {
-  const match = DATE.exec(value);
-  if (!match) {
-    throw new ValidationError("Goal date is invalid", "goal_date_invalid");
-  }
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const date = Number(match[3]);
-  const utc = Date.UTC(year, month - 1, date);
-  const check = new Date(utc);
-  if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1 || check.getUTCDate() !== date) {
+  if (!isCalendarDate(value)) {
     throw new ValidationError("Goal date is invalid", "goal_date_invalid");
   }
   return value as TaipeiDate;
 }
 
 export function parseGoal(value: unknown): GoalValue {
-  const body = readObject(value, "Goal needs both fields", "goal_incomplete");
+  const body = readRecord(value, "Goal needs both fields", "goal_incomplete");
   if (!("goal_name" in body) || !("goal_on" in body)) {
     throw new ValidationError("Goal needs both fields", "goal_incomplete");
   }
@@ -136,7 +112,7 @@ export function parseGoal(value: unknown): GoalValue {
 }
 
 export function parseSubjectCreate(value: unknown): SubjectName {
-  const body = readObject(value, "Name is required", "name_required");
+  const body = readRecord(value, "Name is required", "name_required");
   if (Object.keys(body).length !== 1 || typeof body.name !== "string") {
     throw new ValidationError("Name is required", "name_required");
   }
@@ -144,7 +120,7 @@ export function parseSubjectCreate(value: unknown): SubjectName {
 }
 
 export function parseSubjectPatch(value: unknown): SubjectPatch {
-  const body = readObject(value, "Invalid subject", "VALIDATION_ERROR");
+  const body = readRecord(value, "Invalid subject", "VALIDATION_ERROR");
   const keys = Object.keys(body);
   if (keys.length === 0 || keys.some((key) => key !== "name" && key !== "color")) {
     throw new ValidationError("Invalid subject");

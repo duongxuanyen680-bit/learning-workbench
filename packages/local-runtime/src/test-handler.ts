@@ -1,5 +1,5 @@
 import { forUser, purgeExpiredPages } from "@workbench/dal";
-import { buildReviewSeed, type ObjectStore, type UserId } from "@workbench/domain";
+import type { ObjectStore, UserId } from "@workbench/domain";
 import { handle } from "../../../worker/src/handler";
 import { jsonError, mapError, pageSizeOf } from "../../../worker/src/http";
 import {
@@ -10,6 +10,7 @@ import {
   resolveTestNow,
 } from "../../../worker/src/test-identity";
 import type { FetchHandler } from "./http-node";
+import { buildReviewSeed } from "./review-seed";
 
 const TEST_WORKSPACE = "/api/x-workbench-test-workspace";
 

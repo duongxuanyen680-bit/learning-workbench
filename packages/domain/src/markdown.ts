@@ -1,5 +1,8 @@
-import { ROW_ID_PATTERN, ValidationError, parsePageTitle, parseRowId } from "./index";
-import { MAX_IMPORT_TEXT_BYTES, importTextByteLength } from "./csv";
+import { MAX_IMPORT_TEXT_BYTES } from "./csv";
+import { ValidationError } from "./errors";
+import { ROW_ID_PATTERN, parseRowId } from "./ids";
+import { parsePageTitle } from "./pages";
+import { readRecord, utf8ByteLength } from "./values";
 
 export const MAX_MARKDOWN_REQUEST_BYTES = 2_000_000;
 const MAX_MARKDOWN_BLOCKS = 500;
@@ -39,14 +42,11 @@ const HEADING_LINE = /^(#{1,3}) (.+)$/;
 const FILE_LINE = /^\[([^\]\r\n]+)\]\(file:([A-Za-z0-9_-]{1,80})\)$/;
 
 export function parseMarkdownImport(value: unknown): { markdown: string; parentId: string | null } {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new ValidationError("Invalid import");
-  }
-  const body = value as Record<string, unknown>;
+  const body = readRecord(value, "Invalid import");
   if (typeof body.markdown !== "string" || !("parentId" in body)) {
     throw new ValidationError("Invalid import");
   }
-  if (importTextByteLength(body.markdown) > MAX_IMPORT_TEXT_BYTES) {
+  if (utf8ByteLength(body.markdown) > MAX_IMPORT_TEXT_BYTES) {
     throw new ValidationError("Import is too large");
   }
   const parentId = body.parentId === null ? null : parseRowId(body.parentId);
@@ -95,7 +95,7 @@ export function pageToMarkdown(title: string, blocks: readonly MarkdownSourceBlo
 }
 
 export function markdownToPage(markdown: string): { title: string; blocks: MarkdownDraft[] } {
-  if (importTextByteLength(markdown) > MAX_IMPORT_TEXT_BYTES) {
+  if (utf8ByteLength(markdown) > MAX_IMPORT_TEXT_BYTES) {
     throw new ValidationError("Import is too large");
   }
   let source = markdown;

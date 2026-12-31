@@ -1,14 +1,14 @@
-import { ROW_ID_PATTERN, ValidationError, parsePageTitle, parseRowId } from "./index";
-
-declare const TextEncoder: {
-  new (): { encode(input?: string): Uint8Array };
-};
+import { isCalendarDate } from "./dates";
+import { ValidationError } from "./errors";
+import { ROW_ID_PATTERN, parseRowId } from "./ids";
+import { parsePageTitle } from "./pages";
+import { codePointLength, hasControlCharacter, isRecord, readRecord, utf8ByteLength } from "./values";
 
 declare const URL: {
   new (url: string): { protocol: string; username: string; password: string };
 };
 
-export const PROPERTY_TYPES = [
+const PROPERTY_TYPES = [
   "text",
   "number",
   "select",
@@ -27,35 +27,33 @@ export const PROPERTY_TYPES = [
   "formula",
 ] as const;
 
-export const ROLLUP_FNS = ["count", "sum", "average", "min", "max", "percent"] as const;
+const ROLLUP_FNS = ["count", "sum", "average", "min", "max", "percent"] as const;
 export type RollupFn = (typeof ROLLUP_FNS)[number];
 
 const ROLLUP_FN_SET = new Set<string>(ROLLUP_FNS);
 
 export type PropertyType = (typeof PROPERTY_TYPES)[number];
 
-export const PLACEMENTS = ["page", "inline"] as const;
+const PLACEMENTS = ["page", "inline"] as const;
 export type Placement = (typeof PLACEMENTS)[number];
 
-export const STATUS_GROUPS = ["todo", "doing", "done"] as const;
-export type StatusGroup = (typeof STATUS_GROUPS)[number];
+const STATUS_GROUPS = ["todo", "doing", "done"] as const;
+type StatusGroup = (typeof STATUS_GROUPS)[number];
 
 export const MAX_PROPERTIES = 40;
-export const MAX_OPTIONS = 100;
-export const MAX_PROPERTY_NAME = 80;
-export const MAX_TEXT_VALUE = 2000;
-export const MAX_URL_LENGTH = 2000;
-export const MAX_EMAIL_LENGTH = 200;
-export const MAX_PHONE_LENGTH = 40;
-export const MAX_NUMBER = 1e15;
-export const MAX_VALUE_JSON_BYTES = 8192;
+const MAX_OPTIONS = 100;
+const MAX_PROPERTY_NAME = 80;
+const MAX_TEXT_VALUE = 2000;
+const MAX_URL_LENGTH = 2000;
+const MAX_EMAIL_LENGTH = 200;
+const MAX_PHONE_LENGTH = 40;
+const MAX_NUMBER = 1e15;
+const MAX_VALUE_JSON_BYTES = 8192;
 export const MAX_RELATION_LINKS = 100;
 const MAX_FILTER_DEPTH = 3;
 const MAX_FILTER_NODES = 30;
 const MAX_VIEW_JSON_BYTES = 8192;
 
-const CONTROL = /[\u0000-\u001F\u007F-\u009F]/;
-const DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
 const PHONE_PATTERN = /^[0-9+\-() ]+$/;
 
 type ValueKind = "none" | "text" | "number" | "option" | "date" | "boolean";
@@ -174,7 +172,7 @@ export type PublicOption = {
   group?: StatusGroup;
 };
 
-export type RelationConfig = {
+type RelationConfig = {
   targetDatabaseId: string;
   twoWay: boolean;
   reversePropertyId: string | null;
@@ -186,7 +184,7 @@ export type RollupConfig = {
   fn: RollupFn;
 };
 
-export type FormulaConfig = {
+type FormulaConfig = {
   source: string;
 };
 
@@ -195,7 +193,7 @@ export type RelationLink = {
   title: string;
 };
 
-export type FormulaErrorCode = "type" | "divide" | "cycle" | "missing" | "syntax";
+type FormulaErrorCode = "type" | "divide" | "cycle" | "missing" | "syntax";
 
 export type DatabaseProperty = {
   id: string;
@@ -218,7 +216,7 @@ export type ViewSort = {
   direction: "asc" | "desc";
 };
 
-export const VIEW_TYPES = ["table", "board", "list", "gallery", "calendar"] as const;
+const VIEW_TYPES = ["table", "board", "list", "gallery", "calendar"] as const;
 export type ViewType = (typeof VIEW_TYPES)[number];
 
 const VIEW_TYPE_SET = new Set<string>(VIEW_TYPES);
@@ -294,7 +292,7 @@ export type CellRequest = {
   value: unknown;
 };
 
-export type EncodedCell = {
+type EncodedCell = {
   clear: boolean;
   json: string | null;
   fileId: string | null;
@@ -348,17 +346,6 @@ function invalid(message: string): never {
   throw new ValidationError(message);
 }
 
-function plain(value: unknown): Record<string, unknown> | null {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return null;
-  }
-  return value as Record<string, unknown>;
-}
-
-function codePoints(value: string): number {
-  return Array.from(value).length;
-}
-
 function propertyRule(type: PropertyType): PropertyRule {
   return PROPERTY_RULES[type];
 }
@@ -385,10 +372,10 @@ export function isPropertyType(value: string): value is PropertyType {
 }
 
 function parseName(value: unknown, message: string): string {
-  if (typeof value !== "string" || CONTROL.test(value)) {
+  if (typeof value !== "string" || hasControlCharacter(value)) {
     invalid(message);
   }
-  const length = codePoints(value);
+  const length = codePointLength(value);
   if (length < 1 || length > MAX_PROPERTY_NAME) {
     invalid(message);
   }
@@ -396,18 +383,7 @@ function parseName(value: unknown, message: string): string {
 }
 
 function parseDate(value: unknown): string {
-  if (typeof value !== "string" || !DATE_PATTERN.test(value)) {
-    invalid("Invalid property value");
-  }
-  const match = DATE_PATTERN.exec(value);
-  if (!match) {
-    invalid("Invalid property value");
-  }
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
-  const utc = new Date(Date.UTC(year, month - 1, day));
-  if (utc.getUTCFullYear() !== year || utc.getUTCMonth() !== month - 1 || utc.getUTCDate() !== day) {
+  if (!isCalendarDate(value)) {
     invalid("Invalid property value");
   }
   return value;
@@ -420,13 +396,9 @@ function parseFiniteNumber(value: unknown): number {
   return value;
 }
 
-function jsonBytes(value: string): number {
-  return new TextEncoder().encode(value).byteLength;
-}
-
 function storedJson(value: unknown): string {
   const json = JSON.stringify(value);
-  if (json === undefined || jsonBytes(json) > MAX_VALUE_JSON_BYTES) {
+  if (json === undefined || utf8ByteLength(json) > MAX_VALUE_JSON_BYTES) {
     invalid("Invalid property value");
   }
   return json;
@@ -437,24 +409,21 @@ function optionIdOk(options: readonly PublicOption[], id: string): boolean {
 }
 
 export function parseDatabaseCreate(value: unknown): DatabaseCreate {
-  const body = plain(value);
-  if (!body) {
-    invalid("Invalid database");
-  }
+  const body = readRecord(value, "Invalid database");
   if (body.placement !== "page" && body.placement !== "inline") {
     invalid("Invalid placement");
   }
   return { pageId: parseRowId(body.pageId), placement: body.placement };
 }
 
-export type RowCreate = {
+type RowCreate = {
   title: string;
   templateId: string | null;
 };
 
-export function parseRowTitle(value: unknown): string {
-  const body = plain(value);
-  if (!body || !("title" in body)) {
+function parseRowTitle(value: unknown): string {
+  const body = readRecord(value, "Title is required");
+  if (!("title" in body)) {
     invalid("Title is required");
   }
   return parsePageTitle(body.title);
@@ -462,11 +431,10 @@ export function parseRowTitle(value: unknown): string {
 
 export function parseRowCreate(value: unknown): RowCreate {
   const title = parseRowTitle(value);
-  const body = plain(value);
-  if (!body || !("templateId" in body) || body.templateId === null || body.templateId === undefined) {
+  if (!isRecord(value) || !("templateId" in value) || value.templateId === null || value.templateId === undefined) {
     return { title, templateId: null };
   }
-  return { title, templateId: parseRowId(body.templateId) };
+  return { title, templateId: parseRowId(value.templateId) };
 }
 
 function parseDrafts(type: PropertyType, value: unknown, creating: boolean): OptionDraft[] {
@@ -484,10 +452,7 @@ function parseDrafts(type: PropertyType, value: unknown, creating: boolean): Opt
     invalid("Invalid property options");
   }
   return value.map((item) => {
-    const body = plain(item);
-    if (!body) {
-      invalid("Invalid property options");
-    }
+    const body = readRecord(item, "Invalid property options");
     const name = parseName(body.name, "Invalid property options");
     let id: string | null = null;
     if ("id" in body && body.id !== undefined && body.id !== null) {
@@ -525,8 +490,8 @@ function rowIdOrInvalid(value: unknown): string {
 }
 
 function parseRelationCreate(value: unknown): { targetDatabaseId: string; twoWay: boolean } {
-  const body = plain(value);
-  if (!body || typeof body.twoWay !== "boolean") {
+  const body = readRecord(value, "Invalid property");
+  if (typeof body.twoWay !== "boolean") {
     invalid("Invalid property");
   }
   onlyKeys(body, ["targetDatabaseId", "twoWay"]);
@@ -534,8 +499,8 @@ function parseRelationCreate(value: unknown): { targetDatabaseId: string; twoWay
 }
 
 function parseRelationPatch(value: unknown): { twoWay: boolean } {
-  const body = plain(value);
-  if (!body || typeof body.twoWay !== "boolean") {
+  const body = readRecord(value, "Invalid property");
+  if (typeof body.twoWay !== "boolean") {
     invalid("Invalid property");
   }
   onlyKeys(body, ["twoWay"]);
@@ -543,8 +508,8 @@ function parseRelationPatch(value: unknown): { twoWay: boolean } {
 }
 
 function parseRollupBody(value: unknown): RollupConfig {
-  const body = plain(value);
-  if (!body || typeof body.fn !== "string" || !ROLLUP_FN_SET.has(body.fn)) {
+  const body = readRecord(value, "Invalid property");
+  if (typeof body.fn !== "string" || !ROLLUP_FN_SET.has(body.fn)) {
     invalid("Invalid property");
   }
   onlyKeys(body, ["relationPropertyId", "targetPropertyId", "fn"]);
@@ -560,8 +525,8 @@ function parseRollupBody(value: unknown): RollupConfig {
 }
 
 function parseFormulaBody(value: unknown): FormulaConfig {
-  const body = plain(value);
-  if (!body || typeof body.source !== "string") {
+  const body = readRecord(value, "Invalid property");
+  if (typeof body.source !== "string") {
     invalid("Invalid property");
   }
   onlyKeys(body, ["source"]);
@@ -569,8 +534,8 @@ function parseFormulaBody(value: unknown): FormulaConfig {
 }
 
 export function parsePropertyCreate(value: unknown): PropertyCreate {
-  const body = plain(value);
-  if (!body || typeof body.type !== "string" || !isPropertyType(body.type)) {
+  const body = readRecord(value, "Invalid property type");
+  if (typeof body.type !== "string" || !isPropertyType(body.type)) {
     invalid("Invalid property type");
   }
   const type = body.type;
@@ -608,10 +573,7 @@ export function parsePropertyCreate(value: unknown): PropertyCreate {
 }
 
 export function parsePropertyPatch(type: PropertyType, value: unknown): PropertyPatch {
-  const body = plain(value);
-  if (!body) {
-    invalid("Invalid property");
-  }
+  const body = readRecord(value, "Invalid property");
   const name = "name" in body ? parseName(body.name, "Invalid property name") : null;
   const options = "options" in body ? parseDrafts(type, body.options, false) : null;
   let relation: { twoWay: boolean } | null = null;
@@ -642,8 +604,8 @@ export function parsePropertyPatch(type: PropertyType, value: unknown): Property
 }
 
 export function parseCellRequest(value: unknown): CellRequest {
-  const body = plain(value);
-  if (!body || !("value" in body)) {
+  const body = readRecord(value, "Invalid property value");
+  if (!("value" in body)) {
     invalid("Invalid property value");
   }
   return { propertyId: parseRowId(body.propertyId), value: body.value };
@@ -663,14 +625,14 @@ export function encodeCell(property: DatabaseProperty, value: unknown): EncodedC
     }
     const text = value.replace(/[\u0000-\u001F\u007F-\u009F]/g, "");
     if (property.type === "text") {
-      const length = codePoints(text);
+      const length = codePointLength(text);
       if (length < 1 || length > MAX_TEXT_VALUE) {
         invalid("Invalid property value");
       }
       return { clear: false, json: storedJson(text), fileId: null };
     }
     if (property.type === "url") {
-      if (codePoints(value) > MAX_URL_LENGTH || CONTROL.test(value)) {
+      if (codePointLength(value) > MAX_URL_LENGTH || hasControlCharacter(value)) {
         invalid("Invalid property value");
       }
       let parsed: { protocol: string; username: string; password: string };
@@ -685,7 +647,7 @@ export function encodeCell(property: DatabaseProperty, value: unknown): EncodedC
       return { clear: false, json: storedJson(value), fileId: null };
     }
     if (property.type === "email") {
-      if (codePoints(value) > MAX_EMAIL_LENGTH || /\s/.test(value)) {
+      if (codePointLength(value) > MAX_EMAIL_LENGTH || /\s/.test(value)) {
         invalid("Invalid property value");
       }
       const parts = value.split("@");
@@ -694,7 +656,7 @@ export function encodeCell(property: DatabaseProperty, value: unknown): EncodedC
       }
       return { clear: false, json: storedJson(value), fileId: null };
     }
-    if (codePoints(value) < 1 || codePoints(value) > MAX_PHONE_LENGTH || !PHONE_PATTERN.test(value)) {
+    if (codePointLength(value) < 1 || codePointLength(value) > MAX_PHONE_LENGTH || !PHONE_PATTERN.test(value)) {
       invalid("Invalid property value");
     }
     return { clear: false, json: storedJson(value), fileId: null };
@@ -759,7 +721,7 @@ export function encodeCell(property: DatabaseProperty, value: unknown): EncodedC
 
 function filterValue(kind: ValueKind, value: unknown, property: DatabaseProperty): string | number | boolean {
   if (kind === "text") {
-    if (typeof value !== "string" || CONTROL.test(value) || codePoints(value) < 1 || codePoints(value) > MAX_TEXT_VALUE) {
+    if (typeof value !== "string" || hasControlCharacter(value) || codePointLength(value) < 1 || codePointLength(value) > MAX_TEXT_VALUE) {
       invalid("Invalid view");
     }
     return value;
@@ -783,8 +745,8 @@ function filterValue(kind: ValueKind, value: unknown, property: DatabaseProperty
 }
 
 function parseFilter(value: unknown, byId: ReadonlyMap<string, DatabaseProperty>): ViewFilter {
-  const body = plain(value);
-  if (!body || typeof body.operator !== "string") {
+  const body = readRecord(value, "Invalid view");
+  if (typeof body.operator !== "string") {
     invalid("Invalid view");
   }
   const propertyId = parseRowId(body.propertyId);
@@ -809,10 +771,7 @@ function parseFilter(value: unknown, byId: ReadonlyMap<string, DatabaseProperty>
 }
 
 function parseSort(value: unknown, byId: ReadonlyMap<string, DatabaseProperty>): ViewSort {
-  const body = plain(value);
-  if (!body) {
-    invalid("Invalid view");
-  }
+  const body = readRecord(value, "Invalid view");
   const propertyId = parseRowId(body.propertyId);
   if (!byId.has(propertyId) || (body.direction !== "asc" && body.direction !== "desc")) {
     invalid("Invalid view");
@@ -837,8 +796,8 @@ function parseFilterGroup(
   if (depth > MAX_FILTER_DEPTH) {
     invalid("Invalid view");
   }
-  const body = plain(value);
-  if (!body || (body.op !== "and" && body.op !== "or") || !Array.isArray(body.items) || body.items.length === 0) {
+  const body = readRecord(value, "Invalid view");
+  if ((body.op !== "and" && body.op !== "or") || !Array.isArray(body.items) || body.items.length === 0) {
     invalid("Invalid view");
   }
   counter.n += 1;
@@ -847,10 +806,7 @@ function parseFilterGroup(
   }
   const items: FilterNode[] = [];
   for (const item of body.items) {
-    const record = plain(item);
-    if (!record) {
-      invalid("Invalid view");
-    }
+    const record = readRecord(item, "Invalid view");
     if ("op" in record || "items" in record) {
       if (depth === MAX_FILTER_DEPTH) {
         invalid("Invalid view");
@@ -898,8 +854,8 @@ export function parseIdempotencyKey(value: string | null): string | null {
 }
 
 export function parseViewConfig(value: unknown, properties: readonly DatabaseProperty[]): ViewConfig {
-  const body = plain(value);
-  if (!body || !Array.isArray(body.filters) || !Array.isArray(body.sorts)) {
+  const body = readRecord(value, "Invalid view");
+  if (!Array.isArray(body.filters) || !Array.isArray(body.sorts)) {
     invalid("Invalid view");
   }
   const byId = new Map(properties.map((property) => [property.id, property]));
@@ -933,7 +889,7 @@ export function parseViewConfig(value: unknown, properties: readonly DatabasePro
   if (owns(body, "filter")) {
     config.filter = body.filter === null ? null : parseFilterGroup(body.filter, byId, 1, { n: 0 });
   }
-  if (new TextEncoder().encode(viewJson(config)).length > MAX_VIEW_JSON_BYTES) {
+  if (utf8ByteLength(viewJson(config)) > MAX_VIEW_JSON_BYTES) {
     invalid("Invalid view");
   }
   return config;
@@ -1039,9 +995,8 @@ export function removeViewFilterLeaf(
   return publishFilterTree({ op: "and", items });
 }
 
-export function readPropertyOptions(type: PropertyType, stored: unknown): PublicOption[] {
-  const body = plain(stored);
-  if (!body || !Array.isArray(body.options)) {
+function readPropertyOptions(type: PropertyType, stored: unknown): PublicOption[] {
+  if (!isRecord(stored) || !Array.isArray(stored.options)) {
     return [];
   }
   const rule = propertyRule(type);
@@ -1050,45 +1005,40 @@ export function readPropertyOptions(type: PropertyType, stored: unknown): Public
   }
   const options: PublicOption[] = [];
   const seen = new Set<string>();
-  for (const item of body.options) {
-    const option = plain(item);
-    if (!option || typeof option.id !== "string" || typeof option.name !== "string") {
+  for (const item of stored.options) {
+    if (!isRecord(item) || typeof item.id !== "string" || typeof item.name !== "string") {
       return [];
     }
     let id: string;
     try {
-      id = parseRowId(option.id);
+      id = parseRowId(item.id);
     } catch (error) {
       if (error instanceof ValidationError) {
         return [];
       }
       throw error;
     }
-    if (seen.has(id) || codePoints(option.name) < 1 || codePoints(option.name) > MAX_PROPERTY_NAME) {
+    if (seen.has(id) || codePointLength(item.name) < 1 || codePointLength(item.name) > MAX_PROPERTY_NAME) {
       return [];
     }
     seen.add(id);
     if (rule.options === "status") {
-      if (option.group !== "todo" && option.group !== "doing" && option.group !== "done") {
+      if (item.group !== "todo" && item.group !== "doing" && item.group !== "done") {
         return [];
       }
-      options.push({ id, name: option.name, group: option.group });
+      options.push({ id, name: item.name, group: item.group });
       continue;
     }
-    if ("group" in option && option.group !== undefined) {
+    if ("group" in item && item.group !== undefined) {
       return [];
     }
-    options.push({ id, name: option.name });
+    options.push({ id, name: item.name });
   }
   return options;
 }
 
 function optionPayload(options: readonly PublicOption[]): { id: string; name: string; group?: StatusGroup }[] {
   return options.map((option) => (option.group === undefined ? { id: option.id, name: option.name } : option));
-}
-
-export function configJson(options: readonly PublicOption[]): string {
-  return JSON.stringify({ options: optionPayload(options) });
 }
 
 export function propertyConfigJson(property: {
@@ -1116,38 +1066,35 @@ export function propertyConfigJson(property: {
 }
 
 function readRelation(value: unknown): RelationConfig | null {
-  const body = plain(value);
-  if (!body || typeof body.twoWay !== "boolean" || typeof body.targetDatabaseId !== "string" || !ROW_ID_PATTERN.test(body.targetDatabaseId)) {
+  if (!isRecord(value) || typeof value.twoWay !== "boolean" || typeof value.targetDatabaseId !== "string" || !ROW_ID_PATTERN.test(value.targetDatabaseId)) {
     return null;
   }
-  const reverse = body.reversePropertyId;
+  const reverse = value.reversePropertyId;
   if (reverse !== null && (typeof reverse !== "string" || !ROW_ID_PATTERN.test(reverse))) {
     return null;
   }
-  return { targetDatabaseId: body.targetDatabaseId, twoWay: body.twoWay, reversePropertyId: reverse };
+  return { targetDatabaseId: value.targetDatabaseId, twoWay: value.twoWay, reversePropertyId: reverse };
 }
 
 function readRollup(value: unknown): RollupConfig | null {
-  const body = plain(value);
-  if (!body || typeof body.fn !== "string" || !ROLLUP_FN_SET.has(body.fn) || typeof body.relationPropertyId !== "string" || !ROW_ID_PATTERN.test(body.relationPropertyId)) {
+  if (!isRecord(value) || typeof value.fn !== "string" || !ROLLUP_FN_SET.has(value.fn) || typeof value.relationPropertyId !== "string" || !ROW_ID_PATTERN.test(value.relationPropertyId)) {
     return null;
   }
-  const fn = body.fn as RollupFn;
+  const fn = value.fn as RollupFn;
   if (fn === "count") {
-    return body.targetPropertyId === null ? { relationPropertyId: body.relationPropertyId, targetPropertyId: null, fn } : null;
+    return value.targetPropertyId === null ? { relationPropertyId: value.relationPropertyId, targetPropertyId: null, fn } : null;
   }
-  if (typeof body.targetPropertyId !== "string" || !ROW_ID_PATTERN.test(body.targetPropertyId)) {
+  if (typeof value.targetPropertyId !== "string" || !ROW_ID_PATTERN.test(value.targetPropertyId)) {
     return null;
   }
-  return { relationPropertyId: body.relationPropertyId, targetPropertyId: body.targetPropertyId, fn };
+  return { relationPropertyId: value.relationPropertyId, targetPropertyId: value.targetPropertyId, fn };
 }
 
 function readFormula(value: unknown): FormulaConfig | null {
-  const body = plain(value);
-  if (!body || typeof body.source !== "string") {
+  if (!isRecord(value) || typeof value.source !== "string") {
     return null;
   }
-  return { source: body.source };
+  return { source: value.source };
 }
 
 export function readPropertyConfig(
@@ -1155,18 +1102,17 @@ export function readPropertyConfig(
   stored: unknown,
 ): { options: PublicOption[]; relation: RelationConfig | null; rollup: RollupConfig | null; formula: FormulaConfig | null } {
   const options = readPropertyOptions(type, stored);
-  const body = plain(stored);
-  if (!body) {
+  if (!isRecord(stored)) {
     return { options, relation: null, rollup: null, formula: null };
   }
   if (type === "relation") {
-    return { options, relation: readRelation(body.relation), rollup: null, formula: null };
+    return { options, relation: readRelation(stored.relation), rollup: null, formula: null };
   }
   if (type === "rollup") {
-    return { options, relation: null, rollup: readRollup(body.rollup), formula: null };
+    return { options, relation: null, rollup: readRollup(stored.rollup), formula: null };
   }
   if (type === "formula") {
-    return { options, relation: null, rollup: null, formula: readFormula(body.formula) };
+    return { options, relation: null, rollup: null, formula: readFormula(stored.formula) };
   }
   return { options, relation: null, rollup: null, formula: null };
 }
@@ -1283,11 +1229,10 @@ function readStoredCell(type: PropertyType, parsed: unknown): CellValue | null {
     return { kind: "options", optionIds: parsed as string[] };
   }
   if (type === "file") {
-    const body = plain(parsed);
-    if (!body || typeof body.fileId !== "string") {
+    if (!isRecord(parsed) || typeof parsed.fileId !== "string") {
       return null;
     }
-    return { kind: "file", fileId: body.fileId, name: null };
+    return { kind: "file", fileId: parsed.fileId, name: null };
   }
   if (type === "relation") {
     if (!Array.isArray(parsed) || parsed.some((item) => typeof item !== "string")) {

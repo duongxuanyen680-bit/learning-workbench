@@ -1,48 +1,78 @@
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { PACKAGE_DIRS, declaredNames, importCycles, root, sourcesOf } from "./helpers/sources.mjs";
+import { DUPLICATE_NAMES } from "./helpers/duplicate-names.mjs";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const allSources = PACKAGE_DIRS.flatMap((dir) => sourcesOf(dir));
 
-function walk(dir, files = []) {
-  for (const entry of readdirSync(dir)) {
-    const full = path.join(dir, entry);
-    if (entry === "node_modules" || entry === "dist") {
-      continue;
-    }
-    if (statSync(full).isDirectory()) {
-      walk(full, files);
-    } else if (full.endsWith(".ts") || full.endsWith(".tsx")) {
-      files.push(full);
+/** 每个包可以引用的工作区包。箭头只能朝下。 */
+const LAYERS = {
+  "packages/domain": [],
+  "packages/modules": ["@workbench/domain"],
+  "packages/dal": ["@workbench/domain"],
+  worker: ["@workbench/domain", "@workbench/dal", "@workbench/modules"],
+  "packages/local-runtime": ["@workbench/domain", "@workbench/dal", "@workbench/worker"],
+  "apps/web": ["@workbench/domain"],
+  "apps/desktop": ["@workbench/local-runtime"],
+};
+
+/** 直接写 SQL 的文件。 */
+const SQL_FILES = [
+  "packages/dal/src/index.ts",
+  "packages/dal/src/pages.ts",
+  "packages/local-runtime/src/migrate.ts",
+  "packages/local-runtime/src/sqlite-d1.ts",
+  "worker/src/test-identity.ts",
+];
+
+test("包只引用允许的下层包，并在自己的 package.json 里声明", () => {
+  const problems = [];
+  for (const dir of PACKAGE_DIRS) {
+    const manifest = JSON.parse(readFileSync(path.join(root, dir, "package.json"), "utf8"));
+    const declared = { ...manifest.dependencies, ...manifest.devDependencies };
+    for (const source of sourcesOf(dir)) {
+      for (const specifier of source.imports) {
+        const name = /^@workbench\/[^/]+/.exec(specifier)?.[0];
+        if (name && !LAYERS[dir].includes(name)) {
+          problems.push(`${source.file} 不能引用 ${specifier}`);
+        } else if (name && declared[name] === undefined) {
+          problems.push(`${dir}/package.json 没有声明 ${name}`);
+        }
+      }
     }
   }
-  return files;
-}
+  assert.deepEqual(problems, []);
+});
 
-test("模块包不依赖数据层，SQL 只留在数据层和测试入口", () => {
-  const manifest = JSON.parse(readFileSync(path.join(root, "packages", "modules", "package.json"), "utf8"));
-  const deps = { ...manifest.dependencies, ...manifest.devDependencies };
-  assert.equal(deps["@workbench/dal"], undefined);
-  assert.equal(deps.wrangler, undefined);
+test("包内没有循环依赖", () => {
+  assert.deepEqual(
+    PACKAGE_DIRS.filter((dir) => dir !== "apps/desktop").flatMap((dir) => importCycles(dir)).map((cycle) => cycle.join(" -> ")),
+    [],
+  );
+});
 
-  const allowed = new Set([
-    path.join(root, "packages", "dal", "src", "index.ts"),
-    path.join(root, "packages", "dal", "src", "pages.ts"),
-    path.join(root, "worker", "src", "test-identity.ts"),
-    path.join(root, "packages", "local-runtime", "src", "sqlite-d1.ts"),
-    path.join(root, "packages", "local-runtime", "src", "migrate.ts"),
-  ]);
-  const files = [
-    ...walk(path.join(root, "packages")),
-    ...walk(path.join(root, "worker", "src")),
-    ...walk(path.join(root, "apps")),
-  ];
-  for (const file of files) {
-    if (allowed.has(file)) {
-      continue;
+test("包内文件直接引用所属文件，不绕回自己的 index", () => {
+  const problems = allSources.filter((source) => source.imports.some((specifier) => /^\.\/(index)?$/.test(specifier) || specifier === "."));
+  assert.deepEqual(problems.map((source) => source.file), []);
+});
+
+test("SQL 只写在数据层和运行时的数据库入口", () => {
+  const used = allSources.filter((source) => source.text.includes(".prepare(")).map((source) => source.file);
+  assert.deepEqual(used.sort(), SQL_FILES);
+});
+
+test("同名的顶层声明只有一份，例外都写明原因", () => {
+  const owners = new Map();
+  for (const source of allSources) {
+    for (const name of new Set(declaredNames(source))) {
+      owners.set(name, [...(owners.get(name) ?? []), source.file]);
     }
-    assert.equal(readFileSync(file, "utf8").includes(".prepare("), false, path.relative(root, file));
   }
+  const duplicated = [...owners].filter(([, files]) => files.length > 1);
+  const unexplained = duplicated.filter(([name]) => DUPLICATE_NAMES[name] === undefined).map(([name, files]) => `${name}: ${files.join("、")}`);
+  assert.deepEqual(unexplained, [], "复用已有实现，或者换一个能区分含义的名字");
+  const stale = Object.keys(DUPLICATE_NAMES).filter((name) => (owners.get(name) ?? []).length < 2);
+  assert.deepEqual(stale, [], "已经不重复，从 duplicate-names.mjs 删掉");
 });

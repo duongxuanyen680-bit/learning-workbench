@@ -1,10 +1,4 @@
-declare const TextEncoder: {
-  new (): { encode(input?: string): Uint8Array };
-};
-
-declare const TextDecoder: {
-  new (): { decode(input?: Uint8Array): string };
-};
+import { encodeUtf8 } from "./values";
 
 const CRC_TABLE = new Uint32Array(256);
 for (let index = 0; index < 256; index += 1) {
@@ -44,26 +38,6 @@ function crc32(data: Uint8Array): number {
   return (crc ^ 0xffffffff) >>> 0;
 }
 
-function readU16(bytes: Uint8Array, offset: number): number {
-  if (offset < 0 || offset + 2 > bytes.length) {
-    throw new Error("Zip is truncated");
-  }
-  return (bytes[offset] ?? 0) | ((bytes[offset + 1] ?? 0) << 8);
-}
-
-function readU32(bytes: Uint8Array, offset: number): number {
-  if (offset < 0 || offset + 4 > bytes.length) {
-    throw new Error("Zip is truncated");
-  }
-  return (
-    ((bytes[offset] ?? 0) |
-      ((bytes[offset + 1] ?? 0) << 8) |
-      ((bytes[offset + 2] ?? 0) << 16) |
-      ((bytes[offset + 3] ?? 0) << 24)) >>>
-    0
-  );
-}
-
 function writeU16(view: DataView, offset: number, value: number): void {
   view.setUint16(offset, value, true);
 }
@@ -79,11 +53,10 @@ type EncodedEntry = {
 };
 
 export function storeZip(entries: readonly { name: string; data: Uint8Array }[]): Uint8Array {
-  const encoder = new TextEncoder();
   const encoded: EncodedEntry[] = [];
   let size = 22;
   for (const entry of entries) {
-    const name = encoder.encode(entry.name);
+    const name = encodeUtf8(entry.name);
     if (name.length > MAX_U16 || entry.data.length > MAX_U32) {
       throw new Error("Zip entry is too large");
     }
@@ -150,42 +123,4 @@ export function storeZip(entries: readonly { name: string; data: Uint8Array }[])
   writeU32(view, offset + 16, central);
   writeU16(view, offset + 20, 0);
   return out;
-}
-
-export function readZipEntries(bytes: Uint8Array): { name: string; data: Uint8Array }[] {
-  if (bytes.length < 22 || readU32(bytes, bytes.length - 22) !== 0x06054b50) {
-    throw new Error("Zip directory is missing");
-  }
-  const eocd = bytes.length - 22;
-  const count = readU16(bytes, eocd + 10);
-  let cursor = readU32(bytes, eocd + 16);
-  const decoder = new TextDecoder();
-  const entries: { name: string; data: Uint8Array }[] = [];
-  for (let index = 0; index < count; index += 1) {
-    if (readU32(bytes, cursor) !== 0x02014b50) {
-      throw new Error("Zip directory is invalid");
-    }
-    const method = readU16(bytes, cursor + 10);
-    const size = readU32(bytes, cursor + 24);
-    const nameLen = readU16(bytes, cursor + 28);
-    const extraLen = readU16(bytes, cursor + 30);
-    const commentLen = readU16(bytes, cursor + 32);
-    const localOffset = readU32(bytes, cursor + 42);
-    const name = decoder.decode(bytes.subarray(cursor + 46, cursor + 46 + nameLen));
-    if (method !== 0) {
-      throw new Error("Zip method is not store");
-    }
-    if (readU32(bytes, localOffset) !== 0x04034b50) {
-      throw new Error("Zip entry is invalid");
-    }
-    const localNameLen = readU16(bytes, localOffset + 26);
-    const localExtraLen = readU16(bytes, localOffset + 28);
-    const dataStart = localOffset + 30 + localNameLen + localExtraLen;
-    if (dataStart + size > bytes.length) {
-      throw new Error("Zip is truncated");
-    }
-    entries.push({ name, data: bytes.slice(dataStart, dataStart + size) });
-    cursor += 46 + nameLen + extraLen + commentLen;
-  }
-  return entries;
 }

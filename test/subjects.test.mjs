@@ -108,15 +108,6 @@ describe("subject domain", { concurrency: false }, () => {
     assert.notEqual(nameOf("数学").nameKey, nameOf("数\u200B学").nameKey);
   });
 
-  test("空科目和未知科目都是不归类", async () => {
-    const { isUncategorized } = await domain();
-    const known = new Set(["subj_a"]);
-    assert.equal(isUncategorized(null, known), true);
-    assert.equal(isUncategorized("", known), true);
-    assert.equal(isUncategorized("subj_missing", known), true);
-    assert.equal(isUncategorized("subj_a", known), false);
-  });
-
   test("目标日期按缺字段、双空、一空一有、坏日期、控制字符、超长的顺序拒绝", async () => {
     const { parseGoal } = await domain();
     await expectCode(() => parseGoal({}), "goal_incomplete");
@@ -140,7 +131,7 @@ describe("subject domain", { concurrency: false }, () => {
   });
 
   test("种子先有科目行，悬空行数是 0", async () => {
-    const { buildReviewSeed } = await domain();
+    const { buildReviewSeed } = await import("../packages/local-runtime/src/review-seed.ts");
     const seed = buildReviewSeed();
     assert.deepEqual(seed.subjects, ["subj_seed_1", "subj_seed_2", "subj_seed_3"]);
     const ids = new Set(seed.subjectRows.map((row) => row.id));

@@ -1,6 +1,8 @@
 import { fileBlockProps, isFileBlockType } from "./files";
-import { ConflictError, MAX_RECORD_JSON_BYTES, ValidationError, parseRowId } from "./index";
+import { ConflictError, ValidationError } from "./errors";
+import { parseRowId } from "./ids";
 import { isSortKey } from "./sort-key";
+import { MAX_RECORD_JSON_BYTES, isRecord, readRecord, utf8ByteLength } from "./values";
 
 export const BLOCK_TYPES = [
   "paragraph",
@@ -23,17 +25,17 @@ export const BLOCK_TYPES = [
   "column",
 ] as const;
 
-export type BlockType = (typeof BLOCK_TYPES)[number];
+type BlockType = (typeof BLOCK_TYPES)[number];
 
 const BLOCK_TYPE_SET = new Set<string>(BLOCK_TYPES);
 
-export const MAX_BLOCK_OPS = 50;
+const MAX_BLOCK_OPS = 50;
 export const MAX_LOCAL_BLOCK_OPS = 2_000;
 export const MAX_BLOCK_DIFF_BYTES = 2_000_000;
 // shortcut: JSON deeper than 32 levels is rejected, raise the cap if a stored block shape needs it
 const MAX_JSON_DEPTH = 32;
 
-export type BlockUpsert = {
+type BlockUpsert = {
   id: string;
   parentBlockId: string | null;
   sortKey: string;
@@ -44,7 +46,7 @@ export type BlockUpsert = {
   baseVersion: number | null;
 };
 
-export type BlockDelete = {
+type BlockDelete = {
   id: string;
   baseVersion: number;
 };
@@ -65,7 +67,7 @@ export type PageBlock = {
   updatedAt: string;
 };
 
-export type BlockSnapshot = {
+type BlockSnapshot = {
   id: string;
   parentBlockId: string | null;
   type: string;
@@ -86,18 +88,11 @@ export type PlannedUpsert = {
   restore?: boolean;
 };
 
-export type PlannedDelete = {
+type PlannedDelete = {
   id: string;
   baseVersion: number;
   trashedRoot: string;
 };
-
-function plainObject(value: unknown): Record<string, unknown> | null {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return null;
-  }
-  return value as Record<string, unknown>;
-}
 
 function assertJsonDepth(value: unknown, depth: number): void {
   if (depth > MAX_JSON_DEPTH) {
@@ -114,23 +109,6 @@ function assertJsonDepth(value: unknown, depth: number): void {
       assertJsonDepth(item, depth + 1);
     }
   }
-}
-
-function utf8ByteLength(value: string): number {
-  let bytes = 0;
-  for (const char of value) {
-    const code = char.codePointAt(0) ?? 0;
-    if (code < 0x80) {
-      bytes += 1;
-    } else if (code < 0x800) {
-      bytes += 2;
-    } else if (code < 0x10000) {
-      bytes += 3;
-    } else {
-      bytes += 4;
-    }
-  }
-  return bytes;
 }
 
 function storedBlockJson(props: Record<string, unknown>, content: unknown): string {
@@ -170,10 +148,7 @@ function parseVersion(value: unknown): number {
 }
 
 function parseUpsert(value: unknown): BlockUpsert {
-  const body = plainObject(value);
-  if (!body) {
-    throw new ValidationError("Invalid block");
-  }
+  const body = readRecord(value, "Invalid block");
   const id = parseRowId(body.id);
   if (!("parentBlockId" in body)) {
     throw new ValidationError("parentBlockId is required");
@@ -183,8 +158,8 @@ function parseUpsert(value: unknown): BlockUpsert {
   if (typeof body.type !== "string" || !BLOCK_TYPE_SET.has(body.type)) {
     throw new ValidationError("Invalid block type");
   }
-  const rawProps = plainObject(body.props);
-  if (!("props" in body) || !rawProps) {
+  const rawProps = body.props;
+  if (!isRecord(rawProps)) {
     throw new ValidationError("Props must be an object");
   }
   if (!("content" in body)) {
@@ -232,10 +207,7 @@ function parseUpsert(value: unknown): BlockUpsert {
 }
 
 function parseDelete(value: unknown): BlockDelete {
-  const body = plainObject(value);
-  if (!body) {
-    throw new ValidationError("Invalid block");
-  }
+  const body = readRecord(value, "Invalid block");
   return {
     id: parseRowId(body.id),
     baseVersion: parseVersion(body.baseVersion),
@@ -243,8 +215,8 @@ function parseDelete(value: unknown): BlockDelete {
 }
 
 export function parseBlockDiff(value: unknown, localAtomic = false): BlockDiff {
-  const body = plainObject(value);
-  if (!body || !Array.isArray(body.upserts) || !Array.isArray(body.deletes)) {
+  const body = readRecord(value, "Block diff must include upserts and deletes");
+  if (!Array.isArray(body.upserts) || !Array.isArray(body.deletes)) {
     throw new ValidationError("Block diff must include upserts and deletes");
   }
   const count = body.upserts.length + body.deletes.length;
@@ -297,12 +269,8 @@ export function mentionPageIds(value: unknown): string[] {
 }
 
 export function readBlockContent(value: unknown): { props: Record<string, unknown>; content: unknown } {
-  const body = plainObject(value);
-  if (body && "content" in body) {
-    const props = plainObject(body.props);
-    if (props) {
-      return { props, content: body.content };
-    }
+  if (isRecord(value) && "content" in value && isRecord(value.props)) {
+    return { props: value.props, content: value.content };
   }
   return { props: {}, content: value };
 }

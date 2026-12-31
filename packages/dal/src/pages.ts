@@ -11,7 +11,8 @@ import {
   ValidationError,
   ConflictError,
   asUserId,
-  calendarDay,
+  dayNumber,
+  todayTaipei,
   cellFromJson,
   compileFormula,
   databaseToCsv,
@@ -479,15 +480,6 @@ function hashPayload(page: { title: string; icon: string | null }, blocks: reado
 }
 
 const SNAPSHOT_DAY_LIMIT = 30;
-const DAY_MS = 24 * 60 * 60 * 1000;
-
-function taipeiDayIndex(day: string): number {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
-  if (!match) {
-    return 0;
-  }
-  return Math.floor(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])) / DAY_MS);
-}
 
 function keptSnapshotIds(
   rows: readonly { id: string; createdAt: number }[],
@@ -505,13 +497,13 @@ function keptSnapshotIds(
   });
   const keep = new Set<string>();
   const seenDay = new Set<string>();
-  const today = taipeiDayIndex(calendarDay(nowMs));
+  const today = dayNumber(todayTaipei(nowMs));
   for (let index = 0; index < sorted.length; index += 1) {
     const row = sorted[index];
     if (!row) {
       continue;
     }
-    const day = calendarDay(row.createdAt);
+    const day = todayTaipei(row.createdAt);
     if (index < MAX_SNAPSHOTS) {
       keep.add(row.id);
       seenDay.add(day);
@@ -521,7 +513,7 @@ function keptSnapshotIds(
       continue;
     }
     seenDay.add(day);
-    if (today - taipeiDayIndex(day) < SNAPSHOT_DAY_LIMIT) {
+    if (today - dayNumber(day) < SNAPSHOT_DAY_LIMIT) {
       keep.add(row.id);
     }
   }
