@@ -1,17 +1,14 @@
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import { register } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
-import { fileURLToPath, pathToFileURL } from "node:url";
 import { createDirSymlink, tryCreateFileSymlink } from "../scripts/test-helpers.mjs";
 import { USER_A, USER_HEADER } from "./helpers/records.mjs";
+import { loadSource, MIGRATIONS_DIR, root } from "../scripts/repo.mjs";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-await register(pathToFileURL(path.join(root, "scripts", "load-ts.mjs")).href, import.meta.url);
-const { createFsObjectStore, createAssetsFetcher, openLocalRuntime } = await import("@workbench/local-runtime");
-const { createTestHandler } = await import("@workbench/local-runtime/testing");
+const { createFsObjectStore, createAssetsFetcher, openLocalRuntime } = await loadSource("@workbench/local-runtime");
+const { createTestHandler } = await loadSource("@workbench/local-runtime/testing");
 
 let dir;
 let blobs;
@@ -299,7 +296,7 @@ test("storeUpload：复用同一 Uint8Array 缓冲区的流不会被后续分片
   const runtime = await openLocalRuntime({
     dataDir: runtimeDir,
     assetsDir,
-    migrationsDir: path.join(root, "worker", "migrations"),
+    migrationsDir: MIGRATIONS_DIR,
     testHandler: createTestHandler,
   });
   try {
@@ -365,7 +362,7 @@ test("storeUpload：复用同一 Uint8Array 缓冲区的流不会被后续分片
 test("04 同一附件的失败上传不能删除另一笔已确认的内容，退出等已接收的写入完成", async () => {
   const dataDir = path.join(dir, "overlap-runtime");
   const runtime = await openLocalRuntime({
-    dataDir, assetsDir: path.join(root, "apps/web/dist"), migrationsDir: path.join(root, "worker/migrations"), testHandler: createTestHandler,
+    dataDir, assetsDir: path.join(root, "apps/web/dist"), migrationsDir: MIGRATIONS_DIR, testHandler: createTestHandler,
   });
   const request = (url, method, body) => runtime.fetch(new Request("http://localhost" + url, {
     method, body, headers: { [USER_HEADER]: USER_A, "Content-Type": "application/json" }, duplex: "half",
@@ -395,7 +392,7 @@ test("04 同一附件的失败上传不能删除另一笔已确认的内容，�
     assert.equal((await second).status, 400);
     await closing;
     const reopened = await openLocalRuntime({
-      dataDir, assetsDir: path.join(root, "apps/web/dist"), migrationsDir: path.join(root, "worker/migrations"), testHandler: createTestHandler,
+      dataDir, assetsDir: path.join(root, "apps/web/dist"), migrationsDir: MIGRATIONS_DIR, testHandler: createTestHandler,
     });
     try {
       const saved = await reopened.fetch(new Request("http://localhost/api/files/" + id + "/content", {

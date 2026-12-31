@@ -1,14 +1,8 @@
 import assert from "node:assert/strict";
-import { register } from "node:module";
-import path from "node:path";
 import { test } from "node:test";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { loadSource } from "../scripts/repo.mjs";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-register(pathToFileURL(path.join(root, "scripts", "load-ts.mjs")));
-const { renderKaoyanMarkdown, escapeHtml } = await import(
-  pathToFileURL(path.join(root, "apps", "web", "src", "kaoyan-markdown.ts")).href
-);
+const { renderKaoyanMarkdown, escapeHtml } = await loadSource("apps/web/src/kaoyan-markdown.ts");
 
 test("标题 1 到 4 级，更深的标题按 4 级显示", () => {
   const html = renderKaoyanMarkdown("# 一\n## 二\n### 三\n#### 四\n##### 五");

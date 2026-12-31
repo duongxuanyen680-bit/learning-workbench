@@ -4,23 +4,18 @@ import { describe, test } from "node:test";
 import { sqlitePathOf } from "../scripts/local-sql.mjs";
 import { assertError, openApi } from "./helpers/api-suite.mjs";
 import { block, clock, readResponse, USER_A, USER_B, USER_HEADER } from "./helpers/records.mjs";
+import { loadSource } from "../scripts/repo.mjs";
+import { ID3, PDF, PNG, ZIP } from "./helpers/samples.mjs";
 
 const { worker, send, sql, sendBlocks, createPage } = await openApi();
-const { createFsObjectStore, openSqliteD1 } = await import("@workbench/local-runtime");
-const { createTestHandler } = await import("@workbench/local-runtime/testing");
+const { createFsObjectStore, openSqliteD1 } = await loadSource("@workbench/local-runtime");
+const { createTestHandler } = await loadSource("@workbench/local-runtime/testing");
 const DAY = 24 * 60 * 60 * 1000;
 const PENDING_MS = 15 * 60 * 1000;
 const QUOTA = 5368709120;
 const DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 
-const PNG = Buffer.from(
-  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
-  "base64",
-);
-const PDF = Buffer.from("%PDF-1.1\n1 0 obj<</Type/Catalog>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n");
 const TXT = Buffer.from("笔记特征值\n");
-const ZIP = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00]);
-const ID3 = Buffer.from("ID3\x03\x00\x00\x00");
 const FTYP = Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d]);
 const SVG = Buffer.from("<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>");
 const HTML = Buffer.from("<!doctype html><html></html>");

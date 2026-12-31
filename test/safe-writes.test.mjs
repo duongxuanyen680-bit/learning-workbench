@@ -2,21 +2,20 @@ import assert from "node:assert/strict";
 import { fork } from "node:child_process";
 import { once } from "node:events";
 import { chmod, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
-import { register } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { loadSource } from "../scripts/repo.mjs";
 
-register("../scripts/load-ts.mjs", import.meta.url);
-const { writeAtomic } = await import("../packages/local-runtime/src/workspace-files.ts");
-const { createFsObjectStore } = await import("../packages/local-runtime/src/fs-object-store.ts");
-const { writeDataDir } = await import("../apps/desktop/src/data-dir.ts");
-const { writeWindowState } = await import("../apps/desktop/src/window-state.ts");
-const { writeHtmlRegistry } = await import("../apps/desktop/src/html-registry.ts");
-const { writeKaoyanConfig } = await import("../apps/desktop/src/kaoyan-config.ts");
-const { appendRecoveryLog, readRecentRecoveryLog } = await import("../apps/desktop/src/recovery-log.ts");
+const { writeAtomic } = await loadSource("packages/local-runtime/src/workspace-files.ts");
+const { createFsObjectStore } = await loadSource("packages/local-runtime/src/fs-object-store.ts");
+const { writeDataDir } = await loadSource("apps/desktop/src/data-dir.ts");
+const { writeWindowState } = await loadSource("apps/desktop/src/window-state.ts");
+const { writeHtmlRegistry } = await loadSource("apps/desktop/src/html-registry.ts");
+const { writeKaoyanConfig } = await loadSource("apps/desktop/src/kaoyan-config.ts");
+const { appendRecoveryLog, readRecentRecoveryLog } = await loadSource("apps/desktop/src/recovery-log.ts");
 
 async function sandbox(t) {
   const dir = await mkdtemp(join(tmpdir(), "workbench-写入-"));

@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
-import { register } from "node:module";
 import path from "node:path";
 import { test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -9,10 +8,10 @@ import { parse } from "smol-toml";
 import { launchDesktopSession, resolveKaoyanRepo } from "../scripts/desktop-session.mjs";
 import { seedKaoyanWorkspace } from "./helpers/kaoyan.mjs";
 import { realTmpdir } from "../scripts/test-helpers.mjs";
+import { loadSource } from "../scripts/repo.mjs";
 
-register("../scripts/load-ts.mjs", import.meta.url);
-const { discoverKaoyan } = await import("../apps/desktop/src/quick-setup.ts");
-const { editCodex, mcpCommand, updateCodex } = await import("../apps/desktop/src/mcp-config.ts");
+const { discoverKaoyan } = await loadSource("apps/desktop/src/quick-setup.ts");
+const { editCodex, mcpCommand, updateCodex } = await loadSource("apps/desktop/src/mcp-config.ts");
 
 async function temp(t) {
   const dir = await mkdtemp(path.join(realTmpdir(), "工作台 Agent "));

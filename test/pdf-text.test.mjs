@@ -5,11 +5,12 @@ import { describe, test } from "node:test";
 import { runNpm } from "../scripts/test-helpers.mjs";
 import { assertError, openApi } from "./helpers/api-suite.mjs";
 import { USER_A, USER_B } from "./helpers/records.mjs";
-import { root, runtimeGraph } from "./helpers/sources.mjs";
+import { root } from "../scripts/repo.mjs";
+import { runtimeGraph } from "./helpers/sources.mjs";
+import { PDF } from "./helpers/samples.mjs";
 
 const { send, uploadFile } = await openApi();
 
-const PDF = Buffer.from("%PDF-1.1\n1 0 obj<</Type/Catalog>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n");
 const TXT = Buffer.from("plain");
 const WORD = "矿石全文";
 const NAME = "notes-ore.pdf";

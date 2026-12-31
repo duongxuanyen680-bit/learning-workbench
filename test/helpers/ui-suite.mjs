@@ -129,3 +129,9 @@ export async function openUi(label, { user = null } = {}) {
     },
   };
 }
+
+/** 用键盘触发控件：聚焦后按回车。 */
+export async function activate(locator) {
+  await locator.focus();
+  await locator.page().keyboard.press("Enter");
+}

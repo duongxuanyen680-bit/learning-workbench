@@ -1,9 +1,7 @@
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import ts from "typescript";
-
-export const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+import { root } from "../../scripts/repo.mjs";
 
 /** 各包目录，路径相对仓库根。 */
 export const PACKAGE_DIRS = [
@@ -102,6 +100,26 @@ export function declaredNames(source) {
     }
   }
   return names;
+}
+
+/** test 目录下每个文件里值得共用的顶层声明：全部函数，以及较长的常量。键是去掉空白和 export 的原文。 */
+export function testDeclarations() {
+  const owners = new Map();
+  const dir = path.join(root, "test");
+  for (const file of readdirSync(dir, { recursive: true }).filter((name) => name.endsWith(".mjs"))) {
+    const ast = ts.createSourceFile(file, readFileSync(path.join(dir, file), "utf8"), ts.ScriptTarget.Latest, true);
+    for (const statement of ast.statements) {
+      const nodes = ts.isFunctionDeclaration(statement) ? [statement]
+        : ts.isVariableStatement(statement) ? statement.declarationList.declarations.filter((node) => ts.isIdentifier(node.name)) : [];
+      for (const node of nodes) {
+        const text = node.getText().replace(/^export /, "").replace(/\s+/g, " ");
+        if (ts.isFunctionDeclaration(node) || text.length > 60) {
+          owners.set(text, [...(owners.get(text) ?? []), `${file.replaceAll(path.sep, "/")}: ${node.name.text}`]);
+        }
+      }
+    }
+  }
+  return owners;
 }
 
 function exportedNames(source) {

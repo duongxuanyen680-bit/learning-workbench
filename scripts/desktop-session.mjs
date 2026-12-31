@@ -2,11 +2,10 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { _electron as electron } from "playwright";
 import { realTmpdir } from "./test-helpers.mjs";
+import { root } from "./repo.mjs";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const desktopDir = path.join(root, "apps", "desktop");
 
 export const electronBinary = path.join(

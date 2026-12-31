@@ -2,25 +2,18 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { chmod, cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { register } from "node:module";
 import { test } from "node:test";
-import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { createPythonAuditWrapper, realTmpdir } from "../scripts/test-helpers.mjs";
 import { sha256File } from "../scripts/pack-info.mjs";
 import { treeSha256 } from "./helpers/files.mjs";
 import { ACTIONS, bindKaoyan, BRIDGE_PY, copySkills, findPycache, KAOYAN_REPO, mathManifest, REAL_PYTHON_EXE, seedKaoyanWorkspace } from "./helpers/kaoyan.mjs";
+import { loadSource } from "../scripts/repo.mjs";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-
-register(pathToFileURL(path.join(root, "scripts", "load-ts.mjs")));
-
-const { KaoyanConfigStore } = await import(pathToFileURL(path.join(root, "apps", "desktop", "src", "kaoyan-config.ts")).href);
-const { KaoyanBridge } = await import(pathToFileURL(path.join(root, "apps", "desktop", "src", "kaoyan-bridge.ts")).href);
-const { buildCliArgv } = await import(pathToFileURL(path.join(root, "apps", "desktop", "src", "kaoyan-actions.ts")).href);
-const { KaoyanService, createKaoyanApiHandler } = await import(
-  pathToFileURL(path.join(root, "apps", "desktop", "src", "kaoyan-api.ts")).href
-);
+const { KaoyanConfigStore } = await loadSource("apps/desktop/src/kaoyan-config.ts");
+const { KaoyanBridge } = await loadSource("apps/desktop/src/kaoyan-bridge.ts");
+const { buildCliArgv } = await loadSource("apps/desktop/src/kaoyan-actions.ts");
+const { KaoyanService, createKaoyanApiHandler } = await loadSource("apps/desktop/src/kaoyan-api.ts");
 
 async function makeService(dataDir, profilePath, skillsRoot, bridgeOptions = {}) {
   await mkdir(dataDir, { recursive: true });

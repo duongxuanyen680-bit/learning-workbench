@@ -3,13 +3,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { openUi } from "./helpers/ui-suite.mjs";
 import { until } from "./helpers/wait.mjs";
+import { PNG } from "./helpers/samples.mjs";
 
 const { server, browser, api, openDatabasePage, createPage, createDatabase, addProperty, addRow, writeCell, databaseOf, allRows, putBlocks, uploadFile } = await openUi("database-views");
 
-const PNG = Buffer.from(
-  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
-  "base64",
-);
 
 async function putView(databaseId, config) {
   const result = await api(`/api/databases/${databaseId}/view`, {

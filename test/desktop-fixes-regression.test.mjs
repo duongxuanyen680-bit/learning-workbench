@@ -2,9 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { register } from "node:module";
 import { test } from "node:test";
-import { fileURLToPath, pathToFileURL } from "node:url";
 import { launchDesktopSession } from "../scripts/desktop-session.mjs";
 import { textPdf } from "../scripts/pdf-text-fixture.mjs";
 import { realTmpdir } from "../scripts/test-helpers.mjs";
@@ -12,25 +10,16 @@ import { until } from "./helpers/wait.mjs";
 import {
   bindKaoyan, BRIDGE_PY, copySkills, KAOYAN_REPO, openWritableVocabTab, REAL_PYTHON_EXE, seedKaoyanWorkspace, verifyFixture,
 } from "./helpers/kaoyan.mjs";
+import { loadSource, MIGRATIONS_DIR, root } from "../scripts/repo.mjs";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-
-register(pathToFileURL(path.join(root, "scripts", "load-ts.mjs")));
-
-const { parseActionRequest } = await import(pathToFileURL(path.join(root, "apps", "desktop", "src", "kaoyan-actions.ts")).href);
-const { invalidatePythonLaunchCache, isExecutableCandidate, resolvePythonLaunch } = await import(
-  pathToFileURL(path.join(root, "apps", "desktop", "src", "kaoyan-process.ts")).href
-);
-const { KaoyanConfigStore } = await import(pathToFileURL(path.join(root, "apps", "desktop", "src", "kaoyan-config.ts")).href);
-const { KaoyanBridge } = await import(pathToFileURL(path.join(root, "apps", "desktop", "src", "kaoyan-bridge.ts")).href);
-const { KaoyanService, createKaoyanApiHandler } = await import(
-  pathToFileURL(path.join(root, "apps", "desktop", "src", "kaoyan-api.ts")).href
-);
-const { migrateDataDir } = await import(pathToFileURL(path.join(root, "apps", "desktop", "src", "data-dir.ts")).href);
-const { readWindowState, sanitizeWindowBounds, writeWindowState } = await import(
-  pathToFileURL(path.join(root, "apps", "desktop", "src", "window-state.ts")).href
-);
-const { openLocalRuntime } = await import(pathToFileURL(path.join(root, "packages", "local-runtime", "src", "index.ts")).href);
+const { parseActionRequest } = await loadSource("apps/desktop/src/kaoyan-actions.ts");
+const { invalidatePythonLaunchCache, isExecutableCandidate, resolvePythonLaunch } = await loadSource("apps/desktop/src/kaoyan-process.ts");
+const { KaoyanConfigStore } = await loadSource("apps/desktop/src/kaoyan-config.ts");
+const { KaoyanBridge } = await loadSource("apps/desktop/src/kaoyan-bridge.ts");
+const { KaoyanService, createKaoyanApiHandler } = await loadSource("apps/desktop/src/kaoyan-api.ts");
+const { migrateDataDir } = await loadSource("apps/desktop/src/data-dir.ts");
+const { readWindowState, sanitizeWindowBounds, writeWindowState } = await loadSource("apps/desktop/src/window-state.ts");
+const { openLocalRuntime } = await loadSource("packages/local-runtime/src/index.ts");
 
 test("Batch-1 Python 修复：拒绝 .bat/.cmd、不缓存失败结果、WindowsApps 别名可达、major-feedback plan_id 校验", async () => {
   const tmp = await mkdtemp(path.join(realTmpdir(), "workbench-fix-py-"));
@@ -184,7 +173,7 @@ test("Batch-2 LocalRuntime.runScheduled 定期清理 30 天过期废纸篓页面
   const runtime = await openLocalRuntime({
     dataDir: tmp,
     assetsDir: path.join(root, "apps", "web", "dist"),
-    migrationsDir: path.join(root, "worker", "migrations"),
+    migrationsDir: MIGRATIONS_DIR,
     sqliteFileName: "workbench.sqlite",
   });
   try {

@@ -13,6 +13,10 @@ import { databaseCsv } from "./database-csv";
 import { pageMarkdown } from "./markdown";
 import { asInt, asText, asTextOrNull, type Row } from "./rows";
 
+/** 一个压缩包最多放多少个条目（含导出说明），以及附件总共多大。 */
+const MAX_EXPORT_ENTRIES = 200;
+const MAX_EXPORT_FILE_BYTES = 20 * 1024 * 1024;
+
 function exportEntryId(value: string): string {
   if (!ROW_ID_PATTERN.test(value)) {
     throw new Error("Export entry missing");
@@ -60,7 +64,7 @@ export function exportMethods(db: D1Database, userId: UserId, now: () => number)
       const databasesN = asInt(databaseCount?.n);
       const filesN = includeFiles ? asInt(fileCount?.n) : 0;
       const fileBytes = includeFiles ? asInt(fileCount?.bytes) : 0;
-      if (pagesN + databasesN + filesN + 1 > 200 || fileBytes > 20 * 1024 * 1024) {
+      if (pagesN + databasesN + filesN + 1 > MAX_EXPORT_ENTRIES || fileBytes > MAX_EXPORT_FILE_BYTES) {
         throw new ValidationError(REFUSALS.exportTooLarge);
       }
 
@@ -99,7 +103,7 @@ export function exportMethods(db: D1Database, userId: UserId, now: () => number)
             .bind(userId)
             .all<Row>()
         : { results: [] as Row[] };
-      if (pageRows.results.length + databaseRows.results.length + fileRows.results.length + 1 > 200) {
+      if (pageRows.results.length + databaseRows.results.length + fileRows.results.length + 1 > MAX_EXPORT_ENTRIES) {
         throw new ValidationError(REFUSALS.exportTooLarge);
       }
 

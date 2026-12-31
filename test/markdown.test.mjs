@@ -2,12 +2,9 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { assertError, openApi } from "./helpers/api-suite.mjs";
 import { block, sortKey, USER_A, USER_B } from "./helpers/records.mjs";
+import { PNG } from "./helpers/samples.mjs";
 
 const { send, sql, createPage, listPages, getBlocks, putBlocks, uploadFile } = await openApi();
-const PNG = Buffer.from(
-  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
-  "base64",
-);
 const HTML_TEXT = "<script>alert(1)</script><img src=x onerror=alert(1)>";
 const PAGE_KEYS = ["createdAt", "icon", "id", "isFavorite", "parentId", "title", "updatedAt", "version"];
 

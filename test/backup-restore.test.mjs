@@ -2,32 +2,29 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { cp, mkdir, mkdtemp, open, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
-import { register } from "node:module";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
-import { fileURLToPath, pathToFileURL } from "node:url";
 import { textPdf } from "../scripts/pdf-text-fixture.mjs";
 import { realTmpdir } from "../scripts/test-helpers.mjs";
+import { loadSource, MIGRATIONS_DIR } from "../scripts/repo.mjs";
+import { block } from "./helpers/records.mjs";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-register(pathToFileURL(path.join(root, "scripts", "load-ts.mjs")));
 const {
   acquireWorkspaceLock, expiredDailyBackups, listBackups, openLocalRuntime, pruneDailyBackups, readRestoreRecord, restoreWorkspace, verifyBackup,
-} = await import("@workbench/local-runtime");
-const { migrateDataDir } = await import(pathToFileURL(path.join(root, "apps", "desktop", "src", "data-dir.ts")).href);
+} = await loadSource("@workbench/local-runtime");
+const { migrateDataDir } = await loadSource("apps/desktop/src/data-dir.ts");
 
-const { BackupService } = await import(pathToFileURL(path.join(root, "apps", "desktop", "src", "backup-service.ts")).href);
+const { BackupService } = await loadSource("apps/desktop/src/backup-service.ts");
 
-const migrationsDir = path.join(root, "worker", "migrations");
 const base = await mkdtemp(path.join(realTmpdir(), "workbench-backup-"));
 after(() => rm(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
 const makeDir = (name) => mkdtemp(path.join(base, name + "-"));
 const openAt = (dataDir, extra = {}) => openLocalRuntime({
-  dataDir, assetsDir: path.join(base, "assets"), migrationsDir, sqliteFileName: "workbench.sqlite", ...extra,
+  dataDir, assetsDir: path.join(base, "assets"), migrationsDir: MIGRATIONS_DIR, sqliteFileName: "workbench.sqlite", ...extra,
 });
 const restoreTo = (backupDir, targetDir, extra = {}) =>
-  restoreWorkspace({ backupDir, targetDir, migrationsDir, assetsDir: path.join(base, "assets"), ...extra });
+  restoreWorkspace({ backupDir, targetDir, migrationsDir: MIGRATIONS_DIR, assetsDir: path.join(base, "assets"), ...extra });
 const backupOf = (runtime, dir, extra = {}) =>
   runtime.createBackup({ root: dir, kind: "manual", appVersion: "1.2.3", ...extra }).done;
 
@@ -42,9 +39,6 @@ async function call(runtime, method, pathname, body) {
 }
 
 const makePage = (runtime, title) => call(runtime, "POST", "/api/pages", { title });
-const block = (fields) => ({
-  parentBlockId: null, sortKey: "a0", type: "paragraph", props: {}, content: "", baseVersion: null, ...fields,
-});
 const writeBlocks = (runtime, id, upserts) => call(runtime, "PUT", `/api/pages/${id}/blocks`, { upserts, deletes: [] });
 
 async function upload(runtime, name, contentType, bytes) {
@@ -231,8 +225,8 @@ test("恢复拒绝非空目录、备份内部和更新版本的数据库，空�
   assert.deepEqual(await readdir(target), []);
 
   const older = await makeDir("older-migrations");
-  const names = (await readdir(migrationsDir)).sort();
-  for (const name of names.slice(0, -1)) await cp(path.join(migrationsDir, name), path.join(older, name));
+  const names = (await readdir(MIGRATIONS_DIR)).sort();
+  for (const name of names.slice(0, -1)) await cp(path.join(MIGRATIONS_DIR, name), path.join(older, name));
   await assert.rejects(restoreTo(backup.path, target, { migrationsDir: older }), /不识别的数据库版本/);
   assert.deepEqual(await readdir(target), []);
 });
@@ -338,7 +332,7 @@ async function dailyService(dir, runtime) {
   const userData = await makeDir("user");
   const failures = [];
   const service = new BackupService({
-    userDataDir: () => userData, active: () => ({ runtime, dataDir: dir }), paths: () => ({ assetsDir: base, migrationsDir }),
+    userDataDir: () => userData, active: () => ({ runtime, dataDir: dir }), paths: () => ({ assetsDir: base, migrationsDir: MIGRATIONS_DIR }),
     appVersion: "1.2.3", enqueue: (task) => task(), failure: (_phase, error) => { failures.push(error); return "失败"; },
     reloadHtml: async () => {}, reloadKaoyan: async () => {}, hasKaoyanConfig: () => false,
   });
@@ -428,10 +422,10 @@ test("每日备份保留最近 7 天和最近 4 周，其他备份不受影响",
 
 test("升级前先备份，备份失败不升级，升级中断后可回到旧版本", async () => {
   const older = await makeDir("older-migrations");
-  const names = (await readdir(migrationsDir)).filter((name) => name.endsWith(".sql")).sort();
-  for (const name of names) await cp(path.join(migrationsDir, name), path.join(older, name));
+  const names = (await readdir(MIGRATIONS_DIR)).filter((name) => name.endsWith(".sql")).sort();
+  for (const name of names) await cp(path.join(MIGRATIONS_DIR, name), path.join(older, name));
   const newer = await makeDir("newer-migrations");
-  for (const name of names) await cp(path.join(migrationsDir, name), path.join(newer, name));
+  for (const name of names) await cp(path.join(MIGRATIONS_DIR, name), path.join(newer, name));
   await writeFile(path.join(newer, "9998_ok.sql"), "CREATE TABLE upgrade_probe (id TEXT PRIMARY KEY);\n");
   const dir = await makeDir("source");
   let runtime = await openAt(dir, { migrationsDir: older });
@@ -466,14 +460,14 @@ test("升级前先备份，备份失败不升级，升级中断后可回到旧�
 });
 
 test("任一历史结构的旧库都能先备份再升级，也能从该备份恢复", async () => {
-  const names = (await readdir(migrationsDir)).filter((name) => name.endsWith(".sql")).sort();
+  const names = (await readdir(MIGRATIONS_DIR)).filter((name) => name.endsWith(".sql")).sort();
   const bytes = new TextEncoder().encode("旧附件");
   for (let count = 1; count < names.length; count++) {
     const dir = await makeDir("legacy");
     const db = new DatabaseSync(path.join(dir, "workbench.sqlite"));
     db.exec("CREATE TABLE schema_migrations (name TEXT PRIMARY KEY)");
     for (const name of names.slice(0, count)) {
-      db.exec(await readFile(path.join(migrationsDir, name), "utf8"));
+      db.exec(await readFile(path.join(MIGRATIONS_DIR, name), "utf8"));
       db.prepare("INSERT INTO schema_migrations (name) VALUES (?)").run(name);
     }
     const insert = db.prepare("INSERT INTO files (user_id, id, byte_count, content_type, r2_key, status) VALUES ('usr_default', ?, ?, 'text/plain', ?, 'ready')");
@@ -521,7 +515,7 @@ test("恢复从写入到试打开和回滚都持有目标锁，其他实例不�
   await runtime.close();
   // 试打开前读取 assetsDir，借此在交接时刻尝试抢占目标目录。
   const restoreWith = (targetDir, assetsDir) => restoreWorkspace({
-    backupDir: backup.path, targetDir, migrationsDir, get assetsDir() { return assetsDir(); },
+    backupDir: backup.path, targetDir, migrationsDir: MIGRATIONS_DIR, get assetsDir() { return assetsDir(); },
   });
   const target = await makeDir("contended");
   let rival;

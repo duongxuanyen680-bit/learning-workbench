@@ -3,31 +3,26 @@ import { existsSync, readFileSync } from "node:fs";
 import { copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
-import { register } from "node:module";
 import { test } from "node:test";
-import { fileURLToPath, pathToFileURL } from "node:url";
 import { launchBrowser } from "../scripts/browser.mjs";
 import { launchDesktopSession, probeProductListeningPorts } from "../scripts/desktop-session.mjs";
 import { startLocalWorker } from "../scripts/local-worker.mjs";
 import { realTmpdir } from "../scripts/test-helpers.mjs";
 import { acceptDefaultDataDir, findLocalHtmlFrame, HTML_FIXTURES, stubOpenDialog, waitForShell } from "./helpers/desktop-suite.mjs";
 import { until } from "./helpers/wait.mjs";
-
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-
-register(pathToFileURL(path.join(root, "scripts", "load-ts.mjs")));
+import { loadSource } from "../scripts/repo.mjs";
 
 const {
   HtmlRegistryStore,
   readHtmlRegistry,
   writeHtmlRegistry,
-} = await import(pathToFileURL(path.join(root, "apps", "desktop", "src", "html-registry.ts")).href);
+} = await loadSource("apps/desktop/src/html-registry.ts");
 
 const {
   HtmlBlockedTracker,
   handleLocalHtmlRequest,
   isAllowedSubframeNavigationUrl,
-} = await import(pathToFileURL(path.join(root, "apps", "desktop", "src", "local-html-protocol.ts")).href);
+} = await loadSource("apps/desktop/src/local-html-protocol.ts");
 
 const SECRET_MARKER = "OUTSIDE_SECRET_DO_NOT_LEAK";
 

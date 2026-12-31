@@ -1,15 +1,11 @@
 import assert from "node:assert/strict";
 import { cp, mkdtemp, readdir, rm } from "node:fs/promises";
-import { register } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { loadSource, MIGRATIONS_DIR } from "../scripts/repo.mjs";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-await register(pathToFileURL(path.join(root, "scripts", "load-ts.mjs")).href, import.meta.url);
-const { openLocalRuntime, openSqliteD1, applyMigrations, querySqlite } = await import("@workbench/local-runtime");
-const migrationsDir = path.join(root, "worker", "migrations");
+const { openLocalRuntime, openSqliteD1, applyMigrations, querySqlite } = await loadSource("@workbench/local-runtime");
 
 let dir;
 let db;
@@ -25,10 +21,10 @@ after(async () => {
 });
 
 test("17 个迁移按文件名顺序应用，二次应用幂等", async () => {
-  const files = (await readdir(migrationsDir)).filter((name) => name.endsWith(".sql")).sort();
+  const files = (await readdir(MIGRATIONS_DIR)).filter((name) => name.endsWith(".sql")).sort();
   assert.equal(files.length, 17);
 
-  const first = applyMigrations(db, migrationsDir);
+  const first = applyMigrations(db, MIGRATIONS_DIR);
   assert.deepEqual(first.applied, files);
   assert.deepEqual(
     querySqlite(path.join(dir, "main.sqlite"), "SELECT name FROM schema_migrations ORDER BY name").map((row) => row.name),
@@ -36,13 +32,13 @@ test("17 个迁移按文件名顺序应用，二次应用幂等", async () => {
   );
   assert.equal(querySqlite(path.join(dir, "main.sqlite"), "SELECT count(*) AS c FROM sqlite_master WHERE name = 'search_fts'")[0].c, 1);
 
-  const second = applyMigrations(db, migrationsDir);
+  const second = applyMigrations(db, MIGRATIONS_DIR);
   assert.deepEqual(second.applied, []);
 });
 
 test("目录暂时缺少迁移文件时先应用现有文件，文件回来后再补上", async () => {
   const partialDir = path.join(dir, "partial-migrations");
-  await cp(migrationsDir, partialDir, { recursive: true });
+  await cp(MIGRATIONS_DIR, partialDir, { recursive: true });
   await rm(path.join(partialDir, "0016_subjects.sql"));
   const other = openSqliteD1(path.join(dir, "partial.sqlite"));
   try {
@@ -50,7 +46,7 @@ test("目录暂时缺少迁移文件时先应用现有文件，文件回来后�
     assert.equal(first.applied.length, 16);
     assert.equal(first.applied.includes("0016_subjects.sql"), false);
     assert.deepEqual(first.applied.at(-1), "0017_review_item_created_at.sql");
-    await cp(path.join(migrationsDir, "0016_subjects.sql"), path.join(partialDir, "0016_subjects.sql"));
+    await cp(path.join(MIGRATIONS_DIR, "0016_subjects.sql"), path.join(partialDir, "0016_subjects.sql"));
     assert.deepEqual(applyMigrations(other, partialDir).applied, ["0016_subjects.sql"]);
     assert.deepEqual(applyMigrations(other, partialDir).applied, []);
   } finally {
@@ -202,7 +198,7 @@ test("querySqlite 多语句脚本逐条执行，单语句查询仍返回行", as
 test("页面与搜索索引一起写入：索引写入失败时整笔回滚，恢复后可重试且能搜到", async () => {
   const dataDir = path.join(dir, "atomic");
   const file = path.join(dataDir, "main.sqlite");
-  const runtime = await openLocalRuntime({ dataDir, assetsDir: path.join(dataDir, "assets"), migrationsDir });
+  const runtime = await openLocalRuntime({ dataDir, assetsDir: path.join(dataDir, "assets"), migrationsDir: MIGRATIONS_DIR });
   const call = async (method, pathname, body) => {
     const response = await runtime.fetch(new Request("http://127.0.0.1" + pathname, {
       method, headers: { "content-type": "application/json" }, body: body && JSON.stringify(body),

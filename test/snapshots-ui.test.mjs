@@ -3,7 +3,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { queryLocalSql } from "../scripts/local-sql.mjs";
 import { clock, paragraph } from "./helpers/records.mjs";
-import { noHorizontalScroll, openUi, sideSettled } from "./helpers/ui-suite.mjs";
+import { activate, noHorizontalScroll, openUi, sideSettled } from "./helpers/ui-suite.mjs";
 import { until } from "./helpers/wait.mjs";
 
 const { server, browser, shotDir, api, openPage, createPage, getBlocks, putBlocks } = await openUi("snapshots-ui");
@@ -18,11 +18,6 @@ async function stays(check, ms, message) {
     }
     await new Promise((resolve) => setTimeout(resolve, 40));
   }
-}
-
-async function activate(locator) {
-  await locator.focus();
-  await locator.page().keyboard.press("Enter");
 }
 
 async function openHistory(page) {

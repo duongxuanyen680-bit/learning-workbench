@@ -1,13 +1,8 @@
 import assert from "node:assert/strict";
-import { register } from "node:module";
-import path from "node:path";
 import { describe, test } from "node:test";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { loadSource } from "../scripts/repo.mjs";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-await register(pathToFileURL(path.join(root, "scripts/load-ts.mjs")).href, import.meta.url);
-
-const { dueItems, takeQueue } = await import("@workbench/domain");
+const { dueItems, takeQueue } = await loadSource("@workbench/domain");
 
 function learning(id, dueOn, createdAt) {
   return {

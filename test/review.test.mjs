@@ -2,13 +2,12 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, test } from "node:test";
-import { fileURLToPath } from "node:url";
 import { assertError, openApi } from "./helpers/api-suite.mjs";
 import { clock, USER_A } from "./helpers/records.mjs";
+import { root } from "../scripts/repo.mjs";
 
 const { send, sql } = await openApi();
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const OFFSET = 8 * 60 * 60 * 1000;
 const FIELDS = ["kind", "intervalDays", "dueOn", "status", "source", "subjectId"];
 const DEFAULT_LADDER = [1, 2, 4, 7, 15, 30];

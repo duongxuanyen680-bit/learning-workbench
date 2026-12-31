@@ -4,7 +4,6 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import path from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 import { _electron as electron } from "playwright";
 import { Data, NtExecutable, NtExecutableResource, Resource } from "resedit";
 import {
@@ -13,30 +12,19 @@ import {
   resolvePythonBin,
   stopProcessTree,
 } from "../scripts/desktop-session.mjs";
-import { BUILD_INFO, CHECKSUMS, GUIDE, checksumsOf, packIsCurrent, readBuildInfo, sha256File, sourceInfo } from "../scripts/pack-info.mjs";
+import {
+  BUILD_INFO, CHECKSUMS, checksumsOf, GUIDE, LINUX_DIR, listFiles, packIsCurrent, readBuildInfo, sha256File, sourceInfo, WIN_DIR, WIN_ZIP,
+} from "../scripts/pack-info.mjs";
 import { realTmpdir, runNpm } from "../scripts/test-helpers.mjs";
+import { MIGRATIONS_DIR, root } from "../scripts/repo.mjs";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const packRoot = path.join(root, "dist-pack");
-const linuxDir = path.join(packRoot, "workbench-linux-x64");
-const winDir = path.join(packRoot, "workbench-win32-x64");
-const winZip = path.join(packRoot, "workbench-win32-x64-portable.zip");
-const migrationCount = readdirSync(path.join(root, "worker", "migrations")).filter((name) => name.endsWith(".sql")).length;
+const migrationCount = readdirSync(MIGRATIONS_DIR).filter((name) => name.endsWith(".sql")).length;
 const rootVersion = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")).version;
 
 function cleanEnv(extra = {}) {
   const env = { WORKBENCH_DISABLE_EXTERNAL_OPEN: "1", ...process.env, ...extra };
   delete env.ELECTRON_RUN_AS_NODE;
   return env;
-}
-
-function walk(dir, files = []) {
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) walk(full, files);
-    else files.push(full);
-  }
-  return files;
 }
 
 function requireArtifact(target, hint) {
@@ -107,20 +95,18 @@ function assertAppLayout(appDir) {
   }
 
   // 不打包 node_modules、Python 解释器、kaoyan-skills 或任何用户数据
-  const all = walk(appDir);
-  for (const file of all) {
-    const rel = path.relative(appDir, file);
-    assert.ok(!rel.split(path.sep).includes("node_modules"), `不应打包 node_modules：${rel}`);
+  for (const rel of listFiles(appDir)) {
+    assert.ok(!rel.split("/").includes("node_modules"), `不应打包 node_modules：${rel}`);
     assert.ok(!/kaoyan-skills/i.test(rel), `不应打包 kaoyan-skills：${rel}`);
     assert.ok(!/(^|[\\/])python[\d.]*(\.exe)?$/i.test(rel), `不应打包 Python：${rel}`);
     assert.ok(!/\.(sqlite|sqlite3|db)$/i.test(rel) && path.basename(rel) !== "desktop-settings.json", `安装目录不应含用户数据：${rel}`);
-    assert.ok(!rel.split(path.sep).includes("__pycache__"), `不应出现 __pycache__：${rel}`);
+    assert.ok(!rel.split("/").includes("__pycache__"), `不应出现 __pycache__：${rel}`);
   }
   // 应用自身文件不得含开发机绝对路径（Electron 二进制内是 Chromium DevTools 的 models/workspace/ 源码名；排除 API 路由 /api/desktop/workspace/）
-  for (const file of walk(app)) {
-    const text = readFileSync(file, "latin1");
-    assert.ok(!/(?:^|["'`\s(=:,]|file:\/\/)\/workspace\//.test(text), `${path.relative(root, file)} 含开发机路径 /workspace/`);
-    assert.ok(!text.includes(root), `${path.relative(root, file)} 含仓库绝对路径`);
+  for (const rel of listFiles(app)) {
+    const text = readFileSync(path.join(app, rel), "latin1");
+    assert.ok(!/(?:^|["'`\s(=:,]|file:\/\/)\/workspace\//.test(text), `${rel} 含开发机路径 /workspace/`);
+    assert.ok(!text.includes(root), `${rel} 含仓库绝对路径`);
   }
 }
 
@@ -195,7 +181,7 @@ async function runPackColdStart(t, appDir, binaryName, label) {
       await app.close();
     }
     assert.ok(!existsSync(path.join(appDir, "workbench.sqlite")), "打包根目录不应出现 workbench.sqlite");
-    assert.deepEqual(walk(appDir).filter((file) => /\.sqlite/.test(file)), []);
+    assert.deepEqual(listFiles(appDir).filter((file) => /\.sqlite/.test(file)), []);
   } finally {
     await rm(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
@@ -238,7 +224,7 @@ async function runPackZeroPorts(t, appDir, binaryName) {
   }
 }
 
-const nativeAppDir = process.platform === "win32" ? winDir : linuxDir;
+const nativeAppDir = process.platform === "win32" ? WIN_DIR : LINUX_DIR;
 const nativeBinary = process.platform === "win32" ? "workbench.exe" : "workbench";
 const nativeLabel = process.platform === "win32" ? "Windows" : "Linux";
 
@@ -262,7 +248,7 @@ test(`${nativeLabel} 打包产物运行时不监听任何业务 TCP 端口`, asy
 });
 
 test("win32-x64 打包产物结构：workbench.exe 为 PE 文件，布局、语言包裁剪与字体裁剪齐全", (t) => {
-  const exe = path.join(winDir, "workbench.exe");
+  const exe = path.join(WIN_DIR, "workbench.exe");
   if (process.platform !== "win32" && process.env.WORKBENCH_REQUIRE_WIN_PACK !== "1" && !existsSync(exe)) {
     t.diagnostic("WIN32_PACK_ARTIFACT_NOT_PRESENT");
     t.skip("win32-x64 artifact not prebuilt on non-Windows; run npm run pack:win or set WORKBENCH_REQUIRE_WIN_PACK=1");
@@ -270,7 +256,7 @@ test("win32-x64 打包产物结构：workbench.exe 为 PE 文件，布局、语�
   }
   requireArtifact(exe, "npm run pack:win");
   assert.equal(readFileSync(exe).subarray(0, 2).toString("latin1"), "MZ");
-  assertAppLayout(winDir);
+  assertAppLayout(WIN_DIR);
   const version = NtExecutableResource.from(NtExecutable.from(readFileSync(exe), { ignoreCert: true }));
   const [strings] = Resource.VersionInfo.fromEntries(version.entries).map((item) => item.getStringValues(item.getAllLanguagesForStringValues()[0]));
   assert.equal(strings.ProductName, "学习工作台");
@@ -284,20 +270,20 @@ test("win32-x64 打包产物结构：workbench.exe 为 PE 文件，布局、语�
 });
 
 test("win32-x64 便携 zip 可由 zipfile 列出 workbench.exe 与 resources/app", (t) => {
-  if (process.platform !== "win32" && process.env.WORKBENCH_REQUIRE_WIN_PACK !== "1" && !existsSync(winZip)) {
+  if (process.platform !== "win32" && process.env.WORKBENCH_REQUIRE_WIN_PACK !== "1" && !existsSync(WIN_ZIP)) {
     t.diagnostic("WIN32_PACK_ARTIFACT_NOT_PRESENT");
     t.skip("win32-x64 artifact not prebuilt on non-Windows; run npm run pack:win or set WORKBENCH_REQUIRE_WIN_PACK=1");
     return;
   }
-  requireArtifact(winZip, "npm run pack:win");
-  const all = JSON.parse(execFileSync(resolvePythonBin(), ["-B", "-c", "import json, sys, zipfile; print(json.dumps(zipfile.ZipFile(sys.argv[1]).namelist()))", winZip], {
+  requireArtifact(WIN_ZIP, "npm run pack:win");
+  const all = JSON.parse(execFileSync(resolvePythonBin(), ["-B", "-c", "import json, sys, zipfile; print(json.dumps(zipfile.ZipFile(sys.argv[1]).namelist()))", WIN_ZIP], {
     encoding: "utf8",
     env: cleanEnv({ PYTHONDONTWRITEBYTECODE: "1" }),
   }));
   const top = `workbench-${rootVersion}-win32-x64/`;
   assert.ok(all.every((name) => name.startsWith(top)), "zip 应只有带版本的顶层目录");
   const names = all.map((name) => name.slice(top.length));
-  assert.equal(readFileSync(winZip + ".sha256", "utf8"), `${sha256File(winZip)}  ${path.basename(winZip)}\n`);
+  assert.equal(readFileSync(WIN_ZIP + ".sha256", "utf8"), `${sha256File(WIN_ZIP)}  ${path.basename(WIN_ZIP)}\n`);
   for (const name of [
     BUILD_INFO,
     CHECKSUMS,

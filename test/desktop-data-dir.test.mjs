@@ -2,9 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { register } from "node:module";
 import { test } from "node:test";
-import { fileURLToPath, pathToFileURL } from "node:url";
 import { launchDesktopSession } from "../scripts/desktop-session.mjs";
 import { startLocalWorker } from "../scripts/local-worker.mjs";
 import { launchBrowser } from "../scripts/browser.mjs";
@@ -12,12 +10,9 @@ import { textPdf } from "../scripts/pdf-text-fixture.mjs";
 import { realTmpdir } from "../scripts/test-helpers.mjs";
 import { sha256File } from "../scripts/pack-info.mjs";
 import { call, clickChangeAndWaitReload, listFiles, openDirectoryControls, recordsIn, shownDataDir, stubOpenDialog, waitForShell } from "./helpers/desktop-suite.mjs";
+import { loadSource } from "../scripts/repo.mjs";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-register(pathToFileURL(path.join(root, "scripts", "load-ts.mjs")));
-const { inspectDataDir, validateDataDir, writeDataDir } = await import(
-  pathToFileURL(path.join(root, "apps", "desktop", "src", "data-dir.ts")).href
-);
+const { inspectDataDir, validateDataDir, writeDataDir } = await loadSource("apps/desktop/src/data-dir.ts");
 
 const NOTE_TITLE = "目录甲的笔记";
 const DB_HOST_TITLE = "目录甲的公式库";

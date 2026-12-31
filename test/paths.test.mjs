@@ -1,10 +1,9 @@
 import assert from "node:assert/strict";
-import { register } from "node:module";
 import { join } from "node:path";
 import { test } from "node:test";
+import { loadSource } from "../scripts/repo.mjs";
 
-register("../scripts/load-ts.mjs", import.meta.url);
-const { isInside, relativePathFromUrl } = await import("../packages/local-runtime/src/paths.ts");
+const { isInside, relativePathFromUrl } = await loadSource("packages/local-runtime/src/paths.ts");
 
 test("目录本身和下级都算在内，上级、同级和同名前缀不算", () => {
   const root = join("/data", "workspace");

@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { PACKAGE_DIRS, declaredNames, importCycles, root, sourcesOf, unusedExports } from "./helpers/sources.mjs";
+import { root } from "../scripts/repo.mjs";
+import { PACKAGE_DIRS, declaredNames, importCycles, sourcesOf, testDeclarations, unusedExports } from "./helpers/sources.mjs";
 import { DUPLICATE_NAMES } from "./helpers/duplicate-names.mjs";
 
 const allSources = PACKAGE_DIRS.flatMap((dir) => sourcesOf(dir));
@@ -95,9 +96,14 @@ test("同名的顶层声明只有一份，例外都写明原因", () => {
   assert.deepEqual(stale, [], "已经不重复，从 duplicate-names.mjs 删掉");
 });
 
+test("测试文件之间没有照抄的函数和数据", () => {
+  const copied = [...testDeclarations().values()].filter((places) => places.length > 1);
+  assert.deepEqual(copied, [], "移到 test/helpers，各处导入同一份");
+});
+
 test("导出都有其他文件、测试或脚本在用", () => {
   const outside = ["test", "scripts", "apps/desktop/scripts"]
-    .flatMap((dir) => readdirSync(path.join(root, dir)).filter((name) => name.endsWith(".mjs")).map((name) => path.join(root, dir, name)))
+    .flatMap((dir) => readdirSync(path.join(root, dir), { recursive: true }).filter((name) => name.endsWith(".mjs")).map((name) => path.join(root, dir, name)))
     .map((file) => readFileSync(file, "utf8"));
   assert.deepEqual(unusedExports(outside.join("\n")), [], "只在本文件用就去掉 export，没人用就删除");
 });

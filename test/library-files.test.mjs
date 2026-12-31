@@ -3,15 +3,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { canvasHasInk, openUi } from "./helpers/ui-suite.mjs";
 import { until } from "./helpers/wait.mjs";
+import { ID3, PNG, ZIP } from "./helpers/samples.mjs";
 
 const { server, browser, openPage, waitSaved, createPage, getBlocks, uploadFile } = await openUi("library-files");
 
-const PNG = Buffer.from(
-  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
-  "base64",
-);
-const ZIP = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00]);
-const ID3 = Buffer.from("ID3\x03\x00\x00\x00");
 const MAGIC = "文件内容和类型对不上，没有上传。";
 
 function onePagePdf() {

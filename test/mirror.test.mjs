@@ -2,20 +2,19 @@ import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import fsPromises from "node:fs/promises";
-import { register, syncBuiltinESMExports } from "node:module";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { mock, test } from "node:test";
-import { fileURLToPath, pathToFileURL } from "node:url";
 import { sha256File } from "../scripts/pack-info.mjs";
 import { until } from "./helpers/wait.mjs";
 import { fileDigests } from "./helpers/files.mjs";
+import { loadSource, MIGRATIONS_DIR } from "../scripts/repo.mjs";
+import { block } from "./helpers/records.mjs";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-register(pathToFileURL(path.join(root, "scripts", "load-ts.mjs")));
-const { pageToMarkdown, markdownToPage } = await import("@workbench/domain");
-const { openLocalRuntime, createMirrorWriter, MIRROR_MANIFEST_FILE } = await import("@workbench/local-runtime");
-const { createTestHandler } = await import("@workbench/local-runtime/testing");
+const { pageToMarkdown, markdownToPage } = await loadSource("@workbench/domain");
+const { openLocalRuntime, createMirrorWriter, MIRROR_MANIFEST_FILE } = await loadSource("@workbench/local-runtime");
+const { createTestHandler } = await loadSource("@workbench/local-runtime/testing");
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -28,7 +27,7 @@ function openRuntime(dataDir, options = {}) {
   return openLocalRuntime({
     dataDir,
     assetsDir: path.join(dataDir, "assets"),
-    migrationsDir: path.join(root, "worker", "migrations"),
+    migrationsDir: MIGRATIONS_DIR,
     ...options,
   });
 }
@@ -42,10 +41,6 @@ async function call(runtime, method, pathname, body) {
   const response = await runtime.fetch(new Request("http://127.0.0.1" + pathname, init));
   const text = await response.text();
   return { status: response.status, body: text.startsWith("{") || text.startsWith("[") ? JSON.parse(text) : null, text };
-}
-
-function block(fields) {
-  return { parentBlockId: null, sortKey: "a0", type: "paragraph", props: {}, content: "", baseVersion: null, ...fields };
 }
 
 async function createPage(runtime, title) {
@@ -588,9 +583,7 @@ test("镜像清单更新失败或中断后，下一轮仍能认出自己写出�
   }
 });
 test("writeAtomic：不支持硬链接的文件系统回退到独占创建，且已有文件绝不被覆盖", async () => {
-  const { writeAtomic } = await import(
-    pathToFileURL(path.join(root, "packages", "local-runtime", "src", "workspace-files.ts")).href
-  );
+  const { writeAtomic } = await loadSource("packages/local-runtime/src/workspace-files.ts");
   const dir = await makeDataDir("workbench-write-atomic-nolink-");
   try {
     const target = path.join(dir, "workbench-workspace.json");

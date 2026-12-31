@@ -2,15 +2,12 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { register } from "node:module";
 import { test } from "node:test";
-import { fileURLToPath, pathToFileURL } from "node:url";
 import { BRIDGE_PY, DASHBOARD_SCRIPTS, PY_ENV, PYTHON_BIN, seedKaoyanWorkspace } from "./helpers/kaoyan.mjs";
 import { realTmpdir } from "../scripts/test-helpers.mjs";
+import { loadSource } from "../scripts/repo.mjs";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-register(pathToFileURL(path.join(root, "scripts", "load-ts.mjs")));
-const { parseVocabLines } = await import(pathToFileURL(path.join(root, "apps", "web", "src", "kaoyan-vocab-entry.ts")).href);
+const { parseVocabLines } = await loadSource("apps/web/src/kaoyan-vocab-entry.ts");
 const DAY = "2026-10-06";
 
 function read(profilePath, date = DAY) {

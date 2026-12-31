@@ -5,7 +5,6 @@ import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 import { _electron as electron } from "playwright";
 import { launchBrowser } from "../scripts/browser.mjs";
 import { collectProcessTree, launchDesktopSession, queryListeningPortsForPids, stopProcessTree } from "../scripts/desktop-session.mjs";
@@ -17,9 +16,11 @@ import {
   ACTIONS, auditedPythonEnv, bindKaoyan, boundBody, cliInspect, CLOCK_ENV, copySkills, findPycache, KAOYAN_REPO, mathManifest, prepareUserData, PY_ENV, PYTHON_BIN, seedKaoyanWorkspace, SUBJECTS, verifyFixture,
 } from "./helpers/kaoyan.mjs";
 import { treeSha256 } from "./helpers/files.mjs";
-import { packIsCurrent, readBuildInfo, sha256File } from "../scripts/pack-info.mjs";
+import {
+  LINUX_DIR, packIsCurrent, readBuildInfo, sha256File, WIN_DIR, WIN_ZIP,
+} from "../scripts/pack-info.mjs";
+import { MIGRATIONS_DIR, root } from "../scripts/repo.mjs";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const ALLOWLIST = {
   "vocab-grade": "skills/kaoyan-vocab/scripts/review.py",
   "vocab-upsert": "skills/kaoyan-vocab/scripts/review.py",
@@ -29,10 +30,6 @@ const ALLOWLIST = {
   "math-manifest": "skills/kaoyan-math-review/scripts/local_store.py",
   "weekly-build": "skills/kaoyan-weekly-review/scripts/weekly_review.py",
 };
-const packRoot = path.join(root, "dist-pack");
-const linuxDir = path.join(packRoot, "workbench-linux-x64");
-const winDir = path.join(packRoot, "workbench-win32-x64");
-const winZip = path.join(packRoot, "workbench-win32-x64-portable.zip");
 
 // 基线在测试模块加载时采集，早于任何 Electron 启动、夹具准备或对 skills 脚本的调用。
 const repoBaseline = await treeSha256(KAOYAN_REPO);
@@ -501,13 +498,13 @@ function readdirSyncSafe(dir) {
 
 function ensureArtifacts(t) {
   if (process.platform === "win32") {
-    if (!existsSync(path.join(winDir, "workbench.exe")) || !existsSync(winZip) || !packIsCurrent(winDir)) {
+    if (!existsSync(path.join(WIN_DIR, "workbench.exe")) || !existsSync(WIN_ZIP) || !packIsCurrent(WIN_DIR)) {
       t.diagnostic("win32-x64 打包产物缺失或不是当前提交，运行 npm run pack:win");
       runNpm(["run", "pack:win"], { cwd: root, stdio: "inherit" });
     }
     return;
   }
-  if (!existsSync(path.join(linuxDir, "workbench")) || !packIsCurrent(linuxDir)) {
+  if (!existsSync(path.join(LINUX_DIR, "workbench")) || !packIsCurrent(LINUX_DIR)) {
     t.diagnostic("Linux 打包产物缺失或不是当前提交，运行 npm run pack:linux");
     runNpm(["run", "pack:linux"], { cwd: root, stdio: "inherit" });
   }
@@ -518,7 +515,7 @@ function descendants(rootPid) {
 }
 
 async function launchPackaged(userDataDir) {
-  const nativeDir = process.platform === "win32" ? winDir : linuxDir;
+  const nativeDir = process.platform === "win32" ? WIN_DIR : LINUX_DIR;
   const nativeBinary = process.platform === "win32" ? "workbench.exe" : "workbench";
   const launchArgs = process.platform === "win32"
     ? ["--user-data-dir=" + userDataDir]
@@ -537,7 +534,7 @@ async function launchPackaged(userDataDir) {
 
 test("M3 硬验收 3：原生打包产物冷启动、真实笔记重启持久化、零业务 TCP 监听、win32-x64 结构与便携 zip 完整性", async (t) => {
   ensureArtifacts(t);
-  const nativeDir = process.platform === "win32" ? winDir : linuxDir;
+  const nativeDir = process.platform === "win32" ? WIN_DIR : LINUX_DIR;
   const nativeBinary = process.platform === "win32" ? "workbench.exe" : "workbench";
   const nativeLabel = process.platform === "win32" ? "Windows" : "Linux";
   const binary = path.join(nativeDir, nativeBinary);
@@ -609,19 +606,19 @@ test("M3 硬验收 3：原生打包产物冷启动、真实笔记重启持久化
   }
 
   // win32-x64 结构与便携 zip（Windows 上必需；Linux 上仅在产物已存在时核对）
-  if (process.platform === "win32" || (existsSync(path.join(winDir, "workbench.exe")) && existsSync(winZip))) {
-    const exe = path.join(winDir, "workbench.exe");
+  if (process.platform === "win32" || (existsSync(path.join(WIN_DIR, "workbench.exe")) && existsSync(WIN_ZIP))) {
+    const exe = path.join(WIN_DIR, "workbench.exe");
     assert.ok(existsSync(exe), "缺少 workbench.exe");
     assert.equal(readFileSync(exe).subarray(0, 2).toString("latin1"), "MZ");
-    const appDir = path.join(winDir, "resources", "app");
+    const appDir = path.join(WIN_DIR, "resources", "app");
     for (const rel of ["package.json", "dist/main.mjs", "dist/preload.cjs", "dist/kaoyan-bridge.py", "web/index.html", "migrations/0001_init.sql", "migrations/0017_review_item_created_at.sql"]) {
       assert.ok(existsSync(path.join(appDir, rel)), "resources/app 缺少 " + rel);
     }
     const migrations = (await readdir(path.join(appDir, "migrations"))).filter((name) => name.endsWith(".sql"));
-    assert.equal(migrations.length, (await readdir(path.join(root, "worker", "migrations"))).filter((name) => name.endsWith(".sql")).length);
+    assert.equal(migrations.length, (await readdir(MIGRATIONS_DIR)).filter((name) => name.endsWith(".sql")).length);
     assert.deepEqual((await readdir(appDir)).sort(), ["dist", "migrations", "package.json", "web"]);
-    for (const file of walkFiles(winDir)) {
-      const rel = path.relative(winDir, file);
+    for (const file of walkFiles(WIN_DIR)) {
+      const rel = path.relative(WIN_DIR, file);
       assert.ok(!rel.split(path.sep).includes("node_modules"), "不应打包 node_modules：" + rel);
       assert.ok(!/kaoyan-skills/i.test(rel), "不应打包 kaoyan-skills：" + rel);
       assert.ok(!/(^|[\\/])python[\d.]*(\.exe)?$/i.test(rel), "不应打包 Python：" + rel);
@@ -634,13 +631,13 @@ test("M3 硬验收 3：原生打包产物冷启动、真实笔记重启持久化
     }
 
     // 便携 zip：testzip 完整性 + 条目
-    assert.ok(existsSync(winZip), "缺少便携 zip");
-    const zipInfo = JSON.parse(execFileSync(PYTHON_BIN, ["-B", "-c", "import json, sys, zipfile\nz = zipfile.ZipFile(sys.argv[1])\nprint(json.dumps({'bad': z.testzip(), 'names': z.namelist()}))", winZip], {
+    assert.ok(existsSync(WIN_ZIP), "缺少便携 zip");
+    const zipInfo = JSON.parse(execFileSync(PYTHON_BIN, ["-B", "-c", "import json, sys, zipfile\nz = zipfile.ZipFile(sys.argv[1])\nprint(json.dumps({'bad': z.testzip(), 'names': z.namelist()}))", WIN_ZIP], {
       encoding: "utf8",
       env: cleanEnv(PY_ENV),
     }));
     assert.equal(zipInfo.bad, null, "zipfile.testzip() 发现损坏条目：" + zipInfo.bad);
-    const zipTop = "workbench-" + readBuildInfo(winDir).version + "-win32-x64/";
+    const zipTop = "workbench-" + readBuildInfo(WIN_DIR).version + "-win32-x64/";
     for (const name of ["workbench.exe", "resources/app/package.json", "resources/app/dist/main.mjs", "resources/app/dist/kaoyan-bridge.py", "resources/app/web/index.html", "resources/app/migrations/0017_review_item_created_at.sql"]) {
       assert.ok(zipInfo.names.includes(zipTop + name), "zip 缺少 " + name);
     }

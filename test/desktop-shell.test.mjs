@@ -1,22 +1,18 @@
 import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
-import { register } from "node:module";
 import { test } from "node:test";
-import { fileURLToPath, pathToFileURL } from "node:url";
 import { desktopLaunch, launchDesktopSession, probeProductListeningPorts } from "../scripts/desktop-session.mjs";
 import { TEXT_WORD, textPdf } from "../scripts/pdf-text-fixture.mjs";
 import { until } from "./helpers/wait.mjs";
-
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-register(pathToFileURL(path.join(root, "scripts", "load-ts.mjs")));
+import { loadSource, root } from "../scripts/repo.mjs";
 
 const {
   WORKBENCH_ORIGIN,
   handleWorkbenchRequest,
   isAllowedApiOrigin,
   isAllowedNavigationUrl,
-} = await import(pathToFileURL(path.join(root, "apps", "desktop", "src", "workbench-protocol.ts")).href);
+} = await loadSource("apps/desktop/src/workbench-protocol.ts");
 
 function walkTs(dir, files = []) {
   for (const entry of readdirSync(dir)) {

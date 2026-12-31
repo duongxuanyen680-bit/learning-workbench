@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { block } from "./helpers/records.mjs";
-import { chooseMenu, noHorizontalScroll, openUi, sideSettled } from "./helpers/ui-suite.mjs";
+import { activate, chooseMenu, noHorizontalScroll, openUi, sideSettled } from "./helpers/ui-suite.mjs";
 import { until } from "./helpers/wait.mjs";
 
 const { browser, shotDir, openPage, createPage, getBlocks, putBlocks } = await openUi("backlinks-ui");
@@ -18,11 +18,6 @@ async function stamp(page) {
 
 async function stayed(page) {
   assert.equal(await page.evaluate(() => window.__stay), "stay");
-}
-
-async function activate(locator) {
-  await locator.focus();
-  await locator.page().keyboard.press("Enter");
 }
 
 function panelIn(scope) {

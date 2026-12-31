@@ -2,9 +2,13 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { root } from "./repo.mjs";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+/** 打包产物的位置。 */
+export const PACK_ROOT = path.join(root, "dist-pack");
+export const LINUX_DIR = path.join(PACK_ROOT, "workbench-linux-x64");
+export const WIN_DIR = path.join(PACK_ROOT, "workbench-win32-x64");
+export const WIN_ZIP = path.join(PACK_ROOT, "workbench-win32-x64-portable.zip");
 
 export const BUILD_INFO = "BUILD-INFO.json";
 export const CHECKSUMS = "SHA256SUMS.txt";

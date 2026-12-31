@@ -1,26 +1,22 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { cp, mkdtemp, readFile, rm } from "node:fs/promises";
-import { register } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, test } from "node:test";
-import { fileURLToPath, pathToFileURL } from "node:url";
 import { applyLocalMigrations, queryLocalSql } from "../scripts/local-sql.mjs";
 import { startLocalWorker } from "../scripts/local-worker.mjs";
 import { assertError, openApi } from "./helpers/api-suite.mjs";
 import { clock, USER_A, USER_B } from "./helpers/records.mjs";
+import { loadSource, MIGRATIONS_DIR, root } from "../scripts/repo.mjs";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-await register(pathToFileURL(path.join(root, "scripts", "load-ts.mjs")).href, import.meta.url);
-const migrationsDir = path.join(root, "worker", "migrations");
 const SUBJECTS_MIGRATION = "0016_subjects.sql";
 const { send } = await openApi();
 
 const COLOR_KEYS = ["brown", "red", "orange", "yellow", "green", "blue"];
 
 async function domain() {
-  return import("@workbench/domain");
+  return loadSource("@workbench/domain");
 }
 
 async function expectCode(run, code) {
@@ -106,7 +102,7 @@ describe("subject domain", { concurrency: false }, () => {
   });
 
   test("种子先有科目行，悬空行数是 0", async () => {
-    const { buildReviewSeed } = await import("../packages/local-runtime/src/testing/review-seed.ts");
+    const { buildReviewSeed } = await loadSource("packages/local-runtime/src/testing/review-seed.ts");
     const seed = buildReviewSeed();
     assert.deepEqual(seed.subjects, ["subj_seed_1", "subj_seed_2", "subj_seed_3"]);
     const ids = new Set(seed.subjectRows.map((row) => row.id));
@@ -146,7 +142,7 @@ describe("subject migration", { concurrency: false }, () => {
           ('usr_default', 'id_a', '甲', '甲', NULL, NULL, 10),
           ('usr_default', 'id_c', '丙', '丙', NULL, NULL, 20);`,
       );
-      const source = await readFile(path.join(migrationsDir, SUBJECTS_MIGRATION), "utf8");
+      const source = await readFile(path.join(MIGRATIONS_DIR, SUBJECTS_MIGRATION), "utf8");
       const backfill = source.split("-- backfill")[1]?.split("-- end backfill")[0];
       assert.equal(typeof backfill, "string");
       queryLocalSql(persistDir, backfill);
@@ -183,7 +179,7 @@ describe("subject migration", { concurrency: false }, () => {
     const persistDir = await mkdtemp(path.join(tmpdir(), "workbench-subject-dangle-"));
     const olderMigrations = path.join(persistDir, "migrations");
     try {
-      await cp(migrationsDir, olderMigrations, { recursive: true });
+      await cp(MIGRATIONS_DIR, olderMigrations, { recursive: true });
       await rm(path.join(olderMigrations, SUBJECTS_MIGRATION));
       applyLocalMigrations(persistDir, olderMigrations);
       queryLocalSql(

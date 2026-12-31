@@ -2,26 +2,17 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { register } from "node:module";
 import { test } from "node:test";
-import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { realTmpdir } from "../scripts/test-helpers.mjs";
 import { treeSha256 } from "./helpers/files.mjs";
 import { bindKaoyan, BRIDGE_PY, cliInspect, DASHBOARD_SCRIPTS, KAOYAN_REPO, pidAlive, REAL_PYTHON_EXE, seedWithoutPolitics } from "./helpers/kaoyan.mjs";
+import { loadSource } from "../scripts/repo.mjs";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-
-register(pathToFileURL(path.join(root, "scripts", "load-ts.mjs")));
-
-const { KaoyanConfigStore } = await import(pathToFileURL(path.join(root, "apps", "desktop", "src", "kaoyan-config.ts")).href);
-const { KaoyanBridge } = await import(pathToFileURL(path.join(root, "apps", "desktop", "src", "kaoyan-bridge.ts")).href);
-const { KaoyanService, createKaoyanApiHandler } = await import(
-  pathToFileURL(path.join(root, "apps", "desktop", "src", "kaoyan-api.ts")).href
-);
-const { resolvePythonLaunch, invalidatePythonLaunchCache } = await import(
-  pathToFileURL(path.join(root, "apps", "desktop", "src", "kaoyan-process.ts")).href
-);
+const { KaoyanConfigStore } = await loadSource("apps/desktop/src/kaoyan-config.ts");
+const { KaoyanBridge } = await loadSource("apps/desktop/src/kaoyan-bridge.ts");
+const { KaoyanService, createKaoyanApiHandler } = await loadSource("apps/desktop/src/kaoyan-api.ts");
+const { resolvePythonLaunch, invalidatePythonLaunchCache } = await loadSource("apps/desktop/src/kaoyan-process.ts");
 
 async function call(handler, pathname, method = "GET") {
   const response = await handler(new Request("workbench://app" + pathname, { method }));

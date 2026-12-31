@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
+import { root } from "../scripts/repo.mjs";
 
-const root = resolve(import.meta.dirname, "..");
 const script = join(root, "scripts", "check-repo-hygiene.mjs");
 
 function run(...args) {
