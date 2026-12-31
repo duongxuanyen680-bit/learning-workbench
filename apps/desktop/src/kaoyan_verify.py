@@ -69,14 +69,14 @@ def inventory(root):
     files = {}
     def visit(p):
         if p.is_symlink() or p.resolve() != p:
-            raise ValueError("台账内含链接，请改用独立的普通文件")
+            raise ValueError("题库内含链接，改用独立的普通文件")
         if p.is_dir():
             for child in p.iterdir():
                 visit(child)
         elif p.is_file() and p.stat().st_nlink == 1:
             files[str(p.relative_to(root))] = file_hash(p)
         else:
-            raise ValueError("台账内含共享或特殊文件")
+            raise ValueError("题库内含共享或特殊文件")
     if root and root.exists():
         visit(root)
     return files
@@ -89,23 +89,23 @@ def verify_backup(cfg, model, backup_path):
     # An external live store may be rebound inside the recovered copy.
     if any(p and (root.is_relative_to(p) or p.is_relative_to(root))
            for p in [cfg["workspace_dir"], *live.values()]):
-        raise ValueError("请选择与原工作区和各科目录独立的副本")
+        raise ValueError("选择与原题库和各科目录分开存放的题库备份")
     if backup["profile_path"].stat().st_nlink != 1:
-        raise ValueError("副本配置不能与其他文件共享")
+        raise ValueError("题库备份的配置文件不能与其他文件共享")
     def settings(c):
         raw = json_file(c["profile_path"])
         raw.pop("paths", None)
         return raw
     if settings(cfg) != settings(backup):
-        raise ValueError("副本的科目或配置与原工作区不同")
+        raise ValueError("题库备份的科目或配置与原题库不同")
     for key, copy in paths(backup).items():
         if not copy or not live[key] or not copy.is_relative_to(root):
-            raise ValueError(f"{key} 未配置或副本仍引用外部路径，请在副本中重新绑定")
+            raise ValueError(f"{key} 未配置，或题库备份仍指向原路径，先在备份里重新绑定")
         if inventory(live[key]) != inventory(copy):
-            raise ValueError(f"{key} 副本缺失或内容不一致")
+            raise ValueError(f"{key} 备份文件缺失或与原题库不一致")
     recovered, _ = collect_data(backup)
     if recovered["tables"] != model["tables"] or recovered["weekly"] != model["weekly"]:
-        raise ValueError("副本重开后的题库或周练与原库不同")
+        raise ValueError("题库备份读取后的题目或周练与原题库不同")
 
 
 def rows(path):

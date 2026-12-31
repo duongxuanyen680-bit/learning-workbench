@@ -38,7 +38,7 @@ function stale(): Result {
 }
 
 function uncertain(id: string, cli?: CliInvocation): Result {
-  return failure(409, "UNCERTAIN", "结果待核对，已暂停写回。请到设置核对原台账，操作编号 " + id, id, cli);
+  return failure(409, "UNCERTAIN", "结果待核对，已暂停写回。到设置里点「核对原题库」，操作编号 " + id, id, cli);
 }
 
 function bridgeFailure(result: Exclude<KaoyanBridgeResult, Snapshot>): Result {
@@ -87,11 +87,11 @@ export class KaoyanWriteback {
   }
 
   async verify(bridge: KaoyanBridge, config: KaoyanConfig, id: string, backup: string): Promise<Result> {
-    if (!backup.trim()) return failure(400, "BAD_REQUEST", "请选择副本的 profile.json");
+    if (!backup.trim()) return failure(400, "BAD_REQUEST", "选择一份题库备份里的 profile.json");
     const result = await bridge.request("inspect", config, { backup });
     if (result.state !== "ok") return bridgeFailure(result);
     if (id !== this.id(result)) return stale();
-    if (await this.pending()) return failure(409, "PENDING", "有待核对的写回，请先核对原台账");
+    if (await this.pending()) return failure(409, "PENDING", "有待核对的写回，先到设置里核对原题库");
     this.verified = id;
     return { status: 200, body: { ok: true } };
   }
@@ -128,7 +128,7 @@ export class KaoyanWriteback {
     const requestId = op.requestId;
     const pending = await this.pending();
     if (pending) return uncertain(pending.requestId);
-    if (id !== this.verified) return failure(403, "READ_ONLY", "只读，请在设置中核验独立副本");
+    if (id !== this.verified) return failure(403, "READ_ONLY", "当前只读，先到设置里核验题库备份");
     if (op.asOf !== current.inspect.as_of) return failure(409, "DATE_CHANGED", "业务日期已变化，请刷新并重新确认");
     if (action === "weekly-build") body.now ??= current.inspect.as_of;
     const check = { action, body };
@@ -146,7 +146,7 @@ export class KaoyanWriteback {
     if (op.inputHash !== before.inspect.input_hash) {
       if (before.evidence.missing) return failure(409, "RECORD_COUNT", "目标记录数量应为 1，请刷新并重新选择");
       return failure(409, "VERSION_CONFLICT", action === "major-feedback"
-        ? "答案版本已变化或台账已更新，请刷新并重新确认" : "台账已更新，请刷新并重新确认");
+        ? "答案版本已变化或题库已更新，刷新后重新确认" : "题库已更新，刷新后重新确认");
     }
     // 先落盘再启动 CLI。未能完成核对时保留原请求，禁止再次执行。
     const record: Pending = {

@@ -29,7 +29,7 @@ function readLoad(body: Record<string, unknown>): KaoyanLoad {
   if (body.state === "unconfigured") return { kind: "unconfigured" };
   if (body.state === "python-missing") return { kind: "python-missing", message: str(body.message) };
   if (body.state === "error") return { kind: "error", message: str(body.message) };
-  if (body.enabled_subjects === undefined) return { kind: "error", message: "考研数据响应无法识别" };
+  if (body.enabled_subjects === undefined) return { kind: "error", message: "考研题库响应无法识别" };
   return { kind: "ready", model: readKaoyanModel(body) };
 }
 
@@ -37,7 +37,7 @@ export async function fetchKaoyanModel(refresh = false): Promise<KaoyanLoad> {
   try {
     return readLoad(await (refresh ? load("/api/kaoyan/refresh", record, { method: "POST" }) : load("/api/kaoyan/model", record)));
   } catch (error) {
-    return { kind: "error", message: failureMessage(error, "考研数据") };
+    return { kind: "error", message: failureMessage(error, "考研题库") };
   }
 }
 
@@ -50,7 +50,7 @@ export async function refreshKaoyanModelIfChanged(model: KaoyanModel): Promise<K
     const same = binding.id === model.binding.id && binding.writable === model.binding.writable && binding.pending === model.binding.pending;
     return same ? { kind: "unchanged" } : fetchKaoyanModel();
   } catch (error) {
-    return { kind: "error", message: failureMessage(error, "考研数据") };
+    return { kind: "error", message: failureMessage(error, "考研题库") };
   }
 }
 
@@ -142,6 +142,6 @@ export async function postKaoyanAction<A extends KaoyanActionId>(
   }
   return {
     ok: false, status: 0, code: "UNCERTAIN", cli: null,
-    message: "结果待核对，请勿重复提交。请到设置核对原台账，操作编号 " + requestId,
+    message: "结果待核对，不要重复提交。到设置里点「核对原题库」，操作编号 " + requestId,
   };
 }

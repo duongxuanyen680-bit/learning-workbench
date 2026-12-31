@@ -46,7 +46,7 @@ function KaoyanShell({
           <button type="button" className="ghost hit" disabled={data.refreshing} onClick={() => void data.reload(true)}>重试</button>
         </p>
       ) : null}
-      {load === null ? <p role="status" className="study-loading loading">正在读取考研数据</p> : null}
+      {load === null ? <p role="status" className="study-loading loading">正在读取考研题库</p> : null}
       {load !== null && load.kind !== "ready" ? <SetupGuide load={load} onSaved={() => void data.reload()} /> : null}
       {model ? (
         <>

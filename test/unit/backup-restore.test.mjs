@@ -143,10 +143,10 @@ test("混合资料库在原目录断开后可从备份恢复、核对、编辑�
     "报告列出除全文索引内部表以外的全部表");
   assert.deepEqual(dump(restored), before);
   const states = Object.groupBy(record.report.coverage, (entry) => entry.status);
-  assert.ok(states.reference.some((entry) => entry.label === "考研台账"));
+  assert.ok(states.reference.some((entry) => entry.label === "考研题库"));
   assert.ok(states.reference.some((entry) => entry.label === "网页：网页甲"));
   assert.ok(states.unsupported.some((entry) => entry.label === "网页保存的状态"));
-  assert.match(await readFile(path.join(restored, "restore-report.md"), "utf8"), /仅记录路径 \| 考研台账/);
+  assert.match(await readFile(path.join(restored, "restore-report.md"), "utf8"), /仅记录路径 \| 考研题库/);
   // 确认前不得出现会让程序连接原资料的配置。
   assert.equal(existsSync(path.join(restored, "html-registry.json")), false);
   assert.equal(existsSync(path.join(restored, "kaoyan-config.json")), false);

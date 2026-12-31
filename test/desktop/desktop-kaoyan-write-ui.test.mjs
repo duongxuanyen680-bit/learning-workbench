@@ -27,7 +27,7 @@ test("桌面舱 2 写回界面：六类写回成功后按回读 model 刷新、�
     await waitForShell(page);
     assert.equal((await call(page, "/api/kaoyan/status")).body.state, "ready");
 
-    // 11. 只浏览、不点写回：夹具全树 SHA-256 不变；顺带确认设置卡片标题改为受控写回
+    // 11. 只浏览、不点写回：夹具全树 SHA-256 不变；顺带确认设置卡片标题是「考研题库」
     const browseBefore = await treeSha256(fixture.workspace);
     for (const subject of SUBJECTS) {
       await openSkillsTab(page, subject);
@@ -39,7 +39,7 @@ test("桌面舱 2 写回界面：六类写回成功后按回读 model 刷新、�
     }
     await gotoHash(page, "#/settings");
     await page.locator("[data-ky-settings]").waitFor({ timeout: 15000 });
-    assert.equal((await page.locator("[data-ky-settings] h2").innerText()).trim(), "考研数据（受控写回）");
+    assert.equal((await page.locator("[data-ky-settings] h2").innerText()).trim(), "考研题库");
     assert.deepEqual(await treeSha256(fixture.workspace), browseBefore, "只浏览不应改动夹具");
 
     // 预览不会更改配置。重新确认路径后仍需核验副本。
@@ -57,7 +57,7 @@ test("桌面舱 2 写回界面：六类写回成功后按回读 model 刷新、�
     assert.ok((await settings.locator("[data-ky-config]").innerText()).includes(previous.binding.paths.vocab));
     assert.equal((await modelOf(page)).binding.id, previous.binding.id);
     await settings.getByRole("button", { name: "确认路径并保存" }).click();
-    await settings.getByText("已保存配置", { exact: true }).waitFor({ timeout: 15000 });
+    await settings.getByText("已保存配置，当前只读。", { exact: true }).waitFor({ timeout: 15000 });
     const saved = await modelOf(page);
     assert.notEqual(saved.binding.id, previous.binding.id);
     assert.equal(saved.binding.writable, false);
@@ -69,7 +69,7 @@ test("桌面舱 2 写回界面：六类写回成功后按回读 model 刷新、�
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [file] });
     }, path.join(backup, "profile.json"));
     await page.locator("[data-ky-verify]").click();
-    await page.getByText("副本已核验，本次连接可写回", { exact: true }).waitFor({ timeout: 15000 });
+    await page.getByText("题库备份已核验，本次连接可写回评分（会改动原题库）。", { exact: true }).waitFor({ timeout: 15000 });
 
     // 1. vocab 抽屉点「模糊」
     const vocabCsv = path.join(fixture.workspace, "data", "vocab", "vocab.csv");

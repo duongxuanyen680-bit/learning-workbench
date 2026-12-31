@@ -3,28 +3,28 @@ import { useEffect, useState } from "react";
 import { Icon } from "../ui/icon";
 
 const connections: Record<KaoyanConnection, string> = {
-  connected: "考研题库已连接。现在可以只读浏览。",
-  existing: "已保留当前考研连接。",
-  "missing-profile": "没找到个人题库。可以让 Agent 帮你准备，或手动选择已有题库。",
-  "missing-skills": "已有题库，还缺 kaoyan-skills。请让 Agent 帮你准备，或手动选择脚本目录。",
-  "python-missing": "请安装 Python 3.10 或更高版本，或手动选择解释器。",
-  ambiguous: "发现多份题库或脚本，未自动选择。请展开「手动配置」指定一份。",
-  invalid: "考研路径或内容无法核实。请展开「手动配置」检查原来的连接。",
-  pending: "有待核对或恢复的考研数据，请先在设置中处理。",
-  cancelled: "已跳过考研连接，笔记和文件库可以照常使用。",
-  failed: "考研配置未完成。请检查目录权限后重试。",
+  connected: "考研题库已连接，目前只读浏览。",
+  existing: "已保留当前考研题库连接。",
+  "missing-profile": "没找到考研题库。可以让 AI 助手帮你准备，或在下方「手动配置」里选择。",
+  "missing-skills": "找到题库，还缺考研脚本目录（kaoyan-skills）。可以让 AI 助手准备，或在「手动配置」里选择。",
+  "python-missing": "没找到 Python 3.10 或更高版本。安装后重试，或在「手动配置」里指定路径。",
+  ambiguous: "找到多份题库或脚本，未自动选择。在「手动配置」里指定一份。",
+  invalid: "题库路径或文件无法验证。在「手动配置」里检查原路径。",
+  pending: "考研题库有待核对的写回或待确认的恢复项，先到设置里处理。",
+  cancelled: "已跳过考研题库连接，笔记和文件库照常使用。",
+  failed: "考研题库没能连接，检查文件夹权限后重试。",
 };
 
 function SetupResult({ report }: { report: SetupReport }) {
   const linked = report.kaoyan === "connected" || report.kaoyan === "existing";
   return (
     <div className="setup-result" role="status" data-setup-result>
-      <p><Icon id="tick" />资料库可用，保存位置未变</p>
+      <p><Icon id="tick" />资料库正常，保存位置未变</p>
       <p><Icon id={report.backup === "ready" ? "tick" : "uncertain"} />
-        {report.backup === "ready" ? "已有可用备份" + (report.sameVolume ? "，建议另存一份到其他硬盘" : "") : report.backup === "busy" ? "备份或恢复正在进行" : "请在「备份与恢复」检查备份位置"}
+        {report.backup === "ready" ? "已有可用备份" + (report.sameVolume ? "，但与资料库在同一分区，建议改到其他硬盘" : "") : report.backup === "busy" ? "备份或恢复正在进行" : "备份需要检查，到「备份与恢复」查看"}
       </p>
       <p><Icon id={report.mirror === "ready" ? "tick" : "uncertain"} />
-        {report.mirror === "ready" ? "笔记镜像正常" : report.mirror === "pending" ? "笔记镜像正在更新" : "请在「数据目录」检查镜像，原文件已保留"}
+        {report.mirror === "ready" ? "笔记镜像正常" : report.mirror === "pending" ? "笔记镜像正在更新" : "笔记镜像需要检查，到「数据目录」查看，原文件已保留"}
       </p>
       <p><Icon id={linked ? "tick" : "uncertain"} /><span>{connections[report.kaoyan]} {linked && <a href="#/today">查看今天</a>}</span></p>
     </div>
@@ -42,7 +42,7 @@ export function QuickSetup({ bridge }: { bridge: DesktopBridge }) {
     let alive = true;
     bridge.agentAccess("status").then((value) => {
       if (alive) setAgent(value);
-    }, () => { if (alive) setFailed("未能读取 Agent 状态，请重试。"); });
+    }, () => { if (alive) setFailed("没能读取 AI 助手连接状态，重新打开设置页再试。"); });
     const unsubscribe = bridge.onSetupChange((value) => {
       setReport(value);
       setFailed("");
@@ -65,7 +65,7 @@ export function QuickSetup({ bridge }: { bridge: DesktopBridge }) {
         setFailed(value.error ?? "");
       }
     } catch {
-      setFailed("操作未完成，请检查当前资料库后重试。");
+      setFailed("操作没完成，检查当前资料库后重试。");
     } finally {
       setBusy(false);
     }
@@ -76,7 +76,7 @@ export function QuickSetup({ bridge }: { bridge: DesktopBridge }) {
       <div className="setup-intro">
         <div>
           <h2>快速设置</h2>
-          <p className="note">检查本地备份和笔记镜像，自动查找考研题库。保留已有设置。</p>
+          <p className="note">检查备份、笔记镜像和考研题库。没有备份会先建一份，不改已有设置。</p>
         </div>
         <button type="button" className="primary hit" disabled={busy} onClick={() => void run("setup")}>
           {busy ? "处理中…" : "一键配置"}
@@ -85,18 +85,25 @@ export function QuickSetup({ bridge }: { bridge: DesktopBridge }) {
       {report && <SetupResult report={report} />}
       <button type="button" className="agent-toggle" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
         <Icon id="sliders" size={18} />
-        <span>连接 Agent</span>
-        <span className="note">{agent?.enabled ? "MCP 已启用" : "让 AI 帮我配置"}</span>
+        <span>连接 AI 助手</span>
+        <span className="note">{agent?.enabled ? "MCP 已开启" : "让 AI 帮你配置"}</span>
         <Icon id="right" />
       </button>
       {expanded && (
         <div className="agent-options">
-          <p className="note">仅授权当前资料库。Agent 可建议题库路径，检查备份、题量和诊断码。运行脚本前需要你确认。MCP 不提供笔记或题目正文。</p>
+          <p className="note">让这台电脑上的 AI 软件（如 Codex）通过 MCP 帮你配置工作台，只对当前资料库有效。</p>
+          <p className="note">AI 能运行一键配置，查看备份、镜像、题库的状态和题量。MCP 不提供笔记和题目正文。连接题库前会弹窗让你确认。</p>
           <div className="ky-settings-actions">
             <button type="button" className="ghost hit" disabled={busy} onClick={() => void run("codex")}>一键接入 Codex</button>
-            <button type="button" className="ghost hit" disabled={busy} onClick={() => void run("copy")}>启用并复制 MCP 配置</button>
+            <button type="button" className="ghost hit" disabled={busy} onClick={() => void run("copy")}>开启并复制 MCP 配置</button>
           </div>
-          <p className="ky-path">接入 Codex 会更新本机 config.toml。其他客户端可粘贴 MCP 配置。使用时请保持工作台打开。</p>
+          <p className="note">接入 Codex（会修改它的配置文件 config.toml）：</p>
+          <ol className="note">
+            <li>点「一键接入 Codex」开启 MCP。</li>
+            <li>点下方出现的「复制配置指令」。</li>
+            <li>重启 Codex，把指令粘贴发给它。使用期间保持工作台打开。</li>
+          </ol>
+          <p className="note">其他 AI 软件：点「开启并复制 MCP 配置」，粘贴到它的 MCP 设置里。</p>
           {agent?.enabled && (
             <div className="ky-settings-actions">
               <button type="button" className="ghost hit" disabled={busy} onClick={() => void run("prompt")}>复制配置指令</button>

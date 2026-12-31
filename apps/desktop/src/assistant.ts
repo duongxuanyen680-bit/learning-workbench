@@ -54,11 +54,11 @@ export function createAssistant(userData: string, dist: string, host: Host) {
   async function run(name: ToolName, fromAgent: boolean, paths?: SuggestedPaths): Promise<ToolResult> {
     const active = host.current();
     const valid = () => active && active.runtime === host.current()?.runtime && (!fromAgent || channel.enabled);
-    const changed = { error: "当前资料库或授权已变更，请重新检查。" };
+    const changed = { error: "当前资料库或连接状态已变化，重新检查后再试。" };
     if (!active || !valid()) return changed;
     const { runtime, dataDir } = active;
     const setup = name === "workbench_setup";
-    if (setup && settingUp) return { error: "正在配置，请稍后检查状态。" };
+    if (setup && settingUp) return { error: "正在配置中，稍后再试。" };
     if (setup) settingUp = true;
     try {
       const result = await host.enqueue(async (): Promise<ToolResult> => {
@@ -72,7 +72,7 @@ export function createAssistant(userData: string, dist: string, host: Host) {
         }
         if (name === "workbench_study_summary") {
           const state = await kaoyan.status();
-          if (state.state !== "ready") return { error: "考研数据尚不可用，请检查工作台设置。" };
+          if (state.state !== "ready") return { error: "考研题库尚未连接或无法读取，先在设置里检查。" };
           const { as_of, enabled_subjects, counts, weekly_sheets } = state.inspect;
           return { as_of, enabled_subjects, counts, weekly_sheets };
         }
@@ -87,9 +87,9 @@ export function createAssistant(userData: string, dist: string, host: Host) {
           if (!win || win.isDestroyed()) return false;
           const choice = await dialog.showMessageBox(win, {
             type: "question", title: "连接考研题库",
-            message: (fromAgent ? "Agent 请求连接" : "找到") + "以下考研题库，信任并连接吗？",
-            detail: "题库\n" + config.profilePath + "\n\n脚本目录\n" + config.skillsRoot +
-              "\n\n工作台会用本机 Python 运行这里的脚本。请确认来源可信。连接后只读，评分写回仍需单独核验。",
+            message: (fromAgent ? "AI 助手请求连接" : "找到") + "以下考研题库，信任并连接吗？",
+            detail: "题库配置（profile.json）\n" + config.profilePath + "\n\n脚本目录（kaoyan-skills）\n" + config.skillsRoot +
+              "\n\n连接后，工作台会用本机 Python 运行这里的脚本，确认来源可信再连接。默认只读；以后要写回评分，还需核验一份题库备份。",
             buttons: ["信任并连接", "暂不连接"], defaultId: 1, cancelId: 1,
           });
           return choice.response === 0 && !!valid();
@@ -109,7 +109,7 @@ export function createAssistant(userData: string, dist: string, host: Host) {
       }
       return result;
     } catch {
-      return { error: "工作台未完成检查，请核对资料库和备份位置后重试。" };
+      return { error: "检查未完成，确认资料库和备份位置正常后重试。" };
     } finally {
       if (setup) settingUp = false;
     }
@@ -120,19 +120,19 @@ export function createAssistant(userData: string, dist: string, host: Host) {
     if (action === "status") return state();
     if (action === "prompt") {
       await clipboard.writeText(prompt);
-      return state("已复制。把这段话发给连接了工作台的 Agent。");
+      return state("已复制配置指令。把它发给已接入工作台的 AI 助手。");
     }
     if (action === "disable") {
       try {
         await channel.disable();
       } catch {
-        return state(undefined, "本次连接已断开，但授权文件未能删除。请检查目录权限并重试。");
+        return state(undefined, "连接已断开，但本地授权文件没能删除。检查文件夹权限后重试。");
       }
       try {
         await updateCodex(codexFile, command, true);
-        return state("已关闭 MCP。其他客户端中手动粘贴的配置可自行移除。");
+        return state("已关闭 MCP。如果曾把配置粘贴到其他软件，需要自己删除。");
       } catch {
-        return state("已关闭 MCP。请在 Codex 中手动移除 learning_workbench。");
+        return state("已关闭 MCP，但没能自动改写 Codex 配置。打开 config.toml 手动删掉 learning_workbench。");
       }
     }
     if (action !== "codex" && action !== "copy") return state(undefined, "未知操作");
@@ -141,15 +141,15 @@ export function createAssistant(userData: string, dist: string, host: Host) {
       await channel.enable();
       if (action === "copy") {
         await clipboard.writeText(JSON.stringify({ mcpServers: { learning_workbench: command } }, null, 2));
-        return state("已复制本机 MCP 配置。请添加到客户端，保留已有的其他服务。");
+        return state("已开启并复制本机 MCP 配置。粘贴到其他 AI 软件的 MCP 设置里，保留原有项即可。");
       }
       await updateCodex(codexFile, command);
-      return state("已写入 Codex 配置。点击「复制配置指令」，重启 Codex 后粘贴发送。");
+      return state("已写入 Codex 的配置文件，接着做第 2 步。");
     } catch {
       if (!enabled && channel.enabled) await channel.disable();
       return state(undefined, action === "codex"
-        ? "未能连接 Codex，请检查 config.toml 的格式、写入权限或同名服务，也可以复制 MCP 配置。"
-        : "未能启用 MCP，请检查资料库权限和剪贴板。");
+        ? "没能写入 Codex 配置。检查 config.toml 是否格式有误、只读，或已有自定义的 learning_workbench 项，也可以改用「开启并复制 MCP 配置」。"
+        : "没能开启 MCP。检查当前资料库权限和剪贴板后重试。");
     }
   }
 

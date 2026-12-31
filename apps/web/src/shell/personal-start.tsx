@@ -22,9 +22,9 @@ export function PersonalStart() {
   const routes: [ShellPage["id"] & IconId, string, string][] = [
     ["files", "文件库", "上传文件或阅读 PDF"],
     ["html", "网页展台", "打开本地 HTML 资料"],
-    ["today", "连接考研数据", "连接后，直接从今天的复习任务开始"],
+    ["today", "连接考研题库", "连接后，直接从今天的复习任务开始"],
   ];
-  if (desktopBridge()) routes.push(["settings", "快速设置", "一键检查备份和题库，或连接 Agent"]);
+  if (desktopBridge()) routes.push(["settings", "快速设置", "一键检查备份和题库，或连接 AI 助手"]);
 
   return (
     <div className="sheet personal-start">

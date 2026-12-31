@@ -35,7 +35,7 @@ function KaoyanConfigForm({ onSaved }: { onSaved: () => void }) {
     );
   }, [bridge]);
 
-  if (!bridge) return <p role="alert">当前环境不能选择考研目录</p>;
+  if (!bridge) return <p role="alert">浏览器里不能选择本机目录，请在桌面应用中设置。</p>;
 
   async function pick(kind: "profile" | "root" | "python") {
     if (!bridge) return;
@@ -81,7 +81,7 @@ function KaoyanConfigForm({ onSaved }: { onSaved: () => void }) {
       setPythonPath(result.config.pythonPath ?? "");
       onSaved();
     } catch {
-      setMessage("没能保存考研配置");
+      setMessage("没能保存考研题库配置，检查目录权限后重试。");
     } finally {
       setBusy(false);
     }
@@ -89,6 +89,7 @@ function KaoyanConfigForm({ onSaved }: { onSaved: () => void }) {
 
   return (
     <div className="ky-config" data-ky-config>
+      <p className="note">分别选个人题库配置文件（profile.json）和考研脚本目录（kaoyan-skills），Python 留空会自动找。</p>
       <div className="ky-config-row">
         <button type="button" className="ghost hit" disabled={busy} onClick={() => void pick("profile")}>
           选择 profile.json
@@ -110,7 +111,7 @@ function KaoyanConfigForm({ onSaved }: { onSaved: () => void }) {
           className="ky-config-input"
           disabled={busy}
           aria-label="自定义 Python 路径"
-          placeholder="留空自动探测 Python 3.10+"
+          placeholder="留空则自动找 Python 3.10 或更高版本"
           value={pythonPath}
           onChange={(event) => {
             setMessage(null);
@@ -132,7 +133,7 @@ function KaoyanConfigForm({ onSaved }: { onSaved: () => void }) {
       </div>
       {candidate ? (
         <div role="status">
-          <p className="note">请核对将要连接的路径。确认后先以只读方式打开。</p>
+          <p className="note">核对下面要连接的科目路径。确认后先只读打开，不会改文件。</p>
           {Object.entries(candidate).map(([key, path]) => (
             <p className="ky-path" key={key}>{SUBJECTS[key] ?? key}　{path || "未配置"}</p>
           ))}
@@ -155,10 +156,10 @@ function KaoyanConfigForm({ onSaved }: { onSaved: () => void }) {
 
 export function SetupGuide({ load, onSaved }: { load: Exclude<KaoyanLoad, { kind: "ready" }>; onSaved: () => void }) {
   const title =
-    load.kind === "unconfigured" ? "还没有连接考研数据" : load.kind === "python-missing" ? "没有找到 Python" : "没能读取考研数据";
+    load.kind === "unconfigured" ? "尚未连接考研题库" : load.kind === "python-missing" ? "没找到 Python" : "没能读取考研题库";
   const detail =
     load.kind === "unconfigured"
-      ? "连接后即可查看今天的计划和复习任务。首次连接为只读。"
+      ? "连接考研题库后，这里会显示今天的复习任务。连接后默认只读，不会改动原题库。"
       : load.message;
   const bridge = desktopBridge();
   return (
@@ -200,7 +201,7 @@ export function KaoyanSettingsCard() {
   async function refresh() {
     setFailed(null);
     const next = await fetchKaoyanModel(true);
-    setNotice(next.kind === "ready" ? "已刷新" : "刷新失败");
+    setNotice(next.kind === "ready" ? "题库数据已刷新。" : "刷新失败，检查题库路径或 Python 后重试。");
     await read();
   }
 
@@ -209,10 +210,10 @@ export function KaoyanSettingsCard() {
     setFailed(null);
     try {
       await bridge.clearKaoyanConfig();
-      setNotice("已清除配置");
+      setNotice("已断开考研题库连接，原题库未改动。");
       await read();
     } catch {
-      setFailed("没能清除考研配置");
+      setFailed("没能断开连接，检查资料库权限后重试。");
     }
   }
 
@@ -227,10 +228,10 @@ export function KaoyanSettingsCard() {
       if (picked?.status === "cancelled") return;
       const error = await checkKaoyanWorkspace(binding, picked?.path);
       if (error) setFailed(error);
-      else setNotice(binding.pending ? "在原台账中查到这笔操作，未重复写入" : "副本已核验，本次连接可写回");
+      else setNotice(binding.pending ? "原题库已记录这笔操作，无需重复提交。" : "题库备份已核验，本次连接可写回评分（会改动原题库）。");
       await read();
     } catch {
-      setFailed("核对失败，请检查原台账与独立副本");
+      setFailed("核对失败，检查原题库和题库备份是否完整后重试。");
     } finally {
       setChecking(false);
     }
@@ -240,14 +241,14 @@ export function KaoyanSettingsCard() {
     status === null
       ? "正在读取"
       : status.state === "ready"
-        ? "已连接 " + status.inspect.workspace + "，基准日 " + status.inspect.as_of
+        ? "已连接 " + status.inspect.workspace + "，统计日期 " + status.inspect.as_of
         : status.state === "unconfigured"
-          ? "尚未连接。只用笔记和文件库可以跳过。"
+          ? "尚未连接考研题库。只记笔记、看 PDF 可以跳过。"
           : status.message;
 
   return (
     <div className="card ky-settings" data-ky-settings>
-      <h2>考研数据（受控写回）</h2>
+      <h2>考研题库</h2>
       <p className="note" role={status === null ? "status" : undefined} data-ky-settings-status>
         {summary}
       </p>
@@ -256,21 +257,21 @@ export function KaoyanSettingsCard() {
           <details className="settings-more">
             <summary>查看连接详情</summary>
             <p className="ky-path">Python {status.binding.pythonVersion}　{status.binding.python}</p>
-            <p className="note">看板版本 {status.binding.builderVersion}，考试日期 {status.binding.examDate || "未设置"}</p>
+            <p className="note">题库看板版本 {status.binding.builderVersion}，考试日期 {status.binding.examDate || "未设置"}</p>
             {Object.entries(status.binding.paths).map(([subject, path]) => (
               <p className="ky-path" key={subject}>
                 {SUBJECTS[subject] ?? subject}　{path || "未配置"}
-                {status.binding.scripts[subject] ? " （脚本 " + status.binding.scripts[subject].slice(0, 8) + "）" : ""}
+                {status.binding.scripts[subject] ? " （脚本校验码 " + status.binding.scripts[subject].slice(0, 8) + "）" : ""}
               </p>
             ))}
           </details>
-          {status.binding.writable ? <p className="note">已核验独立副本，本次连接可写回</p> : (
+          {status.binding.writable ? <p className="note">已核验题库备份，本次连接可写回评分（会改动原题库，重连或重启后需重新核验）。</p> : (
             <>
               <p className="ky-path">{status.binding.pending
-                ? "结果待核对，已暂停写回。操作编号 " + status.binding.pending
-                : "当前只读。如需评分，请先核对连接详情并验证独立副本。"}</p>
+                ? "上次写回结果待核对，已暂停写回。操作编号 " + status.binding.pending
+                : "当前只读。评分会直接改动原题库，要先选一份另存的题库备份来核验（工作台的备份不含题库）。"}</p>
               <button type="button" className="ghost hit" disabled={checking} data-ky-verify onClick={() => void check()}>
-                {checking ? "正在核对" : status.binding.pending ? "核对原台账" : "选择并核验独立副本"}
+                {checking ? "正在核对" : status.binding.pending ? "核对原题库" : "选择并核验题库备份"}
               </button>
             </>
           )}
@@ -284,16 +285,16 @@ export function KaoyanSettingsCard() {
           key={status?.state}
           onSaved={() => {
             setFailed(null);
-            setNotice("已保存配置");
+            setNotice("已保存配置，当前只读。");
             void read();
           }}
         />
         <div className="ky-settings-actions">
           <button type="button" className="ghost hit" onClick={() => void refresh()}>
-            刷新
+            刷新题库
           </button>
           <button type="button" className="ghost hit" onClick={() => void clear()}>
-            清除配置
+            断开连接
           </button>
         </div>
       </details>

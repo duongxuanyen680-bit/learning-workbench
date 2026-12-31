@@ -36,7 +36,7 @@ export function parseSuggestion(name: unknown, args: unknown): SuggestedPaths | 
 interface WorkspaceScope { dataDir: string; workspaceId: string }
 interface Grant extends WorkspaceScope { endpoint: string; secret: string }
 
-const offline = "请打开学习工作台，在「设置 → 连接 Agent」中为当前资料库启用 MCP。";
+const offline = "请打开学习工作台，在「设置 → 连接 AI 助手」中为当前资料库开启 MCP。";
 const failed = { error: "操作未完成，请在工作台中查看当前资料库和配置状态。" };
 
 // Windows 使用命名管道，Linux 使用抽象 Unix 套接字，均不监听网络端口。

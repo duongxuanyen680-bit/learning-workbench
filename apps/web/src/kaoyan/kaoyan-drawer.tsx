@@ -190,7 +190,7 @@ function DrawerContent({ entry, onClose, write, guided, onBusy, busy,
         {!stemOnly && !hasAnswer ? <p className="note">这一条没有正文。</p> : null}
       </div>
       {focused && write && !write.model.binding.writable ? (
-        <p className="note">考研台账只读，暂时不能评分。请到<a href="#/settings">设置</a>核对。</p>
+        <p className="note">考研题库目前只读，暂时不能评分。到<a href="#/settings">设置</a>查看怎么处理。</p>
       ) : null}
       {write ? (
         <WritebackPanel write={write} guided={guided} hidden={guided && hasAnswer && !answerShown}
