@@ -5,7 +5,7 @@ import { useState, useEffect } from "react";
 import { loadAllTrash, restoreTrashBlock, restorePage, purgeTrashBlock, purgePage } from "../api/trash";
 import { ApiError } from "../api/http";
 import { pageLabel, deletedClock, remainingDays } from "./page-tree";
-import { Dialog, DialogCancel } from "../ui/dialog";
+import { ConfirmDialog } from "../ui/dialog";
 
 type TrashEntry = {
   kind: "page" | "block";
@@ -138,38 +138,12 @@ export function TrashView() {
         </table>
       ) : null}
       {pending ? (
-        <ConfirmPurge
-          label={pageLabel(pending.title)}
-          withPages={pending.kind === "page"}
-          onCancel={() => setPending(null)}
-          onConfirm={() => void onPurge(pending.id)}
-        />
+        <ConfirmDialog title="彻底删除" action="彻底删除" danger onClose={() => setPending(null)} onConfirm={() => void onPurge(pending.id)}>
+          <p>
+            彻底删除「{pageLabel(pending.title)}」后不能恢复。{pending.kind === "page" ? "下面的页面会一起删掉。" : null}
+          </p>
+        </ConfirmDialog>
       ) : null}
     </div>
-  );
-}
-
-function ConfirmPurge({
-  label,
-  withPages,
-  onCancel,
-  onConfirm,
-}: {
-  label: string;
-  withPages: boolean;
-  onCancel: () => void;
-  onConfirm: () => void;
-}) {
-  return (
-    <Dialog aria-labelledby="purge-title" onDismiss={onCancel}>
-      <h2 id="purge-title">彻底删除</h2>
-      <p>彻底删除「{label}」后不能恢复。{withPages ? "下面的页面会一起删掉。" : null}</p>
-      <div className="dialog-actions">
-        <DialogCancel />
-        <button type="button" className="ghost danger" onClick={onConfirm}>
-          彻底删除
-        </button>
-      </div>
-    </Dialog>
   );
 }

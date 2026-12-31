@@ -65,3 +65,34 @@ export function Modal({ title, onClose, children }: { title: string; onClose: ()
     </Dialog>
   );
 }
+
+/** 让用户确认一个动作。children 说明会发生什么；不可撤销的动作传 danger。 */
+export function ConfirmDialog({
+  title,
+  action,
+  danger = false,
+  busy = false,
+  onClose,
+  onConfirm,
+  children,
+}: {
+  title: string;
+  action: string;
+  danger?: boolean;
+  busy?: boolean;
+  onClose: () => void;
+  onConfirm: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <Modal title={title} onClose={onClose}>
+      {children}
+      <div className="dialog-actions">
+        <DialogCancel />
+        <button type="button" className={danger ? "ghost danger" : "ghost"} disabled={busy} onClick={onConfirm}>
+          {action}
+        </button>
+      </div>
+    </Modal>
+  );
+}

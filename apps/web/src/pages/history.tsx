@@ -6,7 +6,7 @@ import { createSnapshot, listSnapshots, loadSnapshot, restoreSnapshot } from "..
 import type { PageBlock, SnapshotDetail, SnapshotHead } from "@workbench/domain";
 import { PageIcon, pageIconLabel } from "./page-icon";
 import { pageLabel, taipeiMinute } from "./page-tree";
-import { DialogCancel, Modal } from "../ui/dialog";
+import { ConfirmDialog, Modal } from "../ui/dialog";
 
 function sourceLabel(source: SnapshotHead["source"]): string {
   switch (source) {
@@ -281,7 +281,7 @@ function HistoryDialog({
       ) : null}
       {preview ? <VersionPreview detail={preview} /> : null}
       {confirm ? (
-        <Modal title="恢复这一版" onClose={() => setConfirm(null)}>
+        <ConfirmDialog title="恢复这一版" action="恢复" busy={busy} onClose={() => setConfirm(null)} onConfirm={() => void restore(confirm)}>
           {confirm.title === null ? (
             <p>这一版没有留下标题和图标，恢复只会替换正文。</p>
           ) : (
@@ -294,13 +294,7 @@ function HistoryDialog({
               <p>恢复会用这一版替换现在的标题、图标和正文</p>
             </>
           )}
-          <div className="dialog-actions">
-            <DialogCancel />
-            <button type="button" className="ghost" disabled={busy} onClick={() => void restore(confirm)}>
-              恢复
-            </button>
-          </div>
-        </Modal>
+        </ConfirmDialog>
       ) : null}
     </Modal>
   );

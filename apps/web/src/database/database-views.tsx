@@ -259,7 +259,6 @@ export function RecordViews({
   rows: readonly DatabaseQueryRow[];
   onCommit: (row: DatabaseQueryRow, property: DatabaseProperty, value: unknown) => Promise<void>;
   onEditGroup: (row: DatabaseQueryRow, property: DatabaseProperty) => void;
-  onPatch: (patch: Partial<ViewConfig>) => void;
 }) {
   const { sensors, takeAim } = useCardSensors();
   const [live, setLive] = useState("");

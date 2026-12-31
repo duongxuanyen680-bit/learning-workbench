@@ -6,7 +6,7 @@ import { ApiError } from "../api/http";
 import { filesFileId } from "../platform/nav";
 import { editedLabel } from "../pages/page-tree";
 import { UploadJobList, fileKindLabel, filesFromTransfer, formatBytes, useUploadQueue } from "./uploads";
-import { Dialog, DialogCancel } from "../ui/dialog";
+import { ConfirmDialog } from "../ui/dialog";
 
 export function FilesPage({ hash }: { hash: string }) {
   const currentId = filesFileId(hash);
@@ -193,23 +193,10 @@ export function FilesPage({ hash }: { hash: string }) {
         </table>
       ) : null}
       {pending ? (
-        <ConfirmDelete name={pending.name} onCancel={() => setPending(null)} onConfirm={() => void onDelete(pending)} />
+        <ConfirmDialog title="删除文件" action="删除" danger onClose={() => setPending(null)} onConfirm={() => void onDelete(pending)}>
+          <p>删除「{pending.name}」后，资料库里不再显示。正在使用的文件会保留。</p>
+        </ConfirmDialog>
       ) : null}
     </div>
-  );
-}
-
-function ConfirmDelete({ name, onCancel, onConfirm }: { name: string; onCancel: () => void; onConfirm: () => void }) {
-  return (
-    <Dialog aria-labelledby="delete-file-title" onDismiss={onCancel}>
-      <h2 id="delete-file-title">删除文件</h2>
-      <p>删除「{name}」后，资料库里不再显示。正在使用的文件会保留。</p>
-      <div className="dialog-actions">
-        <DialogCancel className="ghost hit" />
-        <button type="button" className="ghost hit danger" onClick={onConfirm}>
-          删除
-        </button>
-      </div>
-    </Dialog>
   );
 }
