@@ -2,7 +2,7 @@
 //!
 //! 窗口只能在主线程上操作，其他线程通过 `Ui` 把要做的事送过来。
 
-use crate::address::{ENTRY, LOCAL_HTML, ORIGIN, RECOVERY_ENTRY, SHARED_ORIGIN, STAND, WORKBENCH, in_workbench, stand_id};
+use crate::address::{ENTRY, LOCAL_HTML, ORIGIN, RECOVERY_ENTRY, SHARED_ORIGIN, STAND, WORKBENCH, blob_owner, in_workbench, stand_id};
 use crate::protocol::{self, Workers};
 use parking_lot::Mutex;
 use std::collections::HashMap;
@@ -16,7 +16,7 @@ use tao::window::{Fullscreen, Theme, Window, WindowBuilder, WindowId};
 use workbench_core::http::{Request, Response};
 use workbench_core::js::{Value, to_json};
 use workbench_desktop::assistant::Question;
-use workbench_desktop::editor::{EditorPage, PageId};
+use workbench_desktop::editor::{EditorPage, PageId, Silence};
 use workbench_desktop::window_state::{Position, WindowState, WorkArea};
 use wry::{NewWindowResponse, PageLoadEvent, WebContext, WebView, WebViewBuilder};
 
@@ -198,6 +198,34 @@ impl Ui {
         answer == rfd::MessageDialogResult::Custom(question.accept.into())
     }
 
+    /// 页面卡住或崩溃时问用户怎么办。关掉提示算继续等。
+    pub fn page_silent(&self) -> Silence {
+        const WAIT: &str = "继续等待";
+        const RELOAD: &str = "重新加载";
+        const LEAVE: &str = "退出";
+        let dialog = self.ask(|shell| {
+            let dialog = rfd::MessageDialog::new();
+            shell.shown().map_or_else(|| dialog.clone(), |open| dialog.clone().set_parent(&open.window))
+        });
+        // Linux 把关闭当作第三个按钮，Windows 另有答复。
+        let (first, second, third) = if cfg!(windows) { (WAIT, RELOAD, LEAVE) } else { (RELOAD, LEAVE, WAIT) };
+        let answer = dialog
+            .unwrap_or_default()
+            .set_level(rfd::MessageLevel::Warning)
+            .set_title("学习工作台")
+            .set_description("工作台长时间没有响应\n\n重新加载或退出可能丢失尚未保存的输入。已保存的数据可在重新打开后查看。")
+            .set_buttons(rfd::MessageButtons::YesNoCancelCustom(first.into(), second.into(), third.into()))
+            .show();
+        match answer {
+            rfd::MessageDialogResult::Custom(choice) if choice == RELOAD => {
+                self.reload();
+                Silence::Reload
+            }
+            rfd::MessageDialogResult::Custom(choice) if choice == LEAVE => Silence::Leave,
+            _ => Silence::Wait,
+        }
+    }
+
     /// 收尾完成，结束事件循环。
     pub fn exit(&self) {
         self.run(|shell, _| shell.exiting = true);
@@ -219,6 +247,9 @@ impl EditorPage for EditorLink {
     }
     fn resume(&self, page: PageId) {
         self.0.emit(page, "resume", "null".into());
+    }
+    fn silent(&self, _: PageId) -> Silence {
+        self.0.page_silent()
     }
 }
 
@@ -259,8 +290,10 @@ fn stand_script() -> String {
     include_str!("stand.js").replace("__IS_STAND__", &check)
 }
 
-/// 窗口只能停在工作台自己的页面。Linux 上子框的跳转也会问到这里，所以放行已登记的展台网页。
+/// 窗口只能停在工作台自己的页面。Linux 上子框的跳转和页面内文件的下载也会问到这里，
+/// 所以放行已登记的展台网页和它们生成的文件。
 fn may_navigate(host: &dyn Host, url: &str) -> bool {
+    let url = if cfg!(windows) { url } else { blob_owner(url).unwrap_or(url) };
     in_workbench(url, ORIGIN).is_some()
         || in_workbench(url, SHARED_ORIGIN).is_some()
         || (cfg!(not(windows)) && (url == "about:blank" || stand_id(url).is_some_and(|id| host.has_stand(id))))
@@ -359,6 +392,7 @@ impl Shell {
             .with_background_color(background)
             .with_initialization_script_for_main_only(script(include_str!("bridge.js"), self.calls, &token), true)
             .with_initialization_script_for_main_only(stand_script(), false)
+            .with_initialization_script_for_main_only(include_str!("menu.js"), false)
             .with_navigation_handler({
                 let host = Arc::clone(&self.host);
                 move |url| may_navigate(&*host, &url)
@@ -391,7 +425,11 @@ impl Shell {
                 protocol::local_html(&host, &workers, request, responder);
             });
         }
+        #[cfg(not(windows))]
+        let builder = builder.with_initialization_script_for_main_only(include_str!("downloads.js"), false);
         let view = attach(builder, &window)?;
+        #[cfg(target_os = "linux")]
+        forget_on_crash(&view, Arc::clone(&self.host), page);
         self.ui.tokens.lock().insert(token.clone(), page);
         Ok(Open { view, window, page, token, entry, zoom: 1.0, bounds: None })
     }
@@ -428,11 +466,19 @@ fn attach(builder: WebViewBuilder, window: &Window) -> Result<WebView, Box<dyn s
     Ok(builder.build_gtk(window.default_vbox().ok_or("窗口没有容器")?)?)
 }
 
+/// 页面进程没了就不再等它保存，这样窗口还能关掉。Windows 上的同类通知要用 `unsafe`，改由保存前的问询发现。
+#[cfg(target_os = "linux")]
+fn forget_on_crash(view: &WebView, host: Arc<dyn Host>, page: PageId) {
+    use webkit2gtk::WebViewExt;
+    use wry::WebViewExtUnix;
+    view.webview().connect_web_process_terminated(move |_, _| host.page_gone(page));
+}
+
 #[cfg(windows)]
 fn attach(builder: WebViewBuilder, window: &Window) -> Result<WebView, Box<dyn std::error::Error>> {
     use wry::WebViewBuilderExtWindows;
     // 自带的快捷键会跳过保存直接刷新，缩放和刷新由页面脚本接管。
-    Ok(builder.with_https_scheme(true).with_browser_accelerator_keys(false).build(window)?)
+    Ok(builder.with_https_scheme(true).with_browser_accelerator_keys(false).with_default_context_menus(false).build(window)?)
 }
 
 /// 页面要求打开新窗口。只有一个窗口，工作台自己的链接就在这里打开，外部链接交给系统浏览器。

@@ -38,8 +38,23 @@ fn start() -> Result<(), String> {
         let app = app.clone();
         std::thread::spawn(move || instance::serve(&listener, || app.wake()));
     }
+    #[cfg(unix)]
+    quit_on_signal(app.clone());
     app.start();
     shell::run(event_loop, ui, app.into_host(), Call::NAMES, &user_data.join(WEBVIEW_FOLDER)).map_err(|error| error.to_string())
+}
+
+/// 注销、关机或 `kill` 也先保存再退出。登记不上时保持系统默认的做法。
+#[cfg(unix)]
+fn quit_on_signal(app: App) {
+    use crate::shell::Host;
+    use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
+    let Ok(mut signals) = signal_hook::iterator::Signals::new([SIGHUP, SIGINT, SIGTERM]) else { return };
+    std::thread::spawn(move || {
+        for _ in signals.forever() {
+            app.quit();
+        }
+    });
 }
 
 fn main() -> std::process::ExitCode {

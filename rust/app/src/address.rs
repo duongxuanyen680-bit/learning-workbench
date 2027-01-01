@@ -10,12 +10,12 @@ pub const LOCAL_HTML: &str = "local-html";
 
 #[cfg(windows)]
 mod platform {
-    pub const ENTRY: &str = "workbench://app.localhost/";
-    pub const RECOVERY_ENTRY: &str = "workbench://app.localhost/#/recovery";
+    pub const ENTRY: &str = "https://workbench.app.localhost/";
+    pub const RECOVERY_ENTRY: &str = "https://workbench.app.localhost/#/recovery";
     pub const ORIGIN: &str = "https://workbench.app.localhost";
     pub const STAND: (&str, &str) = ("https://local-html.", ".stand.localhost/");
-    /// 子框只能停在展台网页上，跳不到外网。
-    pub const FRAME_POLICY: &str = "frame-src https://*.stand.localhost";
+    /// 子框只能停在展台网页和它自己生成的文件上，跳不到外网。
+    pub const FRAME_POLICY: &str = "frame-src https://*.stand.localhost blob:";
 }
 
 #[cfg(not(windows))]
@@ -24,7 +24,7 @@ mod platform {
     pub const RECOVERY_ENTRY: &str = "workbench://app/#/recovery";
     pub const ORIGIN: &str = "workbench://app";
     pub const STAND: (&str, &str) = ("local-html://", "/");
-    pub const FRAME_POLICY: &str = "frame-src local-html:";
+    pub const FRAME_POLICY: &str = "frame-src local-html: blob:";
 }
 
 pub use platform::{ENTRY, FRAME_POLICY, ORIGIN, RECOVERY_ENTRY, STAND};
@@ -46,6 +46,11 @@ pub fn stand_id(url: &str) -> Option<&str> {
     (!id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')).then_some(id)
 }
 
+/// 页面自己生成、只在内存里的文件。返回生成它的页面地址。
+pub fn blob_owner(url: &str) -> Option<&str> {
+    url.strip_prefix("blob:")
+}
+
 /// 自定义协议请求里的主机名换回登记编号。
 pub fn stand_host(host: &str) -> &str {
     STAND.1.strip_suffix('/').filter(|end| !end.is_empty()).and_then(|end| host.strip_suffix(end)).unwrap_or(host)
@@ -58,6 +63,7 @@ mod tests {
     #[test]
     fn only_the_exact_origin_is_the_workbench() {
         assert_eq!(in_workbench("workbench://app/#/page/1", SHARED_ORIGIN), Some("/#/page/1"));
+        assert!(in_workbench(ENTRY, ORIGIN).is_some() && in_workbench(RECOVERY_ENTRY, ORIGIN).is_some());
         assert_eq!(in_workbench("workbench://app", SHARED_ORIGIN), Some(""));
         assert_eq!(in_workbench("workbench://app.evil/", SHARED_ORIGIN), None);
         assert_eq!(in_workbench("https://example.com/workbench://app/", SHARED_ORIGIN), None);

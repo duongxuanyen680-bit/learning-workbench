@@ -29,7 +29,7 @@ zip 旁的 `.sha256` 是整个压缩包的摘要。压缩包按名称排序，�
 
 ## 原生版本
 
-`npm run pack:native` 打包 Rust 版，只能打本机平台。需要 Rust（版本见 `rust/rust-toolchain.toml`）；Windows 还要 Visual Studio 的 C++ 生成工具，Linux 还要 `libwebkit2gtk-4.1-dev`。产物是 `dist-pack/workbench-native-<平台>-x64/`，Windows 另有便携 zip。包内多一个 `THIRD-PARTY-NOTICES.txt`。
+`npm run pack:native` 打包 Rust 版，只能打本机平台。需要 Rust（版本见 `rust/rust-toolchain.toml`）；Windows 还要 Visual Studio 的 C++ 生成工具，Linux 还要 `libwebkit2gtk-4.1-dev`，运行时的文件和提示对话框需要 `zenity` 或桌面门户。产物是 `dist-pack/workbench-native-<平台>-x64/`，Windows 另有便携 zip。包内多一个 `THIRD-PARTY-NOTICES.txt`。
 
 它和 Electron 版用同一个数据目录，不能同时打开。Windows 上用系统的 WebView2。
 

@@ -4,6 +4,8 @@ use parking_lot::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 pub const SAVE_TIMEOUT: Duration = Duration::from_secs(30);
+/// 页面收到请求会立刻回一声，过了这么久还没有，就是卡住或崩溃了。
+pub const NOTICE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// 一次载入的页面。窗口关闭后编号不会重复使用。
 pub type PageId = u64;
@@ -12,6 +14,16 @@ pub type PageId = u64;
 pub trait EditorPage: Send + Sync {
     fn save(&self, page: PageId, nonce: &str);
     fn resume(&self, page: PageId);
+    /// 页面没有反应，问用户怎么办。选择重新载入时由这里载入。
+    fn silent(&self, page: PageId) -> Silence;
+}
+
+/// 页面没有反应时用户的选择。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Silence {
+    Wait,
+    Reload,
+    Leave,
 }
 
 #[derive(Default)]
@@ -22,19 +34,21 @@ struct State {
 
 struct Pending {
     nonce: String,
+    noticed: bool,
     answer: Option<bool>,
 }
 
 pub struct EditorHandshake {
     page: Box<dyn EditorPage>,
+    notice: Duration,
     timeout: Duration,
     state: Mutex<State>,
     answered: Condvar,
 }
 
 impl EditorHandshake {
-    pub fn new(page: Box<dyn EditorPage>, timeout: Duration) -> Self {
-        Self { page, timeout, state: Mutex::default(), answered: Condvar::new() }
+    pub fn new(page: Box<dyn EditorPage>, notice: Duration, timeout: Duration) -> Self {
+        Self { page, notice, timeout, state: Mutex::default(), answered: Condvar::new() }
     }
 
     /// 页面里的编辑器可以接受保存请求了。
@@ -42,14 +56,25 @@ impl EditorHandshake {
         self.state.lock().editor = Some(page);
     }
 
+    /// 页面收到了保存请求，正在保存。
+    pub fn noticed(&self, page: PageId, nonce: &str) {
+        self.update(page, nonce, |pending| pending.noticed = true);
+    }
+
     /// 编辑器的答复。不是当前页面或不是这一次请求的，直接忽略。
     pub fn result(&self, page: PageId, nonce: &str, ok: bool) {
+        self.update(page, nonce, |pending| {
+            pending.answer.get_or_insert(ok);
+        });
+    }
+
+    fn update(&self, page: PageId, nonce: &str, change: impl FnOnce(&mut Pending)) {
         let mut state = self.state.lock();
         if state.editor != Some(page) {
             return;
         }
         if let Some(pending) = state.pending.as_mut().filter(|pending| pending.nonce == nonce) {
-            pending.answer.get_or_insert(ok);
+            change(pending);
             self.answered.notify_all();
         }
     }
@@ -74,26 +99,39 @@ impl EditorHandshake {
         let page = {
             let mut state = self.state.lock();
             let Some(page) = state.editor else { return true };
-            state.pending = Some(Pending { nonce: nonce.clone(), answer: None });
+            state.pending = Some(Pending { nonce: nonce.clone(), noticed: false, answer: None });
             page
         };
         self.page.save(page, &nonce);
-        let deadline = Instant::now() + self.timeout;
-        let mut state = self.state.lock();
-        let ok = loop {
-            if let Some(answer) = state.pending.as_ref().and_then(|pending| pending.answer) {
-                break answer;
+        if !self.wait(self.notice, |pending| pending.noticed || pending.answer.is_some()) {
+            match self.page.silent(page) {
+                Silence::Wait => {}
+                choice => {
+                    *self.state.lock() = State::default();
+                    return choice == Silence::Leave;
+                }
             }
-            if self.answered.wait_until(&mut state, deadline).timed_out() {
-                break state.pending.as_ref().and_then(|pending| pending.answer).unwrap_or(false);
-            }
-        };
-        state.pending = None;
-        drop(state);
+        }
+        self.wait(self.timeout, |pending| pending.answer.is_some());
+        let ok = self.state.lock().pending.take().and_then(|pending| pending.answer).unwrap_or(false);
         if !ok {
             self.resume();
         }
         ok
+    }
+
+    /// 等到 `done` 成立，超时返回 false。
+    fn wait(&self, limit: Duration, done: impl Fn(&Pending) -> bool) -> bool {
+        let deadline = Instant::now() + limit;
+        let mut state = self.state.lock();
+        loop {
+            if state.pending.as_ref().is_some_and(&done) {
+                return true;
+            }
+            if self.answered.wait_until(&mut state, deadline).timed_out() {
+                return state.pending.as_ref().is_some_and(&done);
+            }
+        }
     }
 
     /// 没有离开成，让编辑器继续接受输入。
@@ -116,7 +154,7 @@ mod tests {
         Resume(PageId),
     }
 
-    struct Page(mpsc::Sender<Sent>);
+    struct Page(mpsc::Sender<Sent>, Silence);
     impl EditorPage for Page {
         fn save(&self, page: PageId, nonce: &str) {
             self.0.send(Sent::Save(page, nonce.to_owned())).unwrap();
@@ -124,11 +162,37 @@ mod tests {
         fn resume(&self, page: PageId) {
             self.0.send(Sent::Resume(page)).unwrap();
         }
+        fn silent(&self, _: PageId) -> Silence {
+            self.1
+        }
     }
 
     fn handshake(timeout: Duration) -> (Arc<EditorHandshake>, mpsc::Receiver<Sent>) {
         let (send, receive) = mpsc::channel();
-        (Arc::new(EditorHandshake::new(Box::new(Page(send)), timeout)), receive)
+        (Arc::new(EditorHandshake::new(Box::new(Page(send, Silence::Wait)), timeout, timeout)), receive)
+    }
+
+    #[test]
+    fn a_silent_page_is_left_or_reloaded_as_the_user_chose() {
+        for (choice, left) in [(Silence::Leave, true), (Silence::Reload, false)] {
+            let (send, _sent) = mpsc::channel();
+            let editor = EditorHandshake::new(Box::new(Page(send, choice)), Duration::from_millis(5), SAVE_TIMEOUT);
+            editor.ready(7);
+            assert_eq!(editor.save(), left);
+            assert!(editor.save(), "不再等已经放弃的页面");
+        }
+    }
+
+    #[test]
+    fn a_page_that_noticed_the_request_gets_the_whole_time() {
+        let (send, sent) = mpsc::channel();
+        let editor = Arc::new(EditorHandshake::new(Box::new(Page(send, Silence::Leave)), Duration::from_millis(200), SAVE_TIMEOUT));
+        editor.ready(7);
+        let (save, nonce) = saving(&editor, &sent);
+        editor.noticed(7, &nonce);
+        std::thread::sleep(Duration::from_millis(300));
+        editor.result(7, &nonce, false);
+        assert!(!save.join().unwrap());
     }
 
     /// 在另一个线程发起保存，返回页面收到的编号。

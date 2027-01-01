@@ -125,6 +125,9 @@ fn call(host: &dyn Host, token: Option<&str>, request: &mut Request) -> Response
 pub fn workbench(host: &Arc<dyn Host>, workers: &Workers, request: Incoming, responder: RequestAsyncResponder) {
     let path = request.uri().path().to_owned();
     let host = Arc::clone(host);
+    if (path.starts_with(CALLS) || is_under(&path, "/api")) && !from_workbench(request.headers()) {
+        return respond(responder, forbidden());
+    }
     if path.starts_with(CALLS) {
         let token = request.headers().get("x-workbench-bridge").and_then(|value| value.to_str().ok()).map(str::to_owned);
         return workers
@@ -137,9 +140,6 @@ pub fn workbench(host: &Arc<dyn Host>, workers: &Workers, request: Incoming, res
                 respond(responder, handle(request, LOCAL, |request| host.api(request)).header("content-security-policy", FRAME_POLICY));
             }),
         );
-    }
-    if !from_workbench(request.headers()) {
-        return respond(responder, forbidden());
     }
     let queued = is_under(&path, "/api/desktop") || is_under(&path, "/api/kaoyan");
     workers.run(

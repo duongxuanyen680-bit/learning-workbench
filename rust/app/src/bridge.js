@@ -1,6 +1,8 @@
 // 挂到 window.workbenchDesktop 上的对象，只在窗口自己的顶层页面里运行，展台网页拿不到。
 // __TOKEN__、__CALLS__、__STAND__ 和 __SHARED_ORIGIN__ 由主程序填入。
 (() => {
+  // Windows 的浏览器组件也会在子框里运行这段脚本。
+  if (window !== window.top) return;
   const token = __TOKEN__;
   const listeners = new Map();
 
@@ -37,6 +39,7 @@
       standUrl: (id) => standStart + id + standEnd,
       onSaveRequest(save, resume) {
         const stopSave = listen("save", async (nonce) => {
+          void call("saveNoticed", [nonce]);
           let ok = false;
           try {
             ok = await save();

@@ -101,6 +101,7 @@ impl App {
         const DONE: &str = "null";
         match name {
             "saveReady" => self.parts.editor.ready(page),
+            "saveNoticed" => self.parts.editor.noticed(page, args.first().and_then(Value::as_str).unwrap_or_default()),
             "saveResult" => {
                 if let [nonce, ok] = args {
                     self.parts.editor.result(page, nonce.as_str().unwrap_or_default(), ok.as_bool() == Some(true));

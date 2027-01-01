@@ -17,7 +17,7 @@ use workbench_core::runtime::mirror::MirrorStatus;
 use workbench_desktop::assistant::{Assistant, AssistantDirs};
 use workbench_desktop::backups::BackupService;
 use workbench_desktop::diagnostics::{Diagnostics, Phase, Status};
-use workbench_desktop::editor::{EditorHandshake, PageId, SAVE_TIMEOUT};
+use workbench_desktop::editor::{EditorHandshake, NOTICE_TIMEOUT, PageId, SAVE_TIMEOUT};
 use workbench_desktop::html::api::{self as html_api, WorkspaceControl, WorkspaceStatus};
 use workbench_desktop::html::protocol::{BlockReason, BlockedTracker, serve};
 use workbench_desktop::html::registry::HtmlRegistry;
@@ -56,7 +56,7 @@ impl App {
 
         let backups: Arc<Backups> = Arc::new_cyclic(|backups| {
             let parts = Arc::new(Parts {
-                editor: EditorHandshake::new(Box::new(EditorLink(ui.clone())), SAVE_TIMEOUT),
+                editor: EditorHandshake::new(Box::new(EditorLink(ui.clone())), NOTICE_TIMEOUT, SAVE_TIMEOUT),
                 ui,
                 html: HtmlRegistry::default(),
                 blocked: BlockedTracker::default(),
