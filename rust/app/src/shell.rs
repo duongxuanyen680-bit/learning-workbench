@@ -15,6 +15,7 @@ use tao::event_loop::{ControlFlow, EventLoop, EventLoopProxy, EventLoopWindowTar
 use tao::window::{Fullscreen, Theme, Window, WindowBuilder, WindowId};
 use workbench_core::http::{Request, Response};
 use workbench_core::js::{Value, to_json};
+use workbench_desktop::assistant::Question;
 use workbench_desktop::editor::{EditorPage, PageId};
 use workbench_desktop::window_state::{Position, WindowState, WorkArea};
 use wry::{NewWindowResponse, PageLoadEvent, WebContext, WebView, WebViewBuilder};
@@ -40,7 +41,8 @@ pub trait Host: Send + Sync {
     fn stand_blocked(&self, id: &str, target: &str);
     fn has_stand(&self, id: &str) -> bool;
     fn page_of(&self, token: &str) -> Option<PageId>;
-    fn call(&self, page: PageId, name: &str, args: &[Value]) -> Result<Value, String>;
+    /// 返回 JSON 文本，出错时是给用户看的原因。
+    fn call(&self, page: PageId, name: &str, args: &[Value]) -> Result<String, String>;
     /// 页面换掉或关闭了。
     fn page_gone(&self, page: PageId);
     /// 窗口能显示什么。还没启动完时为空。
@@ -111,10 +113,6 @@ impl Ui {
         self.ask(move |shell| shell.main.as_ref().is_some_and(|open| open.page == page)).unwrap_or(false)
     }
 
-    pub fn main_page(&self) -> Option<PageId> {
-        self.ask(|shell| shell.main.as_ref().map(|open| open.page)).flatten()
-    }
-
     /// 给页面发一条通知。
     pub fn emit(&self, page: PageId, channel: &'static str, payload: String) {
         self.run(move |shell, _| {
@@ -183,18 +181,21 @@ impl Ui {
         .unwrap_or_default()
     }
 
-    /// 主窗口上的提示框。主窗口不在时返回空。
-    pub fn message_dialog(&self) -> Option<rfd::MessageDialog> {
-        self.ask(|shell| shell.main.as_ref().map(|open| rfd::MessageDialog::new().set_parent(&open.window))).flatten()
-    }
-
-    /// 主窗口现在的位置。
-    pub fn main_bounds(&self) -> Option<WindowState> {
-        self.ask(|shell| shell.main.as_ref().and_then(|open| open.bounds.clone())).flatten()
-    }
-
-    pub fn probe(&self, script: String) {
-        self.run(move |shell, _| { if let Some(open) = shell.shown() { let _ = open.view.evaluate_script(&script); } });
+    /// 在主窗口上请本人确认。主窗口不在时算拒绝。
+    pub fn confirm(&self, question: &Question) -> bool {
+        let Some(Some(dialog)) = self.ask(|shell| shell.main.as_ref().map(|open| rfd::MessageDialog::new().set_parent(&open.window)))
+        else {
+            return false;
+        };
+        // Windows 默认选中第一个按钮，关闭时另有答复。Linux 把关闭当作第二个按钮。两边都要落在拒绝上。
+        let (first, second) = if cfg!(windows) { (question.decline, question.accept) } else { (question.accept, question.decline) };
+        let answer = dialog
+            .set_level(rfd::MessageLevel::Warning)
+            .set_title(question.title)
+            .set_description(format!("{}\n\n{}", question.message, question.detail))
+            .set_buttons(rfd::MessageButtons::OkCancelCustom(first.into(), second.into()))
+            .show();
+        answer == rfd::MessageDialogResult::Custom(question.accept.into())
     }
 
     /// 收尾完成，结束事件循环。
@@ -357,7 +358,7 @@ impl Shell {
         let mut builder = WebViewBuilder::new_with_web_context(&mut self.context)
             .with_background_color(background)
             .with_initialization_script_for_main_only(script(include_str!("bridge.js"), self.calls, &token), true)
-            .with_initialization_script(stand_script())
+            .with_initialization_script_for_main_only(stand_script(), false)
             .with_navigation_handler({
                 let host = Arc::clone(&self.host);
                 move |url| may_navigate(&*host, &url)
@@ -484,7 +485,13 @@ pub fn prepare() -> (EventLoop<Task>, Ui) {
 }
 
 /// 运行到 `Ui::exit`。浏览器组件自己的数据放在 `storage`。
-pub fn run(event_loop: EventLoop<Task>, ui: Ui, host: Arc<dyn Host>, calls: &'static [&'static str], storage: &Path) -> std::io::Result<()> {
+pub fn run(
+    event_loop: EventLoop<Task>,
+    ui: Ui,
+    host: Arc<dyn Host>,
+    calls: &'static [&'static str],
+    storage: &Path,
+) -> std::io::Result<()> {
     let workers = Arc::new(Workers::start()?);
     let context = WebContext::new(Some(storage.to_owned()));
     let mut shell = Shell { host, ui, workers, context, calls, main: None, recovery: None, exiting: false };

@@ -28,7 +28,7 @@ use workbench_core::{AppError, Result};
 
 const PURGE_DELAY: Duration = Duration::from_secs(10);
 const PURGE_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
-const RECENT_LINES: usize = 40;
+pub const RECENT_LINES: usize = 40;
 
 pub const UNAVAILABLE: &str = "当前工作区不可用";
 const BACKUP_DATA_MESSAGE: &str = "这是备份内的数据，直接打开会改动备份。请使用“从备份恢复”";
@@ -99,7 +99,7 @@ pub struct Recovery {
     pub configured_path: Option<PathBuf>,
     pointer_preserved: bool,
     log_path: PathBuf,
-    recent_log_lines: Vec<String>,
+    pub recent_log_lines: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -269,13 +269,18 @@ impl<H: WorkspaceHost + 'static> Workspace<H> {
         }
     }
 
-    /// 排到前面的操作都结束后执行。正在退出时不再接受。在 `task` 里不能再排队。
+    /// 排到前面的操作都结束后执行。在 `task` 里不能再排队。
+    pub fn in_turn<T>(&self, task: impl FnOnce() -> T) -> T {
+        let _turn = self.queue.wait();
+        task()
+    }
+
+    /// 和 `in_turn` 一样排队，正在退出时不再接受。
     pub fn enqueue<T>(&self, task: impl FnOnce() -> T) -> Result<T> {
         if self.host.quitting() {
             return Err(AppError::internal("程序正在退出"));
         }
-        let _turn = self.queue.wait();
-        Ok(task())
+        Ok(self.in_turn(task))
     }
 
     /// 排队执行只对现在这个工作区有意义的操作。轮到时已经换了工作区就给出 None。

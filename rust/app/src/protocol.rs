@@ -1,17 +1,19 @@
 //! 页面发来的请求：网页文件、接口、桌面调用和展台网页。全部在进程内处理，不监听端口。
 
-use crate::address::{FRAME_POLICY, ORIGIN, stand_host, stand_id};
+use crate::address::{FRAME_POLICY, LOCAL_HTML, ORIGIN, stand_host, stand_id};
 use crate::shell::Host;
+use parking_lot::Mutex;
 use std::borrow::Cow;
 use std::io::{Cursor, Read};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, mpsc};
-use parking_lot::Mutex;
 use workbench_core::http::{Body, Request, Response};
 use workbench_core::js::{self, Object, Value};
 use wry::RequestAsyncResponder;
 
 const WORKERS: usize = 4;
+/// 接口只看路径，主机名固定。
+const LOCAL: &str = "http://127.0.0.1";
 const CALLS: &str = "/desktop-bridge/";
 /// 展台脚本报告被拦下的请求。
 const BLOCKED: &str = "/.workbench-blocked";
@@ -66,11 +68,12 @@ fn from_workbench(headers: &http::HeaderMap) -> bool {
     (origin.is_empty() || origin == ORIGIN) && stand_id(text("referer")).is_none()
 }
 
-fn convert(request: Incoming) -> workbench_core::Result<Request<'static>> {
+fn convert(request: Incoming, origin: &str) -> workbench_core::Result<Request<'static>> {
     let (parts, body) = request.into_parts();
     let target = parts.uri.path_and_query().map_or("/", |target| target.as_str());
+    let url = format!("{origin}{target}");
     let headers = parts.headers.iter().map(|(name, value)| (name.to_string(), String::from_utf8_lossy(value.as_bytes()).into_owned()));
-    Request::new(parts.method.as_str(), target, headers.collect(), Box::new(Cursor::new(body)))
+    Request::new(parts.method.as_str(), &url, headers.collect(), Box::new(Cursor::new(body)))
 }
 
 fn respond(responder: RequestAsyncResponder, response: Response) {
@@ -99,8 +102,8 @@ fn respond(responder: RequestAsyncResponder, response: Response) {
     responder.respond(out);
 }
 
-fn handle(request: Incoming, run: impl FnOnce(&mut Request) -> Response) -> Response {
-    let answer = catch_unwind(AssertUnwindSafe(|| convert(request).map_or_else(Response::from, |mut request| run(&mut request))));
+fn handle(request: Incoming, origin: &str, run: impl FnOnce(&mut Request) -> Response) -> Response {
+    let answer = catch_unwind(AssertUnwindSafe(|| convert(request, origin).map_or_else(Response::from, |mut request| run(&mut request))));
     answer.unwrap_or_else(|_| Response::error(500, "INTERNAL", "Internal Server Error"))
 }
 
@@ -112,18 +115,10 @@ fn call(host: &dyn Host, token: Option<&str>, request: &mut Request) -> Response
         Ok(_) => return Response::error(400, "VALIDATION", "Call must be a list"),
         Err(error) => return error.into(),
     };
-    let mut answer = Object::new();
-    let status = match host.call(page, &name, &args) {
-        Ok(value) => {
-            answer.set("value", value);
-            200
-        }
-        Err(message) => {
-            answer.set("error", message.as_str());
-            500
-        }
-    };
-    Response::json_with(status, &Value::Object(answer))
+    match host.call(page, &name, &args) {
+        Ok(value) => Response::new(200, "application/json", format!("{{\"value\":{value}}}")),
+        Err(message) => Response::json_with(500, &Object::from_iter([("error", message)])),
+    }
 }
 
 /// `workbench://app/...`
@@ -132,36 +127,46 @@ pub fn workbench(host: &Arc<dyn Host>, workers: &Workers, request: Incoming, res
     let host = Arc::clone(host);
     if path.starts_with(CALLS) {
         let token = request.headers().get("x-workbench-bridge").and_then(|value| value.to_str().ok()).map(str::to_owned);
-        return workers.run(true, Box::new(move || respond(responder, handle(request, |request| call(&*host, token.as_deref(), request)))));
+        return workers
+            .run(true, Box::new(move || respond(responder, handle(request, LOCAL, |request| call(&*host, token.as_deref(), request)))));
     }
     if !is_under(&path, "/api") {
-        return workers.run(false, Box::new(move || {
-            respond(responder, handle(request, |request| host.api(request)).header("content-security-policy", FRAME_POLICY));
-        }));
+        return workers.run(
+            false,
+            Box::new(move || {
+                respond(responder, handle(request, LOCAL, |request| host.api(request)).header("content-security-policy", FRAME_POLICY));
+            }),
+        );
     }
     if !from_workbench(request.headers()) {
         return respond(responder, forbidden());
     }
     let queued = is_under(&path, "/api/desktop") || is_under(&path, "/api/kaoyan");
-    workers.run(queued, Box::new(move || {
-        respond(responder, handle(request, |request| if queued { host.desktop_api(request) } else { host.api(request) }));
-    }));
+    workers.run(
+        queued,
+        Box::new(move || {
+            respond(responder, handle(request, LOCAL, |request| if queued { host.desktop_api(request) } else { host.api(request) }));
+        }),
+    );
 }
 
 /// `local-html://<登记编号>/...`
 pub fn local_html(host: &Arc<dyn Host>, workers: &Workers, request: Incoming, responder: RequestAsyncResponder) {
     let id = request.uri().host().map(|name| stand_host(name).to_ascii_lowercase()).unwrap_or_default();
     let host = Arc::clone(host);
-    workers.run(false, Box::new(move || {
-        let response = if request.uri().path() == BLOCKED {
-            let target = js::decode_utf8(request.body().get(..MAX_BLOCKED_BYTES).unwrap_or(request.body()));
-            host.stand_blocked(&id, &target);
-            Response { status: 204, headers: Vec::new(), body: Body::Empty }
-        } else {
-            handle(request, |request| host.stand(&id, request))
-        };
-        respond(responder, response);
-    }));
+    workers.run(
+        false,
+        Box::new(move || {
+            let response = if request.uri().path() == BLOCKED {
+                let target = js::decode_utf8(request.body().get(..MAX_BLOCKED_BYTES).unwrap_or(request.body()));
+                host.stand_blocked(&id, &target);
+                Response { status: 204, headers: Vec::new(), body: Body::Empty }
+            } else {
+                handle(request, &format!("{LOCAL_HTML}://{id}"), |request| host.stand(&id, request))
+            };
+            respond(responder, response);
+        }),
+    );
 }
 
 #[cfg(test)]
