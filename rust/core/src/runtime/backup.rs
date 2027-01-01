@@ -1,7 +1,7 @@
 //! 备份的生成、列举、核对和保留。备份目录里是 `manifest.json` 和 `data/`。
 
 use super::data_files::{ATTACHMENTS_DIR, DATABASE_FILE, SETTINGS_FILES};
-use super::externals::{AttachmentProblem, BackupKind, CoverageItem, ProblemReason, describe_coverage, json_file};
+use super::externals::{describe_coverage, json_file};
 use super::migrate::{AttachmentRow, DatabaseFacts, inspect_snapshot, measure_workspace};
 use super::object_store::resolve_inside;
 use super::verified_copy::{
@@ -22,6 +22,8 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+
+pub use super::externals::{AttachmentProblem, BackupKind, CoverageItem, CoverageStatus, ProblemReason};
 
 pub(super) const BACKUP_MANIFEST_FILE: &str = "manifest.json";
 pub(super) const DATA: &str = "data";
