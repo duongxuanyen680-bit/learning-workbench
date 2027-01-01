@@ -527,7 +527,7 @@ impl<H: WorkspaceHost + 'static> Workspace<H> {
         let made = if configured { Ok(()) } else { std::fs::create_dir_all(data_dir) };
         let lock = match made.map_err(AppError::from).and_then(|()| self.lock(data_dir)) {
             Ok(Acquire::Acquired(lock)) => lock,
-            Ok(Acquire::Locked { holder }) => {
+            Ok(Acquire::Locked { holder, .. }) => {
                 let message = "检测到另一进程正在使用此工作区目录。请先关闭对应实例，再点击重试打开。";
                 let failure = Failure::new(Reason::Locked, "当前目录已被另一实例占用", message);
                 return Err((Phase::Lock, Failure { lock_holder: Some(holder), ..failure }));

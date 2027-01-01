@@ -696,7 +696,8 @@ impl Worker {
                 state.status = next.clone();
                 // 状态先交给回调，`flush` 返回时回调已经跑完。
                 if let Some(on_status) = &self.on_status {
-                    parking_lot::MutexGuard::unlocked(&mut state, || on_status(&next));
+                    // 回调 panic 不能带走导出线程。
+                    parking_lot::MutexGuard::unlocked(&mut state, || drop(catch_unwind(AssertUnwindSafe(|| on_status(&next)))));
                 }
                 state.running = false;
                 shared.changed.notify_all();
