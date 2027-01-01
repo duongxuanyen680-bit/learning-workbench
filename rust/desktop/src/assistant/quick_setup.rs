@@ -89,9 +89,10 @@ pub struct Locations<'a> {
 }
 
 /// 固定位置里的真实路径，同一个文件只算一次。`marker` 非空时路径是目录。
+/// `has_root` 与 Node 的 `isAbsolute` 一致，Windows 上 `\dir` 也算。
 fn candidates(paths: impl IntoIterator<Item = PathBuf>, marker: &str) -> Vec<PathBuf> {
     let mut found = Vec::new();
-    for path in paths.into_iter().filter(|path| path.is_absolute()) {
+    for path in paths.into_iter().filter(|path| path.has_root()) {
         // 常用位置可以不存在。
         let Ok(real) = real_path(&path) else { continue };
         let target = if marker.is_empty() { real.clone() } else { real.join(marker) };
@@ -117,7 +118,7 @@ pub fn discover_kaoyan(at: &Locations<'_>) -> Result<SuggestedPaths, Connection>
     if profile.is_none() {
         let custom = variable("KAOYAN_PROFILE_POINTER");
         let pointer = custom.as_deref().map_or_else(|| home.join(".config/kaoyan-skills/active-profile.json"), expand);
-        if !pointer.is_absolute() {
+        if !pointer.has_root() {
             return Err(Connection::Invalid);
         }
         match fs::metadata(&pointer) {

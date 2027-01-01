@@ -2,11 +2,10 @@
 
 use std::fs;
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 use toml_edit::{DocumentMut, Item};
 use workbench_core::js::{self, Object, Value};
-use workbench_core::runtime::paths::absolute;
 use workbench_core::runtime::workspace_files::{RealIo, lstat_if_present, write_atomic};
 use workbench_core::{AppError, Result};
 
@@ -47,11 +46,13 @@ impl McpCommand {
         format!("{START}\n[mcp_servers.learning_workbench]\ncommand = {}\nargs = [ {args} ]{env}\n{END}", quote(&self.command))
     }
 
-    /// 本程序可能生成过这条配置。
+    /// 本程序可能生成过这条配置。逐字比较脚本路径：多一个斜杠就是用户改过的。
     fn generated(&self, grant: &str) -> bool {
         self.grant == grant
             && self.script.as_deref().map(Path::new).is_none_or(|script| {
-                script.file_name().is_some_and(|name| name == "mcp.cjs") && absolute(script).is_ok_and(|full| full == script)
+                script.file_name().is_some_and(|name| name == "mcp.cjs")
+                    && script.components().all(|part| part != Component::ParentDir)
+                    && script.components().collect::<PathBuf>().as_os_str() == script.as_os_str()
             })
     }
 }

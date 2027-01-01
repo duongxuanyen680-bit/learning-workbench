@@ -37,7 +37,7 @@ fn discovery_follows_pointer_and_explicit_paths() {
     let temp = tempfile::tempdir().unwrap();
     let home = real_path(temp.path()).unwrap().join("工作台 主目录");
     let (data_dir, documents, app_dir) = (home.join("workbench"), home.join("docs"), home.join("bin"));
-    let repo = home.join("elsewhere/repo");
+    let repo = home.join("elsewhere").join("repo");
     write(&repo.join(BUILDER.strip_prefix("kaoyan-skills/").unwrap()), "");
     let env = Mutex::new(HashMap::from([("KAOYAN_SKILLS_REPO", text(&repo))]));
     let find = || {
@@ -68,14 +68,27 @@ fn discovery_follows_pointer_and_explicit_paths() {
     assert_eq!(find(), Err(Connection::Invalid));
 }
 
+/// 测试里的 Linux 绝对路径，在 Windows 上带盘符。`//host` 和相对路径不变。
+fn here(path: &str) -> String {
+    let rooted = path.starts_with('/') && !path[1..].starts_with(['/', '\\']);
+    if cfg!(windows) && rooted { format!("C:{path}") } else { path.to_owned() }
+}
+
+/// 同上，再写成系统自己的分隔符。
+fn native(path: &str) -> String {
+    if cfg!(windows) { here(path).replace('/', "\\") } else { path.to_owned() }
+}
+
 #[test]
 fn suggestions_must_be_two_local_paths() {
     let parse = |tool, args: &str| parse_suggestion(Some(tool), Some(&js::parse_json(args).unwrap()));
     assert_eq!(parse_suggestion(Some(Tool::Setup), None), Ok(None));
     assert_eq!(parse(Tool::Status, "{}"), Ok(None));
-    let pair = |profile: &str, skills: &str| format!("{{\"profilePath\":{},\"skillsRoot\":{}}}", js::to_json(profile), js::to_json(skills));
+    let pair = |profile: &str, skills: &str| {
+        format!("{{\"profilePath\":{},\"skillsRoot\":{}}}", js::to_json(&here(profile)), js::to_json(&here(skills)))
+    };
     let found = parse(Tool::Setup, &pair("/a/./b/../profile.json", "/x/kaoyan-skills-main/")).unwrap().unwrap();
-    assert_eq!((found.profile_path.as_str(), found.skills_root.as_str()), ("/a/profile.json", "/x/kaoyan-skills-main"));
+    assert_eq!((found.profile_path, found.skills_root), (native("/a/profile.json"), native("/x/kaoyan-skills-main")));
     assert_eq!(parse(Tool::Status, &pair("/a/profile.json", "/x/.claude")), Err(BadArguments));
     for args in ["null", "[]", "\"x\"", "{\"pythonPath\":\"/usr/bin/python3\"}", "{\"profilePath\":\"/a/profile.json\"}"] {
         assert_eq!(parse(Tool::Setup, args), Err(BadArguments), "{args}");
@@ -296,7 +309,7 @@ fn agent_connects_reads_and_is_cut_off() {
     assert!(state("prompt").message.is_some() && app.app.copied.lock().contains("workbench_setup"));
 
     assert_eq!(field(&app.call(Tool::Status, None), "kaoyan"), Some("unconfigured"));
-    let profile = app.root.join("个人题库/profile.json");
+    let profile = app.root.join("个人题库").join("profile.json");
     write(&profile, "{}");
     write(&app.root.join(BUILDER), "");
     let paths = SuggestedPaths { profile_path: text(&profile), skills_root: text(&app.root.join("kaoyan-skills")) };
@@ -404,9 +417,11 @@ fn channel_refuses_strangers() {
     assert!(!app.offline());
 }
 
+/// 两份答案都由旧版代码给出，Windows 那份按 Windows 的路径规则录制。
 #[test]
 fn matches_recorded_answers() {
-    let cases = js::parse_json(include_str!("cases.json")).unwrap();
+    let recorded = if cfg!(windows) { include_str!("cases_windows.json") } else { include_str!("cases.json") };
+    let cases = js::parse_json(recorded).unwrap();
     let list = |key| cases.get(key).and_then(Value::as_array).unwrap();
     for case in list("codex") {
         let of = |key| case.get(key).and_then(Value::as_str);
@@ -438,13 +453,18 @@ fn matches_recorded_answers() {
 /// 旧安装写下的段落换成新的启动命令，撤销后只剩用户自己的内容。
 #[test]
 fn replaces_blocks_written_by_the_old_install() {
-    let grant = Path::new("/home/u/应用 数据/agent-access.json");
-    let old =
-        McpCommand { command: "/opt/old/workbench".into(), script: Some("/opt/old/resources/dist/mcp.cjs".into()), grant: text(grant) };
-    let new = McpCommand::new(Path::new("/opt/new/workbench-mcp"), grant);
+    let grant = PathBuf::from(native("/home/u/应用 数据/agent-access.json"));
+    let installed = |script: &str| McpCommand { command: native("/opt/old/workbench"), script: Some(native(script)), grant: text(&grant) };
+    let old = installed("/opt/old/resources/dist/mcp.cjs");
+    let new = McpCommand::new(Path::new(&native("/opt/new/workbench-mcp")), &grant);
     let written = edit_codex(OTHER, &old, false).unwrap();
     let replaced = edit_codex(&written, &new, false).unwrap();
-    assert!(replaced.starts_with(OTHER) && !replaced.contains("ELECTRON") && replaced.contains("/opt/new/workbench-mcp"));
+    assert!(replaced.starts_with(OTHER) && !replaced.contains("ELECTRON") && replaced.contains(&js::to_json(&new.command)));
     assert_eq!(edit_codex(&written, &new, true).unwrap().trim(), OTHER.trim());
     assert_eq!(edit_codex(&replaced, &new, true).unwrap().trim(), OTHER.trim());
+
+    for changed in ["/opt/old//resources/dist/mcp.cjs", "/opt/old/./dist/mcp.cjs", "/opt/old/../dist/mcp.cjs"] {
+        let edited = edit_codex(OTHER, &installed(changed), false).unwrap();
+        assert!(edit_codex(&edited, &new, false).is_err() && edit_codex(&edited, &new, true).is_err(), "{changed}");
+    }
 }

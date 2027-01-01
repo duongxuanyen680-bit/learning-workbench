@@ -144,7 +144,7 @@ jobs:
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Rust tests
         working-directory: workbench/rust
-        run: cargo test --locked --workspace
+        run: cargo test --locked --workspace --no-fail-fast
       - name: Build the API server
         working-directory: workbench/rust
         run: cargo build --locked -p workbench-server
