@@ -3,7 +3,7 @@
 use super::paths::{absolute, compare_key};
 use crate::error::{Result, io_code};
 use crate::js;
-use parking_lot::Mutex;
+use parking_lot::{Mutex, MutexGuard};
 use std::collections::BTreeMap;
 use std::fs::{self, File, Metadata};
 use std::io::{self, ErrorKind, Write};
@@ -72,10 +72,10 @@ impl<K: Ord + Clone> KeyedLocks<K> {
 
     pub fn run<T>(&self, key: K, task: impl FnOnce() -> T) -> T {
         let slot = self.0.lock().entry(key.clone()).or_default().clone();
-        let result = {
-            let _held = slot.lock();
-            task()
-        };
+        let held = slot.lock();
+        let result = task();
+        // 交给等得最久的那一个，后到的不能插队。task panic 时守卫照常释放。
+        MutexGuard::unlock_fair(held);
         let mut slots = self.0.lock();
         // 只剩表里和本次两处引用时没有人在等。
         if Arc::strong_count(&slot) == 2 {

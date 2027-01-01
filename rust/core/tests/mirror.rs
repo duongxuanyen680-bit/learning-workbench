@@ -511,3 +511,16 @@ fn rejects_an_unusable_directory_name() {
         assert_eq!(MirrorWriter::new(options).err().unwrap().to_string(), "镜像目录名无效", "{name}");
     }
 }
+
+#[test]
+fn a_panicking_status_callback_does_not_stop_the_export_thread() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Arc::new(Fake::default());
+    let mut options = MirrorOptions::new(dir.path().to_owned(), fake.source());
+    options.on_status = Some(Box::new(|_| panic!("回调出错")));
+    let writer = MirrorWriter::new(options).unwrap();
+    writer.flush();
+    writer.schedule(false);
+    writer.flush();
+    assert_eq!(fake.calls(), 2);
+}
