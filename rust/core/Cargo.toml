@@ -10,7 +10,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 fs4 = "1"
 gethostname = "1"
 hmac = "0.12"
-indexmap = "2"
+indexmap = { version = "2", features = ["serde"] }
 parking_lot = "0.12"
 percent-encoding = "2"
 rusqlite = { version = "0.37", features = ["bundled"] }
