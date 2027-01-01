@@ -24,6 +24,7 @@ use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
 use std::fs;
 use std::io::{self, ErrorKind};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -682,9 +683,12 @@ impl Worker {
     }
 
     fn pass(&mut self, next: &mut MirrorStatus, includes_body: bool) {
-        let result =
-            (self.collect)().and_then(|content| export_mirror(self.io, content, next, self.workspace_id.as_deref(), &mut self.unrecorded));
-        if let Err(error) = result {
+        // 这里接住 panic：线程一旦退出，`flush` 和 `close` 会永远等下去。
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            let content = (self.collect)()?;
+            export_mirror(self.io, content, next, self.workspace_id.as_deref(), &mut self.unrecorded)
+        }));
+        if let Err(error) = result.unwrap_or_else(|_| Err(AppError::internal("镜像导出异常中止"))) {
             next.failure(&error, "请检查镜像目录和清单是否可用");
         }
         if next.legacy_detected {

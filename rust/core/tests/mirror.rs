@@ -466,6 +466,17 @@ fn merges_writes_runs_one_export_at_a_time_and_retries_after_failure() {
 }
 
 #[test]
+#[allow(clippy::panic)]
+fn keeps_running_after_a_panic_while_collecting() {
+    let dir = tempfile::tempdir().unwrap();
+    let writer = MirrorWriter::new(MirrorOptions::new(dir.path().to_owned(), Box::new(|| panic!("模拟崩溃")))).unwrap();
+    writer.flush();
+    assert_eq!(writer.status().error_code, Some("MIRROR_FAILED"));
+    assert_eq!(writer.rebuild().unwrap().error_code, Some("MIRROR_FAILED"));
+    writer.close();
+}
+
+#[test]
 fn rejects_an_unusable_directory_name() {
     let library = Library::new();
     for name in ["", "..", "a/b", "CON"] {
