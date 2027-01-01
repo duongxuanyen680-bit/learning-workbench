@@ -1,5 +1,7 @@
 [workspace]
-members = ["core", "desktop", "server"]
+members = ["app", "core", "desktop", "server"]
+# 窗口程序要装系统浏览器组件的开发包，平时只编译其余几个。
+default-members = ["core", "desktop", "server"]
 resolver = "3"
 
 [workspace.package]
