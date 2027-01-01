@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tempfile::TempDir;
 use workbench_core::dal::User;
 use workbench_core::dal::database_rows::{create_row, trash_row};
@@ -389,13 +389,14 @@ fn recognises_its_own_files_after_a_failed_manifest_update() {
     assert_eq!(text(&managed), "外部改动");
 }
 
-/// 可控的内容来源：记次数，可以变慢，可以失败一次。
+/// 可控的内容来源：记次数，可以让导出停在半路，可以失败一次。
 #[derive(Default)]
 struct Fake {
     calls: AtomicUsize,
     version: AtomicUsize,
     fail_next: AtomicBool,
-    delay: Mutex<Duration>,
+    /// 测试持有这把锁时，导出停在取内容这一步。
+    gate: Mutex<()>,
 }
 
 impl Fake {
@@ -404,8 +405,7 @@ impl Fake {
         Box::new(move || {
             fake.calls.fetch_add(1, Ordering::SeqCst);
             let version = fake.version.load(Ordering::SeqCst);
-            let delay = *fake.delay.lock().unwrap();
-            sleep(delay);
+            drop(fake.gate.lock().unwrap());
             if fake.fail_next.swap(false, Ordering::SeqCst) {
                 return Err(workbench_core::error::AppError::internal("模拟导出失败"));
             }
@@ -417,6 +417,15 @@ impl Fake {
 
     fn calls(&self) -> usize {
         self.calls.load(Ordering::SeqCst)
+    }
+
+    /// 等后台线程开始第 `calls` 次导出。导出耗时随磁盘快慢变化，不能按固定时长等；上限只用来发现卡死。
+    fn wait_for_calls(&self, calls: usize) {
+        let started = Instant::now();
+        while self.calls() < calls {
+            assert!(started.elapsed() < Duration::from_secs(60), "第 {calls} 次导出一直没有开始");
+            sleep(Duration::from_millis(5));
+        }
     }
 
     fn set(&self, version: usize) {
@@ -446,20 +455,23 @@ fn merges_writes_runs_one_export_at_a_time_and_retries_after_failure() {
         sleep(Duration::from_millis(20));
     }
     assert_eq!(fake.calls(), 1, "防抖窗口内不导出");
-    sleep(Duration::from_millis(500));
+    // 防抖到期后自己开始；`flush` 只等这一轮写完，多排了一轮的话次数会超过 2。
+    fake.wait_for_calls(2);
+    writer.flush();
     assert_eq!((fake.calls(), text(&page).as_str()), (2, "v5"));
 
     // 导出进行中的新请求在本轮后补跑一轮。
-    *fake.delay.lock().unwrap() = Duration::from_millis(400);
+    let held = fake.gate.lock().unwrap();
     fake.set(6);
     writer.schedule(false);
-    sleep(Duration::from_millis(350));
-    assert_eq!(fake.calls(), 3);
+    fake.wait_for_calls(3);
     fake.set(7);
     writer.schedule(false);
+    sleep(Duration::from_millis(300));
+    assert_eq!(fake.calls(), 3, "上一轮没结束时不开始下一轮");
+    drop(held);
     writer.flush();
     assert_eq!((fake.calls(), text(&page).as_str()), (4, "v7"));
-    *fake.delay.lock().unwrap() = Duration::ZERO;
 
     fake.fail_next.store(true, Ordering::SeqCst);
     fake.set(8);
