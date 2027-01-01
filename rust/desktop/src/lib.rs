@@ -8,3 +8,4 @@ pub mod editor;
 pub mod html;
 pub mod kaoyan;
 pub mod window_state;
+pub mod workspace;

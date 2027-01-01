@@ -8,13 +8,13 @@ publish.workspace = true
 icu_collator = "2"
 icu_locale_core = "2"
 parking_lot = "0.12"
-tempfile = "3"
 serde = { version = "1", features = ["derive"] }
+tempfile = "3"
 url = "2"
 workbench-core = { path = "../core" }
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["fs"] }
+rustix = { version = "1", features = ["fs", "process"] }
 
 [lints]
 workspace = true
