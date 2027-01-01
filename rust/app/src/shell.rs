@@ -298,7 +298,7 @@ fn script(source: &str, calls: &[&str], token: &str) -> String {
 
 fn stand_script() -> String {
     let (start, end) = STAND;
-    let check = format!("(({{ href }}) => href.startsWith({}) && href.includes({}))", to_json(start), to_json(end));
+    let check = format!("((href) => startsWith(href, {}) && includes(href, {}))", to_json(start), to_json(end));
     include_str!("stand.js").replace("__IS_STAND__", &check)
 }
 
