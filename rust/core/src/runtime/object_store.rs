@@ -1,0 +1,171 @@
+//! 附件文件。键是相对路径，越出附件目录的一律拒绝。
+
+use super::paths::{absolute, is_inside};
+use crate::error::{AppError, Result};
+use crate::js;
+use std::fs::{self, File};
+use std::io::{self, ErrorKind, Write};
+use std::path::{Path, PathBuf};
+
+pub struct ObjectStore {
+    root: PathBuf,
+}
+
+fn bad_key(key: &str) -> AppError {
+    AppError::internal(format!("Invalid object key: {}", js::to_json(key)))
+}
+
+fn missing(error: &io::Error) -> bool {
+    matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
+}
+
+/// 键对应的绝对路径。百分号编码只多解一层，解开后出现 `..`、分隔符或空字节也拒绝。
+pub fn resolve_inside(root: &Path, key: &str) -> Result<PathBuf> {
+    let decoded = js::decode_uri_component(key).ok_or_else(|| bad_key(key))?;
+    let allowed = |text: &str| {
+        let drive = text.as_bytes().get(1) == Some(&b':') && text.as_bytes().first().is_some_and(u8::is_ascii_alphabetic);
+        !text.contains(['\0', '\\']) && !drive && !text.split('/').any(|part| matches!(part, "" | "." | ".."))
+    };
+    if !allowed(key) || !allowed(&decoded) {
+        return Err(bad_key(key));
+    }
+    let target = root.join(key);
+    if is_inside(root, &target) { Ok(target) } else { Err(bad_key(key)) }
+}
+
+/// 写了一半的附件。`commit` 之前别处看不到它，丢弃时删除。
+pub struct Staged<'a> {
+    store: &'a ObjectStore,
+    key: String,
+    target: PathBuf,
+    temp: tempfile_guard::TempPath,
+    file: File,
+}
+
+mod tempfile_guard {
+    use std::path::PathBuf;
+
+    /// 离开作用域时删除的临时文件。
+    pub struct TempPath(pub PathBuf);
+
+    impl Drop for TempPath {
+        fn drop(&mut self) {
+            // 改名成功后它已经不在了。
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+}
+
+impl Write for Staged<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.file.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
+    }
+}
+
+impl Staged<'_> {
+    pub fn commit(self) -> Result<()> {
+        let Self { store, key, target, temp, file } = self;
+        file.sync_all()?;
+        drop(file);
+        store.assert_no_symlink_escape(&target, &key)?;
+        fs::rename(&temp.0, &target)?;
+        Ok(())
+    }
+}
+
+impl ObjectStore {
+    pub fn new(root: &Path) -> Result<Self> {
+        Ok(Self { root: absolute(root)? })
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// 符号链接可能把已存在的路径带出附件目录，核对最近的已存在上级。
+    fn assert_no_symlink_escape(&self, target: &Path, key: &str) -> Result<()> {
+        for probe in target.ancestors() {
+            match probe.canonicalize() {
+                Ok(real) => {
+                    let base = self.root.canonicalize().unwrap_or_else(|_| self.root.clone());
+                    return if is_inside(&base, &real) { Ok(()) } else { Err(bad_key(key)) };
+                }
+                Err(error) if !missing(&error) => return Err(error.into()),
+                Err(_) if probe == self.root => return Ok(()),
+                Err(_) => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn locate(&self, key: &str) -> Result<PathBuf> {
+        let target = resolve_inside(&self.root, key)?;
+        self.assert_no_symlink_escape(&target, key)?;
+        Ok(target)
+    }
+
+    pub fn stage(&self, key: &str) -> Result<Staged<'_>> {
+        let target = self.locate(key)?;
+        let parent = target.parent().unwrap_or(&self.root);
+        fs::create_dir_all(parent)?;
+        let temp = tempfile_guard::TempPath(parent.join(format!(".tmp-{}", js::random_uuid())));
+        let file = File::options().write(true).create_new(true).open(&temp.0)?;
+        Ok(Staged { store: self, key: key.to_owned(), target, temp, file })
+    }
+
+    /// 打开附件，返回文件和字节数。不存在或不是普通文件时为 None。
+    pub fn open(&self, key: &str) -> Result<Option<(File, u64)>> {
+        let file = match File::open(self.locate(key)?) {
+            Ok(file) => file,
+            Err(error) if missing(&error) => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        let meta = file.metadata()?;
+        Ok(meta.is_file().then_some((file, meta.len())))
+    }
+
+    pub fn delete(&self, key: &str) -> Result<()> {
+        match fs::remove_file(self.locate(key)?) {
+            Err(error) if !missing(&error) => Err(error.into()),
+            _ => Ok(()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+
+    #[test]
+    fn stores_reads_and_deletes() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ObjectStore::new(dir.path()).unwrap();
+        let mut staged = store.stage("usr/a").unwrap();
+        staged.write_all(b"hello").unwrap();
+        assert!(store.open("usr/a").unwrap().is_none());
+        staged.commit().unwrap();
+        let (mut file, len) = store.open("usr/a").unwrap().unwrap();
+        let mut text = String::new();
+        file.read_to_string(&mut text).unwrap();
+        assert_eq!((text.as_str(), len), ("hello", 5));
+        drop(store.stage("usr/b").unwrap());
+        assert_eq!(fs::read_dir(dir.path().join("usr")).unwrap().count(), 1);
+        store.delete("usr/a").unwrap();
+        store.delete("usr/a").unwrap();
+        assert!(store.open("usr/a").unwrap().is_none());
+    }
+
+    #[test]
+    fn rejects_keys_outside_the_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ObjectStore::new(dir.path()).unwrap();
+        for key in ["", "../x", "a/../../x", "/etc/passwd", "a\\b", "C:x", "%2e%2e/x", "a%2f..%2fb", "a\0b", "a//b", "%"] {
+            assert!(store.open(key).is_err(), "{key:?}");
+        }
+    }
+}
