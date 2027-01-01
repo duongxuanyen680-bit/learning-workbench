@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { packager } from "@electron/packager";
-import { dirSize, mb, requirePath, slimKatexFonts, writePackDocs, writePortableZip } from "./pack-common.mjs";
+import { dirSize, mb, requirePath, stageWeb, writePackDocs, writePortableZip } from "./pack-common.mjs";
 import { MIGRATIONS_DIR, root } from "./repo.mjs";
 
 const APP_NAME = "workbench";
@@ -50,8 +50,7 @@ async function stageApp(stageDir) {
   for (const name of files) {
     await cp(path.join(desktopDist, name), path.join(stageDir, "dist", name));
   }
-  await cp(webDist, path.join(stageDir, "web"), { recursive: true });
-  await slimKatexFonts(path.join(stageDir, "web"));
+  await stageWeb(path.join(stageDir, "web"));
   await cp(migrations, path.join(stageDir, "migrations"), { recursive: true });
 
   const rootManifest = JSON.parse(await readFile(path.join(root, "package.json"), "utf8"));

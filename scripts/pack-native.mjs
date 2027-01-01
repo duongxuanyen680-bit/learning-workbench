@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { cp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { dirSize, mb, requirePath, slimKatexFonts, writePackDocs, writePortableZip } from "./pack-common.mjs";
+import { dirSize, mb, requirePath, stageWeb, writePackDocs, writePortableZip } from "./pack-common.mjs";
 import { NATIVE_DIR, NATIVE_ZIP, NOTICES } from "./pack-info.mjs";
 import { thirdPartyNotices } from "./pack-notices.mjs";
 import { MIGRATIONS_DIR, root } from "./repo.mjs";
@@ -53,8 +53,7 @@ function build() {
 
 async function main() {
   const options = parseArgs(process.argv.slice(2));
-  const webDist = path.join(root, "apps", "web", "dist");
-  requirePath(path.join(webDist, "index.html"), "前端构建产物");
+  requirePath(path.join(root, "apps", "web", "dist", "index.html"), "前端构建产物");
   const built = build();
 
   const outDir = path.resolve(root, options.out);
@@ -63,8 +62,7 @@ async function main() {
   await rm(appDir, { recursive: true, force: true });
   await mkdir(resources, { recursive: true });
   for (const [from, to] of BINARIES) await cp(path.join(built, from + EXE), path.join(appDir, to + EXE));
-  await cp(webDist, path.join(resources, "web"), { recursive: true });
-  await slimKatexFonts(path.join(resources, "web"));
+  await stageWeb(path.join(resources, "web"));
   await cp(MIGRATIONS_DIR, path.join(resources, "migrations"), { recursive: true });
   for (const name of ["kaoyan-bridge.py", "kaoyan_verify.py"]) {
     await cp(path.join(root, "apps", "desktop", "src", name), path.join(resources, name));

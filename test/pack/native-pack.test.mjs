@@ -87,7 +87,7 @@ test("原生包：不带用户数据和构建机器上的路径", { skip }, () =
 });
 
 test("原生包：助手程序能应答", { skip }, () => {
-  const request = { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {} } };
+  const request = { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "smoke", version: "1" } } };
   const reply = execFileSync(mcpProgram, { input: `${JSON.stringify(request)}\n`, encoding: "utf8", timeout: 30_000 });
   assert.equal(JSON.parse(reply).result.protocolVersion, "2025-06-18");
 });

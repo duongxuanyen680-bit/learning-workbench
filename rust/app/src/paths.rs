@@ -1,7 +1,7 @@
 //! 程序自带的文件和用户数据在哪里。
 
 use std::ffi::OsStr;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use workbench_core::runtime::paths::absolute;
 
 /// 用户数据目录的名字，和旧版一致，升级后继续用原来的资料库。
@@ -38,7 +38,7 @@ impl AppPaths {
         // 发布版不从源码目录找，程序里也就不带构建机器上的路径。
         #[cfg(debug_assertions)]
         {
-            let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+            let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
             let source = Self {
                 assets: repo.join("apps/web/dist"),
                 migrations: repo.join("worker/migrations"),

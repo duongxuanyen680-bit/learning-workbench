@@ -13,7 +13,7 @@ export function requirePath(target, hint) {
 const KATEX_LEGACY_FONT_RE = /^KaTeX_.*\.(?:ttf|woff)$/i;
 const KATEX_LEGACY_SRC_RE = /,\s*url\([^)]*KaTeX_[^)]*\.(?:woff|ttf)\)\s*format\(["']?(?:woff|truetype)["']?\)/gi;
 
-export async function slimKatexFonts(webDir) {
+async function slimKatexFonts(webDir) {
   const assetsDir = path.join(webDir, "assets");
   if (!existsSync(assetsDir)) return;
   for (const entry of await readdir(assetsDir, { withFileTypes: true })) {
@@ -29,6 +29,12 @@ export async function slimKatexFonts(webDir) {
       }
     }
   }
+}
+
+/** 把构建好的前端拷进包里再瘦身。dist 是链接时拷内容，瘦身不会改到原目录。 */
+export async function stageWeb(webDir) {
+  await cp(path.join(root, "apps", "web", "dist"), webDir, { recursive: true, dereference: true });
+  await slimKatexFonts(webDir);
 }
 
 // 顶层目录带版本，时间戳固定为提交时间，条目按名称排序。
