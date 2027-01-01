@@ -71,6 +71,8 @@ pub struct Runtime {
     closing: AtomicBool,
     /// 写请求和定时清理持读锁；备份取快照时持写锁，新的写入在此等候，已进入的先完成。
     writes: RwLock<()>,
+    /// 写请求一个做完再做下一个：先读后写的步骤之间不能插进别的写入。在 `writes` 之后取。
+    serial: Mutex<()>,
     /// 同一个附件的 PUT 一个接一个处理，检查、落盘、失败清理和转为可用之间不能插进另一个。
     uploads: KeyedLocks<String>,
     /// 用到期间持读锁，关闭时取写锁拿走。
@@ -179,6 +181,7 @@ impl Runtime {
             mirror_dir: Mutex::new(mirror_dir),
             closing: AtomicBool::new(false),
             writes: RwLock::new(()),
+            serial: Mutex::new(()),
             uploads: KeyedLocks::new(),
             parts: RwLock::new(Some(parts)),
         })
@@ -212,8 +215,11 @@ impl Runtime {
     fn dispatch(&self, parts: &Parts, request: &mut Request) -> Response {
         let is_write = ["POST", "PUT", "PATCH", "DELETE"].iter().any(|method| request.method.eq_ignore_ascii_case(method));
         let body_saved = segment(request.path(), "/api/pages/", "/blocks").is_some();
+        // 上传和导出要读写大文件，不占着别的写请求。
+        let long = request.path() == "/api/account/export" || segment(request.path(), "/api/files/", "/content").is_some();
         let response = {
             let _admitted = is_write.then(|| self.writes.read());
+            let _turn = (is_write && !long).then(|| self.serial.lock());
             match &parts.handler {
                 Handler::Api(_) => {
                     let user = User { db: &parts.db, objects: &parts.objects, id: DEFAULT_USER_ID, now: js::now_ms() };
@@ -238,6 +244,7 @@ impl Runtime {
             return Ok(());
         }
         let _admitted = self.writes.read();
+        let _turn = self.serial.lock();
         trash::purge_expired_pages(&parts.db, &parts.objects, now)
     }
 

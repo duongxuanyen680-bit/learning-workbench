@@ -195,8 +195,12 @@ impl Db {
     pub fn first<T>(&self, sql: &str, params: Vec<Value>, read: impl FnOnce(&Row) -> Result<T>) -> Result<Option<T>> {
         let conn = self.conn.lock();
         let mut statement = conn.prepare_cached(sql)?;
+        let writes = !statement.readonly();
         let mut rows = statement.query(params_from_iter(params))?;
-        rows.next()?.map(|row| read(&Row(row))).transpose()
+        let found = rows.next()?.map(|row| read(&Row(row))).transpose();
+        // 带 RETURNING 的写入走到最后一步才提交，提前停下会漏掉提交失败。
+        while writes && rows.next()?.is_some() {}
+        found
     }
 
     pub fn exists(&self, sql: &str, params: Vec<Value>) -> Result<bool> {

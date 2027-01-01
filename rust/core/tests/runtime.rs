@@ -527,3 +527,38 @@ fn a_caller_can_cancel_and_can_close_while_the_backup_is_still_queued() {
     assert_eq!(error.code(), Some("CANCELLED"));
     assert_eq!(names(backups.path()), Vec::<String>::new());
 }
+
+/// 双向关联要先读对面的名单再写回，几个请求同时到也不能漏掉。
+#[test]
+fn simultaneous_relation_saves_keep_every_reverse_link() {
+    let dir = temp();
+    let runtime = open_testing(dir.path());
+    let table = |title: &str| {
+        let host = page(&runtime, title);
+        field(&json(&runtime, "POST", "/api/databases", &format!(r#"{{"pageId":"{host}","placement":"page"}}"#)), "id")
+    };
+    let (source, target) = (table("来源"), table("对面"));
+    let relation = format!(r#"{{"name":"关联","type":"relation","relation":{{"targetDatabaseId":"{target}","twoWay":true}}}}"#);
+    let property = field(&json(&runtime, "POST", &format!("/api/databases/{source}/properties"), &relation), "id");
+    let row = |table: &str| field(&json(&runtime, "POST", &format!("/api/databases/{table}/rows"), r#"{"title":"行"}"#), "id");
+
+    for _ in 0..30 {
+        let linked = row(&target);
+        let sources: Vec<String> = (0..4).map(|_| row(&source)).collect();
+        let start = std::sync::Barrier::new(sources.len());
+        thread::scope(|scope| {
+            for id in &sources {
+                let path = format!("/api/databases/{source}/rows/{id}/cells");
+                let body = format!(r#"{{"propertyId":"{property}","value":["{linked}"]}}"#);
+                let (runtime, start) = (&runtime, &start);
+                scope.spawn(move || {
+                    start.wait();
+                    json(runtime, "PUT", &path, &body);
+                });
+            }
+        });
+        let (_, rows) = request(&runtime, "GET", &format!("/api/databases/{target}/rows?pageSize=50"), "");
+        let missing: Vec<&String> = sources.iter().filter(|id| !rows.contains(id.as_str())).collect();
+        assert!(missing.is_empty(), "漏掉 {missing:?}");
+    }
+}

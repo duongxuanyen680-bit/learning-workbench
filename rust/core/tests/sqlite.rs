@@ -158,3 +158,15 @@ fn snapshot_facts_follow_the_rows() {
     assert!(attachments.is_empty());
     assert!(!facts.counts.keys().any(|name| name.starts_with("search_fts_")));
 }
+
+/// 带 RETURNING 的写入先给出行、后提交，提交失败时不能当作写成了。
+#[test]
+fn a_returning_write_that_cannot_commit_is_an_error() {
+    let (_dir, db) = fresh();
+    db.with(|conn| {
+        Ok(conn.execute_batch("CREATE TABLE parent (id INTEGER PRIMARY KEY); CREATE TABLE child (id INTEGER PRIMARY KEY, parent REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED)")?)
+    })
+    .unwrap();
+    assert!(db.first("INSERT INTO child (parent) VALUES (9) RETURNING id", vec![], |row| row.int("id")).is_err());
+    assert_eq!(one::<i64>(&db, "SELECT count(*) FROM child"), Some(0));
+}

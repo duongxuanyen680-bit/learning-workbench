@@ -154,7 +154,8 @@ fn put_content(request: &mut Request, user: &User, id: &str) -> Result<Response>
         }
         return invalid(refusals::FILE_CONTENTS);
     };
-    if let Some(file) = mark_file_ready(user, id, content_type)? {
+    // 上传不和别的写请求排队，收尾的几步占住连接一次做完。
+    if let Some(file) = user.db.with(|_| mark_file_ready(user, id, content_type))? {
         return Ok(Response::json(&file));
     }
     match get_file(user, id)? {
