@@ -1,7 +1,6 @@
 //! 受控写回：成功、冲突、超时、崩溃和对账。
 
 use crate::*;
-use std::os::unix::fs::{PermissionsExt, symlink};
 use std::thread;
 use std::time::{Duration, Instant};
 use workbench_desktop::kaoyan::{KaoyanService, SaveKaoyanConfigResult};
@@ -102,7 +101,7 @@ struct Bench {
 /// `prepare` 在建服务之前改技能库副本。
 fn bench(enabled: &str, prepare: impl FnOnce(&Path, &Path) -> KaoyanSetup) -> Bench {
     let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path().canonicalize().unwrap();
+    let dir = real_path(tmp.path()).unwrap();
     let workspace = dir.join("ws");
     let profile = seed(&workspace, enabled, false);
     let skills_copy = dir.join("skills-copy");
@@ -178,7 +177,9 @@ fn seven_actions_write_once_then_conflicts_leave_files_alone() {
         assert_eq!(text(&line, "argv.0"), "-B");
         assert_eq!((text(&line, "noB"), text(&line, "utf8")), ("1", "1"));
         assert_eq!(text(&line, "profile"), path_text(&ws.join("profile.json")));
-        scripts.extend(Path::new(text(&line, "argv.1")).strip_prefix(&bench.skills).ok().map(|path| path.display().to_string()));
+        scripts.extend(
+            Path::new(text(&line, "argv.1")).strip_prefix(&bench.skills).ok().map(|path| path.display().to_string().replace('\\', "/")),
+        );
         for arg in at(&line, "argv").and_then(Value::as_array).unwrap().iter().filter_map(Value::as_str) {
             if arg.contains("workbench-kaoyan-action-") {
                 inputs += 1;
@@ -249,9 +250,9 @@ fn seven_actions_write_once_then_conflicts_leave_files_alone() {
 #[test]
 fn refuses_before_starting_a_command() {
     let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path().canonicalize().unwrap();
+    let dir = real_path(tmp.path()).unwrap();
     let profile = seed(&dir.join("ws"), r#"["math","vocab","reading","writing","major"]"#, false);
-    let disabled = dir.join("ws/data/politics");
+    let disabled = under(&dir, "ws/data/politics");
     let (log, site) = (dir.join("audit.log"), audit_site(&dir));
     let extra = [("PYTHONPATH", path_text(&site)), ("KAOYAN_AUDIT_LOG", path_text(&log)), ("KAOYAN_DISABLED_DIR", path_text(&disabled))];
     let data = dir.join("desktop");
@@ -273,7 +274,7 @@ fn refuses_before_starting_a_command() {
     refused(post(&service(no_python, &data), "vocab-grade", GRADE), 400, "PYTHON_MISSING");
 
     // 坏的自定义路径不回落到 PATH。
-    let bad = script(&dir.join("bad-python"), "#!/bin/sh\nexit 9009\n");
+    let bad = not_python(&dir);
     let text_of = format!(
         r#"{{"profilePath":{},"skillsRoot":{},"pythonPath":{}}}"#,
         quoted(path_text(&profile)),
@@ -289,10 +290,10 @@ fn refuses_before_starting_a_command() {
 #[test]
 fn a_host_environment_pointing_elsewhere_cannot_reach_the_other_workspace() {
     let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path().canonicalize().unwrap();
+    let dir = real_path(tmp.path()).unwrap();
     let a = seed(&dir.join("A"), r#"["vocab"]"#, false);
     let b = seed(&dir.join("B"), r#"["vocab"]"#, false);
-    let b_vocab = dir.join("B/data/vocab");
+    let b_vocab = under(&dir, "B/data/vocab");
     patch(&b_vocab.join("vocab.csv"), "obscure", "other");
     let before_b = tree(&dir.join("B"));
     let env =
@@ -384,11 +385,11 @@ fn a_timeout_after_the_write_is_reconciled_and_never_replayed() {
 #[test]
 fn a_crashed_command_keeps_the_pending_record() {
     // 被信号杀掉，以及异常退出但台账没变。
-    for crash in ["    import os, signal\n    os.kill(os.getpid(), signal.SIGKILL)", "    raise RuntimeError('boom')"] {
+    for crash in ["    import os\n    os.kill(os.getpid(), 9)", "    raise RuntimeError('boom')"] {
         let mut seen = PathBuf::new();
         let bench = bench(r#"["vocab"]"#, |dir, skills| {
             seen = dir.join("seen-pending.json");
-            let pending = dir.join("desktop/kaoyan-pending.json");
+            let pending = under(dir, "desktop/kaoyan-pending.json");
             let record =
                 format!("    import shutil, os, sys\n    shutil.copy2({}, {})\n", quoted(path_text(&pending)), quoted(path_text(&seen)));
             patch(&vocab_cli(skills), MAIN, &format!("{record}{crash}"));
@@ -412,7 +413,8 @@ fn a_crashed_command_keeps_the_pending_record() {
         );
         let counts = at(&parse(&bytes), "counts").map(js::to_json).unwrap();
         assert_eq!(bytes, expected.replace("[0]", &counts));
-        assert_eq!(fs::metadata(&pending).unwrap().permissions().mode() & 0o777, 0o600);
+        #[cfg(unix)]
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&fs::metadata(&pending).unwrap().permissions()) & 0o777, 0o600);
 
         refused(post_bound(service, "vocab-grade", GRADE), 409, "UNCERTAIN");
         refused(reconcile(service, "crash-1"), 409, "UNCERTAIN");
@@ -432,6 +434,10 @@ fn never_runs_the_command_without_a_readable_pending_record() {
     let pending = bench.data.join("kaoyan-pending.json");
     let before = tree(&bench.workspace);
     // 悬空链接：读起来不存在，独占创建会失败。
+    #[cfg(unix)]
+    use std::os::unix::fs::symlink;
+    #[cfg(windows)]
+    use std::os::windows::fs::symlink_file as symlink;
     symlink(bench.tmp.path().join("nowhere"), &pending).unwrap();
     let body = refused(post_bound(service, "vocab-grade", GRADE), 500, "PREPARE_FAILED");
     assert!(text(&body, "error.message").starts_with("未启动写回：Error: "));
@@ -459,7 +465,7 @@ fn a_switch_waits_for_the_write_that_is_running() {
         patch(&cli, MAIN, &slow);
         setup(&[])
     });
-    let (dir, service) = (bench.tmp.path().canonicalize().unwrap(), &bench.service);
+    let (dir, service) = (real_path(bench.tmp.path()).unwrap(), &bench.service);
     let other = seed(&dir.join("B"), r#"["reading"]"#, false);
     let before_b = tree(&dir.join("B"));
 
@@ -495,7 +501,7 @@ fn a_switch_waits_for_the_write_that_is_running() {
 #[test]
 fn an_external_subject_uses_only_the_verified_path_and_empty_success_is_not_a_write() {
     let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path().canonicalize().unwrap();
+    let dir = real_path(tmp.path()).unwrap();
     let profile = seed(&dir.join("A"), r#"["vocab"]"#, false);
     let external = dir.join("external");
     copy_tree(&dir.join("A/data/vocab"), &external);

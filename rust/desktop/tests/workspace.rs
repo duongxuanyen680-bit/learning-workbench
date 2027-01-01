@@ -8,6 +8,7 @@ use std::sync::{Arc, mpsc};
 use std::time::Duration;
 use workbench_core::http::Request;
 use workbench_core::runtime::data_files::DATABASE_FILE;
+use workbench_core::runtime::paths::real_path;
 use workbench_core::{AppError, Result};
 use workbench_desktop::diagnostics::Diagnostics;
 use workbench_desktop::workspace::{Location, Paths, PickResult, Startup, Workspace, WorkspaceHost};
@@ -55,7 +56,7 @@ struct Case {
 impl Case {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let root = real_path(dir.path()).unwrap();
         let user_data_dir = root.join("user");
         std::fs::create_dir(&user_data_dir).unwrap();
         let no = || AtomicBool::new(false);

@@ -1,6 +1,5 @@
 //! 对着真实的 Python 桥接和 kaoyan-skills 跑。技能库取 `KAOYAN_SKILLS_REPO`，缺省为仓库旁的 `kaoyan-skills`。
 
-#![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
 mod actions;
@@ -8,22 +7,27 @@ mod bridge;
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use workbench_core::http::{Body, Request, Response};
 use workbench_core::js::{self, Object, Value};
+use workbench_core::runtime::paths::real_path;
 use workbench_desktop::kaoyan::{Env, KaoyanService, KaoyanSetup};
 
 pub const TODAY: &str = "2026-12-25";
 
 pub fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
+    real_path(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).unwrap()
 }
 
 pub fn skills() -> PathBuf {
     let named = std::env::var_os("KAOYAN_SKILLS_REPO").map_or_else(|| root().join("../kaoyan-skills"), PathBuf::from);
-    named.canonicalize().expect("找不到 kaoyan-skills，用 KAOYAN_SKILLS_REPO 指定")
+    real_path(&named).expect("找不到 kaoyan-skills，用 KAOYAN_SKILLS_REPO 指定")
+}
+
+/// `base` 下的相对路径，换成系统自己的分隔符，可以逐字比较。
+pub fn under(base: &Path, relative: &str) -> PathBuf {
+    base.join(relative).components().collect()
 }
 
 pub fn bridge_script() -> PathBuf {
@@ -46,7 +50,7 @@ pub fn setup(extra: &[(&str, &str)]) -> KaoyanSetup {
 }
 
 pub fn python(code: &str, args: &[&str]) -> String {
-    let output = Command::new("python3")
+    let output = Command::new(if cfg!(windows) { "python" } else { "python3" })
         .args(["-B", "-c", code])
         .args(args)
         .env("PYTHONDONTWRITEBYTECODE", "1")
@@ -123,11 +127,34 @@ pub fn tree(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     found
 }
 
+#[cfg(unix)]
 pub fn script(file: &Path, body: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
     fs::create_dir_all(file.parent().unwrap()).unwrap();
     fs::write(file, body).unwrap();
     fs::set_permissions(file, fs::Permissions::from_mode(0o755)).unwrap();
     file.to_owned()
+}
+
+/// 能启动、但不是 Python 的程序。
+#[cfg(unix)]
+pub fn not_python(dir: &Path) -> PathBuf {
+    script(&dir.join("bad-python"), "#!/bin/sh\nexit 9009\n")
+}
+
+#[cfg(windows)]
+pub fn not_python(dir: &Path) -> PathBuf {
+    let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+    let file = dir.join("bad-python.exe");
+    fs::copy(system.join("where.exe"), &file).unwrap();
+    file
+}
+
+pub fn kill(pid: u32) {
+    let pid = pid.to_string();
+    let mut command = Command::new(if cfg!(windows) { "taskkill" } else { "kill" });
+    command.args(if cfg!(windows) { ["/F", "/PID"].as_slice() } else { &["-9"] }).arg(pid);
+    assert!(command.output().unwrap().status.success());
 }
 
 /// 在 `file` 里把 `from` 换成 `to`，必须换到。
@@ -192,6 +219,10 @@ pub fn object(value: &Value) -> Object {
 
 /// 进程还在运行。已经结束、等着回收的不算。
 pub fn alive(pid: u32) -> bool {
+    if cfg!(windows) {
+        let output = Command::new("tasklist").args(["/NH", "/FO", "CSV", "/FI", &format!("PID eq {pid}")]).output().unwrap();
+        return String::from_utf8_lossy(&output.stdout).contains(&format!("\"{pid}\""));
+    }
     let output = Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]).output().unwrap();
     let state = String::from_utf8_lossy(&output.stdout);
     !state.trim().is_empty() && !state.trim().starts_with('Z')

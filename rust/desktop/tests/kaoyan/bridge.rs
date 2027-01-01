@@ -90,7 +90,7 @@ fn dashboard_matches_the_cli_degrades_and_survives_a_crash() {
     let absent_root = dir.join("absent-root");
     let message = format!("kaoyan-skills 根目录不存在：{}", absent_root.display());
     assert_eq!(rejected(input(path_text(&profile), &absent_root)), message);
-    assert!(rejected(input(path_text(&profile), dir)).starts_with("所选目录不是完整的 kaoyan-skills（缺少 skills/"));
+    assert!(rejected(input(path_text(&profile), dir)).starts_with("所选目录不是完整的 kaoyan-skills（缺少 skills"));
     assert_eq!(fs::read_to_string(data.join("kaoyan-config.json")).unwrap(), "{ broken");
     assert!(matches!(first.save_config(&parse(&input(path_text(&profile), &skills()))).unwrap(), SaveKaoyanConfigResult::Saved { .. }));
     let saved =
@@ -133,7 +133,7 @@ fn dashboard_matches_the_cli_degrades_and_survives_a_crash() {
     }
 
     // 子进程被杀后，下一次请求换一个进程。
-    assert!(Command::new("kill").args(["-9", &pid.to_string()]).status().unwrap().success());
+    kill(pid);
     let after = get(&first, "/api/kaoyan/model");
     assert_eq!(text(&after, "input_hash"), hash);
     let restarted = first.bridge_pid().unwrap();
@@ -167,7 +167,7 @@ fn dashboard_matches_the_cli_degrades_and_survives_a_crash() {
 #[test]
 fn never_touches_a_disabled_subject() {
     let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path().canonicalize().unwrap();
+    let dir = real_path(tmp.path()).unwrap();
     let profile = seed_without_politics(&dir);
     let disabled = profile.with_file_name("data").join("politics");
     let (log, site) = (dir.join("audit.log"), audit_site(&dir));
@@ -199,8 +199,8 @@ fn keeps_the_inherited_pythonpath_after_the_scripts_dir() {
     let bridge = KaoyanBridge::new(setup(&[("PYTHONPATH", path_text(tmp.path()))]).into());
     assert!(matches!(inspect(&bridge, &config_for(&profile)), BridgeResult::Ok(_)));
     let seen = fs::read_to_string(tmp.path().join("pythonpath.txt")).unwrap();
-    let scripts = skills().join("skills/kaoyan-dashboard/scripts");
-    assert_eq!(seen, format!("{}:{}", scripts.display(), tmp.path().display()));
+    let scripts = under(&skills(), "skills/kaoyan-dashboard/scripts");
+    assert_eq!(seen, format!("{}{}{}", scripts.display(), if cfg!(windows) { ';' } else { ':' }, tmp.path().display()));
 }
 
 #[test]
@@ -222,8 +222,11 @@ fn a_custom_python_is_checked_and_never_replaced_by_a_search() {
     let tmp = tempfile::tempdir().unwrap();
     let profile = seed_without_politics(tmp.path());
     let real = python("import sys; print(sys.executable)", &[]);
+    #[cfg(unix)]
     let good = script(&tmp.path().join("good/py"), &format!("#!/bin/sh\nexec '{}' \"$@\"\n", real.trim()));
-    let bad = script(&tmp.path().join("bad-py"), "#!/bin/sh\nexit 9009\n");
+    #[cfg(windows)]
+    let good = PathBuf::from(real.trim());
+    let bad = not_python(tmp.path());
     let data = tmp.path().join("data");
     // 没有 pythonPath 的旧配置照样有效。
     write_binding(&data, &profile, &skills());
@@ -238,8 +241,9 @@ fn a_custom_python_is_checked_and_never_replaced_by_a_search() {
         }
     };
     assert_eq!(save("relative/python3"), Err("pythonPath 必须是绝对路径".into()));
+    // Windows 没有可执行位，空文件才算不可执行。
     let plain = tmp.path().join("plain");
-    fs::write(&plain, "x").unwrap();
+    fs::write(&plain, if cfg!(windows) { "" } else { "x" }).unwrap();
     assert_eq!(save(path_text(&plain)), Err(format!("自定义 Python 不存在或不可执行：{}", plain.display())));
     assert_eq!(save(path_text(&bad)), Ok(Some(path_text(&bad).to_owned())));
     let KaoyanStatus::PythonMissing { message } = service.status() else { panic!() };
@@ -282,7 +286,10 @@ fn misaligned_or_extra_output_discards_the_process() {
 fn a_timeout_kills_the_whole_process_tree() {
     let tmp = tempfile::tempdir().unwrap();
     let pid_file = tmp.path().join("grandchild");
-    let spawn = format!("p=subprocess.Popen(['sleep','60']); open({},'w').write(str(p.pid))", quoted(path_text(&pid_file)));
+    let spawn = format!(
+        "p=subprocess.Popen([sys.executable,'-c','import time; time.sleep(60)']); open({},'w').write(str(p.pid))",
+        quoted(path_text(&pid_file))
+    );
     let lines = ["import subprocess, sys, time", "for line in sys.stdin:", &format!("    {spawn}"), "    time.sleep(60)"];
     let mut setup = fake_bridge(tmp.path(), &lines);
     setup.bridge_timeout = Duration::from_secs(3);
@@ -304,7 +311,7 @@ fn close_waits_for_the_running_request_then_kills_what_is_left() {
         "import json, subprocess, sys, time",
         "for line in sys.stdin:",
         "    r=json.loads(line)",
-        "    p=subprocess.Popen(['sleep','60'])",
+        "    p=subprocess.Popen([sys.executable,'-c','import time; time.sleep(60)'])",
         &format!("    open({},'w').write(str(p.pid))", quoted(path_text(&pid_file))),
         &format!("    open({},'w').write('x')", quoted(path_text(&started))),
         "    time.sleep(1)",

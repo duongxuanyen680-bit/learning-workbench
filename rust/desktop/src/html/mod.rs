@@ -5,5 +5,4 @@ pub mod protocol;
 pub mod registry;
 
 #[cfg(test)]
-#[cfg(unix)]
 mod tests;

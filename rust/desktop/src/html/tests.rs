@@ -1,19 +1,23 @@
 //! `stand_cases.json` 由 `node rust/cases/html-stand.mjs` 生成，另加整套流程的检查。
 
-use super::api::{WorkspaceControl, WorkspaceStatus, handle};
 use super::protocol::{BlockedTracker, extract_local_html_entry_id, is_allowed_subframe_navigation_url, serve};
 use super::registry::*;
-use std::cell::Cell;
-use std::collections::BTreeMap;
 use std::fs;
 use std::io::Read;
-use std::os::unix::fs::symlink;
-use std::path::{Path, PathBuf};
-use workbench_core::error::{AppError, Result};
+use std::path::Path;
 use workbench_core::http::{Body, Request, Response};
 use workbench_core::js::{self, Value};
 use workbench_core::runtime::data_files::HTML_REGISTRY_FILE;
-use workbench_core::runtime::mirror::MirrorStatus;
+use workbench_core::runtime::paths::real_path;
+
+// 只有按 Linux 路径录制的检查用到。
+#[cfg(unix)]
+use {
+    super::api::{WorkspaceControl, WorkspaceStatus, handle},
+    std::{cell::Cell, collections::BTreeMap, path::PathBuf},
+    workbench_core::error::{AppError, Result},
+    workbench_core::runtime::mirror::MirrorStatus,
+};
 
 fn cases() -> Value {
     js::parse_json(include_str!("stand_cases.json")).unwrap()
@@ -31,21 +35,34 @@ fn text(value: &Value) -> &str {
     value.as_str().unwrap()
 }
 
+#[cfg(unix)]
 fn strings(value: &Value) -> impl Iterator<Item = (&str, &str)> {
     value.as_object().unwrap().iter().map(|(key, value)| (key, text(value)))
 }
 
-/// 按样本建出文件和链接，返回临时目录和它的真实路径。
+#[cfg(unix)]
+fn symlink(target: &Path, link: &Path) {
+    std::os::unix::fs::symlink(target, link).unwrap();
+}
+
+#[cfg(windows)]
+fn symlink(target: &Path, link: &Path) {
+    use std::os::windows::fs::{symlink_dir, symlink_file};
+    if target.is_dir() { symlink_dir(target, link) } else { symlink_file(target, link) }.unwrap();
+}
+
+/// 按样本建出文件和链接，返回临时目录和它的真实路径。样本里有 Windows 不允许的文件名，路径也按 Linux 录制。
+#[cfg(unix)]
 fn tree(cases: &Value) -> (tempfile::TempDir, PathBuf) {
     let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().canonicalize().unwrap();
+    let root = real_path(temp.path()).unwrap();
     for (name, content) in strings(cases.get("files").unwrap()) {
         let path = root.join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, content).unwrap();
     }
     for (name, target) in strings(cases.get("links").unwrap()) {
-        symlink(root.join(target), root.join(name)).unwrap();
+        symlink(&root.join(target), &root.join(name));
     }
     (temp, root)
 }
@@ -73,6 +90,7 @@ fn get(registry: &HtmlRegistry, blocked: &BlockedTracker, url: &str) -> (u16, St
     (response.status, body_text(response))
 }
 
+#[cfg(unix)]
 #[test]
 fn protocol_answers_match_the_recorded_ones() {
     let cases = cases();
@@ -146,6 +164,7 @@ fn string_decisions_match_the_recorded_ones() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn registry_files_read_and_rewrite_to_the_same_bytes() {
     let temp = tempfile::tempdir().unwrap();
@@ -166,18 +185,23 @@ fn registry_files_read_and_rewrite_to_the_same_bytes() {
     }
 }
 
+#[cfg(unix)]
 #[derive(Default)]
 struct Workspace(Cell<u8>);
 
+#[cfg(unix)]
 const NO_WORKSPACE: u8 = 0;
+#[cfg(unix)]
 const READY: u8 = 1;
 
+#[cfg(unix)]
 impl Workspace {
     fn mirror(&self) -> Result<Option<MirrorStatus>> {
         if self.0.get() == READY || self.0.get() == NO_WORKSPACE { Ok(None) } else { Err(AppError::internal("disk")) }
     }
 }
 
+#[cfg(unix)]
 impl WorkspaceControl for Workspace {
     fn status(&self) -> Option<WorkspaceStatus> {
         (self.0.get() != NO_WORKSPACE).then(|| WorkspaceStatus {
@@ -199,6 +223,7 @@ impl WorkspaceControl for Workspace {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn api_answers_match_the_recorded_ones() {
     let cases = cases();
@@ -280,7 +305,7 @@ fn put(path: &Path, content: &str) {
 #[test]
 fn an_entry_grants_only_what_its_mode_and_paths_allow() {
     let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().canonicalize().unwrap();
+    let root = real_path(temp.path()).unwrap();
     let page = root.join("page.html");
     put(&page, "page");
     put(&root.join("index.html"), "index");
@@ -310,15 +335,16 @@ fn an_entry_grants_only_what_its_mode_and_paths_allow() {
     // 仅本文件模式下，清单里残留的授权不生效。
     assert_eq!(status(&entry(EntryKind::File, AuthMode::FileOnly, &page), "/index.html"), 403);
     // 清单被改成指向磁盘根目录时，整盘都不可读。
-    let whole_disk = entry(EntryKind::Directory, AuthMode::Directory, Path::new("/"));
-    let page_url = page.to_str().unwrap();
-    assert_eq!(status(&whole_disk, page_url), 404);
+    let disk = page.ancestors().last().unwrap();
+    let whole_disk = entry(EntryKind::Directory, AuthMode::Directory, disk);
+    let page_url = format!("/{}", page.strip_prefix(disk).unwrap().display().to_string().replace('\\', "/"));
+    assert_eq!(status(&whole_disk, &page_url), 404);
 }
 
 #[test]
 fn a_stand_page_cannot_leave_what_was_registered() {
     let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().canonicalize().unwrap();
+    let root = real_path(temp.path()).unwrap();
     let (data, a, b, outside) = (root.join("data"), root.join("stand-a"), root.join("stand-b"), root.join("outside"));
     put(&root.join("outside-secret.txt"), SECRET);
     put(&outside.join("escape-allowed.css"), SECRET);
@@ -332,17 +358,17 @@ fn a_stand_page_cannot_leave_what_was_registered() {
     for name in [".env", "secret.txt", "tool.py", "db.sqlite", "README"] {
         put(&a.join(name), SECRET);
     }
-    symlink(root.join("outside-secret.txt"), a.join("escape.txt")).unwrap();
-    symlink(outside.join("escape-allowed.css"), a.join("escape-allowed.css")).unwrap();
-    symlink(&outside, a.join("escape-link-dir")).unwrap();
+    symlink(&root.join("outside-secret.txt"), &a.join("escape.txt"));
+    symlink(&outside.join("escape-allowed.css"), &a.join("escape-allowed.css"));
+    symlink(&outside, &a.join("escape-link-dir"));
     put(&b.join("plan.html"), "plan");
 
     // 旧清单：单文件收紧为只含自己，等用户确认。
     put(
         &data.join(HTML_REGISTRY_FILE),
         &format!(
-            r#"{{"version":1,"entries":[{{"id":"legacy-entry-1","kind":"file","path":"{}","title":"旧条目","group":"旧组","favorite":true}}]}}"#,
-            a.join("dashboard.html").display()
+            r#"{{"version":1,"entries":[{{"id":"legacy-entry-1","kind":"file","path":{},"title":"旧条目","group":"旧组","favorite":true}}]}}"#,
+            js::to_json(a.join("dashboard.html").to_str().unwrap())
         ),
     );
     let legacy = read_registry(&data).unwrap();

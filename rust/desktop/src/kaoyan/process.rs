@@ -259,16 +259,15 @@ pub(super) fn resolve_launch(explicit: Option<&str>, configured: Option<&str>, e
 }
 
 #[cfg(test)]
-#[cfg(unix)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
+    #[cfg(unix)]
     fn script(dir: &Path, name: &str, body: &str) -> String {
         fs::create_dir_all(dir).unwrap();
         let file = dir.join(name);
         fs::write(&file, format!("#!/bin/sh\n{body}\n")).unwrap();
-        fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         file.to_string_lossy().into_owned()
     }
 
@@ -299,6 +298,7 @@ mod tests {
         assert_eq!(env, expected);
     }
 
+    #[cfg(unix)]
     #[test]
     fn probes_candidates_in_order_and_caches_only_success() {
         let tmp = tempfile::tempdir().unwrap();
@@ -327,6 +327,7 @@ mod tests {
         assert_eq!(search_path(&env, true), Some(Launch { command: launcher, prefix_args: &["-3"] }));
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_configured_path_never_falls_back_to_the_search() {
         let tmp = tempfile::tempdir().unwrap();

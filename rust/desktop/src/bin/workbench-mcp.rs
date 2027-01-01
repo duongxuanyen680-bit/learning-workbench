@@ -200,6 +200,8 @@ mod tests {
         let cases = js::parse_json(include_str!("mcp_cases.json")).unwrap();
         for case in cases.as_array().unwrap() {
             let input = case.get("input").and_then(Value::as_str).unwrap();
+            // 录制用的是 Linux 路径，Windows 上要带盘符才算本机路径。
+            let input = if cfg!(windows) { input.replace("\"/tmp/", "\"C:/tmp/") } else { input.to_owned() };
             let expected: Vec<String> = case.get("output").and_then(Value::as_array).unwrap().iter().map(comparable).collect();
             let found: Vec<String> =
                 replies(&format!("{input}\n"), Path::new("/nowhere/agent-access.json")).iter().map(comparable).collect();
