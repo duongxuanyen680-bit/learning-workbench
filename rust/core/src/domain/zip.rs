@@ -2,6 +2,7 @@
 
 use crate::error::{AppError, Result};
 
+#[expect(clippy::indexing_slicing, reason = "下标小于 256")]
 const CRC_TABLE: [u32; 256] = {
     let mut table = [0; 256];
     let mut index = 0;
@@ -36,6 +37,7 @@ pub fn zip_safe_segment(name: &str) -> String {
     if out.is_empty() { "_".to_owned() } else { out }
 }
 
+#[expect(clippy::indexing_slicing, reason = "下标是一个字节")]
 fn crc32(data: &[u8]) -> u32 {
     !data.iter().fold(u32::MAX, |crc, &byte| CRC_TABLE[usize::from(crc as u8 ^ byte)] ^ (crc >> 8))
 }
