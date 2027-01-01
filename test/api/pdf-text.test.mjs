@@ -176,7 +176,7 @@ describe("pdf text", { concurrency: false }, () => {
 
 function walk(dir, files = []) {
   for (const entry of readdirSync(dir)) {
-    if (entry === "node_modules" || entry === "dist" || entry === ".git" || entry === "qa") {
+    if (entry === "node_modules" || entry === "dist" || entry === "target" || entry === ".git" || entry === "qa") {
       continue;
     }
     if (dir === root && (entry === "HANDOFF.md" || entry === "plan")) {
