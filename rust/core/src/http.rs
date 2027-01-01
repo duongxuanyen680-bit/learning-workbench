@@ -91,6 +91,14 @@ pub fn path_id(raw: &str) -> Result<String> {
     js::decode_uri_component(raw).and_then(|id| row_id(&id).ok().map(str::to_owned)).ok_or_else(|| AppError::validation("Invalid id"))
 }
 
+/// 下载用的 `Content-Disposition`。文件名里的换行和引号去掉。
+pub fn content_disposition(content_type: &str, name: &str) -> String {
+    let kept: String = name.chars().filter(|c| !matches!(c, '\r' | '\n' | '"')).collect();
+    // RFC 5987 不允许这几个字符原样出现。
+    let encoded = js::encode_uri_component(&kept).replace('\'', "%27").replace('(', "%28").replace(')', "%29").replace('*', "%2A");
+    format!("{}; filename*=UTF-8''{encoded}", crate::domain::files::file_disposition(content_type))
+}
+
 pub const MAX_PAGE_SIZE: u32 = 50;
 pub const BAD_PAGE_SIZE: &str = "pageSize must be an integer from 1 to 50";
 
@@ -190,5 +198,19 @@ impl From<AppError> for Response {
                 Self::error(500, "INTERNAL", "Internal error")
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disposition_encodes_the_file_name() {
+        assert_eq!(
+            content_disposition("application/zip", "a b\"c\r\n'()*-_.!~中😀&=;.pdf"),
+            "attachment; filename*=UTF-8''a%20bc%27%28%29%2A-_.!~%E4%B8%AD%F0%9F%98%80%26%3D%3B.pdf"
+        );
+        assert_eq!(content_disposition("image/png", "x.png"), "inline; filename*=UTF-8''x.png");
     }
 }
