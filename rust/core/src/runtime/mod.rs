@@ -5,6 +5,7 @@ pub mod backup;
 pub mod data_files;
 pub mod externals;
 pub mod migrate;
+pub mod mirror;
 pub mod object_store;
 pub mod paths;
 pub mod restore;
