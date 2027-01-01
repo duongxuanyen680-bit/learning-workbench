@@ -261,3 +261,94 @@ pub fn ordered_table(user: &User, database_id: &str, unfiltered: bool) -> Result
     tables.push_front(table.clone());
     Ok(Some(table))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dal::database_rows::{create_row, set_cell};
+    use crate::dal::databases::{create_database, replace_database_view};
+    use crate::dal::db::Db;
+    use crate::dal::pages::create_page;
+    use crate::domain::cells::parse_cell_request;
+    use crate::domain::databases::{RowCreate, parse_database_create};
+    use crate::domain::pages::PageCreate;
+    use crate::runtime::{migrate::apply_migrations, object_store::ObjectStore};
+    use serde_json::{Value, json};
+    use std::path::Path;
+
+    fn body(value: Value) -> js::Value {
+        js::parse_json(&value.to_string()).unwrap()
+    }
+
+    fn database(user: &User) -> String {
+        let page = PageCreate { title: "页".into(), icon: None, parent_id: None, template_id: None };
+        let page = create_page(user, &page, None).unwrap().unwrap();
+        let input = parse_database_create(&body(json!({ "pageId": page.id, "placement": "page" }))).unwrap();
+        create_database(user, input).unwrap().unwrap().id
+    }
+
+    fn column(user: &User, database: &str, id: &str, kind: &str, config: Value) {
+        user.db
+            .run(
+                "INSERT INTO database_properties (user_id, id, database_id, type, name, config_json, sort_key) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                binds![user.id, id, database, kind, id, config.to_string(), id],
+            )
+            .unwrap();
+    }
+
+    fn row(user: &User, database: &str, title: &str) -> String {
+        let input = RowCreate { title: title.into(), template_id: None };
+        create_row(user, database, &input, None).unwrap().unwrap().id
+    }
+
+    fn write(user: &User, database: &str, row: &str, column: &str, value: Value) {
+        let input = parse_cell_request(&body(json!({ "propertyId": column, "value": value }))).unwrap();
+        set_cell(user, database, row, &input).unwrap().unwrap();
+    }
+
+    fn read(user: &User, database: &str) -> Vec<Value> {
+        let table = ordered_table(user, database, false).unwrap().unwrap();
+        table.rows.iter().map(|row| serde_json::from_str(row.json.get()).unwrap()).collect()
+    }
+
+    #[test]
+    fn reads_are_fresh_after_every_kind_of_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("db.sqlite");
+        let db = Db::open(&file).unwrap();
+        apply_migrations(&db, &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../worker/migrations")).unwrap();
+        let objects = ObjectStore::new(dir.path()).unwrap();
+        let user = User { db: &db, objects: &objects, id: "usr_default", now: 1_700_000_000_000 };
+
+        let (main, other) = (database(&user), database(&user));
+        column(&user, &other, "score", "number", json!({}));
+        column(&user, &main, "num", "number", json!({}));
+        let relation = json!({ "relation": { "targetDatabaseId": other, "twoWay": false, "reversePropertyId": null } });
+        column(&user, &main, "rel", "relation", relation);
+        let rollup = json!({ "rollup": { "relationPropertyId": "rel", "targetPropertyId": "score", "fn": "sum" } });
+        column(&user, &main, "total", "rollup", rollup);
+        let (first, second) = (row(&user, &main, "甲"), row(&user, &main, "乙"));
+        let linked = row(&user, &other, "丙");
+        write(&user, &main, &first, "rel", json!([linked]));
+        write(&user, &other, &linked, "score", json!(1));
+
+        // 没有写入时两次读的是同一份缓存。
+        let cached = ordered_table(&user, &main, false).unwrap().unwrap();
+        assert!(Arc::ptr_eq(&cached, &ordered_table(&user, &main, false).unwrap().unwrap()));
+        assert_eq!(read(&user, &main)[0]["cells"]["total"], json!(1));
+
+        write(&user, &main, &second, "num", json!(5));
+        assert_eq!(read(&user, &main)[1]["cells"]["num"], json!(5));
+
+        let view = json!({ "filters": [], "sorts": [{ "propertyId": "num", "direction": "desc" }] });
+        replace_database_view(&user, &main, &body(view)).unwrap().unwrap();
+        assert_eq!(read(&user, &main)[0]["id"], json!(second));
+
+        write(&user, &other, &linked, "score", json!(7));
+        assert_eq!(read(&user, &main)[1]["cells"]["total"], json!(7));
+
+        let outside = rusqlite::Connection::open(&file).unwrap();
+        outside.execute("UPDATE pages SET title = '丁' WHERE id = ?", [&second]).unwrap();
+        assert_eq!(read(&user, &main)[0]["title"], json!("丁"));
+    }
+}

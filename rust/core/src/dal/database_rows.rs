@@ -25,7 +25,7 @@ use std::sync::Arc;
 const INSERT_ATTEMPTS: usize = 5;
 const BAD_VALUE: &str = "Invalid property value";
 
-/// 在表尾插入一行。表还在、末尾的位置也没被占时才写入，并返回这一行。
+/// 在表尾插入一行，`key` 是表尾的排序键。表还在、这个位置也没被占时才写入，并返回这一行。
 pub fn insert_row_statement(
     user: &User,
     database: &DatabaseCreated,
@@ -33,10 +33,10 @@ pub fn insert_row_statement(
     title: &str,
     create_key: Option<&str>,
     is_template: bool,
-) -> Result<Statement> {
+    key: &str,
+) -> Statement {
     let host = &database.page_id;
-    let key = tail_key(user, id, Some(host))?;
-    Ok(Statement::new(
+    Statement::new(
         format!(
             "INSERT INTO pages (user_id, id, parent_id, position, title, icon, is_favorite, sort_key,
                created_at, updated_at, version, database_id, create_key, is_template)
@@ -65,7 +65,7 @@ pub fn insert_row_statement(
             host,
             key
         ],
-    ))
+    )
 }
 
 /// 用同一个创建键建过的行。标题不同说明键用错了。
@@ -117,7 +117,8 @@ pub fn create_row(user: &User, database_id: &str, input: &RowCreate, create_key:
     for _ in 0..INSERT_ATTEMPTS {
         let Some(database) = visible_database(user, database_id)? else { return Ok(None) };
         let id = js::random_uuid();
-        let mut statements = vec![insert_row_statement(user, &database, &id, title, create_key, false)?];
+        let key = tail_key(user, &id, Some(&database.page_id))?;
+        let mut statements = vec![insert_row_statement(user, &database, &id, title, create_key, false, &key)];
         if let Some((template, blocks)) = &template {
             let copied = copy_blocks(blocks, template, &id);
             statements.push(Statement::new(
