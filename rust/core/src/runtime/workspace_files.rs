@@ -169,10 +169,15 @@ fn publish(io: &dyn FileIo, target: &Path, bytes: &[u8], can_replace: Option<Che
             Err(error) => Err(error.into()),
         };
     };
+    rename_when_free(io, &temp.0, target, can_replace)
+}
+
+/// 目标被占用时退避重试，每次改名前调一次 `can_replace`，返回 false 就放弃。返回是否改成。
+pub(super) fn rename_when_free(io: &dyn FileIo, from: &Path, target: &Path, can_replace: Check<'_>) -> Result<bool> {
     // 总等待 880 毫秒。持续读取时每次替换约有一半机会遇到占用，间隔过长会偶尔用尽次数。
     let mut backoff = [10, 20].into_iter().chain(std::iter::repeat_n(50, 17));
     while can_replace()? {
-        let Err(error) = io.rename(&temp.0, target) else { return Ok(true) };
+        let Err(error) = io.rename(from, target) else { return Ok(true) };
         match backoff.next() {
             Some(wait) if possibly_busy(&error, target, io.windows()) => {
                 std::thread::sleep(Duration::from_millis(wait));

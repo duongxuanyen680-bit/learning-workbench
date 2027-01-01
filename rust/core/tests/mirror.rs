@@ -232,6 +232,32 @@ fn keeps_files_it_did_not_write() {
 }
 
 #[test]
+fn keeps_unknown_keys_on_entries_it_does_not_rewrite() {
+    let library = Library::new();
+    let kept = library.page("被改过的页");
+    let writer = library.writer();
+    let manifest = library.root().join(MIRROR_MANIFEST_FILE);
+    let relative = format!("pages/{kept}.md");
+    let mut edited = json(&manifest);
+    edited["extra"] = "顶层".into();
+    edited["files"][&relative]["note"] = "条目".into();
+    edited["files"]["README.md"]["note"] = "条目".into();
+    fs::write(&manifest, edited.to_string()).unwrap();
+    fs::write(library.root().join(&relative), "外部改动").unwrap();
+
+    // 只多了未知键时清单不重写。
+    writer.rebuild().unwrap();
+    assert_eq!(text(&manifest), edited.to_string());
+
+    library.page("新页");
+    writer.rebuild().unwrap();
+    let after = json(&manifest);
+    assert_eq!(after["files"][&relative], edited["files"][&relative]);
+    assert_eq!(after.get("extra"), None);
+    assert_eq!(after["files"]["README.md"].get("note"), None);
+}
+
+#[test]
 fn previews_an_older_mirror_against_the_current_content() {
     let library = Library::new();
     let page = library.page("对照");

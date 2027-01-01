@@ -5,25 +5,18 @@ use std::error::Error;
 use std::io::{Cursor, Read};
 use std::path::Path;
 use std::time::{Duration, Instant};
-use workbench_core::dal::{User, db::Db};
-use workbench_core::domain::ids::DEFAULT_USER_ID;
 use workbench_core::http::{Body, Request};
 use workbench_core::js::{self, Value};
-use workbench_core::runtime::{assets::Assets, data_files, object_store::ObjectStore};
+use workbench_core::runtime::open::{Options, Runtime};
 
 type Outcome<T> = Result<T, Box<dyn Error>>;
 
-struct Backend {
-    db: Db,
-    objects: ObjectStore,
-    assets: Assets,
-}
+struct Backend(Runtime);
 
 impl Backend {
     fn call(&self, method: &str, target: &str, body: &str) -> Outcome<Vec<u8>> {
         let mut request = Request::new(method, target, Vec::new(), Box::new(Cursor::new(body.as_bytes())))?;
-        let user = User { db: &self.db, objects: &self.objects, id: DEFAULT_USER_ID, now: js::now_ms() };
-        let response = workbench_core::api::handle(&mut request, &user, &self.assets);
+        let response = self.0.handle(&mut request);
         let status = response.status;
         let bytes = match response.body {
             Body::Empty => Vec::new(),
@@ -86,11 +79,8 @@ fn measure(name: &str, mut run: impl FnMut() -> Outcome<()>) -> Outcome<()> {
 fn main() -> Outcome<()> {
     let data = std::env::args().nth(1).ok_or("缺少数据目录")?;
     let data = Path::new(&data);
-    let backend = Backend {
-        db: Db::open(&data.join(data_files::DATABASE_FILE))?,
-        objects: ObjectStore::new(&data.join(data_files::ATTACHMENTS_DIR))?,
-        assets: Assets::new(data.to_owned()),
-    };
+    let migrations = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../worker/migrations");
+    let backend = Backend(Runtime::open(Options::new(data, data, &migrations))?);
     let pages = backend.all("/api/pages", "pages")?;
     let note = pages.iter().find(|page| text(page, "title").starts_with("笔记 75")).map(|page| text(page, "id")).ok_or("没有笔记 75")?;
     let library = pages.iter().find(|page| text(page, "title") == "错题库").map(|page| text(page, "id")).ok_or("没有错题库")?;
