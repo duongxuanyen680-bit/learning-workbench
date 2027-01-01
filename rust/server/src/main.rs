@@ -57,7 +57,8 @@ fn respond(backend: &Backend, mut incoming: tiny_http::Request) -> std::io::Resu
         }
         Body::File { file, len } => (Box::new(file), usize::try_from(len).unwrap_or(usize::MAX)),
     };
-    incoming.respond(tiny_http::Response::new(response.status.into(), headers, body, Some(len), None))
+    // 长度已知，大文件也带 content-length，不改用分块传输。
+    incoming.respond(tiny_http::Response::new(response.status.into(), headers, body, Some(len), None).with_chunked_threshold(usize::MAX))
 }
 
 /// 命令行参数。

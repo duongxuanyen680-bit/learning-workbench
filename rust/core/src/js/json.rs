@@ -39,6 +39,10 @@ impl Value {
         if let Self::Object(object) = self { Some(object) } else { None }
     }
 
+    pub fn as_object_mut(&mut self) -> Option<&mut Object> {
+        if let Self::Object(object) = self { Some(object) } else { None }
+    }
+
     /// 对象的字段。不是对象或没有这个键时为 None。
     pub fn get(&self, key: &str) -> Option<&Value> {
         self.as_object()?.get(key)
@@ -152,6 +156,14 @@ impl Object {
 
     pub fn values(&self) -> impl Iterator<Item = &Value> {
         self.0.values()
+    }
+
+    pub fn values_mut(&mut self) -> impl Iterator<Item = &mut Value> {
+        self.0.values_mut()
+    }
+
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = (&str, &mut Value)> {
+        self.0.iter_mut().map(|(key, value)| (key.as_str(), value))
     }
 
     pub fn len(&self) -> usize {
