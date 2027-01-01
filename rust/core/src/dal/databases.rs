@@ -21,7 +21,13 @@ pub fn visible_database(user: &User, id: &str) -> Result<Option<DatabaseCreated>
          JOIN pages AS host ON host.user_id = databases.user_id AND host.id = databases.page_id AND host.deleted_at IS NULL
          WHERE databases.user_id = ? AND databases.id = ? AND databases.placement IN ('page', 'inline')",
         binds![user.id, id],
-        |row| Ok(DatabaseCreated { id: row.text("id")?, page_id: row.text("page_id")?, placement: row.parsed("placement", Placement::parse)? }),
+        |row| {
+            Ok(DatabaseCreated {
+                id: row.text("id")?,
+                page_id: row.text("page_id")?,
+                placement: row.parsed("placement", Placement::parse)?,
+            })
+        },
     )
 }
 
@@ -97,19 +103,7 @@ pub fn create_database(user: &User, input: DatabaseCreate) -> Result<Option<Data
                AND (? = 'inline' OR (
                  NOT EXISTS (SELECT 1 FROM blocks WHERE user_id = ? AND page_id = ? AND deleted_at IS NULL)
                  AND NOT EXISTS (SELECT 1 FROM databases WHERE user_id = ? AND page_id = ?)))",
-            binds![
-                user.id,
-                id,
-                page,
-                input.placement.as_str(),
-                user.id,
-                page,
-                input.placement.as_str(),
-                user.id,
-                page,
-                user.id,
-                page
-            ],
+            binds![user.id, id, page, input.placement.as_str(), user.id, page, input.placement.as_str(), user.id, page, user.id, page],
         ),
         Statement::new(ROLLBACK_IF_UNCHANGED, Vec::new()),
         Statement::new(
@@ -151,7 +145,9 @@ pub fn page_database_link(user: &User, page_id: &str) -> Result<Option<PageDatab
          JOIN pages ON pages.user_id = databases.user_id AND pages.id = databases.page_id AND pages.deleted_at IS NULL
          WHERE databases.user_id = ? AND databases.page_id = ? AND databases.placement = 'page'",
         binds![user.id, page_id],
-        |row| Ok(DatabaseCreated { id: row.text("id")?, page_id: page_id.to_owned(), placement: row.parsed("placement", Placement::parse)? }),
+        |row| {
+            Ok(DatabaseCreated { id: row.text("id")?, page_id: page_id.to_owned(), placement: row.parsed("placement", Placement::parse)? })
+        },
     )?;
     if let Some(database) = owned {
         return Ok(Some(PageDatabaseLink::Owner(database)));

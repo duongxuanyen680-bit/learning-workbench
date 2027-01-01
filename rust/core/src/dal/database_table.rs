@@ -154,11 +154,8 @@ pub fn computed_table(
 /// 关联里提到的页面中还能用的。
 fn live_pages(user: &User, databases: &[FormulaDatabase]) -> Result<HashMap<String, LinkedPage>> {
     let cells = databases.iter().flat_map(|database| database.rows).flat_map(|row| row.cells.values());
-    let ids: HashSet<&str> = cells
-        .filter_map(|cell| if let CellValue::Relation(ids) = cell { Some(ids) } else { None })
-        .flatten()
-        .map(String::as_str)
-        .collect();
+    let ids: HashSet<&str> =
+        cells.filter_map(|cell| if let CellValue::Relation(ids) = cell { Some(ids) } else { None }).flatten().map(String::as_str).collect();
     let ids: Vec<&str> = ids.into_iter().collect();
     let mut live = HashMap::with_capacity(ids.len());
     for chunk in ids.chunks(BIND_CHUNK) {
@@ -229,13 +226,20 @@ pub fn ordered_table(user: &User, database_id: &str, unfiltered: bool) -> Result
     // 先记版本再读数据：读的途中有人写入，这份结果就不会再被用到。
     let revision = user.db.revision()?;
     let today = today_taipei(user.now)?;
-    let cached = user.db.tables.0.lock().iter().find(|table| {
-        table.revision == revision
-            && table.user == user.id
-            && table.database == database_id
-            && table.unfiltered == unfiltered
-            && table.today == today
-    }).cloned();
+    let cached = user
+        .db
+        .tables
+        .0
+        .lock()
+        .iter()
+        .find(|table| {
+            table.revision == revision
+                && table.user == user.id
+                && table.database == database_id
+                && table.unfiltered == unfiltered
+                && table.today == today
+        })
+        .cloned();
     if cached.is_some() {
         return Ok(cached);
     }
