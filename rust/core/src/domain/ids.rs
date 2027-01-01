@@ -16,3 +16,19 @@ pub fn row_id(text: &str) -> Result<&str> {
 pub fn parse_row_id(value: Option<&Value>) -> Result<&str> {
     row_id(value.and_then(Value::as_str).unwrap_or_default())
 }
+
+/// 请求体里可以为 null 的编号。
+pub fn parse_optional_row_id(value: Option<&Value>) -> Result<Option<String>> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        value => parse_row_id(value).map(|id| Some(id.to_owned())),
+    }
+}
+
+/// `Idempotency-Key` 头部。没带时为 None。
+pub fn create_key(value: Option<&str>) -> Result<Option<String>> {
+    match value {
+        Some(key) if !is_row_id(key) => invalid("Invalid idempotency key"),
+        key => Ok(key.map(str::to_owned)),
+    }
+}

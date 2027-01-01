@@ -214,6 +214,25 @@ impl Db {
         })
     }
 
+    /// 同 `batch`，第一条是带 RETURNING 的写入，返回它的第一行。
+    pub fn batch_returning<T>(&self, statements: Vec<Statement>, read: impl FnOnce(&Row) -> Result<T>) -> Result<Option<T>> {
+        self.transaction(|conn| {
+            let mut statements = statements.into_iter();
+            let Some(first) = statements.next() else { return Ok(None) };
+            let written = {
+                let mut statement = conn.prepare_cached(&first.sql)?;
+                let mut rows = statement.query(params_from_iter(first.params))?;
+                let written = rows.next()?.map(|row| read(&Row(row))).transpose()?;
+                while rows.next()?.is_some() {}
+                written
+            };
+            for statement in statements {
+                execute(conn, conn.prepare_cached(&statement.sql)?, statement.params)?;
+            }
+            Ok(written)
+        })
+    }
+
     pub fn transaction<T>(&self, task: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         let conn = self.conn.lock();
         conn.execute_batch("BEGIN IMMEDIATE")?;

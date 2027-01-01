@@ -27,6 +27,8 @@ pub enum CursorField {
     Time,
     /// 父级编号，空表示顶层。
     Parent,
+    /// 变更的种类。
+    ChangeKind,
 }
 
 impl CursorField {
@@ -38,6 +40,7 @@ impl CursorField {
                 text == "0" || ((1..=15).contains(&text.len()) && !text.starts_with('0') && text.bytes().all(|b| b.is_ascii_digit()))
             }
             Self::Parent => text.is_empty() || is_row_id(text),
+            Self::ChangeKind => matches!(text, "block" | "file" | "page"),
         }
     }
 }
