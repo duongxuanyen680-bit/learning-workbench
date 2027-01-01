@@ -5,16 +5,18 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+icu_collator = "2"
+icu_locale_core = "2"
 interprocess = "2"
 parking_lot = "0.12"
+serde = { version = "1", features = ["derive"] }
 tempfile = "3"
 toml_edit = "0.25"
-serde = { version = "1", features = ["derive"] }
 url = "2"
 workbench-core = { path = "../core" }
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["fs"] }
+rustix = { version = "1", features = ["fs", "process"] }
 
 [lints]
 workspace = true

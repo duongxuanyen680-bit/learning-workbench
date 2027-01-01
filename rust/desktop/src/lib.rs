@@ -4,6 +4,8 @@ pub mod assistant;
 pub mod backups;
 pub mod data_dir;
 pub mod diagnostics;
+pub mod editor;
 pub mod html;
 pub mod kaoyan;
 pub mod window_state;
+pub mod workspace;

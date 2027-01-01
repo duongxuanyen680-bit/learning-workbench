@@ -10,7 +10,7 @@ use workbench_core::binds;
 use workbench_core::dal::db::{Db, Statement};
 use workbench_core::error::Fault;
 use workbench_core::runtime::migrate::{
-    apply_migrations, database_changes, inspect_snapshot, inspect_sqlite_before_open, list_migration_files, pending_upgrade_count,
+    apply_migrations, inspect_snapshot, inspect_sqlite_before_open, list_migration_files, pending_upgrade_count,
 };
 
 fn fresh() -> (tempfile::TempDir, Db) {
@@ -65,10 +65,10 @@ fn connection_settings_and_statement_results() {
     assert_eq!(one::<i64>(&db, "PRAGMA busy_timeout"), Some(5000));
     assert_eq!(one::<String>(&db, "SELECT id FROM users WHERE id = 'nobody'"), None);
 
-    let before = database_changes(&db).unwrap();
+    let before = db.revision().unwrap();
     assert_eq!(db.run(ADD_USER, binds!["usr_changes", 1]).unwrap(), 1);
     assert_eq!(db.run("UPDATE users SET created_at = ? WHERE id = ?", binds![2, "usr_missing"]).unwrap(), 0);
-    assert!(database_changes(&db).unwrap() > before);
+    assert!(db.revision().unwrap() > before);
 
     let error = db.batch(vec![add_user("usr_batch_a"), add_user("usr_changes")]).unwrap_err();
     assert!(error.to_string().contains("UNIQUE constraint failed"), "{error}");

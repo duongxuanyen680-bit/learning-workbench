@@ -1,0 +1,498 @@
+//! 主窗口和恢复窗口。同一时刻只有一个在用，显示哪个由启动状态决定。
+//!
+//! 窗口只能在主线程上操作，其他线程通过 `Ui` 把要做的事送过来。
+
+use crate::address::{ENTRY, LOCAL_HTML, ORIGIN, RECOVERY_ENTRY, SHARED_ORIGIN, STAND, WORKBENCH, in_workbench, stand_id};
+use crate::protocol::{self, Workers};
+use parking_lot::Mutex;
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, mpsc};
+use tao::dpi::{LogicalPosition, LogicalSize};
+use tao::event::{Event, WindowEvent};
+use tao::event_loop::{ControlFlow, EventLoop, EventLoopProxy, EventLoopWindowTarget};
+use tao::window::{Fullscreen, Theme, Window, WindowBuilder, WindowId};
+use workbench_core::http::{Request, Response};
+use workbench_core::js::{Value, to_json};
+use workbench_desktop::editor::{EditorPage, PageId};
+use workbench_desktop::window_state::{Position, WindowState, WorkArea};
+use wry::{NewWindowResponse, PageLoadEvent, WebContext, WebView, WebViewBuilder};
+
+const DARK: (u8, u8, u8, u8) = (0x16, 0x16, 0x17, 0xff);
+const LIGHT: (u8, u8, u8, u8) = (0xff, 0xff, 0xff, 0xff);
+const ZOOM_STEP: f64 = 1.1;
+const ZOOM_RANGE: (f64, f64) = (0.25, 5.0);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Ready,
+    Recovery,
+}
+
+/// 窗口需要业务部分回答的事。
+pub trait Host: Send + Sync {
+    /// 网页文件和资料库接口。
+    fn api(&self, request: &mut Request) -> Response;
+    /// `/api/desktop` 和 `/api/kaoyan`，可能要排队。
+    fn desktop_api(&self, request: &mut Request) -> Response;
+    fn stand(&self, id: &str, request: &mut Request) -> Response;
+    fn stand_blocked(&self, id: &str, target: &str);
+    fn has_stand(&self, id: &str) -> bool;
+    fn page_of(&self, token: &str) -> Option<PageId>;
+    fn call(&self, page: PageId, name: &str, args: &[Value]) -> Result<Value, String>;
+    /// 页面换掉或关闭了。
+    fn page_gone(&self, page: PageId);
+    /// 窗口能显示什么。还没启动完时为空。
+    fn mode(&self) -> Option<Mode>;
+    fn quitting(&self) -> bool;
+    /// 用户关掉了最后一个窗口，或者主窗口请求关闭。
+    fn quit(&self);
+    fn bounds(&self, areas: &[WorkArea]) -> WindowState;
+    fn bounds_changed(&self, state: WindowState);
+    fn open_external(&self, url: &str);
+}
+
+type Step = dyn FnOnce(&mut Shell, &EventLoopWindowTarget<Task>) + Send;
+
+/// 要在主线程上做的一件事。
+pub struct Task(Box<Step>);
+
+/// 从任意线程操作窗口。
+#[derive(Clone)]
+pub struct Ui {
+    proxy: EventLoopProxy<Task>,
+    tokens: Arc<Mutex<HashMap<String, PageId>>>,
+}
+
+impl Ui {
+    fn run(&self, task: impl FnOnce(&mut Shell, &EventLoopWindowTarget<Task>) + Send + 'static) {
+        // 事件循环结束后窗口已经不在，丢弃即可。
+        let _ = self.proxy.send_event(Task(Box::new(task)));
+    }
+
+    /// 等主线程给出结果。不能在主线程上调用。
+    fn ask<T: Send + 'static>(&self, task: impl FnOnce(&mut Shell) -> T + Send + 'static) -> Option<T> {
+        let (send, receive) = mpsc::channel();
+        self.run(move |shell, _| {
+            let _ = send.send(task(shell));
+        });
+        receive.recv().ok()
+    }
+
+    pub fn page_of(&self, token: &str) -> Option<PageId> {
+        self.tokens.lock().get(token).copied()
+    }
+
+    /// 唤回窗口。窗口已关闭则按启动状态重建。
+    pub fn reveal(&self) {
+        self.run(|shell, target| shell.reveal(target));
+    }
+
+    /// 工作区重新可用，从恢复窗口回到主窗口。
+    pub fn leave_recovery(&self) {
+        self.run(|shell, target| {
+            let old = shell.recovery.take();
+            shell.open(target, Mode::Ready);
+            shell.close(old);
+        });
+    }
+
+    /// 工作区打不开了，换成恢复窗口。
+    pub fn enter_recovery(&self) {
+        self.run(|shell, target| {
+            let old = shell.main.take();
+            shell.open(target, Mode::Recovery);
+            shell.close(old);
+        });
+    }
+
+    pub fn is_main(&self, page: PageId) -> bool {
+        self.ask(move |shell| shell.main.as_ref().is_some_and(|open| open.page == page)).unwrap_or(false)
+    }
+
+    pub fn main_page(&self) -> Option<PageId> {
+        self.ask(|shell| shell.main.as_ref().map(|open| open.page)).flatten()
+    }
+
+    /// 给页面发一条通知。
+    pub fn emit(&self, page: PageId, channel: &'static str, payload: String) {
+        self.run(move |shell, _| {
+            if let Some(open) = shell.find(page) {
+                let _ = open.view.evaluate_script(&format!("window.workbenchDesktopEmit?.({}, {payload})", to_json(channel)));
+            }
+        });
+    }
+
+    /// 给主窗口发一条通知。
+    pub fn notify(&self, channel: &'static str, payload: String) {
+        self.run(move |shell, _| {
+            if let Some(open) = &shell.main {
+                let _ = open.view.evaluate_script(&format!("window.workbenchDesktopEmit?.({}, {payload})", to_json(channel)));
+            }
+        });
+    }
+
+    /// 换了工作区，页面从头载入。
+    pub fn load_entry(&self, page: PageId) {
+        self.run(move |shell, _| {
+            if let Some(open) = shell.find(page) {
+                let _ = open.view.load_url(open.entry);
+            }
+        });
+    }
+
+    /// 重新载入正在显示的窗口。调用方先保存。
+    pub fn reload(&self) {
+        self.run(|shell, _| {
+            if let Some(open) = shell.shown() {
+                let _ = open.view.reload();
+            }
+        });
+    }
+
+    pub fn zoom(&self, page: PageId, change: Zoom) {
+        self.run(move |shell, _| {
+            if let Some(open) = shell.find_mut(page) {
+                open.zoom = match change {
+                    Zoom::Reset => 1.0,
+                    Zoom::In => open.zoom * ZOOM_STEP,
+                    Zoom::Out => open.zoom / ZOOM_STEP,
+                }
+                .clamp(ZOOM_RANGE.0, ZOOM_RANGE.1);
+                let _ = open.view.zoom(open.zoom);
+            }
+        });
+    }
+
+    pub fn toggle_fullscreen(&self, page: PageId) {
+        self.run(move |shell, _| {
+            if let Some(open) = shell.find(page) {
+                let next = open.window.fullscreen().is_none().then_some(Fullscreen::Borderless(None));
+                open.window.set_fullscreen(next);
+            }
+        });
+    }
+
+    /// 在页面所在的窗口上打开选择框。窗口不在时用没有归属的选择框。
+    pub fn file_dialog(&self, page: PageId) -> rfd::FileDialog {
+        self.ask(move |shell| {
+            let dialog = rfd::FileDialog::new();
+            shell.find(page).map_or_else(|| dialog.clone(), |open| dialog.clone().set_parent(&open.window))
+        })
+        .unwrap_or_default()
+    }
+
+    /// 主窗口上的提示框。主窗口不在时返回空。
+    pub fn message_dialog(&self) -> Option<rfd::MessageDialog> {
+        self.ask(|shell| shell.main.as_ref().map(|open| rfd::MessageDialog::new().set_parent(&open.window))).flatten()
+    }
+
+    /// 主窗口现在的位置。
+    pub fn main_bounds(&self) -> Option<WindowState> {
+        self.ask(|shell| shell.main.as_ref().and_then(|open| open.bounds.clone())).flatten()
+    }
+
+    /// 收尾完成，结束事件循环。
+    pub fn exit(&self) {
+        self.run(|shell, _| shell.exiting = true);
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Zoom {
+    Reset,
+    In,
+    Out,
+}
+
+pub struct EditorLink(pub Ui);
+
+impl EditorPage for EditorLink {
+    fn save(&self, page: PageId, nonce: &str) {
+        self.0.emit(page, "save", to_json(nonce));
+    }
+    fn resume(&self, page: PageId) {
+        self.0.emit(page, "resume", "null".into());
+    }
+}
+
+struct Open {
+    // 先于窗口释放。
+    view: WebView,
+    window: Window,
+    page: PageId,
+    token: String,
+    entry: &'static str,
+    zoom: f64,
+    bounds: Option<WindowState>,
+}
+
+pub struct Shell {
+    host: Arc<dyn Host>,
+    ui: Ui,
+    workers: Arc<Workers>,
+    context: WebContext,
+    calls: &'static [&'static str],
+    main: Option<Open>,
+    recovery: Option<Open>,
+    exiting: bool,
+}
+
+fn script(source: &str, calls: &[&str], token: &str) -> String {
+    source
+        .replace("__TOKEN__", &to_json(token))
+        .replace("__CALLS__", &to_json(calls))
+        .replace("__STAND__", &to_json(&[STAND.0, STAND.1]))
+        .replace("__SHARED_ORIGIN__", &to_json(SHARED_ORIGIN))
+}
+
+fn stand_script() -> String {
+    let (start, end) = STAND;
+    let check = format!("(({{ href }}) => href.startsWith({}) && href.includes({}))", to_json(start), to_json(end));
+    include_str!("stand.js").replace("__IS_STAND__", &check)
+}
+
+/// 窗口只能停在工作台自己的页面。Linux 上子框的跳转也会问到这里，所以放行已登记的展台网页。
+fn may_navigate(host: &dyn Host, url: &str) -> bool {
+    in_workbench(url, ORIGIN).is_some()
+        || in_workbench(url, SHARED_ORIGIN).is_some()
+        || (cfg!(not(windows)) && (url == "about:blank" || stand_id(url).is_some_and(|id| host.has_stand(id))))
+}
+
+impl Shell {
+    fn find(&self, page: PageId) -> Option<&Open> {
+        self.main.iter().chain(&self.recovery).find(|open| open.page == page)
+    }
+
+    fn find_mut(&mut self, page: PageId) -> Option<&mut Open> {
+        self.main.iter_mut().chain(&mut self.recovery).find(|open| open.page == page)
+    }
+
+    fn by_window(&mut self, id: WindowId) -> Option<&mut Open> {
+        self.main.iter_mut().chain(&mut self.recovery).find(|open| open.window.id() == id)
+    }
+
+    fn shown(&self) -> Option<&Open> {
+        self.main.as_ref().or(self.recovery.as_ref())
+    }
+
+    fn reveal(&mut self, target: &EventLoopWindowTarget<Task>) {
+        if self.host.quitting() {
+            return;
+        }
+        if let Some(open) = self.shown() {
+            if open.window.is_minimized() {
+                open.window.set_minimized(false);
+            }
+            open.window.set_visible(true);
+            open.window.set_focus();
+        } else if let Some(mode) = self.host.mode() {
+            self.open(target, mode);
+        }
+    }
+
+    fn close(&mut self, open: Option<Open>) {
+        if let Some(open) = open {
+            self.ui.tokens.lock().remove(&open.token);
+            self.host.page_gone(open.page);
+        }
+    }
+
+    fn open(&mut self, target: &EventLoopWindowTarget<Task>, mode: Mode) {
+        if self.host.quitting() {
+            return;
+        }
+        match self.build(target, mode) {
+            Ok(open) if mode == Mode::Ready => self.main = Some(open),
+            Ok(open) => self.recovery = Some(open),
+            Err(error) => {
+                rfd::MessageDialog::new()
+                    .set_level(rfd::MessageLevel::Error)
+                    .set_title("工作台启动失败")
+                    .set_description(format!("窗口没能打开。{error}"))
+                    .show();
+                self.host.quit();
+            }
+        }
+    }
+
+    fn window(&self, target: &EventLoopWindowTarget<Task>, mode: Mode) -> Result<Window, tao::error::OsError> {
+        let builder = match mode {
+            Mode::Recovery => WindowBuilder::new().with_title("恢复工作区").with_inner_size(LogicalSize::new(720.0, 580.0)),
+            Mode::Ready => {
+                let areas: Vec<_> = target.available_monitors().map(|monitor| work_area(&monitor)).collect();
+                let state = self.host.bounds(&areas);
+                let builder = WindowBuilder::new()
+                    .with_title("学习工作台")
+                    .with_inner_size(LogicalSize::new(state.width, state.height))
+                    .with_maximized(state.maximized);
+                match state.position {
+                    Some(Position { x, y }) => builder.with_position(LogicalPosition::new(x, y)),
+                    None => builder,
+                }
+            }
+        };
+        builder.build(target)
+    }
+
+    fn build(&mut self, target: &EventLoopWindowTarget<Task>, mode: Mode) -> Result<Open, Box<dyn std::error::Error>> {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let page = NEXT.fetch_add(1, Ordering::Relaxed);
+        let token = workbench_core::js::random_uuid();
+        let window = self.window(target, mode)?;
+        // 页面画出来之前窗口先是这个颜色，深色模式下打开时不闪白。值与 apps/web/src/ui/tokens.css 的 --page 一致。
+        let background = if window.theme() == Theme::Dark { DARK } else { LIGHT };
+        window.set_background_color(Some(background));
+        let entry = match mode {
+            Mode::Ready => ENTRY,
+            Mode::Recovery => RECOVERY_ENTRY,
+        };
+
+        let first = self.main.is_none() && self.recovery.is_none();
+        let mut builder = WebViewBuilder::new_with_web_context(&mut self.context)
+            .with_background_color(background)
+            .with_initialization_script_for_main_only(script(include_str!("bridge.js"), self.calls, &token), true)
+            .with_initialization_script(stand_script())
+            .with_navigation_handler({
+                let host = Arc::clone(&self.host);
+                move |url| may_navigate(&*host, &url)
+            })
+            .with_new_window_req_handler({
+                let (host, ui) = (Arc::clone(&self.host), self.ui.clone());
+                move |url, _| {
+                    open_window(&*host, &ui, page, &url);
+                    NewWindowResponse::Deny
+                }
+            })
+            .with_on_page_load_handler({
+                let host = Arc::clone(&self.host);
+                move |event, _| {
+                    if matches!(event, PageLoadEvent::Started) {
+                        host.page_gone(page);
+                    }
+                }
+            })
+            .with_hotkeys_zoom(false)
+            .with_url(entry);
+        // 协议登记在整个浏览器上下文里，第二个窗口沿用同一份。
+        if first || cfg!(windows) {
+            let (host, workers) = (Arc::clone(&self.host), Arc::clone(&self.workers));
+            builder = builder.with_asynchronous_custom_protocol(WORKBENCH.into(), move |_, request, responder| {
+                protocol::workbench(&host, &workers, request, responder);
+            });
+            let (host, workers) = (Arc::clone(&self.host), Arc::clone(&self.workers));
+            builder = builder.with_asynchronous_custom_protocol(LOCAL_HTML.into(), move |_, request, responder| {
+                protocol::local_html(&host, &workers, request, responder);
+            });
+        }
+        let view = attach(builder, &window)?;
+        self.ui.tokens.lock().insert(token.clone(), page);
+        Ok(Open { view, window, page, token, entry, zoom: 1.0, bounds: None })
+    }
+
+    fn window_event(&mut self, id: WindowId, event: &WindowEvent) {
+        let is_main = self.main.as_ref().is_some_and(|open| open.window.id() == id);
+        match event {
+            WindowEvent::CloseRequested if is_main && self.host.mode() == Some(Mode::Ready) => self.host.quit(),
+            WindowEvent::CloseRequested => {
+                let old = if is_main { self.main.take() } else { self.recovery.take_if(|open| open.window.id() == id) };
+                self.close(old);
+                if self.shown().is_none() {
+                    self.host.quit();
+                }
+            }
+            WindowEvent::Resized(_) | WindowEvent::Moved(_) if is_main => {
+                let host = Arc::clone(&self.host);
+                if let Some(open) = self.by_window(id) {
+                    if let Some(state) = current_bounds(&open.window, open.bounds.as_ref()) {
+                        open.bounds = Some(state.clone());
+                        host.bounds_changed(state);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn attach(builder: WebViewBuilder, window: &Window) -> Result<WebView, Box<dyn std::error::Error>> {
+    use tao::platform::unix::WindowExtUnix;
+    use wry::WebViewBuilderExtUnix;
+    Ok(builder.build_gtk(window.default_vbox().ok_or("窗口没有容器")?)?)
+}
+
+#[cfg(windows)]
+fn attach(builder: WebViewBuilder, window: &Window) -> Result<WebView, Box<dyn std::error::Error>> {
+    use wry::WebViewBuilderExtWindows;
+    // 自带的快捷键会跳过保存直接刷新，缩放和刷新由页面脚本接管。
+    Ok(builder.with_https_scheme(true).with_browser_accelerator_keys(false).build(window)?)
+}
+
+/// 页面要求打开新窗口。只有一个窗口，工作台自己的链接就在这里打开，外部链接交给系统浏览器。
+fn open_window(host: &dyn Host, ui: &Ui, page: PageId, url: &str) {
+    if let Some(rest) = in_workbench(url, ORIGIN).or_else(|| in_workbench(url, SHARED_ORIGIN)) {
+        // 由网页自己跳转，地址相同时也不会重新载入。
+        if let Some(hash) = rest.find('#').and_then(|at| rest.get(at..)) {
+            let script = format!("window.location.hash = {}; undefined", to_json(hash));
+            ui.run(move |shell, _| {
+                if let Some(open) = shell.find(page) {
+                    let _ = open.view.evaluate_script(&script);
+                }
+            });
+        }
+    } else if url.starts_with("http://") || url.starts_with("https://") {
+        host.open_external(url);
+    }
+}
+
+fn work_area(monitor: &tao::monitor::MonitorHandle) -> WorkArea {
+    let scale = monitor.scale_factor();
+    let (size, position) = (monitor.size().to_logical::<f64>(scale), monitor.position().to_logical::<f64>(scale));
+    WorkArea { x: position.x, y: position.y, width: size.width, height: size.height }
+}
+
+/// 最大化或最小化时保留还原后的位置和大小。
+fn current_bounds(window: &Window, last: Option<&WindowState>) -> Option<WindowState> {
+    if window.is_minimized() || window.fullscreen().is_some() {
+        return None;
+    }
+    if window.is_maximized() {
+        return last.map(|state| WindowState { maximized: true, ..state.clone() });
+    }
+    let scale = window.scale_factor();
+    let size = window.inner_size().to_logical::<f64>(scale);
+    let position = window.outer_position().ok().map(|at| at.to_logical::<f64>(scale));
+    Some(WindowState {
+        width: size.width,
+        height: size.height,
+        position: position.map(|at| Position { x: at.x, y: at.y }),
+        maximized: false,
+    })
+}
+
+/// 创建事件循环。在 `run` 之前就可以用 `Ui` 排入要做的事。
+pub fn prepare() -> (EventLoop<Task>, Ui) {
+    let event_loop = tao::event_loop::EventLoopBuilder::<Task>::with_user_event().build();
+    let ui = Ui { proxy: event_loop.create_proxy(), tokens: Arc::default() };
+    (event_loop, ui)
+}
+
+/// 运行到 `Ui::exit`。浏览器组件自己的数据放在 `storage`。
+pub fn run(event_loop: EventLoop<Task>, ui: Ui, host: Arc<dyn Host>, calls: &'static [&'static str], storage: &Path) -> std::io::Result<()> {
+    let workers = Arc::new(Workers::start()?);
+    let context = WebContext::new(Some(storage.to_owned()));
+    let mut shell = Shell { host, ui, workers, context, calls, main: None, recovery: None, exiting: false };
+    event_loop.run(move |event, target, flow| {
+        *flow = ControlFlow::Wait;
+        match event {
+            Event::UserEvent(Task(task)) => task(&mut shell, target),
+            Event::WindowEvent { window_id, event, .. } => shell.window_event(window_id, &event),
+            _ => {}
+        }
+        if shell.exiting {
+            *flow = ControlFlow::Exit;
+        }
+    })
+}

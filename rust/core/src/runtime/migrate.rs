@@ -107,11 +107,6 @@ pub fn pending_upgrade_count(db: &Db, dir: &Path) -> Result<usize> {
     })
 }
 
-/// 本次连接累计改动的行数，包含请求、定时清理等所有写入。
-pub fn database_changes(db: &Db) -> Result<i64> {
-    db.with(|conn| number(conn, "SELECT total_changes()"))
-}
-
 fn open_read_only(path: impl AsRef<Path>) -> Result<Connection> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI;
     Ok(Connection::open_with_flags(path, flags)?)

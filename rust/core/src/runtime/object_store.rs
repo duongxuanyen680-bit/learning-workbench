@@ -1,6 +1,7 @@
 //! 附件文件。键是相对路径，越出附件目录的一律拒绝。
 
 use super::paths::{absolute, is_inside};
+use super::workspace_files::{RealIo, rename_when_free, serialize_file};
 use crate::error::{AppError, Result};
 use crate::js;
 use std::collections::HashSet;
@@ -26,13 +27,17 @@ pub struct Hold<'a>(&'a ObjectStore);
 
 impl Drop for Hold<'_> {
     fn drop(&mut self) {
-        let mut holds = self.0.holds();
-        holds.count -= 1;
-        if holds.count == 0 {
-            for key in std::mem::take(&mut holds.deferred) {
-                // 删不掉只是留下一个无人引用的文件。
-                let _ = self.0.remove(&key);
+        let due: Vec<String> = {
+            let mut holds = self.0.holds();
+            holds.count -= 1;
+            if holds.count > 0 {
+                return;
             }
+            holds.deferred.iter().cloned().collect()
+        };
+        for key in due {
+            // 删不掉只是留下一个无人引用的文件。
+            let _ = self.0.remove_deferred(&key);
         }
     }
 }
@@ -97,12 +102,21 @@ impl Staged<'_> {
         let Self { store, key, target, temp, file } = self;
         file.sync_all()?;
         drop(file);
-        store.assert_no_symlink_escape(&target, &key)?;
-        // 改名和撤销待删在同一把锁内，补删不会删掉刚写入的内容。
-        let mut holds = store.holds();
-        fs::rename(&temp.0, &target)?;
-        holds.deferred.remove(&key);
-        Ok(())
+        serialize_file(&target, || {
+            // 改名和撤销待删在同一把锁内，补删不会删掉刚写入的内容。
+            let mut holds = None;
+            let renamed = rename_when_free(&RealIo, &temp.0, &target, &mut || {
+                // 退避等待时不占着锁，别的附件照常读写。
+                holds = None;
+                store.assert_no_symlink_escape(&target, &key)?;
+                holds = Some(store.holds());
+                Ok(true)
+            });
+            if let (Ok(true), Some(holds)) = (&renamed, &mut holds) {
+                holds.deferred.remove(&key);
+            }
+            renamed.map(drop)
+        })
     }
 }
 
@@ -170,17 +184,32 @@ impl ObjectStore {
     }
 
     pub fn delete(&self, key: &str) -> Result<()> {
-        let mut holds = self.holds();
-        if holds.count > 0 {
-            holds.deferred.insert(key.to_owned());
-            return Ok(());
+        let target = resolve_inside(&self.root, key)?;
+        {
+            let mut holds = self.holds();
+            if holds.count > 0 {
+                holds.deferred.insert(key.to_owned());
+                return Ok(());
+            }
         }
-        drop(holds);
-        self.remove(key)
+        serialize_file(&target, || self.remove(&target, key))
     }
 
-    fn remove(&self, key: &str) -> Result<()> {
-        match fs::remove_file(self.locate(key)?) {
+    /// 排到队时可能已有新内容写入，或又开始了备份，那样就不删。
+    fn remove_deferred(&self, key: &str) -> Result<()> {
+        let target = resolve_inside(&self.root, key)?;
+        serialize_file(&target, || {
+            let mut holds = self.holds();
+            if holds.count == 0 && holds.deferred.remove(key) {
+                self.remove(&target, key)?;
+            }
+            Ok(())
+        })
+    }
+
+    fn remove(&self, target: &Path, key: &str) -> Result<()> {
+        self.assert_no_symlink_escape(target, key)?;
+        match fs::remove_file(target) {
             Err(error) if !missing(&error) => Err(error.into()),
             _ => Ok(()),
         }
@@ -218,5 +247,33 @@ mod tests {
         for key in ["", "../x", "a/../../x", "/etc/passwd", "a\\b", "C:x", "%2e%2e/x", "a%2f..%2fb", "a\0b", "a//b", "%"] {
             assert!(store.open(key).is_err(), "{key:?}");
         }
+    }
+
+    #[test]
+    fn delete_queues_behind_writes_to_the_same_path_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ObjectStore::new(dir.path()).unwrap();
+        for key in ["usr/a", "usr/b"] {
+            store.stage(key).unwrap().commit().unwrap();
+        }
+        let (started, has_started) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let path = store.root().join("usr/a");
+            scope.spawn(move || {
+                serialize_file(&path, || {
+                    started.send(()).unwrap();
+                    released.recv().unwrap();
+                    Ok(())
+                })
+            });
+            has_started.recv().unwrap();
+            let delete = scope.spawn(|| store.delete("usr/a"));
+            store.delete("usr/b").unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            assert!(!delete.is_finished() && dir.path().join("usr/a").exists());
+            release.send(()).unwrap();
+        });
+        assert!(!dir.path().join("usr/a").exists() && !dir.path().join("usr/b").exists());
     }
 }

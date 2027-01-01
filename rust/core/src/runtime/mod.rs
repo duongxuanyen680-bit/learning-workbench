@@ -7,6 +7,7 @@ pub mod externals;
 pub mod migrate;
 pub mod mirror;
 pub mod object_store;
+pub mod open;
 pub mod paths;
 pub mod restore;
 pub mod verified_copy;

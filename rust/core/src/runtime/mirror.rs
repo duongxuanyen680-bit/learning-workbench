@@ -24,8 +24,10 @@ use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
 use std::fs;
 use std::io::{self, ErrorKind};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 const MANIFEST_VERSION: u8 = 1;
@@ -152,11 +154,35 @@ pub enum FileKind {
     Readme,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-struct MirroredFile {
+#[derive(Debug, Clone, Serialize)]
+struct Recorded {
     sha256: String,
     size: u64,
     kind: FileKind,
+}
+
+#[derive(Debug, Clone)]
+struct MirroredFile {
+    record: Recorded,
+    /// 清单里读到的原样记录。没有重写过的条目照原样写回，未知键和键的次序都保留。
+    read: Option<Value>,
+}
+
+/// 只比内容，未知键不算变化。
+impl PartialEq for MirroredFile {
+    fn eq(&self, other: &Self) -> bool {
+        let (a, b) = (&self.record, &other.record);
+        (&a.sha256, a.size, a.kind) == (&b.sha256, b.size, b.kind)
+    }
+}
+
+impl Serialize for MirroredFile {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        match &self.read {
+            Some(value) => value.serialize(serializer),
+            None => self.record.serialize(serializer),
+        }
+    }
 }
 
 /// 清单里的文件，次序就是写进清单的次序。
@@ -203,7 +229,7 @@ impl MirrorContent {
         if !matches_layout(&path, kind) {
             return Err(AppError::internal(format!("镜像文件路径无效：{path}")));
         }
-        let meta = MirroredFile { sha256: sha256_of(text.as_bytes()), size: text.len() as u64, kind };
+        let meta = MirroredFile { record: Recorded { sha256: sha256_of(text.as_bytes()), size: text.len() as u64, kind }, read: None };
         self.0.insert(path, (text, meta));
         Ok(())
     }
@@ -299,7 +325,10 @@ fn parse_manifest(text: &str) -> Option<PreviousManifest> {
             let sha256 = meta.get("sha256")?.as_str()?;
             let hex = sha256.len() == 64 && sha256.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
             let size = meta.get("size")?.as_f64().and_then(js::safe_integer).and_then(|size| u64::try_from(size).ok())?;
-            (hex && matches_layout(relative, kind)).then(|| (relative.to_owned(), MirroredFile { sha256: sha256.to_owned(), size, kind }))
+            (hex && matches_layout(relative, kind)).then(|| {
+                let record = Recorded { sha256: sha256.to_owned(), size, kind };
+                (relative.to_owned(), MirroredFile { record, read: Some(meta.clone()) })
+            })
         })
         .collect::<Option<_>>()?;
     Some(PreviousManifest { workspace_id, files })
@@ -400,7 +429,7 @@ impl Pass<'_> {
                     if legacy {
                         let status = match file {
                             None => LegacyState::Extra,
-                            Some((_, meta)) if entry.is_file() && sha256_of(&fs::read(&path)?) == meta.sha256 => LegacyState::Same,
+                            Some((_, meta)) if entry.is_file() && sha256_of(&fs::read(&path)?) == meta.record.sha256 => LegacyState::Same,
                             Some(_) => LegacyState::Different,
                         };
                         self.status.legacy_preview.push(LegacyPreviewItem { relative_path: relative, status });
@@ -453,20 +482,20 @@ impl Pass<'_> {
         };
         let current = sha256_of(&fs::read(&target)?);
         if let Some((_, meta)) = file
-            && current == meta.sha256
+            && current == meta.record.sha256
         {
             // 上次可能在写出文件后、更新清单前中断。路径已受管且内容相同，补记即可。
             self.next.insert(relative.to_owned(), meta.clone());
             self.status.skipped_count += 1;
             return Ok(());
         }
-        if current != old.sha256 {
+        if current != old.record.sha256 {
             self.status.conflict(relative, ConflictReason::ExternallyModified);
         } else if let Some((text, meta)) = file {
             let mut still_ours = || {
                 Ok(directory_state(&root, dir, false)? == Directory::Ready
                     && is_file(&target)?
-                    && sha256_of(&fs::read(&target)?) == old.sha256)
+                    && sha256_of(&fs::read(&target)?) == old.record.sha256)
             };
             if write_atomic(self.io, &target, text.as_bytes(), Some(&mut still_ours))? {
                 self.next.insert(relative.to_owned(), meta.clone());
@@ -477,7 +506,7 @@ impl Pass<'_> {
             }
         } else {
             remove_if_present(&target)?;
-            if old.kind == FileKind::DatabaseRow {
+            if old.record.kind == FileKind::DatabaseRow {
                 self.touched_rows.insert(dir.to_owned());
             }
             self.next.shift_remove(relative);
@@ -682,9 +711,12 @@ impl Worker {
     }
 
     fn pass(&mut self, next: &mut MirrorStatus, includes_body: bool) {
-        let result =
-            (self.collect)().and_then(|content| export_mirror(self.io, content, next, self.workspace_id.as_deref(), &mut self.unrecorded));
-        if let Err(error) = result {
+        // 这里接住 panic：线程一旦退出，`flush` 和 `close` 会永远等下去。
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            let content = (self.collect)()?;
+            export_mirror(self.io, content, next, self.workspace_id.as_deref(), &mut self.unrecorded)
+        }));
+        if let Err(error) = result.unwrap_or_else(|_| Err(AppError::internal("镜像导出异常中止"))) {
             next.failure(&error, "请检查镜像目录和清单是否可用");
         }
         if next.legacy_detected {
@@ -702,6 +734,7 @@ impl Worker {
 pub struct MirrorWriter {
     shared: Arc<Shared>,
     debounce: Duration,
+    thread: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl MirrorWriter {
@@ -717,8 +750,8 @@ impl MirrorWriter {
         let shared = Arc::new(Shared { state: Mutex::new(state), changed: Condvar::new() });
         let worker = Worker { collect, on_status, workspace_id, io, unrecorded: Managed::new(), initial_legacy: None };
         let background = Arc::clone(&shared);
-        std::thread::Builder::new().name("mirror".into()).spawn(move || worker.run(&background))?;
-        Ok(Self { shared, debounce })
+        let thread = std::thread::Builder::new().name("mirror".into()).spawn(move || worker.run(&background))?;
+        Ok(Self { shared, debounce, thread: Mutex::new(Some(thread)) })
     }
 
     pub fn status(&self) -> MirrorStatus {
@@ -762,7 +795,7 @@ impl MirrorWriter {
         Ok(state.status.clone())
     }
 
-    /// 拒绝新的调度，把尚未导出的变更导出一次，并等正在进行的导出结束。
+    /// 拒绝新的调度，把尚未导出的变更导出一次，等后台线程退出、放开数据库。
     pub fn close(&self) {
         let mut state = self.shared.state.lock();
         state.closed = true;
@@ -770,6 +803,11 @@ impl MirrorWriter {
             state.dirty = true;
         }
         self.settle(&mut state);
+        drop(state);
+        if let Some(thread) = self.thread.lock().take() {
+            // 线程里的 panic 已经在导出时接住。
+            let _ = thread.join();
+        }
     }
 }
 

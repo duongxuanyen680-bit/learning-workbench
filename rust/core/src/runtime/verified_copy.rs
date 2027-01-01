@@ -15,11 +15,28 @@ const SPACE_MARGIN_BYTES: u64 = 32 * 1024 * 1024;
 const STAGING_MARKER: &str = "staging.json";
 const STAGING_FORMAT: &str = "learning-workbench-staging";
 
+pub trait CancelSignal: Sync {
+    fn cancelled(&self) -> bool;
+}
+
+impl CancelSignal for AtomicBool {
+    fn cancelled(&self) -> bool {
+        self.load(Ordering::SeqCst)
+    }
+}
+
 /// 置位后备份和恢复在下一个检查点停下。
-pub type Cancel<'a> = Option<&'a AtomicBool>;
+pub type Cancel<'a> = Option<&'a dyn CancelSignal>;
+
+/// 两个信号任一置位即取消。
+impl CancelSignal for (Cancel<'_>, &AtomicBool) {
+    fn cancelled(&self) -> bool {
+        self.0.is_some_and(CancelSignal::cancelled) || self.1.cancelled()
+    }
+}
 
 pub fn check_cancel(cancel: Cancel<'_>) -> Result<()> {
-    if cancel.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
+    if cancel.is_some_and(CancelSignal::cancelled) {
         return Err(AppError::refused("CANCELLED", "工作区已关闭，备份已取消"));
     }
     Ok(())

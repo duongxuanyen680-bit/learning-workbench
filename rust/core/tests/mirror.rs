@@ -232,6 +232,32 @@ fn keeps_files_it_did_not_write() {
 }
 
 #[test]
+fn keeps_unknown_keys_on_entries_it_does_not_rewrite() {
+    let library = Library::new();
+    let kept = library.page("被改过的页");
+    let writer = library.writer();
+    let manifest = library.root().join(MIRROR_MANIFEST_FILE);
+    let relative = format!("pages/{kept}.md");
+    let mut edited = json(&manifest);
+    edited["extra"] = "顶层".into();
+    edited["files"][&relative]["note"] = "条目".into();
+    edited["files"]["README.md"]["note"] = "条目".into();
+    fs::write(&manifest, edited.to_string()).unwrap();
+    fs::write(library.root().join(&relative), "外部改动").unwrap();
+
+    // 只多了未知键时清单不重写。
+    writer.rebuild().unwrap();
+    assert_eq!(text(&manifest), edited.to_string());
+
+    library.page("新页");
+    writer.rebuild().unwrap();
+    let after = json(&manifest);
+    assert_eq!(after["files"][&relative], edited["files"][&relative]);
+    assert_eq!(after.get("extra"), None);
+    assert_eq!(after["files"]["README.md"].get("note"), None);
+}
+
+#[test]
 fn previews_an_older_mirror_against_the_current_content() {
     let library = Library::new();
     let page = library.page("对照");
@@ -463,6 +489,17 @@ fn merges_writes_runs_one_export_at_a_time_and_retries_after_failure() {
     sleep(Duration::from_millis(400));
     assert_eq!(fake.calls(), calls);
     assert_eq!(writer.rebuild().unwrap_err().to_string(), "镜像已关闭");
+}
+
+#[test]
+#[allow(clippy::panic)]
+fn keeps_running_after_a_panic_while_collecting() {
+    let dir = tempfile::tempdir().unwrap();
+    let writer = MirrorWriter::new(MirrorOptions::new(dir.path().to_owned(), Box::new(|| panic!("模拟崩溃")))).unwrap();
+    writer.flush();
+    assert_eq!(writer.status().error_code, Some("MIRROR_FAILED"));
+    assert_eq!(writer.rebuild().unwrap().error_code, Some("MIRROR_FAILED"));
+    writer.close();
 }
 
 #[test]
