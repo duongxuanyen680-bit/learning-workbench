@@ -424,6 +424,16 @@ impl Fake {
     }
 }
 
+/// 机器忙时导出会晚一些，等到条件成立，最多十秒。之后由断言判断。
+fn wait_until(done: impl Fn() -> bool) {
+    for _ in 0..2000 {
+        if done() {
+            break;
+        }
+        sleep(Duration::from_millis(5));
+    }
+}
+
 #[test]
 fn merges_writes_runs_one_export_at_a_time_and_retries_after_failure() {
     let dir = tempfile::tempdir().unwrap();
@@ -446,14 +456,14 @@ fn merges_writes_runs_one_export_at_a_time_and_retries_after_failure() {
         sleep(Duration::from_millis(20));
     }
     assert_eq!(fake.calls(), 1, "防抖窗口内不导出");
-    sleep(Duration::from_millis(500));
+    wait_until(|| text(&page) == "v5");
     assert_eq!((fake.calls(), text(&page).as_str()), (2, "v5"));
 
     // 导出进行中的新请求在本轮后补跑一轮。
     *fake.delay.lock().unwrap() = Duration::from_millis(400);
     fake.set(6);
     writer.schedule(false);
-    sleep(Duration::from_millis(350));
+    wait_until(|| fake.calls() == 3);
     assert_eq!(fake.calls(), 3);
     fake.set(7);
     writer.schedule(false);
