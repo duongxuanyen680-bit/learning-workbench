@@ -1,4 +1,4 @@
-// 新旧实现读写同一批真实文件：备份互相核对和恢复，工作区锁互相识别。用法：node rust/cases/backup-cross.mjs
+// 新旧实现读写同一批真实文件：备份互相核对和恢复，工作区锁互相识别，只读镜像互相接手。用法：node rust/cases/backup-cross.mjs
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -82,6 +82,9 @@ try {
       await rm(path.join(source, "blobs", ...key.split("/")));
     }
   }
+  const host = await call(runtime, "POST", "/api/pages", { title: "表格宿主" });
+  const table = await call(runtime, "POST", "/api/databases", { pageId: host.id, placement: "page" });
+  for (const title of ["行甲, \"引号\"", "=SUM(A1)"]) await call(runtime, "POST", `/api/databases/${table.id}/rows`, { title });
   // 抽样摘要要对浮点数、二进制、空值和没有行号的表给出同样结果。
   const probe = new DatabaseSync(path.join(source, "workbench.sqlite"));
   probe.exec(`CREATE TABLE cross_probe (a, b REAL, c BLOB);
@@ -97,12 +100,25 @@ try {
 
   // 运行时仍开着，Rust 一侧应认出它的锁。
   const work = await dir("rust");
-  const cargo = spawnSync("cargo", ["test", "-q", "-p", "workbench-core", "--test", "backup_cross", "--", "--ignored"], {
+  const rustSide = (name) => spawnSync("cargo", ["test", "-q", "-p", "workbench-core", "--test", "backup_cross", name, "--", "--ignored"], {
     cwd: path.join(root, "rust"), stdio: "inherit",
     env: { ...process.env, CROSS_SOURCE: source, CROSS_BACKUP: backup.path, CROSS_OUT: work, CROSS_SCRIPT: process.argv[1] },
-  });
+  }).status;
+  const cargo = rustSide("reads_and_writes");
+  assert.equal((await runtime.rebuildMirror()).lastError, null);
   await runtime.close();
-  assert.equal(cargo.status, 0, "Rust 一侧失败");
+  assert.equal(cargo, 0, "Rust 一侧失败");
+
+  // Rust 接手旧实现写的镜像，再另写一份交给旧实现接手：两边生成的文件逐字节相同，谁都不需要改写。
+  assert.equal(rustSide("takes_over_the_mirror"), 0, "Rust 接手镜像失败");
+  const again2 = await openAt(source);
+  try {
+    const status = await again2.switchMirrorDir("mirror-rust");
+    assert.deepEqual([status.lastError, status.conflicts, status.writtenCount, status.removedCount], [null, [], 0, 0]);
+    assert.ok(status.skippedCount > 6 && status.lastSyncedAt !== null, String(status.skippedCount));
+  } finally {
+    await again2.close();
+  }
 
   assert.deepEqual(dump(path.join(work, "restored")), original, "Rust 恢复旧实现的备份");
   const listed = await listBackups(path.join(work, "backups"));

@@ -160,9 +160,14 @@ fn inspect_file(path: &Path, migrations: &Path) -> Result<()> {
     }
     // 只读打开仍可能生成 -wal 和 -shm，有日志时在私有副本上检查，让 SQLite 在副本旁重建共享内存。
     let dir = std::env::temp_dir().join(format!("workbench-check-{}", js::random_uuid()));
-    let mut builder = fs::DirBuilder::new();
+    let builder = fs::DirBuilder::new();
+    // 副本里是用户数据，只留给本人读写。
     #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    let builder = {
+        let mut private = builder;
+        std::os::unix::fs::DirBuilderExt::mode(&mut private, 0o700);
+        private
+    };
     builder.create(&dir)?;
     let checked = (|| {
         let copy = dir.join("main.sqlite");
