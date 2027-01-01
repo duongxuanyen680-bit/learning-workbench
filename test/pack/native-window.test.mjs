@@ -20,6 +20,8 @@ const program = path.join(NATIVE_DIR, "workbench.exe");
 const ORIGIN = "https://workbench.app.localhost/";
 const TITLE = "学习工作台";
 const DIALOG = "#32770";
+// rfd 给三个自定义按钮的编号依次是 1004、1008、1001。
+const RELOAD_BUTTON = 1008;
 const required = process.env.WORKBENCH_REQUIRE_NATIVE_PACK === "1";
 
 const skip = process.platform !== "win32"
@@ -102,9 +104,9 @@ while ((Get-Date) -lt $deadline) {
     foreach ($element in $dialog.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)) {
       $name = $element.Current.Name
       $seen[$name] = $true
-      $pattern = $null
-      if ($name -eq '重新加载' -and $element.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
-        $pattern.Invoke()
+      # 系统的任务对话框不给按钮提供 Invoke，按编号发 TDM_CLICK_BUTTON。
+      if ($name -eq '重新加载') {
+        if (-not [Win]::PostMessageW([IntPtr]$window.handle, 0x466, [IntPtr]${RELOAD_BUTTON}, [IntPtr]::Zero)) { throw 'TDM_CLICK_BUTTON failed' }
         Out-Ascii @{ pressed = $true; names = @($seen.Keys) }
         exit 0
       }
