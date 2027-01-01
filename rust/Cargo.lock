@@ -3418,7 +3418,7 @@ dependencies = [
 
 [[package]]
 name = "workbench-app"
-version = "0.3.0"
+version = "0.2.0"
 dependencies = [
  "http",
  "opener",
@@ -3432,7 +3432,7 @@ dependencies = [
 
 [[package]]
 name = "workbench-core"
-version = "0.3.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -3458,7 +3458,7 @@ dependencies = [
 
 [[package]]
 name = "workbench-desktop"
-version = "0.3.0"
+version = "0.2.0"
 dependencies = [
  "icu_collator",
  "icu_locale_core",
@@ -3474,7 +3474,7 @@ dependencies = [
 
 [[package]]
 name = "workbench-server"
-version = "0.3.0"
+version = "0.2.0"
 dependencies = [
  "tiny_http",
  "workbench-core",
