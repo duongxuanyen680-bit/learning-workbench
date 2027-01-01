@@ -131,6 +131,11 @@ fn has_many_matches(user: &User, pattern: &str) -> Result<bool> {
     user.db.exists(sql, crate::binds![pattern, MANY_MATCHES])
 }
 
+/// 汉字没有大小写，含有这些字就等于全文索引命中。
+fn is_han_only(needle: &str) -> bool {
+    needle.chars().all(|c| ('\u{4e00}'..='\u{9fff}').contains(&c))
+}
+
 pub fn search(user: &User, query: &SearchQuery) -> Result<Vec<SearchHit>> {
     // 索引里的文件文字是文件名加正文，标题只取文件名。
     let title = "CASE d.kind
@@ -139,6 +144,13 @@ pub fn search(user: &User, query: &SearchQuery) -> Result<Vec<SearchHit>> {
         ELSE d.text END";
     let select = format!("SELECT d.kind, d.doc_id, d.page_id, d.text, {title} AS title");
     let (from, params) = match query.mode {
+        // 全文索引会略过空字符，LIKE 遇到空字符就停，所以带空字符的文字仍然查索引。
+        SearchMode::Match if is_han_only(&query.needle) && has_many_matches(user, &query.pattern)? => (
+            "FROM search_docs d INDEXED BY sqlite_autoindex_search_docs_1
+             WHERE d.user_id = ? AND (d.text LIKE ?
+               OR (instr(d.text, char(0)) > 0 AND d.rowid IN (SELECT rowid FROM search_fts WHERE search_fts MATCH ?)))",
+            crate::binds![user.id, format!("%{}%", query.needle), query.pattern, MAX_SEARCH_RESULTS],
+        ),
         SearchMode::Match if has_many_matches(user, &query.pattern)? => (
             "FROM search_docs d INDEXED BY sqlite_autoindex_search_docs_1
              WHERE d.user_id = ? AND d.rowid IN (SELECT rowid FROM search_fts WHERE search_fts MATCH ?)",

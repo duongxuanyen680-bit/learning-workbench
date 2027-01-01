@@ -85,11 +85,10 @@ pub fn list_page_tree(user: &User, query: &ListQuery) -> Result<CursorPage<LiveP
         &format!(
             "SELECT {LIVE_COLUMNS}, sort_key FROM pages
              WHERE user_id = ? AND deleted_at IS NULL AND database_id IS NULL AND is_template = 0
-               AND (COALESCE(parent_id, '') > ?
-                 OR (COALESCE(parent_id, '') = ? AND (sort_key > ? OR (sort_key = ? AND id > ?))))
-             ORDER BY COALESCE(parent_id, ''), sort_key, id LIMIT ?"
+               AND (parent_id > ? OR (parent_id IS NULLIF(?, '') AND (sort_key, id) > (?, ?)))
+             ORDER BY parent_id, sort_key, id LIMIT ?"
         ),
-        binds![user.id, parent, parent, key, key, id, page.page_size + 1],
+        binds![user.id, parent, parent, key, id, page.page_size + 1],
         |row| Ok((live_page(row)?, row.text("sort_key")?)),
     )?;
     let cursor = |(page, key): &(LivePage, String)| encode_cursor(&[page.parent_id.as_deref().unwrap_or(""), key, &page.id]);
