@@ -1,6 +1,6 @@
 use crate::domain::block_tree::{BlockTree, PlacedBlock, siblings_of};
 use crate::domain::csv::MAX_IMPORT_TEXT_BYTES;
-use crate::domain::files::is_file_block_type;
+use crate::domain::files::FileBlockType;
 use crate::domain::ids::{is_row_id, parse_optional_row_id};
 use crate::domain::pages::parse_page_title;
 use crate::domain::values::read_record;
@@ -123,7 +123,7 @@ fn render_leaf(block: &PlacedBlock) -> String {
         "mathBlock" => format!("$$\n{plain}\n$$"),
         "databaseBlock" => "数据库".to_owned(),
         "table" => table_text(&block.content),
-        kind if is_file_block_type(kind) => format!("[{}](file:{})", prop("name"), prop("fileId")),
+        kind if FileBlockType::parse(kind).is_some() => format!("[{}](file:{})", prop("name"), prop("fileId")),
         _ => render_inline(&block.content),
     }
 }

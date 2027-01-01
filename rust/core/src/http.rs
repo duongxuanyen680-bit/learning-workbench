@@ -8,7 +8,7 @@ use std::io::Read;
 
 pub const MAX_RECORD_JSON_BYTES: usize = 32_768;
 const RECORD_TOO_LARGE: &str = "Record JSON is too large";
-const RECORD_NOT_JSON: &str = "Record body must be JSON";
+pub const RECORD_NOT_JSON: &str = "Record body must be JSON";
 
 pub struct Request<'a> {
     /// 大写。
