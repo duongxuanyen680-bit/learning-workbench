@@ -78,7 +78,7 @@ impl BlockDiff {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PageBlock {
     pub id: String,
