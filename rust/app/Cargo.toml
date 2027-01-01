@@ -10,9 +10,12 @@ path = "src/main.rs"
 
 [dependencies]
 http = "1"
+opener = { version = "0.8", features = ["reveal"] }
 parking_lot = "0.12"
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 tao = { version = "0.38", default-features = false, features = ["rwh_06", "x11"] }
 workbench-core = { path = "../core" }
+workbench-desktop = { path = "../desktop" }
 wry = { version = "0.58", features = ["linux-body"] }
 
 [lints]

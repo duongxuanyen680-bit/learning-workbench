@@ -11,6 +11,7 @@ pub const LOCAL_HTML: &str = "local-html";
 #[cfg(windows)]
 mod platform {
     pub const ENTRY: &str = "workbench://app.localhost/";
+    pub const RECOVERY_ENTRY: &str = "workbench://app.localhost/#/recovery";
     pub const ORIGIN: &str = "https://workbench.app.localhost";
     pub const STAND: (&str, &str) = ("https://local-html.", ".stand.localhost/");
     /// 子框只能停在展台网页上，跳不到外网。
@@ -20,12 +21,13 @@ mod platform {
 #[cfg(not(windows))]
 mod platform {
     pub const ENTRY: &str = "workbench://app/";
+    pub const RECOVERY_ENTRY: &str = "workbench://app/#/recovery";
     pub const ORIGIN: &str = "workbench://app";
     pub const STAND: (&str, &str) = ("local-html://", "/");
     pub const FRAME_POLICY: &str = "frame-src local-html:";
 }
 
-pub use platform::{ENTRY, FRAME_POLICY, ORIGIN, STAND};
+pub use platform::{ENTRY, FRAME_POLICY, ORIGIN, RECOVERY_ENTRY, STAND};
 
 /// 地址属于工作台自己的页面时，返回来源之后的部分。
 pub fn in_workbench<'a>(url: &'a str, origin: &str) -> Option<&'a str> {

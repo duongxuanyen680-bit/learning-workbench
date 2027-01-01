@@ -1,5 +1,6 @@
 import type { HtmlBlockedSummary, HtmlBlockReason, HtmlStandEntry } from "@workbench/desktop-contract";
 import { useEffect, useState } from "react";
+import { desktopBridge } from "../platform/desktop";
 import { authBadgeLabel, type Stand } from "./html-stand-data";
 
 const BLOCK_REASON_LABELS: Record<HtmlBlockReason, string> = {
@@ -26,7 +27,8 @@ function encodePathSegments(relPath: string): string {
 }
 
 function iframeUrlFor(entryId: string, relPath: string): string {
-  return `local-html://${entryId}/${encodePathSegments(relPath)}`;
+  const root = desktopBridge()?.standUrl?.(entryId) ?? `local-html://${entryId}/`;
+  return root + encodePathSegments(relPath);
 }
 
 function GrantButtons({ stand }: { stand: Stand }) {

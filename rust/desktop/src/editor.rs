@@ -70,7 +70,7 @@ impl EditorHandshake {
     /// 返回 false 表示没保存成，调用方不能离开。没有编辑器时直接算成功。
     /// 同一时刻只能有一个请求，由调用方排队。不能在窗口线程上调用。
     pub fn save(&self) -> bool {
-        let nonce = uuid::Uuid::new_v4().to_string();
+        let nonce = workbench_core::js::random_uuid();
         let page = {
             let mut state = self.state.lock();
             let Some(page) = state.editor else { return true };

@@ -2,11 +2,11 @@
 //!
 //! 窗口只能在主线程上操作，其他线程通过 `Ui` 把要做的事送过来。
 
-use crate::address::{ENTRY, LOCAL_HTML, ORIGIN, SHARED_ORIGIN, STAND, WORKBENCH, in_workbench, stand_id};
+use crate::address::{ENTRY, LOCAL_HTML, ORIGIN, RECOVERY_ENTRY, SHARED_ORIGIN, STAND, WORKBENCH, in_workbench, stand_id};
 use crate::protocol::{self, Workers};
 use parking_lot::Mutex;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 use tao::dpi::{LogicalPosition, LogicalSize};
@@ -53,7 +53,10 @@ pub trait Host: Send + Sync {
     fn open_external(&self, url: &str);
 }
 
-type Task = Box<dyn FnOnce(&mut Shell, &EventLoopWindowTarget<Task>) + Send>;
+type Step = dyn FnOnce(&mut Shell, &EventLoopWindowTarget<Task>) + Send;
+
+/// 要在主线程上做的一件事。
+pub struct Task(Box<Step>);
 
 /// 从任意线程操作窗口。
 #[derive(Clone)]
@@ -65,7 +68,7 @@ pub struct Ui {
 impl Ui {
     fn run(&self, task: impl FnOnce(&mut Shell, &EventLoopWindowTarget<Task>) + Send + 'static) {
         // 事件循环结束后窗口已经不在，丢弃即可。
-        let _ = self.proxy.send_event(Box::new(task));
+        let _ = self.proxy.send_event(Task(Box::new(task)));
     }
 
     /// 等主线程给出结果。不能在主线程上调用。
@@ -225,7 +228,7 @@ struct Open {
     bounds: Option<WindowState>,
 }
 
-struct Shell {
+pub struct Shell {
     host: Arc<dyn Host>,
     ui: Ui,
     workers: Arc<Workers>,
@@ -343,7 +346,7 @@ impl Shell {
         window.set_background_color(Some(background));
         let entry = match mode {
             Mode::Ready => ENTRY,
-            Mode::Recovery => const_format::concatcp!(ENTRY, "#/recovery"),
+            Mode::Recovery => RECOVERY_ENTRY,
         };
 
         let first = self.main.is_none() && self.recovery.is_none();
@@ -470,8 +473,26 @@ fn current_bounds(window: &Window, last: Option<&WindowState>) -> Option<WindowS
 }
 
 /// 创建事件循环。在 `run` 之前就可以用 `Ui` 排入要做的事。
-pub fn prepare() -> (EventLoop<impl Sized>, Ui) {
+pub fn prepare() -> (EventLoop<Task>, Ui) {
     let event_loop = tao::event_loop::EventLoopBuilder::<Task>::with_user_event().build();
     let ui = Ui { proxy: event_loop.create_proxy(), tokens: Arc::default() };
     (event_loop, ui)
+}
+
+/// 运行到 `Ui::exit`。浏览器组件自己的数据放在 `storage`。
+pub fn run(event_loop: EventLoop<Task>, ui: Ui, host: Arc<dyn Host>, calls: &'static [&'static str], storage: &Path) -> std::io::Result<()> {
+    let workers = Arc::new(Workers::start()?);
+    let context = WebContext::new(Some(storage.to_owned()));
+    let mut shell = Shell { host, ui, workers, context, calls, main: None, recovery: None, exiting: false };
+    event_loop.run(move |event, target, flow| {
+        *flow = ControlFlow::Wait;
+        match event {
+            Event::UserEvent(Task(task)) => task(&mut shell, target),
+            Event::WindowEvent { window_id, event, .. } => shell.window_event(window_id, &event),
+            _ => {}
+        }
+        if shell.exiting {
+            *flow = ControlFlow::Exit;
+        }
+    })
 }
