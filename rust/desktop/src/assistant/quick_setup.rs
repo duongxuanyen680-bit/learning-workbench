@@ -77,7 +77,7 @@ pub trait Kaoyan {
     fn validate(&self, paths: &SuggestedPaths) -> bool;
     /// 用临时的 Python 桥读一次，给出它实际读到的 profile 路径。
     fn preview(&self, paths: &SuggestedPaths) -> Result<PathBuf, Connection>;
-    fn reload(&self, data_dir: &Path) -> workbench_core::Result<()>;
+    fn reload(&self, data_dir: &Path);
 }
 
 pub struct Locations<'a> {
@@ -219,8 +219,9 @@ pub fn connect_kaoyan(
     // 即使核对期间另一个程序创建了配置，也不覆盖它。
     let config = format!("{}\n", js::to_json_pretty(&paths));
     let written = write_atomic(&RealIo, &at.data_dir.join(KAOYAN_CONFIG_FILE), config.as_bytes(), None);
-    match written.and_then(|written| if written { service.reload(at.data_dir).map(|()| true) } else { Ok(false) }) {
-        Ok(true) => Connection::Connected,
-        _ => Connection::Failed,
+    if !written.is_ok_and(|written| written) {
+        return Connection::Failed;
     }
+    service.reload(at.data_dir);
+    Connection::Connected
 }

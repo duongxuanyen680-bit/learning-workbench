@@ -159,9 +159,8 @@ impl Kaoyan for Study {
         Ok(PathBuf::from(&paths.profile_path))
     }
 
-    fn reload(&self, _: &Path) -> Result<()> {
+    fn reload(&self, _: &Path) {
         self.configured.store(true, Ordering::SeqCst);
-        Ok(())
     }
 }
 
