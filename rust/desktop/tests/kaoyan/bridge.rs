@@ -328,6 +328,10 @@ fn close_waits_for_the_running_request_then_kills_what_is_left() {
         assert!(!alive(child));
     });
     let grandchild = fs::read_to_string(&pid_file).unwrap().parse().unwrap();
+    if cfg!(windows) {
+        // taskkill 按父进程找进程树，父进程先退出时找不到孙进程，旧程序也一样。
+        kill(grandchild);
+    }
     wait_until(|| !alive(grandchild));
     let BridgeResult::Error(message) = inspect(&bridge, &config) else { panic!() };
     assert_eq!(message, "考研桥接已关闭");

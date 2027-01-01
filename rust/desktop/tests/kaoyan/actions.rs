@@ -384,8 +384,9 @@ fn a_timeout_after_the_write_is_reconciled_and_never_replayed() {
 
 #[test]
 fn a_crashed_command_keeps_the_pending_record() {
-    // 被信号杀掉，以及异常退出但台账没变。
-    for crash in ["    import os\n    os.kill(os.getpid(), 9)", "    raise RuntimeError('boom')"] {
+    // 异常退出但台账没变，以及被信号杀掉。Windows 没有信号，被结束的命令返回普通退出码，按命令拒绝处理。
+    let killed = "    import os\n    os.kill(os.getpid(), 9)";
+    for crash in ["    raise RuntimeError('boom')", killed].into_iter().take(if cfg!(windows) { 1 } else { 2 }) {
         let mut seen = PathBuf::new();
         let bench = bench(r#"["vocab"]"#, |dir, skills| {
             seen = dir.join("seen-pending.json");

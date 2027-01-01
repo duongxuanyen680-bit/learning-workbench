@@ -55,3 +55,5 @@ Rust 后端保持原来的接口、错误文字和数据库内容。下面是有
 | `config.toml` 的硬链接检查 | 有 | 没有 | assumed |
 | 非 Unix 系统上的数据文件夹读写检查 | 有 | 不检查 | assumed |
 | Codex 配置指向的程序 | Electron 加 `mcp.cjs` | `workbench-mcp` | assumed |
+| Windows 上考研子进程先退出、留下自己启动的进程 | `taskkill /T` 找不到，留着 | 相同，保留原来的问题 | assumed |
+| Windows 上写回命令被强行结束、台账没变 | 按普通退出码判为命令拒绝，清掉待核对记录 | 相同 | assumed |
