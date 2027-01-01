@@ -7,3 +7,5 @@ pub mod object_store;
 pub mod paths;
 pub mod verified_copy;
 pub mod workspace_files;
+pub mod workspace_lock;
+pub mod workspace_meta;

@@ -6,7 +6,9 @@ publish.workspace = true
 
 [dependencies]
 base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 fs4 = "1"
+gethostname = "1"
 hmac = "0.12"
 indexmap = "2"
 parking_lot = "0.12"
@@ -20,7 +22,14 @@ unicode-normalization = "0.1"
 url = "2"
 uuid = { version = "1", features = ["v4"] }
 
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process"] }
+
+[target.'cfg(windows)'.dependencies]
+sysinfo = { version = "0.37", default-features = false, features = ["system"] }
+
 [dev-dependencies]
+gethostname = "1"
 tempfile = "3"
 
 [lints]
