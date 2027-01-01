@@ -46,11 +46,13 @@ pub struct Question {
 
 pub type Workspace<H> = <<H as AssistantHost>::Backups as BackupHost>::Workspace;
 
-/// 工作区、切换队列和备份走 `backups().host()`。
+/// 切换队列和备份走 `backups().host()`。
 pub trait AssistantHost: Send + Sync + 'static {
     type Backups: BackupHost;
 
     fn backups(&self) -> &BackupService<Self::Backups>;
+    /// 助手可以使用的资料库。还没确认位置的默认库不算。
+    fn active(&self) -> Option<Arc<Workspace<Self>>>;
     fn kaoyan(&self) -> &dyn Kaoyan;
     fn mirror_status(&self, workspace: &Workspace<Self>) -> Option<MirrorStatus>;
     /// 没有窗口时返回 false。
@@ -178,8 +180,8 @@ impl<H: AssistantHost> Assistant<H> {
     fn run(&self, tool: Tool, from_agent: bool, paths: Option<SuggestedPaths>) -> Object {
         let changed = || failure("当前资料库或连接状态已变化，重新检查后再试。");
         let workspaces = self.host.backups().host();
-        let Some(active) = workspaces.active() else { return changed() };
-        let valid = || workspaces.active().is_some_and(|now| Arc::ptr_eq(&now, &active)) && (!from_agent || self.enabled());
+        let Some(active) = self.host.active() else { return changed() };
+        let valid = || self.host.active().is_some_and(|now| Arc::ptr_eq(&now, &active)) && (!from_agent || self.enabled());
         if !valid() {
             return changed();
         }
@@ -297,7 +299,7 @@ impl<H: AssistantHost> Assistant<H> {
 
 impl<H: AssistantHost> Handler for Assistant<H> {
     fn scope(&self) -> Option<Scope> {
-        let active = self.host.backups().host().active()?;
+        let active = self.host.active()?;
         Some(Scope { data_dir: active.data_dir().to_owned(), workspace_id: active.workspace_id().to_owned() })
     }
 
