@@ -171,6 +171,7 @@ struct App {
     asked: Mutex<Vec<String>>,
     copied: Mutex<String>,
     reports: Mutex<usize>,
+    unconfirmed: AtomicBool,
 }
 
 impl AssistantHost for Arc<App> {
@@ -178,6 +179,10 @@ impl AssistantHost for Arc<App> {
 
     fn backups(&self) -> &BackupService<Arc<Host>> {
         &self.backups
+    }
+
+    fn active(&self) -> Option<Arc<Space>> {
+        (!self.unconfirmed.load(Ordering::SeqCst)).then(|| self.backups.host().active()).flatten()
     }
 
     fn kaoyan(&self) -> &dyn Kaoyan {
@@ -229,6 +234,7 @@ impl Fixture {
             asked: Mutex::default(),
             copied: Mutex::default(),
             reports: Mutex::default(),
+            unconfirmed: AtomicBool::new(false),
         });
         let dirs = AssistantDirs {
             user_data,
@@ -343,6 +349,21 @@ fn agent_connects_reads_and_is_cut_off() {
     assert_eq!(state("disable").message, Some("已关闭 MCP。如果曾把配置粘贴到其他软件，需要自己删除。"));
     assert!(!app.grant().exists() && app.offline());
     assert_eq!(app.codex().trim(), OTHER.trim());
+}
+
+#[test]
+fn an_unconfirmed_library_is_out_of_reach() {
+    let app = Fixture::new();
+    app.app.unconfirmed.store(true, Ordering::SeqCst);
+    assert!(app.assistant.setup().has("error"));
+    let refused = app.assistant.access("codex").unwrap();
+    assert!(!refused.enabled && refused.error.is_some());
+    assert!(!app.grant().exists() && app.codex() == OTHER);
+
+    app.app.unconfirmed.store(false, Ordering::SeqCst);
+    assert!(app.assistant.access("codex").unwrap().enabled);
+    app.app.unconfirmed.store(true, Ordering::SeqCst);
+    assert!(app.offline() && !app.assistant.access("status").unwrap().enabled);
 }
 
 /// 发一行，读到对端关闭为止。
