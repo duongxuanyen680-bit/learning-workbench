@@ -136,8 +136,19 @@ pub struct Snapshot {
 /// 在没有并发写入时执行快照。附件删除须从快照开始推迟到整份备份结束。
 pub type Quiesce<'a> = dyn Fn(&mut dyn FnMut() -> Result<Snapshot>) -> Result<Snapshot> + 'a;
 
+/// 备份读数据库的途径。只在访问期间占着连接，排队等快照时不占。
+pub trait SourceDb {
+    fn with_db(&self, task: &mut dyn FnMut(&Db) -> Result<()>) -> Result<()>;
+}
+
+impl SourceDb for Db {
+    fn with_db(&self, task: &mut dyn FnMut(&Db) -> Result<()>) -> Result<()> {
+        task(self)
+    }
+}
+
 pub struct BackupSource<'a> {
-    pub db: &'a Db,
+    pub db: &'a dyn SourceDb,
     pub data_dir: &'a Path,
     pub workspace_id: &'a str,
     pub quiesce: &'a Quiesce<'a>,
@@ -335,7 +346,7 @@ impl Draft<'_> {
         let cancel = self.options.cancel;
         check_cancel(cancel)?;
         let mut snapshot = Snapshot { at: Utc::now(), files: Vec::new() };
-        self.source.db.with(|conn| copy_database(conn, &self.data.join(DATABASE_FILE)))?;
+        self.source.db.with_db(&mut |db| db.with(|conn| copy_database(conn, &self.data.join(DATABASE_FILE))))?;
         for name in SETTINGS_FILES {
             let path = self.source.data_dir.join(name);
             if lstat_if_present(&path)?.is_some_and(|meta| meta.is_file()) {
@@ -456,7 +467,11 @@ pub fn create_backup(source: &BackupSource<'_>, options: &BackupOptions<'_>) -> 
     let root = super::paths::real_path(options.root)?;
     remove_stale_staging(&root, PARTIAL, source.workspace_id)?;
 
-    let (database_bytes, attachment_bytes) = source.db.with(measure_workspace)?;
+    let (mut database_bytes, mut attachment_bytes) = (0, 0);
+    source.db.with_db(&mut |db| {
+        (database_bytes, attachment_bytes) = db.with(measure_workspace)?;
+        Ok(())
+    })?;
     assert_free_space(options.io, &root, database_bytes)?;
 
     let staging = create_staging(&root, PARTIAL, source.workspace_id)?;

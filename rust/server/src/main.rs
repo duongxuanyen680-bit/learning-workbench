@@ -10,37 +10,18 @@ use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
-use workbench_core::dal::{User, db::Db};
-use workbench_core::domain::ids::DEFAULT_USER_ID;
 use workbench_core::http::{Body, Request, Response};
-use workbench_core::runtime::{assets::Assets, data_files, migrate, object_store::ObjectStore};
-use workbench_core::{AppError, Result, api, js};
+use workbench_core::runtime::open::{self, Runtime};
+use workbench_core::{AppError, Result};
 
 const WORKERS: usize = 4;
 
-struct Backend {
-    db: Db,
-    objects: ObjectStore,
-    assets: Assets,
-    /// 测试用的身份、时钟和接口。
-    testing: bool,
-}
-
-impl Backend {
-    fn handle(&self, request: &mut Request) -> Response {
-        if self.testing {
-            return testing::handle(request, &self.db, &self.objects, &self.assets).unwrap_or_else(Response::from);
-        }
-        api::handle(request, &User { db: &self.db, objects: &self.objects, id: DEFAULT_USER_ID, now: js::now_ms() }, &self.assets)
-    }
-}
-
-fn respond(backend: &Backend, mut incoming: tiny_http::Request) -> std::io::Result<()> {
+fn respond(runtime: &Runtime, mut incoming: tiny_http::Request) -> std::io::Result<()> {
     let method = incoming.method().to_string();
     let target = incoming.url().to_owned();
     let headers = incoming.headers().iter().map(|h| (h.field.to_string(), h.value.to_string())).collect();
     let response = match Request::new(&method, &target, headers, Box::new(incoming.as_reader())) {
-        Ok(mut request) => backend.handle(&mut request),
+        Ok(mut request) => runtime.handle(&mut request),
         Err(error) => error.into(),
     };
     let headers = response
@@ -62,7 +43,7 @@ fn respond(backend: &Backend, mut incoming: tiny_http::Request) -> std::io::Resu
 }
 
 /// 命令行参数。
-struct Options {
+struct Args {
     data_dir: PathBuf,
     assets: PathBuf,
     migrations: PathBuf,
@@ -70,10 +51,10 @@ struct Options {
     testing: bool,
 }
 
-fn options() -> Option<Options> {
+fn args() -> Option<Args> {
     let mut args = std::env::args().skip(1);
     let mut options =
-        Options { data_dir: args.next()?.into(), assets: args.next()?.into(), migrations: args.next()?.into(), port: 0, testing: false };
+        Args { data_dir: args.next()?.into(), assets: args.next()?.into(), migrations: args.next()?.into(), port: 0, testing: false };
     while let Some(flag) = args.next() {
         match flag.as_str() {
             "--testing" => options.testing = true,
@@ -84,24 +65,21 @@ fn options() -> Option<Options> {
     Some(options)
 }
 
-fn open(options: Options) -> Result<Backend> {
-    std::fs::create_dir_all(&options.data_dir)?;
-    let db = Db::open(&options.data_dir.join(data_files::DATABASE_FILE))?;
-    migrate::apply_migrations(&db, &options.migrations)?;
-    Ok(Backend {
-        db,
-        objects: ObjectStore::new(&options.data_dir.join(data_files::ATTACHMENTS_DIR))?,
-        assets: Assets::new(options.assets),
-        testing: options.testing,
-    })
+fn open(options: &Args) -> Result<Runtime> {
+    let mut runtime = open::Options::new(&options.data_dir, &options.assets, &options.migrations);
+    if options.testing {
+        runtime.test_handler =
+            Some(Box::new(|request, db, objects, assets| testing::handle(request, db, objects, assets).unwrap_or_else(Response::from)));
+    }
+    Runtime::open(runtime)
 }
 
 fn main() -> ExitCode {
-    let Some(options) = options() else {
+    let Some(options) = args() else {
         eprintln!("usage: workbench-server <data-dir> <assets-dir> <migrations-dir> [--testing] [--port N]");
         return ExitCode::from(2);
     };
-    match serve(options) {
+    match serve(&options) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{error}");
@@ -110,16 +88,16 @@ fn main() -> ExitCode {
     }
 }
 
-fn serve(options: Options) -> Result<()> {
+fn serve(options: &Args) -> Result<()> {
     let listener = TcpListener::bind(("127.0.0.1", options.port))?;
-    let backend = Arc::new(open(options)?);
+    let runtime = Arc::new(open(options)?);
     let address = listener.local_addr()?;
     let server = Arc::new(tiny_http::Server::from_listener(listener, None).map_err(|error| AppError::internal(error.to_string()))?);
     for _ in 0..WORKERS {
-        let (server, backend) = (Arc::clone(&server), Arc::clone(&backend));
+        let (server, runtime) = (Arc::clone(&server), Arc::clone(&runtime));
         std::thread::spawn(move || {
             for request in server.incoming_requests() {
-                if let Err(error) = respond(&backend, request) {
+                if let Err(error) = respond(&runtime, request) {
                     eprintln!("response not sent: {error}");
                 }
             }
@@ -127,5 +105,6 @@ fn serve(options: Options) -> Result<()> {
     }
     println!("http://{address}");
     std::io::copy(&mut std::io::stdin(), &mut std::io::sink())?;
-    Ok(())
+    // 工作线程还拿着运行时，在这里收尾。
+    runtime.close()
 }

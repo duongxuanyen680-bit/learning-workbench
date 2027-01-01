@@ -1,12 +1,10 @@
 //! `/api/search` 和 `/api/files`：搜索、附件的登记、上传、下载、删除和 PDF 正文。
 
-use std::collections::BTreeSet;
 use std::io::{self, Read, Write};
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hmac::{Hmac, Mac};
-use parking_lot::{Condvar, Mutex};
 use serde::Serialize;
 use sha2::Sha256;
 
@@ -42,31 +40,6 @@ fn assert_signature(request: &Request, user: &User, file: &FileMeta, expires_at:
         return invalid("Upload signature is invalid");
     }
     Ok(())
-}
-
-static UPLOADING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
-static UPLOADED: Condvar = Condvar::new();
-
-/// 同一个附件的 PUT 一个接一个处理：检查状态、落盘、失败清理和转为可用之间不能插进另一个，
-/// 否则后一个请求会删掉前一个写好的内容。
-struct UploadTurn(String);
-
-impl UploadTurn {
-    fn wait(id: &str) -> Self {
-        let mut busy = UPLOADING.lock();
-        while busy.contains(id) {
-            UPLOADED.wait(&mut busy);
-        }
-        busy.insert(id.to_owned());
-        Self(id.to_owned())
-    }
-}
-
-impl Drop for UploadTurn {
-    fn drop(&mut self) {
-        UPLOADING.lock().remove(&self.0);
-        UPLOADED.notify_all();
-    }
 }
 
 /// 边读边判断整段字节能不能当文字读：合法的 UTF-8，没有 NUL。
@@ -109,10 +82,7 @@ fn store_upload(body: &mut dyn Read, user: &User, key: &str, declared: i64, text
             Ok(0) => break,
             Ok(read) => read,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(error) => {
-                user.objects.delete(key)?;
-                return Err(error.into());
-            }
+            Err(error) => return Err(error.into()),
         };
         received += read as i64;
         if received > declared {
@@ -142,7 +112,6 @@ fn upload_expired() -> AppError {
 }
 
 fn put_content(request: &mut Request, user: &User, id: &str) -> Result<Response> {
-    let _turn = UploadTurn::wait(id);
     let (file, expires_at) = match file_slot(user, id)? {
         None => return Ok(Response::not_found()),
         Some(FileSlot::Ready(file)) => {
@@ -161,7 +130,9 @@ fn put_content(request: &mut Request, user: &User, id: &str) -> Result<Response>
     };
     assert_signature(request, user, &file, expires_at)?;
     let key = file_object_key(user.id, id);
-    let stored = store_upload(request.body(), user, &key, file.byte_count, is_text_file_type(&file.content_type))?;
+    // 读取或落盘中途失败时，这个键上什么都不留。
+    let stored = store_upload(request.body(), user, &key, file.byte_count, is_text_file_type(&file.content_type))
+        .or_else(|error| user.objects.delete(&key).and(Err(error)))?;
     let text_ok = stored.ok_or_else(size_mismatch)?;
     let Some((written, _)) = user.objects.open(&key)? else {
         // 别的登记可能刚把过期的对象清掉了，读不回来不能当作类型不符。
