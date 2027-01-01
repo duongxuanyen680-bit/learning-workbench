@@ -180,6 +180,10 @@ impl<H: BackupHost> BackupService<H> {
         }
     }
 
+    pub fn host(&self) -> &H {
+        &self.host
+    }
+
     pub fn default_root(&self) -> PathBuf {
         self.user_data_dir.join("backups")
     }
@@ -536,7 +540,7 @@ impl<H: BackupHost> BackupService<H> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use workbench_core::dal::db::Db;
     use workbench_core::runtime::backup::{BackupSource, create_backup};
     use workbench_core::runtime::data_files::DATABASE_FILE;
@@ -549,13 +553,13 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../worker/migrations")
     }
 
-    struct Space {
+    pub(crate) struct Space {
         dir: PathBuf,
         db: Db,
     }
 
     impl Space {
-        fn open(dir: &Path) -> Arc<Self> {
+        pub(crate) fn open(dir: &Path) -> Arc<Self> {
             let db = Db::open(&dir.join(DATABASE_FILE)).unwrap();
             apply_migrations(&db, &migrations()).unwrap();
             Arc::new(Self { dir: dir.to_owned(), db })
@@ -588,8 +592,8 @@ mod tests {
     type Entry = (String, PathBuf);
 
     #[derive(Default)]
-    struct Host {
-        space: Mutex<Option<Arc<Space>>>,
+    pub(crate) struct Host {
+        pub(crate) space: Mutex<Option<Arc<Space>>>,
         queue: Mutex<()>,
         reloaded: Mutex<Vec<&'static str>>,
         configured: AtomicBool,

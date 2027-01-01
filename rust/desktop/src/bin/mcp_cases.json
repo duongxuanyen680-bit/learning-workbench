@@ -1,0 +1,725 @@
+[
+ {
+  "input": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"case\",\"version\":\"1\"}}}",
+  "output": [
+   {
+    "result": {
+     "protocolVersion": "2025-06-18",
+     "capabilities": {
+      "tools": {}
+     },
+     "serverInfo": {
+      "name": "learning-workbench",
+      "version": "0.2.0"
+     },
+     "instructions": "使用 workbench_setup 完成初次配置，用 workbench_status 核对结果。脚本信任和写回权限只能由用户在工作台确认。"
+    },
+    "jsonrpc": "2.0",
+    "id": 1
+   }
+  ]
+ },
+ {
+  "input": "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"clientInfo\":{\"name\":\"case\",\"version\":\"1\"}}}",
+  "output": [
+   {
+    "result": {
+     "protocolVersion": "2025-11-25",
+     "capabilities": {
+      "tools": {}
+     },
+     "serverInfo": {
+      "name": "learning-workbench",
+      "version": "0.2.0"
+     },
+     "instructions": "使用 workbench_setup 完成初次配置，用 workbench_status 核对结果。脚本信任和写回权限只能由用户在工作台确认。"
+    },
+    "jsonrpc": "2.0",
+    "id": 2
+   }
+  ]
+ },
+ {
+  "input": "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"case\",\"version\":\"1\"}}}",
+  "output": [
+   {
+    "result": {
+     "protocolVersion": "2025-03-26",
+     "capabilities": {
+      "tools": {}
+     },
+     "serverInfo": {
+      "name": "learning-workbench",
+      "version": "0.2.0"
+     },
+     "instructions": "使用 workbench_setup 完成初次配置，用 workbench_status 核对结果。脚本信任和写回权限只能由用户在工作台确认。"
+    },
+    "jsonrpc": "2.0",
+    "id": 3
+   }
+  ]
+ },
+ {
+  "input": "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"case\",\"version\":\"1\"}}}",
+  "output": [
+   {
+    "result": {
+     "protocolVersion": "2024-11-05",
+     "capabilities": {
+      "tools": {}
+     },
+     "serverInfo": {
+      "name": "learning-workbench",
+      "version": "0.2.0"
+     },
+     "instructions": "使用 workbench_setup 完成初次配置，用 workbench_status 核对结果。脚本信任和写回权限只能由用户在工作台确认。"
+    },
+    "jsonrpc": "2.0",
+    "id": 4
+   }
+  ]
+ },
+ {
+  "input": "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-10-07\",\"capabilities\":{},\"clientInfo\":{\"name\":\"case\",\"version\":\"1\"}}}",
+  "output": [
+   {
+    "result": {
+     "protocolVersion": "2024-10-07",
+     "capabilities": {
+      "tools": {}
+     },
+     "serverInfo": {
+      "name": "learning-workbench",
+      "version": "0.2.0"
+     },
+     "instructions": "使用 workbench_setup 完成初次配置，用 workbench_status 核对结果。脚本信任和写回权限只能由用户在工作台确认。"
+    },
+    "jsonrpc": "2.0",
+    "id": 5
+   }
+  ]
+ },
+ {
+  "input": "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"1999-01-01\",\"capabilities\":{},\"clientInfo\":{\"name\":\"case\",\"version\":\"1\"}}}",
+  "output": [
+   {
+    "result": {
+     "protocolVersion": "2025-11-25",
+     "capabilities": {
+      "tools": {}
+     },
+     "serverInfo": {
+      "name": "learning-workbench",
+      "version": "0.2.0"
+     },
+     "instructions": "使用 workbench_setup 完成初次配置，用 workbench_status 核对结果。脚本信任和写回权限只能由用户在工作台确认。"
+    },
+    "jsonrpc": "2.0",
+    "id": 6
+   }
+  ]
+ },
+ {
+  "input": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}",
+  "output": []
+ },
+ {
+  "input": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":99}}",
+  "output": []
+ },
+ {
+  "input": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/whatever\"}",
+  "output": []
+ },
+ {
+  "input": "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ping\"}",
+  "output": [
+   {
+    "result": {},
+    "jsonrpc": "2.0",
+    "id": 7
+   }
+  ]
+ },
+ {
+  "input": "{\"jsonrpc\":\"2.0\",\"id\":\"八\",\"method\":\"ping\",\"params\":{}}",
+  "output": [
+   {
+    "result": {},
+    "jsonrpc": "2.0",
+    "id": "八"
+   }
+  ]
+ },
+ {
+  "input": "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/list\"}",
+  "output": [
+   {
+    "result": {
+     "tools": [
+      {
+       "name": "workbench_status",
+       "description": "检查学习工作台的资料库、镜像、备份和考研连接状态。不会返回本地路径。",
+       "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+       },
+       "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+       }
+      },
+      {
+       "name": "workbench_setup",
+       "description": "一键配置当前工作台。保留已有设置，检查每日备份，查找考研台账。优先不传参数。已有题库不在常用位置时，可同时建议 profile.json 和 kaoyan-skills 的本机绝对路径。须由本人在桌面确认后才会读取并运行。",
+       "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+         "profilePath": {
+          "type": "string",
+          "description": "个人题库 profile.json 的绝对路径，须与 skillsRoot 一起传入"
+         },
+         "skillsRoot": {
+          "type": "string",
+          "description": "本机 kaoyan-skills 根目录，须与 profilePath 一起传入"
+         }
+        }
+       },
+       "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": false
+       }
+      },
+      {
+       "name": "workbench_study_summary",
+       "description": "读取已连接考研台账的科目、题量和周练数量。没有题目正文或答案。",
+       "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+       },
+       "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+       }
+      },
+      {
+       "name": "workbench_diagnostics",
+       "description": "获取最近十条本地诊断的时间、阶段、状态及错误码。",
+       "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+       },
+       "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+       }
+      }
+     ]
+    },
+    "jsonrpc": "2.0",
+    "id": 9
+   }
+  ]
+ },
+ {
+  "input": "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"tools/list\",\"params\":{\"cursor\":\"x\"}}",
+  "output": [
+   {
+    "result": {
+     "tools": [
+      {
+       "name": "workbench_status",
+       "description": "检查学习工作台的资料库、镜像、备份和考研连接状态。不会返回本地路径。",
+       "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+       },
+       "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+       }
+      },
+      {
+       "name": "workbench_setup",
+       "description": "一键配置当前工作台。保留已有设置，检查每日备份，查找考研台账。优先不传参数。已有题库不在常用位置时，可同时建议 profile.json 和 kaoyan-skills 的本机绝对路径。须由本人在桌面确认后才会读取并运行。",
+       "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+         "profilePath": {
+          "type": "string",
+          "description": "个人题库 profile.json 的绝对路径，须与 skillsRoot 一起传入"
+         },
+         "skillsRoot": {
+          "type": "string",
+          "description": "本机 kaoyan-skills 根目录，须与 profilePath 一起传入"
+         }
+        }
+       },
+       "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": false
+       }
+      },
+      {
+       "name": "workbench_study_summary",
+       "description": "读取已连接考研台账的科目、题量和周练数量。没有题目正文或答案。",
+       "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+       },
+       "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+       }
+      },
+      {
+       "name": "workbench_diagnostics",
+       "description": "获取最近十条本地诊断的时间、阶段、状态及错误码。",
+       "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+       },
+       "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+       }
+      }
+     ]
+    },
+    "jsonrpc": "2.0",
+    "id": 10
+   }
+  ]
+ },
+ {
+  "input": "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"tools/call\",\"params\":{\"name\":\"workbench_status\"}}",
+  "output": [
+   {
+    "result": {
+     "content": [
+      {
+       "type": "text",
+       "text": "{\"error\":\"请打开学习工作台，在「设置 → 连接 AI 助手」中为当前资料库开启 MCP。\"}"
+      }
+     ],
+     "structuredContent": {
+      "error": "请打开学习工作台，在「设置 → 连接 AI 助手」中为当前资料库开启 MCP。"
+     },
+     "isError": true
+    },
+    "jsonrpc": "2.0",
+    "id": 11
+   }
+  ]
+ },
+ {
+  "input": "{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"tools/call\",\"params\":{\"name\":\"workbench_setup\",\"arguments\":{}}}",
+  "output": [
+   {
+    "result": {
+     "content": [
+      {
+       "type": "text",
+       "text": "{\"error\":\"请打开学习工作台，在「设置 → 连接 AI 助手」中为当前资料库开启 MCP。\"}"
+      }
+     ],
+     "structuredContent": {
+      "error": "请打开学习工作台，在「设置 → 连接 AI 助手」中为当前资料库开启 MCP。"
+     },
+     "isError": true
+    },
+    "jsonrpc": "2.0",
+    "id": 12
+   }
+  ]
+ },
+ {
+  "input": "{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"tools/call\",\"params\":{\"name\":\"workbench_setup\",\"arguments\":{\"profilePath\":\"/tmp/a/profile.json\",\"skillsRoot\":\"/tmp/kaoyan-skills\"}}}",
+  "output": [
+   {
+    "result": {
+     "content": [
+      {
+       "type": "text",
+       "text": "{\"error\":\"请打开学习工作台，在「设置 → 连接 AI 助手」中为当前资料库开启 MCP。\"}"
+      }
+     ],
+     "structuredContent": {
+      "error": "请打开学习工作台，在「设置 → 连接 AI 助手」中为当前资料库开启 MCP。"
+     },
+     "isError": true
+    },
+    "jsonrpc": "2.0",
+    "id": 13
+   }
+  ]
+ },
+ {
+  "input": "{\"jsonrpc\":\"2.0\",\"id\":14,\"method\":\"tools/call\",\"params\":{\"name\":\"workbench_setup\",\"arguments\":{\"profilePath\":\"/tmp/a/profile.json\",\"skillsRoot\":\"/tmp/kaoyan-skills\",\"pythonPath\":\"/usr/bin/python3\"}}}",
+  "output": [
+   {
+    "result": {
+     "content": [
+      {
+       "type": "text",
+       "text": "{\"error\":\"工具名或参数不正确。仅 workbench_setup 可选填 profile.json 和 kaoyan-skills 的本机绝对路径。\"}"
+      }
+     ],
+     "structuredContent": {
+      "error": "工具名或参数不正确。仅 workbench_setup 可选填 profile.json 和 kaoyan-skills 的本机绝对路径。"
+     },
+     "isError": true
+    },
+    "jsonrpc": "2.0",
+    "id": 14
+   }
+  ]
+ },
+ {
+  "input": "{\"jsonrpc\":\"2.0\",\"id\":15,\"method\":\"tools/call\",\"params\":{\"name\":\"workbench_setup\",\"arguments\":{\"profilePath\":\"/tmp/a/profile.json\"}}}",
+  "output": [
+   {
+    "result": {
+     "content": [
+      {
+       "type": "text",
+       "text": "{\"error\":\"工具名或参数不正确。仅 workbench_setup 可选填 profile.json 和 kaoyan-skills 的本机绝对路径。\"}"
+      }
+     ],
+     "structuredContent": {
+      "error": "工具名或参数不正确。仅 workbench_setup 可选填 profile.json 和 kaoyan-skills 的本机绝对路径。"
+     },
+     "isError": true
+    },
+    "jsonrpc": "2.0",
+    "id": 15
+   }
+  ]
+ },
+ {
+  "input": "{\"jsonrpc\":\"2.0\",\"id\":16,\"method\":\"tools/call\",\"params\":{\"name\":\"workbench_status\",\"arguments\":{\"profilePath\":\"/tmp/a/profile.json\",\"skillsRoot\":\"/tmp/kaoyan-skills\"}}}",
+  "output": [
+   {
+    "result": {
+     "content": [
+      {
+       "type": "text",
+       "text": "{\"error\":\"工具名或参数不正确。仅 workbench_setup 可选填 profile.json 和 kaoyan-skills 的本机绝对路径。\"}"
+      }
+     ],
+     "structuredContent": {
+      "error": "工具名或参数不正确。仅 workbench_setup 可选填 profile.json 和 kaoyan-skills 的本机绝对路径。"
+     },
+     "isError": true
+    },
+    "jsonrpc": "2.0",
+    "id": 16
+   }
+  ]
+ },
+ {
+  "input": "{\"jsonrpc\":\"2.0\",\"id\":17,\"method\":\"tools/call\",\"params\":{\"name\":\"workbench_status\",\"arguments\":{}}}",
+  "output": [
+   {
+    "result": {
+     "content": [
+      {
+       "type": "text",
+       "text": "{\"error\":\"请打开学习工作台，在「设置 → 连接 AI 助手」中为当前资料库开启 MCP。\"}"
+      }
+     ],
+     "structuredContent": {
+      "error": "请打开学习工作台，在「设置 → 连接 AI 助手」中为当前资料库开启 MCP。"
+     },
+     "isError": true
+    },
+    "jsonrpc": "2.0",
+    "id": 17
+   }
+  ]
+ },
+ {
+  "input": "{\"jsonrpc\":\"2.0\",\"id\":18,\"method\":\"tools/call\",\"params\":{\"name\":\"workbench_setup\",\"arguments\":{\"profilePath\":\"/tmp/a/profile.json\",\"skillsRoot\":\"//server/kaoyan-skills\"}}}",
+  "output": [
+   {
+    "result": {
+     "content": [
+      {
+       "type": "text",
+       "text": "{\"error\":\"工具名或参数不正确。仅 workbench_setup 可选填 profile.json 和 kaoyan-skills 的本机绝对路径。\"}"
+      }
+     ],
+     "structuredContent": {
+      "error": "工具名或参数不正确。仅 workbench_setup 可选填 profile.json 和 kaoyan-skills 的本机绝对路径。"
+     },
+     "isError": true
+    },
+    "jsonrpc": "2.0",
+    "id": 18
+   }
+  ]
+ },
+ {
+  "input": "{\"jsonrpc\":\"2.0\",\"id\":19,\"method\":\"tools/call\",\"params\":{\"name\":\"nope\"}}",
+  "output": [
+   {
+    "result": {
+     "content": [
+      {
+       "type": "text",
+       "text": "{\"error\":\"工具名或参数不正确。仅 workbench_setup 可选填 profile.json 和 kaoyan-skills 的本机绝对路径。\"}"
+      }
+     ],
+     "structuredContent": {
+      "error": "工具名或参数不正确。仅 workbench_setup 可选填 profile.json 和 kaoyan-skills 的本机绝对路径。"
+     },
+     "isError": true
+    },
+    "jsonrpc": "2.0",
+    "id": 19
+   }
+  ]
+ },
+ {
+  "input": "{\"jsonrpc\":\"2.0\",\"id\":20,\"method\":\"tools/call\",\"params\":{\"name\":\"toString\",\"arguments\":{}}}",
+  "output": [
+   {
+    "result": {
+     "content": [
+      {
+       "type": "text",
+       "text": "{\"error\":\"工具名或参数不正确。仅 workbench_setup 可选填 profile.json 和 kaoyan-skills 的本机绝对路径。\"}"
+      }
+     ],
+     "structuredContent": {
+      "error": "工具名或参数不正确。仅 workbench_setup 可选填 profile.json 和 kaoyan-skills 的本机绝对路径。"
+     },
+     "isError": true
+    },
+    "jsonrpc": "2.0",
+    "id": 20
+   }
+  ]
+ },
+ {
+  "input": "{\"jsonrpc\":\"2.0\",\"id\":40,\"method\":\"tools/call\",\"params\":{\"name\":\"workbench_status\",\"arguments\":null}}",
+  "output": [
+   {
+    "jsonrpc": "2.0",
+    "id": 40,
+    "error": {
+     "code": -32603,
+     "message": "[\n  {\n    \"expected\": \"record\",\n    \"code\": \"invalid_type\",\n    \"path\": [\n      \"params\",\n      \"arguments\"\n    ],\n    \"message\": \"Invalid input: expected record, received null\"\n  }\n]"
+    }
+   }
+  ]
+ },
+ {
+  "input": "{\"jsonrpc\":\"2.0\",\"id\":41,\"method\":\"tools/call\",\"params\":{\"name\":\"workbench_status\",\"arguments\":[]}}",
+  "output": [
+   {
+    "jsonrpc": "2.0",
+    "id": 41,
+    "error": {
+     "code": -32603,
+     "message": "[\n  {\n    \"expected\": \"record\",\n    \"code\": \"invalid_type\",\n    \"path\": [\n      \"params\",\n      \"arguments\"\n    ],\n    \"message\": \"Invalid input: expected record, received array\"\n  }\n]"
+    }
+   }
+  ]
+ },
+ {
+  "input": "{\"jsonrpc\":\"2.0\",\"id\":42,\"method\":\"tools/call\",\"params\":{\"name\":\"workbench_status\",\"arguments\":\"x\"}}",
+  "output": [
+   {
+    "jsonrpc": "2.0",
+    "id": 42,
+    "error": {
+     "code": -32603,
+     "message": "[\n  {\n    \"expected\": \"record\",\n    \"code\": \"invalid_type\",\n    \"path\": [\n      \"params\",\n      \"arguments\"\n    ],\n    \"message\": \"Invalid input: expected record, received string\"\n  }\n]"
+    }
+   }
+  ]
+ },
+ {
+  "input": "{\"jsonrpc\":\"2.0\",\"id\":43,\"method\":\"tools/call\",\"params\":{\"name\":5,\"arguments\":{}}}",
+  "output": [
+   {
+    "jsonrpc": "2.0",
+    "id": 43,
+    "error": {
+     "code": -32603,
+     "message": "[\n  {\n    \"expected\": \"string\",\n    \"code\": \"invalid_type\",\n    \"path\": [\n      \"params\",\n      \"name\"\n    ],\n    \"message\": \"Invalid input: expected string, received number\"\n  }\n]"
+    }
+   }
+  ]
+ },
+ {
+  "input": "{\"jsonrpc\":\"2.0\",\"id\":44,\"method\":\"tools/call\",\"params\":{}}",
+  "output": [
+   {
+    "jsonrpc": "2.0",
+    "id": 44,
+    "error": {
+     "code": -32603,
+     "message": "[\n  {\n    \"expected\": \"string\",\n    \"code\": \"invalid_type\",\n    \"path\": [\n      \"params\",\n      \"name\"\n    ],\n    \"message\": \"Invalid input: expected string, received undefined\"\n  }\n]"
+    }
+   }
+  ]
+ },
+ {
+  "input": "{\"jsonrpc\":\"2.0\",\"id\":45,\"method\":\"tools/call\"}",
+  "output": [
+   {
+    "jsonrpc": "2.0",
+    "id": 45,
+    "error": {
+     "code": -32603,
+     "message": "[\n  {\n    \"expected\": \"object\",\n    \"code\": \"invalid_type\",\n    \"path\": [\n      \"params\"\n    ],\n    \"message\": \"Invalid input: expected object, received undefined\"\n  }\n]"
+    }
+   }
+  ]
+ },
+ {
+  "input": "{\"jsonrpc\":\"2.0\",\"id\":46,\"method\":\"initialize\",\"params\":{}}",
+  "output": [
+   {
+    "jsonrpc": "2.0",
+    "id": 46,
+    "error": {
+     "code": -32603,
+     "message": "[\n  {\n    \"expected\": \"string\",\n    \"code\": \"invalid_type\",\n    \"path\": [\n      \"params\",\n      \"protocolVersion\"\n    ],\n    \"message\": \"Invalid input: expected string, received undefined\"\n  },\n  {\n    \"expected\": \"object\",\n    \"code\": \"invalid_type\",\n    \"path\": [\n      \"params\",\n      \"capabilities\"\n    ],\n    \"message\": \"Invalid input: expected object, received undefined\"\n  },\n  {\n    \"expected\": \"object\",\n    \"code\": \"invalid_type\",\n    \"path\": [\n      \"params\",\n      \"clientInfo\"\n    ],\n    \"message\": \"Invalid input: expected object, received undefined\"\n  }\n]"
+    }
+   }
+  ]
+ },
+ {
+  "input": "{\"jsonrpc\":\"2.0\",\"id\":47,\"method\":\"ping\",\"params\":5}",
+  "output": []
+ },
+ {
+  "input": "{\"jsonrpc\":\"2.0\",\"id\":48,\"method\":\"tools/list\",\"params\":null}",
+  "output": []
+ },
+ {
+  "input": "{\"jsonrpc\":\"2.0\",\"id\":49,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{}}}",
+  "output": [
+   {
+    "jsonrpc": "2.0",
+    "id": 49,
+    "error": {
+     "code": -32603,
+     "message": "[\n  {\n    \"expected\": \"object\",\n    \"code\": \"invalid_type\",\n    \"path\": [\n      \"params\",\n      \"clientInfo\"\n    ],\n    \"message\": \"Invalid input: expected object, received undefined\"\n  }\n]"
+    }
+   }
+  ]
+ },
+ {
+  "input": "{\"jsonrpc\":\"2.0\",\"id\":50,\"method\":\"ping\"}\r",
+  "output": [
+   {
+    "result": {},
+    "jsonrpc": "2.0",
+    "id": 50
+   }
+  ]
+ },
+ {
+  "input": "{\"jsonrpc\":\"2.0\",\"id\":51,\"method\":\"ping\",\"extra\":1}",
+  "output": []
+ },
+ {
+  "input": "{\"jsonrpc\":\"2.0\",\"id\":52,\"method\":5}",
+  "output": []
+ },
+ {
+  "input": "{\"jsonrpc\":\"2.0\",\"id\":21,\"method\":\"resources/list\"}",
+  "output": [
+   {
+    "jsonrpc": "2.0",
+    "id": 21,
+    "error": {
+     "code": -32601,
+     "message": "Method not found"
+    }
+   }
+  ]
+ },
+ {
+  "input": "{\"jsonrpc\":\"2.0\",\"id\":22,\"method\":\"prompts/list\",\"params\":{}}",
+  "output": [
+   {
+    "jsonrpc": "2.0",
+    "id": 22,
+    "error": {
+     "code": -32601,
+     "message": "Method not found"
+    }
+   }
+  ]
+ },
+ {
+  "input": "{\"jsonrpc\":\"2.0\",\"id\":23,\"method\":\"logging/setLevel\",\"params\":{\"level\":\"info\"}}",
+  "output": [
+   {
+    "jsonrpc": "2.0",
+    "id": 23,
+    "error": {
+     "code": -32601,
+     "message": "Method not found"
+    }
+   }
+  ]
+ },
+ {
+  "input": "",
+  "output": []
+ },
+ {
+  "input": "not json",
+  "output": []
+ },
+ {
+  "input": "[]",
+  "output": []
+ },
+ {
+  "input": "{\"id\":24,\"method\":\"ping\"}",
+  "output": []
+ },
+ {
+  "input": "{\"jsonrpc\":\"1.0\",\"id\":25,\"method\":\"ping\"}",
+  "output": []
+ },
+ {
+  "input": "{\"jsonrpc\":\"2.0\",\"id\":null,\"method\":\"ping\"}",
+  "output": []
+ },
+ {
+  "input": "{\"jsonrpc\":\"2.0\",\"id\":1.5,\"method\":\"ping\"}",
+  "output": []
+ },
+ {
+  "input": "{\"jsonrpc\":\"2.0\",\"id\":26,\"result\":{}}",
+  "output": []
+ },
+ {
+  "input": "{\"jsonrpc\":\"2.0\",\"id\":27}",
+  "output": []
+ }
+]

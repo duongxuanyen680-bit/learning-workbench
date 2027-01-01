@@ -60,6 +60,14 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         db, objects: ObjectStore::new(&data.join(data_files::ATTACHMENTS_DIR))?, assets: Assets::new(web),
         editor: EditorHandshake::new(Box::new(EditorLink(ui.clone())), SAVE_TIMEOUT), ui: ui.clone(), quitting: AtomicBool::new(false), stand: data.join("stand"),
     });
+    if let Ok(steps) = std::env::var("PROBE") {
+        let ui = ui.clone();
+        std::thread::spawn(move || for step in steps.split("//NEXT") {
+            std::thread::sleep(std::time::Duration::from_secs(4));
+            eprintln!("-- step");
+            ui.probe(step.to_owned());
+        });
+    }
     shell::run(event_loop, ui, host, &["getStartupState"], &data.join("webview"))?;
     Ok(())
 }

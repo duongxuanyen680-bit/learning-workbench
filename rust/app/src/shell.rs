@@ -193,6 +193,10 @@ impl Ui {
         self.ask(|shell| shell.main.as_ref().and_then(|open| open.bounds.clone())).flatten()
     }
 
+    pub fn probe(&self, script: String) {
+        self.run(move |shell, _| { if let Some(open) = shell.shown() { let _ = open.view.evaluate_script(&script); } });
+    }
+
     /// 收尾完成，结束事件循环。
     pub fn exit(&self) {
         self.run(|shell, _| shell.exiting = true);
