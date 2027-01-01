@@ -74,6 +74,11 @@ fn rule_for(content_type: &str) -> Option<&'static FileRule> {
     FILE_RULES.iter().find(|rule| rule.content_type == content_type)
 }
 
+/// 这种文件在页面里默认显示成的内容块。不支持的类型为 None。
+pub fn file_block_type_of(content_type: &str) -> Option<FileBlockType> {
+    rule_for(content_type).map(|rule| rule.block)
+}
+
 pub fn file_object_key(user_id: &str, file_id: &str) -> String {
     format!("{user_id}/{file_id}")
 }

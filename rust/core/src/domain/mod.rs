@@ -23,3 +23,6 @@ pub mod subjects;
 pub mod values;
 pub mod views;
 pub mod zip;
+
+#[cfg(test)]
+mod table_cases;

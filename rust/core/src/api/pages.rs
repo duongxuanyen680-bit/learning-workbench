@@ -1,17 +1,19 @@
 use crate::dal::User;
 use crate::dal::changes::list_changes;
+use crate::dal::markdown::import_markdown;
 use crate::dal::pages;
 use crate::dal::paging::CursorPage;
 use crate::dal::snapshots::{SnapshotHead, get_snapshot, list_snapshots, restore_snapshot, take_snapshot};
 use crate::dal::templates::{self, Template};
 use crate::dal::trash::{self, TrashBlock, TrashPage};
 use crate::domain::ids::{create_key, parse_row_id};
+use crate::domain::markdown::{MAX_MARKDOWN_REQUEST_BYTES, parse_markdown_import};
 use crate::domain::pages::{
     LivePage, parse_favorite_place, parse_insert_template, parse_page_create, parse_page_move, parse_page_patch, parse_snapshot_source,
     parse_template_create,
 };
 use crate::error::{Result, invalid};
-use crate::http::{Request, Response, path_id};
+use crate::http::{RECORD_NOT_JSON, Request, Response, path_id};
 use crate::js;
 use serde::Serialize;
 
@@ -65,6 +67,12 @@ pub fn route(request: &mut Request, path: &[&str], user: &User) -> Result<Option
             let input = parse_page_create(&request.json()?)?;
             let key = if input.template_id.is_some() { create_key(request.header("Idempotency-Key"))? } else { None };
             Response::created(pages::create_page(user, &input, key.as_deref())?)
+        }
+        ("POST", ["pages", "import"]) => {
+            let body = request.json_within(MAX_MARKDOWN_REQUEST_BYTES, "Import is too large", RECORD_NOT_JSON)?;
+            let input = parse_markdown_import(&body)?;
+            let key = create_key(request.header("Idempotency-Key"))?;
+            Response::created(import_markdown(user, &input, key.as_deref())?)
         }
         ("POST", ["templates"]) => {
             let input = parse_template_create(&request.json()?)?;
