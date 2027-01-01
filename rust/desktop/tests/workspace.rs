@@ -1,4 +1,5 @@
 //! 更换工作区：先打开新库再改设置，任何一步失败都回到原库。
+#![allow(clippy::unwrap_used)]
 
 use parking_lot::Mutex;
 use std::path::{Path, PathBuf};

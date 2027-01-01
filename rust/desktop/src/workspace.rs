@@ -95,7 +95,7 @@ impl Failure {
 #[serde(rename_all = "camelCase")]
 pub struct Recovery {
     #[serde(flatten)]
-    pub failure: Failure,
+    pub failure: Box<Failure>,
     pub configured_path: Option<PathBuf>,
     pointer_preserved: bool,
     log_path: PathBuf,
@@ -528,22 +528,22 @@ impl<H: WorkspaceHost + 'static> Workspace<H> {
         startup
     }
 
-    fn try_open(&self, data_dir: &Path, configured: bool) -> std::result::Result<Startup, (Phase, Failure)> {
+    fn try_open(&self, data_dir: &Path, configured: bool) -> std::result::Result<Startup, (Phase, Box<Failure>)> {
         let made = if configured { Ok(()) } else { std::fs::create_dir_all(data_dir) };
         let lock = match made.map_err(AppError::from).and_then(|()| self.lock(data_dir)) {
             Ok(Acquire::Acquired(lock)) => lock,
             Ok(Acquire::Locked { holder, .. }) => {
                 let message = "检测到另一进程正在使用此工作区目录。请先关闭对应实例，再点击重试打开。";
                 let failure = Failure::new(Reason::Locked, "当前目录已被另一实例占用", message);
-                return Err((Phase::Lock, Failure { lock_holder: Some(holder), ..failure }));
+                return Err((Phase::Lock, Box::new(Failure { lock_holder: Some(holder), ..failure })));
             }
-            Err(error) => return Err((Phase::Lock, self.open_failure(&error))),
+            Err(error) => return Err((Phase::Lock, Box::new(self.open_failure(&error)))),
         };
         match self.open_runtime(&lock) {
             Ok(opened) => Ok(self.activate(opened, lock, configured)),
             Err(error) => {
                 let _ = lock.release();
-                Err((Phase::Open, self.open_failure(&error)))
+                Err((Phase::Open, Box::new(self.open_failure(&error))))
             }
         }
     }
@@ -574,7 +574,8 @@ impl<H: WorkspaceHost + 'static> Workspace<H> {
         self.diagnostics.record(phase, Status::Failed, Some(failure.reason.code()), Some(&id));
     }
 
-    fn recover(&self, phase: Phase, configured_path: Option<PathBuf>, failure: Failure) -> Startup {
+    fn recover(&self, phase: Phase, configured_path: Option<PathBuf>, failure: impl Into<Box<Failure>>) -> Startup {
+        let failure = failure.into();
         self.note(phase, &failure);
         let log = self.diagnostics.recent(RECENT_LINES);
         let startup = Startup::Recovery(Recovery {

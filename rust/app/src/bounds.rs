@@ -32,7 +32,7 @@ impl Store {
             if !std::mem::take(&mut last.unsaved) {
                 return;
             }
-            last.state.clone()
+            last.state
         };
         if let Some(Err(error)) = state.map(|state| write_window_state(&self.user_data_dir, &state)) {
             self.diagnostics.failure(Phase::WindowState, &error);
@@ -66,7 +66,7 @@ impl Bounds {
     }
 
     pub fn fit(&self, areas: &[WorkArea]) -> WindowState {
-        sanitize_window_bounds(self.store.last.lock().state.clone(), areas)
+        sanitize_window_bounds(self.store.last.lock().state, areas)
     }
 
     pub fn changed(&self, state: WindowState) {

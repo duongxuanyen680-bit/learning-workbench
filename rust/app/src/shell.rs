@@ -409,11 +409,11 @@ impl Shell {
             }
             WindowEvent::Resized(_) | WindowEvent::Moved(_) if is_main => {
                 let host = Arc::clone(&self.host);
-                if let Some(open) = self.by_window(id) {
-                    if let Some(state) = current_bounds(&open.window, open.bounds.as_ref()) {
-                        open.bounds = Some(state.clone());
-                        host.bounds_changed(state);
-                    }
+                if let Some(open) = self.by_window(id)
+                    && let Some(state) = current_bounds(&open.window, open.bounds.as_ref())
+                {
+                    open.bounds = Some(state);
+                    host.bounds_changed(state);
                 }
             }
             _ => {}
@@ -464,7 +464,7 @@ fn current_bounds(window: &Window, last: Option<&WindowState>) -> Option<WindowS
         return None;
     }
     if window.is_maximized() {
-        return last.map(|state| WindowState { maximized: true, ..state.clone() });
+        return last.map(|state| WindowState { maximized: true, ..*state });
     }
     let scale = window.scale_factor();
     let size = window.inner_size().to_logical::<f64>(scale);
