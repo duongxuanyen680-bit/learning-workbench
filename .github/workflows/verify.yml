@@ -152,7 +152,7 @@ jobs:
         run: npm run test:api:rust
       - name: Package the native program
         run: npm run pack:native
-      - name: Native pack smoke test
+      - name: Native pack and window tests
         env:
           WORKBENCH_REQUIRE_NATIVE_PACK: "1"
-        run: ${{ runner.os == 'Linux' && 'xvfb-run -a ' || '' }}node --test test/pack/native-pack.test.mjs
+        run: ${{ runner.os == 'Linux' && 'xvfb-run -a ' || '' }}node --test --test-concurrency=1 test/pack/native-pack.test.mjs test/pack/native-window.test.mjs

@@ -149,17 +149,9 @@ impl Ui {
         });
     }
 
-    /// 卡住的页面不理会普通的重新载入。Linux 上先结束它的进程。
+    /// 卡住的页面不理会重新载入，所以在原来的窗口里换一个新的。
     pub fn restart_page(&self) {
-        #[cfg(target_os = "linux")]
-        self.run(|shell, _| {
-            use webkit2gtk::WebViewExt;
-            use wry::WebViewExtUnix;
-            if let Some(open) = shell.shown() {
-                open.view.webview().terminate_web_process();
-            }
-        });
-        self.reload();
+        self.run(|shell, _| shell.restart());
     }
 
     pub fn zoom(&self, page: PageId, change: Zoom) {
@@ -202,10 +194,11 @@ impl Ui {
         };
         // Windows 默认选中第一个按钮，关闭时另有答复。Linux 把关闭当作第二个按钮。两边都要落在拒绝上。
         let (first, second) = if cfg!(windows) { (question.decline, question.accept) } else { (question.accept, question.decline) };
+        let detail = if cfg!(windows) { break_paths(&question.detail) } else { question.detail.clone() };
         let answer = dialog
             .set_level(rfd::MessageLevel::Warning)
             .set_title(question.title)
-            .set_description(format!("{}\n\n{}", question.message, question.detail))
+            .set_description(format!("{}\n\n{detail}", question.message))
             .set_buttons(rfd::MessageButtons::OkCancelCustom(first.into(), second.into()))
             .show();
         answer == rfd::MessageDialogResult::Custom(question.accept.into())
@@ -277,7 +270,10 @@ struct Open {
     token: String,
     entry: &'static str,
     zoom: f64,
+    /// 还原后的位置和大小。恢复窗口不记。
     bounds: Option<WindowState>,
+    /// 位置或大小变了，还没读新值。
+    moved: bool,
 }
 
 pub struct Shell {
@@ -324,10 +320,6 @@ impl Shell {
         self.main.iter_mut().chain(&mut self.recovery).find(|open| open.page == page)
     }
 
-    fn by_window(&mut self, id: WindowId) -> Option<&mut Open> {
-        self.main.iter_mut().chain(&mut self.recovery).find(|open| open.window.id() == id)
-    }
-
     fn shown(&self) -> Option<&Open> {
         self.main.as_ref().or(self.recovery.as_ref())
     }
@@ -347,18 +339,54 @@ impl Shell {
         }
     }
 
-    fn close(&mut self, open: Option<Open>) {
+    fn close(&self, open: Option<Open>) {
         if let Some(open) = open {
-            self.ui.tokens.lock().remove(&open.token);
-            self.host.page_gone(open.page);
+            self.forget(&open.token, open.page);
         }
+    }
+
+    fn forget(&self, token: &str, page: PageId) {
+        self.ui.tokens.lock().remove(token);
+        self.host.page_gone(page);
+    }
+
+    /// 窗口留着，页面换成新的，停在原来的地址。
+    fn restart(&mut self) {
+        let (old, mode) = match self.main.take() {
+            Some(open) => (open, Mode::Ready),
+            None => match self.recovery.take() {
+                Some(open) => (open, Mode::Recovery),
+                None => return,
+            },
+        };
+        let Open { view, window, page, token, entry, zoom, bounds, moved } = old;
+        let address = view.url().ok().filter(|url| in_workbench(url, ORIGIN).is_some()).unwrap_or_else(|| entry.to_owned());
+        #[cfg(target_os = "linux")]
+        {
+            use webkit2gtk::WebViewExt;
+            use wry::WebViewExtUnix;
+            view.webview().terminate_web_process();
+        }
+        // 新旧两个不能同时在一个窗口里：旧的释放时会摘掉窗口上跟随大小变化的处理。
+        drop(view);
+        self.forget(&token, page);
+        let opened = self.browse(&window, &address).map(|(view, page, token)| {
+            let _ = view.zoom(zoom);
+            Open { view, window, page, token, entry, zoom, bounds, moved }
+        });
+        self.show(opened, mode);
     }
 
     fn open(&mut self, target: &EventLoopWindowTarget<Task>, mode: Mode) {
         if self.host.quitting() {
             return;
         }
-        match self.build(target, mode) {
+        let opened = self.build(target, mode);
+        self.show(opened, mode);
+    }
+
+    fn show(&mut self, opened: Result<Open, Box<dyn std::error::Error>>, mode: Mode) {
+        match opened {
             Ok(open) if mode == Mode::Ready => self.main = Some(open),
             Ok(open) => self.recovery = Some(open),
             Err(error) => {
@@ -372,9 +400,9 @@ impl Shell {
         }
     }
 
-    fn window(&self, target: &EventLoopWindowTarget<Task>, mode: Mode) -> Result<Window, tao::error::OsError> {
-        let builder = match mode {
-            Mode::Recovery => WindowBuilder::new().with_title("恢复工作区").with_inner_size(LogicalSize::new(720.0, 580.0)),
+    fn window(&self, target: &EventLoopWindowTarget<Task>, mode: Mode) -> Result<(Window, Option<WindowState>), tao::error::OsError> {
+        let (builder, bounds) = match mode {
+            Mode::Recovery => (WindowBuilder::new().with_title("恢复工作区").with_inner_size(LogicalSize::new(720.0, 580.0)), None),
             Mode::Ready => {
                 let areas: Vec<_> = target.available_monitors().map(|monitor| work_area(&monitor)).collect();
                 let state = self.host.bounds(&areas);
@@ -382,27 +410,34 @@ impl Shell {
                     .with_title("学习工作台")
                     .with_inner_size(LogicalSize::new(state.width, state.height))
                     .with_maximized(state.maximized);
-                match state.position {
+                let builder = match state.position {
                     Some(Position { x, y }) => builder.with_position(LogicalPosition::new(x, y)),
                     None => builder,
-                }
+                };
+                (builder, Some(state))
             }
         };
-        builder.build(target)
+        Ok((builder.build(target)?, bounds))
     }
 
     fn build(&mut self, target: &EventLoopWindowTarget<Task>, mode: Mode) -> Result<Open, Box<dyn std::error::Error>> {
-        static NEXT: AtomicU64 = AtomicU64::new(1);
-        let page = NEXT.fetch_add(1, Ordering::Relaxed);
-        let token = workbench_core::js::random_uuid();
-        let window = self.window(target, mode)?;
-        // 页面画出来之前窗口先是这个颜色，深色模式下打开时不闪白。值与 apps/web/src/ui/tokens.css 的 --page 一致。
-        let background = if window.theme() == Theme::Dark { DARK } else { LIGHT };
-        window.set_background_color(Some(background));
+        let (window, bounds) = self.window(target, mode)?;
         let entry = match mode {
             Mode::Ready => ENTRY,
             Mode::Recovery => RECOVERY_ENTRY,
         };
+        let (view, page, token) = self.browse(&window, entry)?;
+        Ok(Open { view, window, page, token, entry, zoom: 1.0, bounds, moved: false })
+    }
+
+    /// 在窗口里放一个新页面。
+    fn browse(&mut self, window: &Window, address: &str) -> Result<(WebView, PageId, String), Box<dyn std::error::Error>> {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let page = NEXT.fetch_add(1, Ordering::Relaxed);
+        let token = workbench_core::js::random_uuid();
+        // 页面画出来之前窗口先是这个颜色，深色模式下打开时不闪白。值与 apps/web/src/ui/tokens.css 的 --page 一致。
+        let background = if window.theme() == Theme::Dark { DARK } else { LIGHT };
+        window.set_background_color(Some(background));
 
         let mut builder = WebViewBuilder::new_with_web_context(&mut self.context)
             .with_background_color(background)
@@ -429,7 +464,7 @@ impl Shell {
                 }
             })
             .with_hotkeys_zoom(false)
-            .with_url(entry);
+            .with_url(address);
         // Linux 上协议登记在整个浏览器上下文里，只能登记一次，后开的窗口沿用同一份。
         if cfg!(windows) || !std::mem::replace(&mut self.protocols_registered, true) {
             let (host, workers) = (Arc::clone(&self.host), Arc::clone(&self.workers));
@@ -443,11 +478,11 @@ impl Shell {
         }
         #[cfg(not(windows))]
         let builder = builder.with_initialization_script_for_main_only(include_str!("downloads.js"), false);
-        let view = attach(builder, &window)?;
+        let view = attach(builder, window)?;
         #[cfg(target_os = "linux")]
         forget_on_crash(&view, Arc::clone(&self.host), page);
         self.ui.tokens.lock().insert(token.clone(), page);
-        Ok(Open { view, window, page, token, entry, zoom: 1.0, bounds: None })
+        Ok((view, page, token))
     }
 
     fn window_event(&mut self, id: WindowId, event: &WindowEvent) {
@@ -461,16 +496,23 @@ impl Shell {
                     self.host.quit();
                 }
             }
-            WindowEvent::Resized(_) | WindowEvent::Moved(_) if is_main => {
-                let host = Arc::clone(&self.host);
-                if let Some(open) = self.by_window(id)
-                    && let Some(state) = current_bounds(&open.window, open.bounds.as_ref())
-                {
-                    open.bounds = Some(state);
-                    host.bounds_changed(state);
+            WindowEvent::Resized(_) | WindowEvent::Moved(_) => {
+                // Windows 先报告新的大小，后标记为最大化。等这一轮消息处理完再读，否则会把最大化的大小当成平常的。
+                if let Some(open) = self.main.as_mut().filter(|open| is_main && !open.moved) {
+                    open.moved = true;
+                    self.ui.run(|shell, _| shell.note_bounds());
                 }
             }
             _ => {}
+        }
+    }
+
+    fn note_bounds(&mut self) {
+        let Some(open) = &mut self.main else { return };
+        open.moved = false;
+        if let Some(state) = current_bounds(&open.window, open.bounds.as_ref()) {
+            open.bounds = Some(state);
+            self.host.bounds_changed(state);
         }
     }
 }
@@ -539,6 +581,36 @@ fn current_bounds(window: &Window, last: Option<&WindowState>) -> Option<WindowS
     })
 }
 
+/// Windows 的提示框会用省略号缩短放不下的路径。先折成几行，要确认的路径才看得全。
+fn break_paths(text: &str) -> String {
+    const WIDTH: usize = 40;
+    let width = |text: &str| text.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum::<usize>();
+    let mut out = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        if !line.contains('\\') {
+            out.push_str(line);
+            continue;
+        }
+        let mut used = 0;
+        for part in line.split_inclusive('\\') {
+            if used > 0 && used + width(part) > WIDTH {
+                out.push('\n');
+                used = 0;
+            }
+            for c in part.chars() {
+                let next = if c.is_ascii() { 1 } else { 2 };
+                if c != '\n' && used + next > WIDTH {
+                    out.push('\n');
+                    used = 0;
+                }
+                out.push(c);
+                used += next;
+            }
+        }
+    }
+    out
+}
+
 /// 创建事件循环。在 `run` 之前就可以用 `Ui` 排入要做的事。
 pub fn prepare() -> (EventLoop<Task>, Ui) {
     let event_loop = tao::event_loop::EventLoopBuilder::<Task>::with_user_event().build();
@@ -568,4 +640,23 @@ pub fn run(
             *flow = ControlFlow::Exit;
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_paths_are_broken_into_lines_without_losing_anything() {
+        let long = format!("D:\\学习资料\\{}\\考研题库\\profile.json", "很长的文件夹名".repeat(6));
+        let text =
+            format!("题库配置（profile.json）\n{long}\n\n说明文字不含路径，很长也不用折行，交给提示框自己处理，这里只要原样留着就可以了。");
+        let broken = break_paths(&text);
+        assert_eq!(broken.replace('\n', ""), text.replace('\n', ""));
+        for line in broken.lines().filter(|line| !line.starts_with("说明")) {
+            assert!(line.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum::<usize>() <= 40, "{line}");
+        }
+        assert!(broken.ends_with(text.lines().last().unwrap()));
+        assert_eq!(break_paths("脚本目录\nC:\\题库\\skills\n"), "脚本目录\nC:\\题库\\skills\n");
+    }
 }

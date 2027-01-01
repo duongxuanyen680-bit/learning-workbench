@@ -8,6 +8,15 @@ import { root } from "./repo.mjs";
 const RUST_DIR = path.join(root, "rust");
 const LICENSE_FILE_RE = /^(licen[cs]e|copying|copyright|notice|unlicense)/i;
 
+/** 发布的包里没带许可原文的，从它们的源码仓库取来放在 rust/licenses。 */
+const SUPPLIED = {
+  "clipboard-win": ["clipboard-win.txt"],
+  dlopen2: ["dlopen2.txt"],
+  "webview2-com": ["webview2-rs.txt"],
+  // 带着微软的 WebView2LoaderStatic.lib，和 NuGet 包 Microsoft.Web.WebView2 1.0.3800.47 里的相同。
+  "webview2-com-sys": ["webview2-rs.txt", "WebView2Loader.txt"],
+};
+
 function run(program, args) {
   return execFileSync(program, args, { cwd: RUST_DIR, encoding: "utf8", maxBuffer: 128 * 1024 * 1024 });
 }
@@ -35,7 +44,10 @@ function rustPackages(triple) {
     .map((pkg) => ({
       name: `${pkg.name} ${pkg.version}`,
       license: pkg.license ?? "见许可文件",
-      files: licenseFiles(path.dirname(pkg.manifest_path), pkg.license_file),
+      files: [
+        ...licenseFiles(path.dirname(pkg.manifest_path), pkg.license_file),
+        ...(SUPPLIED[pkg.name] ?? []).map((name) => path.join(RUST_DIR, "licenses", name)),
+      ],
       // MPL 要求告诉使用者源码在哪里。
       source: `https://crates.io/crates/${pkg.name}/${pkg.version}`,
     }));

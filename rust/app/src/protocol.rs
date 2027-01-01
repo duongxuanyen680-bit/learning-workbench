@@ -150,9 +150,18 @@ pub fn workbench(host: &Arc<dyn Host>, workers: &Workers, request: Incoming, res
     );
 }
 
+/// 展台网页只能读自己这一份。页面脚本没拦住的跳转，带着另一个展台的引用地址到这里。
+fn from_other_stand(headers: &http::HeaderMap, id: &str) -> bool {
+    let referer = headers.get("referer").and_then(|value| value.to_str().ok()).unwrap_or_default();
+    stand_id(referer).is_some_and(|from| !from.eq_ignore_ascii_case(id))
+}
+
 /// `local-html://<登记编号>/...`
 pub fn local_html(host: &Arc<dyn Host>, workers: &Workers, request: Incoming, responder: RequestAsyncResponder) {
     let id = request.uri().host().map(|name| stand_host(name).to_ascii_lowercase()).unwrap_or_default();
+    if from_other_stand(request.headers(), &id) {
+        return respond(responder, forbidden());
+    }
     let host = Arc::clone(host);
     workers.run(
         false,
@@ -185,6 +194,15 @@ mod tests {
         assert!(!from_workbench(&headers(&[("origin", "null")])));
         assert!(!from_workbench(&headers(&[("origin", "https://example.com")])));
         assert!(!from_workbench(&headers(&[("referer", &stand)])));
+    }
+
+    #[test]
+    fn a_stand_cannot_open_another_one() {
+        let stand = |id: &str| format!("{}{id}{}x.html", crate::address::STAND.0, crate::address::STAND.1);
+        assert!(!from_other_stand(&headers(&[]), "a1"));
+        assert!(!from_other_stand(&headers(&[("referer", crate::address::ENTRY)]), "a1"));
+        assert!(!from_other_stand(&headers(&[("referer", &stand("A1"))]), "a1"));
+        assert!(from_other_stand(&headers(&[("referer", &stand("b2"))]), "a1"));
     }
 
     #[test]

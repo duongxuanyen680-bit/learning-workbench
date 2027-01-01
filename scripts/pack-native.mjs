@@ -68,6 +68,7 @@ async function main() {
     await cp(path.join(root, "apps", "desktop", "src", name), path.join(resources, name));
   }
   const notices = thirdPartyNotices(/^host: (\S+)$/m.exec(output("rustc", ["-vV"]))[1]);
+  if (notices.missing.length) throw new Error(`这些包没有许可原文，请补到 rust/licenses：${notices.missing.join("、")}`);
   await writeFile(path.join(appDir, NOTICES), notices.text);
   const { version } = JSON.parse(await readFile(path.join(root, "package.json"), "utf8"));
   const info = await writePackDocs(appDir, version, { platform: process.platform, arch: process.arch }, path.basename(NATIVE_ZIP));
@@ -75,7 +76,6 @@ async function main() {
   console.log(`提交：${info.commit}${info.dirty ? "（工作树有未提交改动，不能作为候选包）" : ""}`);
   console.log(`应用目录：${appDir}（${mb(await dirSize(appDir))}）`);
   for (const [, name] of BINARIES) console.log(`  ${name + EXE}：${mb((await stat(path.join(appDir, name + EXE))).size)}`);
-  console.log(`没带许可文件的包：${notices.missing.join("、") || "无"}`);
   if (process.platform === "win32") {
     await writePortableZip(appDir, path.join(outDir, path.basename(NATIVE_ZIP)), `workbench-native-${version}-win32-x64`, info.commitDate);
   }

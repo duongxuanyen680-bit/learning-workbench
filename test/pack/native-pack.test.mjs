@@ -74,6 +74,12 @@ test("原生包：布局、校验清单和随包文件", { skip }, () => {
   for (const name of ["Rust 标准库", "- wry ", "- serde ", "- react ", "- pdfjs-dist ", "Apache License"]) {
     assert.ok(notices.includes(name), `${NOTICES} 缺少 ${name}`);
   }
+  assert.ok(!notices.includes("包内没有许可文件"), "每个包都应带许可原文");
+  if (process.platform === "win32") {
+    for (const text of ["Copyright (C) Microsoft Corporation", "Boost Software License", "Bill Avery"]) {
+      assert.ok(notices.includes(text), `${NOTICES} 缺少 ${text}`);
+    }
+  }
 });
 
 test("原生包：不带用户数据和构建机器上的路径", { skip }, () => {
