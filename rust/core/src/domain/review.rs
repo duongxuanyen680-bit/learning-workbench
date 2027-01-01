@@ -6,6 +6,7 @@ use crate::domain::values::{has_control_character, read_record};
 use crate::error::{Result, invalid};
 use crate::js::{self, Object, Value};
 use crate::text_enum;
+use indexmap::IndexMap;
 use serde::{Serialize, Serializer};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -54,11 +55,11 @@ impl Serialize for Schedule {
         #[derive(Serialize)]
         #[serde(rename_all = "camelCase")]
         struct Fields<'a> {
-            status: ReviewStatus,
             interval_days: i64,
+            status: ReviewStatus,
             due_on: Option<&'a str>,
         }
-        Fields { status: self.status(), interval_days: self.interval_days, due_on: self.due_on.as_deref() }.serialize(out)
+        Fields { interval_days: self.interval_days, status: self.status(), due_on: self.due_on.as_deref() }.serialize(out)
     }
 }
 
@@ -102,7 +103,7 @@ pub struct ReviewLibraryView {
     daily_cap: i64,
     today: String,
     fields: [&'static str; 6],
-    cause_labels: BTreeMap<&'static str, &'static str>,
+    cause_labels: IndexMap<&'static str, &'static str>,
 }
 
 #[derive(Debug, Serialize)]
@@ -359,4 +360,22 @@ pub fn summarize(items: Vec<ReviewItem>, logs: &[ReviewLog], today: &str) -> Res
         due_by_subject: due_by_subject(items, today)?,
         cause_groups: cause_groups(logs),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fields_keep_the_order_of_the_original_answers() {
+        let view = js::to_json(&library_view(DEFAULT_LADDER.to_vec(), DEFAULT_DAILY_CAP, 0).unwrap());
+        assert!(
+            view.contains(
+                r#""causeLabels":{"forgot":"想不起来","confused":"记混了","incomplete":"记不全","other":"其他","unfilled":"未填"}"#
+            ),
+            "{view}"
+        );
+        let schedule = js::to_json(&Schedule { interval_days: 1, due_on: None });
+        assert_eq!(schedule, r#"{"intervalDays":1,"status":"mastered","dueOn":null}"#);
+    }
 }
