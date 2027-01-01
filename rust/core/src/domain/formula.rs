@@ -1,5 +1,6 @@
 //! 按解析好的公式取值。
 
+use crate::domain::cells::PublicCell;
 use crate::domain::formula_functions::call;
 use crate::domain::formula_syntax::{Ast, Operator};
 use crate::domain::formula_values::{DIVIDE_ERROR, TYPE_ERROR, Value};
@@ -15,6 +16,26 @@ pub trait Scope<'a> {
     fn column(&self, index: usize) -> Value<'a>;
     /// 台北今天。
     fn today(&self) -> &'a str;
+}
+
+pub fn public_value(value: Value<'_>) -> Option<PublicCell> {
+    Some(match value {
+        Value::Empty => return None,
+        Value::Number(number) => PublicCell::Number(number),
+        Value::Text(text) | Value::Date(text) => PublicCell::Text(text.into_owned()),
+        Value::Bool(flag) => PublicCell::Bool(flag),
+        Value::Error(error) => PublicCell::Error { error },
+    })
+}
+
+/// 多个名字连成一段文字，一个都没有时是空。
+pub fn join_names<'a>(names: impl IntoIterator<Item = &'a str>) -> Value<'a> {
+    let names: Vec<&str> = names.into_iter().collect();
+    match names.as_slice() {
+        [] => Value::Empty,
+        [only] => Value::Text(Cow::Borrowed(only)),
+        _ => Value::Text(names.join("、").into()),
+    }
 }
 
 pub fn eval<'a>(ast: &'a Ast, scope: &impl Scope<'a>) -> Value<'a> {

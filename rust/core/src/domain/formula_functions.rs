@@ -179,7 +179,7 @@ fn last_day(year: f64, month: f64) -> f64 {
 fn shift_days(day: &str, day_of_month: f64, amount: f64) -> Option<String> {
     const MAX_DAYS: f64 = 100_000_000.0;
     let days = day_number(day).ok()? as f64 + (day_of_month + amount).trunc() - day_of_month;
-    if !(days.abs() <= MAX_DAYS) {
+    if days.is_nan() || days.abs() > MAX_DAYS {
         return Some(pad_date(f64::NAN, f64::NAN, f64::NAN));
     }
     let utc = js::utc_day(days as i64 * crate::domain::dates::DAY_MS);

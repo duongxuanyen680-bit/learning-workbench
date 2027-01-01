@@ -47,6 +47,13 @@ impl Ast {
         }
     }
 
+    /// 直接写出的列编号，按出现次序，可以重复。
+    pub fn prop_ids(&self) -> Vec<&str> {
+        let mut ids = Vec::new();
+        self.collect_prop_ids(&mut ids);
+        ids
+    }
+
     fn collect_prop_ids<'a>(&'a self, ids: &mut Vec<&'a str>) {
         match self {
             Self::Call(function, args) => {
@@ -350,10 +357,7 @@ pub fn display_formula(source: &str, name_of: impl Fn(&str) -> Option<String>) -
 
 /// 公式里直接写出的列编号，按出现次序，可以重复。解析不了时为空。
 pub fn formula_prop_ids(source: &str) -> Vec<String> {
-    let Ok(ast) = parse_source(source, STORED_FORMULA_LIMIT) else { return Vec::new() };
-    let mut ids = Vec::new();
-    ast.collect_prop_ids(&mut ids);
-    ids.into_iter().map(str::to_owned).collect()
+    parse_source(source, STORED_FORMULA_LIMIT).map_or_else(|_| Vec::new(), |ast| ast.prop_ids().into_iter().map(str::to_owned).collect())
 }
 
 #[cfg(test)]

@@ -1,8 +1,7 @@
 //! 公式计算过程里的值：数字、文本、是否、日期、空和错误。
 
+pub use crate::domain::cells::FormulaErrorCode;
 use std::borrow::Cow;
-
-crate::text_enum!(FormulaErrorCode { Type = "type", Divide = "divide", Cycle = "cycle", Missing = "missing", Syntax = "syntax" });
 
 /// 文本和日期尽量借用公式字面量和单元格里的字符串。
 #[derive(Debug, Clone, PartialEq)]
