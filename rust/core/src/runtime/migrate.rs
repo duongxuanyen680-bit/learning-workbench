@@ -174,8 +174,8 @@ fn inspect_file(path: &Path, migrations: &Path) -> Result<()> {
     checked
 }
 
-#[derive(Debug, Clone, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DatabaseFacts {
     pub migrations: Vec<String>,
     pub foreign_key_issues: usize,

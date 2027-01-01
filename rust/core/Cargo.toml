@@ -13,7 +13,7 @@ hmac = "0.12"
 indexmap = { version = "2", features = ["serde"] }
 parking_lot = "0.12"
 percent-encoding = "2"
-rusqlite = { version = "0.37", features = ["bundled"] }
+rusqlite = { version = "0.37", features = ["bundled", "backup"] }
 ryu-js = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -26,6 +26,7 @@ uuid = { version = "1", features = ["v4"] }
 rustix = { version = "1", features = ["process"] }
 
 [target.'cfg(windows)'.dependencies]
+winapi-util = "0.1"
 sysinfo = { version = "0.37", default-features = false, features = ["system"] }
 
 [dev-dependencies]
