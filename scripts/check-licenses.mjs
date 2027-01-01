@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
@@ -110,6 +111,19 @@ for (const key of Object.keys(packages)) {
     typeof manifest.version === "string" ? manifest.version : version,
     licenseText(manifest.license),
   );
+}
+
+// Rust 依赖按同一套规则查。source 为空的是本仓库自己的包。
+const rustDir = join(root, "rust");
+if (existsSync(join(rustDir, "Cargo.lock"))) {
+  const output = execFileSync("cargo", ["metadata", "--format-version", "1", "--locked"], {
+    cwd: rustDir,
+    encoding: "utf8",
+    maxBuffer: 128 * 1024 * 1024,
+  });
+  for (const pkg of JSON.parse(output).packages) {
+    if (pkg.source !== null) review(pkg.name, pkg.version, licenseText(pkg.license));
+  }
 }
 
 if (failures.length > 0) {

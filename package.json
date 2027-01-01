@@ -29,7 +29,9 @@
     "check-licenses": "node scripts/check-licenses.mjs",
     "check-design": "node scripts/check-design-md.mjs && node scripts/check-subject-contrast.mjs",
     "pack:linux": "npm run build && node scripts/pack-desktop.mjs --platform linux --arch x64 --out dist-pack",
-    "pack:win": "npm run build && node scripts/pack-desktop.mjs --platform win32 --arch x64 --out dist-pack"
+    "pack:win": "npm run build && node scripts/pack-desktop.mjs --platform win32 --arch x64 --out dist-pack",
+    "pack:native": "npm run build -w @workbench/web && node scripts/pack-native.mjs --out dist-pack",
+    "test:api:rust": "node scripts/test-rust-api.mjs"
   },
   "devDependencies": {
     "@electron/packager": "20.3.1",

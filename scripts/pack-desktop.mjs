@@ -1,10 +1,9 @@
-import { spawnSync } from "node:child_process";
-import { cp, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { packager } from "@electron/packager";
-import { BUILD_INFO, CHECKSUMS, GUIDE, checksumsOf, sha256File, sourceInfo } from "./pack-info.mjs";
+import { dirSize, mb, requirePath, slimKatexFonts, writePackDocs, writePortableZip } from "./pack-common.mjs";
 import { MIGRATIONS_DIR, root } from "./repo.mjs";
 
 const APP_NAME = "workbench";
@@ -25,31 +24,7 @@ function parseArgs(argv) {
   return options;
 }
 
-function requirePath(target, hint) {
-  if (!existsSync(target)) throw new Error(`缺少 ${path.relative(root, target)}，请先运行 npm run build（${hint}）`);
-}
-
 const KEEP_LOCALES = new Set(["zh-CN.pak", "en-US.pak"]);
-const KATEX_LEGACY_FONT_RE = /^KaTeX_.*\.(?:ttf|woff)$/i;
-const KATEX_LEGACY_SRC_RE = /,\s*url\([^)]*KaTeX_[^)]*\.(?:woff|ttf)\)\s*format\(["']?(?:woff|truetype)["']?\)/gi;
-
-async function slimKatexFonts(webDir) {
-  const assetsDir = path.join(webDir, "assets");
-  if (!existsSync(assetsDir)) return;
-  for (const entry of await readdir(assetsDir, { withFileTypes: true })) {
-    if (!entry.isFile()) continue;
-    const full = path.join(assetsDir, entry.name);
-    if (KATEX_LEGACY_FONT_RE.test(entry.name)) {
-      await rm(full, { force: true });
-    } else if (entry.name.endsWith(".css")) {
-      const css = await readFile(full, "utf8");
-      const trimmed = css.replace(KATEX_LEGACY_SRC_RE, "");
-      if (trimmed !== css) {
-        await writeFile(full, trimmed, "utf8");
-      }
-    }
-  }
-}
 
 async function slimLocales(appDir) {
   const localesDir = path.join(appDir, "locales");
@@ -84,57 +59,6 @@ async function stageApp(stageDir) {
   await writeFile(path.join(stageDir, "package.json"), `${JSON.stringify(manifest, null, 2)}\n`);
 }
 
-// 顶层目录带版本，时间戳固定为提交时间，条目按名称排序。
-const ZIP_SCRIPT = `
-import os, sys, zipfile
-out, src, top, stamp = sys.argv[1:]
-date = tuple(int(part) for part in stamp.split(","))
-names = sorted(os.path.relpath(os.path.join(base, name), src).replace(os.sep, "/") for base, _, files in os.walk(src) for name in files)
-with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
-    for name in names:
-        info = zipfile.ZipInfo(top + "/" + name, date)
-        info.compress_type = zipfile.ZIP_DEFLATED
-        info.create_system = 0
-        with open(os.path.join(src, name), "rb") as handle:
-            archive.writestr(info, handle.read(), compresslevel=9)
-`;
-
-function makePortableZip(appDir, zipPath, top, commitDate) {
-  const python = process.platform === "win32" ? "python" : "python3";
-  const date = new Date(commitDate);
-  const stamp = [date.getUTCFullYear(), date.getUTCMonth() + 1, date.getUTCDate(), date.getUTCHours(), date.getUTCMinutes(), date.getUTCSeconds()].join(",");
-  const result = spawnSync(python, ["-B", "-c", ZIP_SCRIPT, zipPath, appDir, top, stamp], {
-    env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1", PYTHONUTF8: "1" },
-    stdio: "inherit",
-  });
-  if (result.status !== 0) throw new Error(`生成便携 zip 失败（${python} 退出码 ${result.status}）`);
-}
-
-/** 写入提交信息、随包说明和校验清单。说明用 .txt，双击即可打开。 */
-async function writePackDocs(appDir, options, version, electronVersion) {
-  const source = sourceInfo();
-  const migrations = (await readdir(MIGRATIONS_DIR)).filter((name) => name.endsWith(".sql")).sort();
-  const info = {
-    name: "learning-workbench", version, ...source,
-    platform: options.platform, arch: options.arch, electron: electronVersion, databaseMigration: migrations.at(-1),
-  };
-  await writeFile(path.join(appDir, BUILD_INFO), `${JSON.stringify(info, null, 2)}\n`);
-  await cp(path.join(root, "docs", "TRIAL-GUIDE.md"), path.join(appDir, GUIDE));
-  await writeFile(path.join(appDir, CHECKSUMS), checksumsOf(appDir));
-  return info;
-}
-
-async function dirSize(dir) {
-  let total = 0;
-  for (const entry of await readdir(dir, { withFileTypes: true })) {
-    const full = path.join(dir, entry.name);
-    total += entry.isDirectory() ? await dirSize(full) : (await stat(full)).size;
-  }
-  return total;
-}
-
-const mb = (bytes) => `${(bytes / 1024 / 1024).toFixed(1)} MiB`;
-
 async function main() {
   const options = parseArgs(process.argv.slice(2));
   const outDir = path.resolve(root, options.out);
@@ -163,16 +87,14 @@ async function main() {
     const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
     await writeFile(manifestPath, `${JSON.stringify({ ...manifest, private: true }, null, 2)}\n`);
     await slimLocales(appDir);
-    const info = await writePackDocs(appDir, options, manifest.version, desktopManifest.devDependencies.electron);
+    const info = await writePackDocs(appDir, manifest.version, {
+      platform: options.platform, arch: options.arch, electron: desktopManifest.devDependencies.electron,
+    });
     console.log(`提交：${info.commit}${info.dirty ? "（工作树有未提交改动，不能作为候选包）" : ""}`);
     console.log(`应用目录：${appDir}（${mb(await dirSize(appDir))}）`);
     if (options.platform === "win32") {
       const zipPath = path.join(outDir, `${APP_NAME}-win32-${options.arch}-portable.zip`);
-      makePortableZip(appDir, zipPath, `${APP_NAME}-${manifest.version}-win32-${options.arch}`, info.commitDate);
-      const digest = sha256File(zipPath);
-      await writeFile(zipPath + ".sha256", `${digest}  ${path.basename(zipPath)}\n`);
-      console.log(`便携 zip：${zipPath}（${mb((await stat(zipPath)).size)}）`);
-      console.log(`SHA-256：${digest}`);
+      await writePortableZip(appDir, zipPath, `${APP_NAME}-${manifest.version}-win32-${options.arch}`, info.commitDate);
       if (process.platform !== "win32") {
         console.log("WINDOWS_RUNTIME_NOT_EXECUTED：win32-x64 产物只在本非 Windows 环境做结构校验，未在 Windows 上运行。");
       }

@@ -35,19 +35,22 @@ impl AppPaths {
         if packaged.is_complete() {
             return Ok(packaged);
         }
-        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let source = Self {
-            assets: repo.join("apps/web/dist"),
-            migrations: repo.join("worker/migrations"),
-            bridge_script: repo.join("apps/desktop/src/kaoyan-bridge.py"),
-            program_dir,
-            packaged: false,
-        };
-        if source.is_complete() {
-            Ok(source)
-        } else {
-            Err(format!("程序文件不完整，请重新解压或安装。缺少 {}", resources.display()))
+        // 发布版不从源码目录找，程序里也就不带构建机器上的路径。
+        #[cfg(debug_assertions)]
+        {
+            let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+            let source = Self {
+                assets: repo.join("apps/web/dist"),
+                migrations: repo.join("worker/migrations"),
+                bridge_script: repo.join("apps/desktop/src/kaoyan-bridge.py"),
+                program_dir,
+                packaged: false,
+            };
+            if source.is_complete() {
+                return Ok(source);
+            }
         }
+        Err(format!("程序文件不完整，请重新解压或安装。缺少 {}", resources.display()))
     }
 
     fn is_complete(&self) -> bool {
