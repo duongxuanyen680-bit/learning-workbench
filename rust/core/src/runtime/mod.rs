@@ -5,3 +5,5 @@ pub mod data_files;
 pub mod migrate;
 pub mod object_store;
 pub mod paths;
+pub mod verified_copy;
+pub mod workspace_files;
