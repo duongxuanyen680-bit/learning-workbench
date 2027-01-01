@@ -1194,6 +1194,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "workbench-desktop"
+version = "0.3.0"
+dependencies = [
+ "parking_lot",
+ "serde",
+ "tempfile",
+ "url",
+ "workbench-core",
+]
+
+[[package]]
 name = "workbench-server"
 version = "0.3.0"
 dependencies = [

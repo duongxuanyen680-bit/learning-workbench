@@ -123,6 +123,14 @@ pub struct SearchHit {
     pub snippet: String,
 }
 
+/// 命中超过这个数时按主键顺序逐条核对，凑够一页就停；命中少时先取出全部命中再排序。两种走法结果相同。
+const MANY_MATCHES: usize = 500;
+
+fn has_many_matches(user: &User, pattern: &str) -> Result<bool> {
+    let sql = "SELECT 1 FROM search_fts WHERE search_fts MATCH ? LIMIT 1 OFFSET ?";
+    user.db.exists(sql, crate::binds![pattern, MANY_MATCHES])
+}
+
 pub fn search(user: &User, query: &SearchQuery) -> Result<Vec<SearchHit>> {
     // 索引里的文件文字是文件名加正文，标题只取文件名。
     let title = "CASE d.kind
@@ -131,6 +139,11 @@ pub fn search(user: &User, query: &SearchQuery) -> Result<Vec<SearchHit>> {
         ELSE d.text END";
     let select = format!("SELECT d.kind, d.doc_id, d.page_id, d.text, {title} AS title");
     let (from, params) = match query.mode {
+        SearchMode::Match if has_many_matches(user, &query.pattern)? => (
+            "FROM search_docs d INDEXED BY sqlite_autoindex_search_docs_1
+             WHERE d.user_id = ? AND d.rowid IN (SELECT rowid FROM search_fts WHERE search_fts MATCH ?)",
+            crate::binds![user.id, query.pattern, MAX_SEARCH_RESULTS],
+        ),
         SearchMode::Match => (
             "FROM search_fts JOIN search_docs d ON d.rowid = search_fts.rowid WHERE search_fts MATCH ? AND d.user_id = ?",
             crate::binds![query.pattern, user.id, MAX_SEARCH_RESULTS],
