@@ -21,12 +21,23 @@ pub fn compare_key(path: &Path) -> PathBuf {
     if !cfg!(windows) {
         return path.to_owned();
     }
+    PathBuf::from(without_verbatim(path).to_string_lossy().to_lowercase())
+}
+
+/// 去掉 Windows 的 `\\?\` 长路径前缀，给用户看和与旧记录比较都用普通写法。
+fn without_verbatim(path: &Path) -> PathBuf {
     let text = path.to_string_lossy();
-    let plain = match text.strip_prefix(r"\\?\UNC\") {
-        Some(share) => format!(r"\\{share}"),
-        None => text.strip_prefix(r"\\?\").unwrap_or(&text).to_owned(),
-    };
-    PathBuf::from(plain.to_lowercase())
+    match (text.strip_prefix(r"\\?\UNC\"), text.strip_prefix(r"\\?\")) {
+        (Some(share), _) => PathBuf::from(format!(r"\\{share}")),
+        (None, Some(plain)) => PathBuf::from(plain),
+        (None, None) => path.to_owned(),
+    }
+}
+
+/// 解开符号链接后的真实路径。目录必须存在。
+pub fn real_path(path: &Path) -> std::io::Result<PathBuf> {
+    let real = std::fs::canonicalize(absolute(path)?)?;
+    Ok(if cfg!(windows) { without_verbatim(&real) } else { real })
 }
 
 /// `child` 是 `parent` 本身或位于其中。只比较文字，涉及符号链接时调用方先取真实路径。

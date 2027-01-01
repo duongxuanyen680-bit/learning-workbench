@@ -4,8 +4,8 @@
 mod json;
 mod time;
 
-pub use json::{Object, Value, parse_json, to_json};
-pub use time::{iso_time, now_ms, utc_day};
+pub use json::{Object, Value, parse_json, to_json, to_json_pretty};
+pub use time::{date_parse, iso_time, now_ms, utc_day};
 
 use std::cmp::Ordering;
 

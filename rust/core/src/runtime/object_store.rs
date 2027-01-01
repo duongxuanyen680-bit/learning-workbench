@@ -3,12 +3,38 @@
 use super::paths::{absolute, is_inside};
 use crate::error::{AppError, Result};
 use crate::js;
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 pub struct ObjectStore {
     root: PathBuf,
+    holds: Mutex<Holds>,
+}
+
+#[derive(Default)]
+struct Holds {
+    count: usize,
+    /// 推迟删除的键，对读取方已经不可见。
+    deferred: HashSet<String>,
+}
+
+/// 存在期间附件不会从磁盘上删除，最后一个放开时补删。
+pub struct Hold<'a>(&'a ObjectStore);
+
+impl Drop for Hold<'_> {
+    fn drop(&mut self) {
+        let mut holds = self.0.holds();
+        holds.count -= 1;
+        if holds.count == 0 {
+            for key in std::mem::take(&mut holds.deferred) {
+                // 删不掉只是留下一个无人引用的文件。
+                let _ = self.0.remove(&key);
+            }
+        }
+    }
 }
 
 fn bad_key(key: &str) -> AppError {
@@ -72,14 +98,26 @@ impl Staged<'_> {
         file.sync_all()?;
         drop(file);
         store.assert_no_symlink_escape(&target, &key)?;
+        // 改名和撤销待删在同一把锁内，补删不会删掉刚写入的内容。
+        let mut holds = store.holds();
         fs::rename(&temp.0, &target)?;
+        holds.deferred.remove(&key);
         Ok(())
     }
 }
 
 impl ObjectStore {
     pub fn new(root: &Path) -> Result<Self> {
-        Ok(Self { root: absolute(root)? })
+        Ok(Self { root: absolute(root)?, holds: Mutex::default() })
+    }
+
+    fn holds(&self) -> MutexGuard<'_, Holds> {
+        self.holds.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn hold(&self) -> Hold<'_> {
+        self.holds().count += 1;
+        Hold(self)
     }
 
     pub fn root(&self) -> &Path {
@@ -119,6 +157,9 @@ impl ObjectStore {
 
     /// 打开附件，返回文件和字节数。不存在或不是普通文件时为 None。
     pub fn open(&self, key: &str) -> Result<Option<(File, u64)>> {
+        if self.holds().deferred.contains(key) {
+            return Ok(None);
+        }
         let file = match File::open(self.locate(key)?) {
             Ok(file) => file,
             Err(error) if missing(&error) => return Ok(None),
@@ -129,6 +170,16 @@ impl ObjectStore {
     }
 
     pub fn delete(&self, key: &str) -> Result<()> {
+        let mut holds = self.holds();
+        if holds.count > 0 {
+            holds.deferred.insert(key.to_owned());
+            return Ok(());
+        }
+        drop(holds);
+        self.remove(key)
+    }
+
+    fn remove(&self, key: &str) -> Result<()> {
         match fs::remove_file(self.locate(key)?) {
             Err(error) if !missing(&error) => Err(error.into()),
             _ => Ok(()),

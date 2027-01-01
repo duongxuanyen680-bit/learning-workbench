@@ -228,6 +228,36 @@ pub fn to_json<T: Serialize + ?Sized>(value: &T) -> String {
     String::from_utf8(out).unwrap_or_default()
 }
 
+/// 缩进两格的写法，数字仍按 JS 打印。
+struct JsPretty(serde_json::ser::PrettyFormatter<'static>);
+
+macro_rules! delegate {
+    ($($name:ident $(($arg:ident))?),*) => {$(
+        fn $name<W: ?Sized + std::io::Write>(&mut self, writer: &mut W $(, $arg: bool)?) -> std::io::Result<()> {
+            self.0.$name(writer $(, $arg)?)
+        }
+    )*};
+}
+
+impl serde_json::ser::Formatter for JsPretty {
+    delegate!(begin_array, end_array, begin_array_value(first), end_array_value);
+    delegate!(begin_object, end_object, begin_object_key(first), begin_object_value, end_object_value);
+
+    fn write_f64<W: ?Sized + std::io::Write>(&mut self, writer: &mut W, value: f64) -> std::io::Result<()> {
+        JsNumbers.write_f64(writer, value)
+    }
+}
+
+/// `JSON.stringify(value, null, 2)`
+pub fn to_json_pretty<T: Serialize + ?Sized>(value: &T) -> String {
+    let mut out = Vec::with_capacity(256);
+    let mut serializer = serde_json::Serializer::with_formatter(&mut out, JsPretty(Default::default()));
+    if value.serialize(&mut serializer).is_err() {
+        return String::from("null");
+    }
+    String::from_utf8(out).unwrap_or_default()
+}
+
 /// `JSON.parse(text)`，格式不对时返回 None。
 pub fn parse_json(text: &str) -> Option<Value> {
     let mut parser = Parser { text, bytes: text.as_bytes(), at: 0 };
