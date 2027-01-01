@@ -238,6 +238,7 @@ pub struct Shell {
     ui: Ui,
     workers: Arc<Workers>,
     context: WebContext,
+    protocols_registered: bool,
     calls: &'static [&'static str],
     main: Option<Open>,
     recovery: Option<Open>,
@@ -354,7 +355,6 @@ impl Shell {
             Mode::Recovery => RECOVERY_ENTRY,
         };
 
-        let first = self.main.is_none() && self.recovery.is_none();
         let mut builder = WebViewBuilder::new_with_web_context(&mut self.context)
             .with_background_color(background)
             .with_initialization_script_for_main_only(script(include_str!("bridge.js"), self.calls, &token), true)
@@ -380,8 +380,8 @@ impl Shell {
             })
             .with_hotkeys_zoom(false)
             .with_url(entry);
-        // 协议登记在整个浏览器上下文里，第二个窗口沿用同一份。
-        if first || cfg!(windows) {
+        // Linux 上协议登记在整个浏览器上下文里，只能登记一次，后开的窗口沿用同一份。
+        if cfg!(windows) || !std::mem::replace(&mut self.protocols_registered, true) {
             let (host, workers) = (Arc::clone(&self.host), Arc::clone(&self.workers));
             builder = builder.with_asynchronous_custom_protocol(WORKBENCH.into(), move |_, request, responder| {
                 protocol::workbench(&host, &workers, request, responder);
@@ -494,7 +494,7 @@ pub fn run(
 ) -> std::io::Result<()> {
     let workers = Arc::new(Workers::start()?);
     let context = WebContext::new(Some(storage.to_owned()));
-    let mut shell = Shell { host, ui, workers, context, calls, main: None, recovery: None, exiting: false };
+    let mut shell = Shell { host, ui, workers, context, protocols_registered: false, calls, main: None, recovery: None, exiting: false };
     event_loop.run(move |event, target, flow| {
         *flow = ControlFlow::Wait;
         match event {
