@@ -367,7 +367,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fields_keep_the_order_of_the_original_answers() {
+    fn fields_keep_the_order_of_the_original_reads() {
         let view = js::to_json(&library_view(DEFAULT_LADDER.to_vec(), DEFAULT_DAILY_CAP, 0).unwrap());
         assert!(
             view.contains(

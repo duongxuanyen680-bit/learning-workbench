@@ -149,6 +149,19 @@ impl Ui {
         });
     }
 
+    /// 卡住的页面不理会普通的重新载入。Linux 上先结束它的进程。
+    pub fn restart_page(&self) {
+        #[cfg(target_os = "linux")]
+        self.run(|shell, _| {
+            use webkit2gtk::WebViewExt;
+            use wry::WebViewExtUnix;
+            if let Some(open) = shell.shown() {
+                open.view.webview().terminate_web_process();
+            }
+        });
+        self.reload();
+    }
+
     pub fn zoom(&self, page: PageId, change: Zoom) {
         self.run(move |shell, _| {
             if let Some(open) = shell.find_mut(page) {
@@ -217,10 +230,7 @@ impl Ui {
             .set_buttons(rfd::MessageButtons::YesNoCancelCustom(first.into(), second.into(), third.into()))
             .show();
         match answer {
-            rfd::MessageDialogResult::Custom(choice) if choice == RELOAD => {
-                self.reload();
-                Silence::Reload
-            }
+            rfd::MessageDialogResult::Custom(choice) if choice == RELOAD => Silence::Reload,
             rfd::MessageDialogResult::Custom(choice) if choice == LEAVE => Silence::Leave,
             _ => Silence::Wait,
         }
@@ -250,6 +260,12 @@ impl EditorPage for EditorLink {
     }
     fn silent(&self, _: PageId) -> Silence {
         self.0.page_silent()
+    }
+    fn restart(&self) {
+        self.0.restart_page();
+    }
+    fn leave(&self) {
+        self.0.run(|shell, _| shell.host.quit());
     }
 }
 
@@ -290,10 +306,10 @@ fn stand_script() -> String {
     include_str!("stand.js").replace("__IS_STAND__", &check)
 }
 
-/// 窗口只能停在工作台自己的页面。Linux 上子框的跳转和页面内文件的下载也会问到这里，
-/// 所以放行已登记的展台网页和它们生成的文件。
+/// 窗口只能停在工作台自己的页面。页面内文件的下载也会问到这里，Linux 上子框的跳转也一样，
+/// 所以放行已登记的展台网页和页面生成的文件。
 fn may_navigate(host: &dyn Host, url: &str) -> bool {
-    let url = if cfg!(windows) { url } else { blob_owner(url).unwrap_or(url) };
+    let url = blob_owner(url).unwrap_or(url);
     in_workbench(url, ORIGIN).is_some()
         || in_workbench(url, SHARED_ORIGIN).is_some()
         || (cfg!(not(windows)) && (url == "about:blank" || stand_id(url).is_some_and(|id| host.has_stand(id))))

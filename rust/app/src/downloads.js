@@ -3,12 +3,19 @@ window.addEventListener("click", async (event) => {
   const link = event.target instanceof Element ? event.target.closest("a[download]") : null;
   if (!link || event.defaultPrevented || /^(?:blob|https?):/i.test(link.href)) return;
   event.preventDefault();
-  const response = await fetch(link.href);
-  if (!response.ok) return;
-  const url = URL.createObjectURL(await response.blob());
+  const name = link.download || decodeURIComponent(new URL(link.href).pathname.split("/").pop());
+  let url;
+  try {
+    const response = await fetch(link.href);
+    if (!response.ok) throw new Error(String(response.status));
+    url = URL.createObjectURL(await response.blob());
+  } catch {
+    alert("没能下载“" + name + "”");
+    return;
+  }
   const save = document.createElement("a");
   save.href = url;
-  save.download = link.download || decodeURIComponent(new URL(link.href).pathname.split("/").pop());
+  save.download = name;
   save.click();
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
 });

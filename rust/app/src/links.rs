@@ -19,7 +19,7 @@ use workbench_desktop::assistant::quick_setup::{ConfigState, Connection, Kaoyan,
 use workbench_desktop::assistant::{AssistantHost, Question};
 use workbench_desktop::backups::{BackupHost, BackupService};
 use workbench_desktop::diagnostics::Diagnostics;
-use workbench_desktop::editor::EditorHandshake;
+use workbench_desktop::editor::{EditorHandshake, Saved};
 use workbench_desktop::html::protocol::BlockedTracker;
 use workbench_desktop::html::registry::{HtmlEntry, HtmlRegistry, read_registry, write_registry};
 use workbench_desktop::kaoyan::{
@@ -49,7 +49,7 @@ impl WorkspaceHost for Parts {
         self.quitting.load(Ordering::SeqCst)
     }
     fn save_edits(&self) -> bool {
-        self.editor.save()
+        self.editor.save() == Saved::Yes
     }
     fn resume_edits(&self) {
         self.editor.resume();

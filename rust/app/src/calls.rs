@@ -9,7 +9,7 @@ use workbench_core::runtime::externals::BackupKind;
 use workbench_desktop::backups::{ActionResult, ExternalKind};
 use workbench_desktop::data_dir::validate_data_dir;
 use workbench_desktop::diagnostics::Phase;
-use workbench_desktop::editor::PageId;
+use workbench_desktop::editor::{PageId, Saved};
 use workbench_desktop::kaoyan::{BridgeOptions, BridgeResult, KaoyanBridge, Method, SaveKaoyanConfigResult, validate_config};
 use workbench_desktop::workspace::{Location, PickResult, RECENT_LINES, Startup, UNAVAILABLE};
 
@@ -121,7 +121,7 @@ impl App {
     fn reload(&self) {
         // 正在退出时不用刷新。
         let _ = self.workspace.enqueue(|| {
-            if self.parts.editor.save() {
+            if self.parts.editor.save() == Saved::Yes {
                 self.parts.ui.reload();
             }
         });

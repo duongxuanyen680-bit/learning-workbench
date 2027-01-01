@@ -17,7 +17,7 @@ use workbench_core::runtime::mirror::MirrorStatus;
 use workbench_desktop::assistant::{Assistant, AssistantDirs};
 use workbench_desktop::backups::BackupService;
 use workbench_desktop::diagnostics::{Diagnostics, Phase, Status};
-use workbench_desktop::editor::{EditorHandshake, NOTICE_TIMEOUT, PageId, SAVE_TIMEOUT};
+use workbench_desktop::editor::{EditorHandshake, NOTICE_TIMEOUT, PageId, SAVE_TIMEOUT, Saved};
 use workbench_desktop::html::api::{self as html_api, WorkspaceControl, WorkspaceStatus};
 use workbench_desktop::html::protocol::{BlockReason, BlockedTracker, serve};
 use workbench_desktop::html::registry::HtmlRegistry;
@@ -130,7 +130,7 @@ impl App {
     /// 先存完编辑内容，再依次停后台任务、关库、释放目录锁。返回 false 表示用户还有没处理的更改。
     fn shut_down(&self) -> bool {
         self.workspace.settled();
-        if !self.parts.editor.save() {
+        if self.parts.editor.save() == Saved::No {
             return false;
         }
         self.assistant.stop();
