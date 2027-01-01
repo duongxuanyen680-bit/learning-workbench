@@ -1,6 +1,8 @@
 use crate::dal::User;
 use crate::dal::changes::list_changes;
-use crate::dal::markdown::import_markdown;
+use crate::dal::markdown::{import_markdown, page_markdown};
+use crate::dal::backlinks::list_backlinks;
+use crate::dal::databases::page_database_link;
 use crate::dal::pages;
 use crate::dal::paging::CursorPage;
 use crate::dal::snapshots::{SnapshotHead, get_snapshot, list_snapshots, restore_snapshot, take_snapshot};
@@ -13,7 +15,7 @@ use crate::domain::pages::{
     parse_template_create,
 };
 use crate::error::{Result, invalid};
-use crate::http::{RECORD_NOT_JSON, Request, Response, path_id};
+use crate::http::{RECORD_NOT_JSON, Request, Response, content_disposition, path_id};
 use crate::js;
 use serde::Serialize;
 
@@ -118,6 +120,22 @@ pub fn route(request: &mut Request, path: &[&str], user: &User) -> Result<Option
 fn route_page(request: &mut Request, id: &str, rest: &[&str], user: &User) -> Result<Option<Response>> {
     let method = request.method.clone();
     Ok(Some(match (method.as_str(), rest) {
+        ("GET", ["database"]) => Response::found(page_database_link(user, &path_id(id)?)?),
+        ("GET", ["backlinks"]) => {
+            #[derive(Serialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Backlinks<T> {
+                backlinks: Vec<T>,
+                next_cursor: Option<String>,
+            }
+            let page = list_backlinks(user, &path_id(id)?, &request.list_query()?)?;
+            Response::found(page.map(|page| Backlinks { backlinks: page.items, next_cursor: page.next_cursor }))
+        }
+        ("GET", ["markdown"]) => match page_markdown(user, &path_id(id)?)? {
+            Some(page) => Response::new(200, "text/markdown; charset=utf-8", page.markdown)
+                .header("content-disposition", content_disposition("text/markdown", &page.filename)),
+            None => Response::not_found(),
+        },
         ("POST", ["duplicate"]) => Response::created(pages::duplicate_page(user, &path_id(id)?)?),
         ("POST", ["move"]) => {
             let id = path_id(id)?;

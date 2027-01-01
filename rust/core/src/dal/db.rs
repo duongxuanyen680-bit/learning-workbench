@@ -1,5 +1,6 @@
 //! SQLite 连接。语句编译一次后重复使用。
 
+use super::database_table::TableCache;
 use crate::error::{AppError, Result};
 use crate::js::{self, Value as Json};
 use parking_lot::ReentrantMutex;
@@ -164,6 +165,7 @@ impl Row<'_> {
 pub struct Db {
     /// 每条语句各自取锁，两条语句之间别的请求可以插入。要一起生效的写入放进同一批。
     conn: ReentrantMutex<Connection>,
+    pub(super) tables: TableCache,
 }
 
 impl Db {
@@ -171,7 +173,7 @@ impl Db {
         let conn = Connection::open(path)?;
         conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;")?;
         conn.set_prepared_statement_cache_capacity(64);
-        Ok(Self { conn: ReentrantMutex::new(conn) })
+        Ok(Self { conn: ReentrantMutex::new(conn), tables: TableCache::default() })
     }
 
     /// 直接使用连接，供迁移、备份这类整库操作。

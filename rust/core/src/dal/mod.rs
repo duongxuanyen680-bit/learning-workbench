@@ -27,6 +27,7 @@ pub mod trash;
 
 use crate::error::{AppError, Result};
 use crate::runtime::object_store::ObjectStore;
+use crate::js;
 use db::Db;
 
 /// 一次请求的身份、时钟和数据来源。各功能的读写都是 `fn(&User, ...)`。
@@ -56,6 +57,13 @@ pub fn insert_once<T>(existing: Option<&dyn Fn() -> Result<Option<T>>>, create: 
 
 /// 一条语句最多绑定多少个编号，更多时分几次查。
 pub const BIND_CHUNK: usize = 80;
+
+/// 存成 JSON 数组的编号。不是数组时当作空的，不是文字的项跳过。
+pub fn parse_id_list(json: &str) -> Vec<String> {
+    let parsed = js::parse_json(json);
+    let items = parsed.as_ref().and_then(js::Value::as_array).unwrap_or_default();
+    items.iter().filter_map(js::Value::as_str).map(str::to_owned).collect()
+}
 
 pub fn sha256_hex(text: &str) -> String {
     use sha2::Digest;
