@@ -116,3 +116,43 @@ jobs:
         run: |
           $status = git status --short
           if ($status) { throw "Working tree is not clean:`n$status" }
+
+  native:
+    needs: static-and-build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - name: Checkout learning-workbench
+        uses: actions/checkout@v4
+        with:
+          path: workbench
+      - name: Setup
+        uses: ./workbench/.github/actions/setup
+        with:
+          rust: "true"
+      - name: Build web
+        run: npm run build -w @workbench/web
+      - name: Rust format
+        working-directory: workbench/rust
+        run: cargo fmt --all --check
+      - name: Rust lint
+        working-directory: workbench/rust
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Rust tests
+        working-directory: workbench/rust
+        run: cargo test --locked --workspace
+      - name: Build the API server
+        working-directory: workbench/rust
+        run: cargo build --locked -p workbench-server
+      - name: API tests against the Rust server
+        run: npm run test:api:rust
+      - name: Package the native program
+        run: npm run pack:native
+      - name: Native pack smoke test
+        env:
+          WORKBENCH_REQUIRE_NATIVE_PACK: "1"
+        run: ${{ runner.os == 'Linux' && 'xvfb-run -a ' || '' }}node --test test/pack/native-pack.test.mjs

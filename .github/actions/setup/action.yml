@@ -4,6 +4,9 @@ inputs:
   browser:
     description: 是否安装界面测试用的 Chromium
     default: "false"
+  rust:
+    description: 是否准备编译原生程序用的系统库、Rust 工具链和缓存
+    default: "false"
 runs:
   using: composite
   steps:
@@ -36,3 +39,22 @@ runs:
       shell: bash
       working-directory: workbench
       run: npx playwright install ${{ runner.os == 'Linux' && '--with-deps' || '' }} chromium
+    - name: Install Linux libraries for the native window
+      if: inputs.rust == 'true' && runner.os == 'Linux'
+      shell: bash
+      run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev xvfb
+    - name: Install Rust toolchain from rust-toolchain.toml
+      if: inputs.rust == 'true'
+      shell: bash
+      working-directory: workbench/rust
+      run: rustup toolchain install
+    - name: Cache cargo
+      if: inputs.rust == 'true'
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/.cargo/registry
+          ~/.cargo/git
+          workbench/rust/target
+        key: cargo-${{ runner.os }}-${{ hashFiles('workbench/rust/Cargo.lock', 'workbench/rust/rust-toolchain.toml') }}
+        restore-keys: cargo-${{ runner.os }}-

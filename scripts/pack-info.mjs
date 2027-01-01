@@ -10,9 +10,13 @@ export const LINUX_DIR = path.join(PACK_ROOT, "workbench-linux-x64");
 export const WIN_DIR = path.join(PACK_ROOT, "workbench-win32-x64");
 export const WIN_ZIP = path.join(PACK_ROOT, "workbench-win32-x64-portable.zip");
 
+export const NATIVE_DIR = path.join(PACK_ROOT, `workbench-native-${process.platform}-x64`);
+export const NATIVE_ZIP = path.join(PACK_ROOT, "workbench-native-win32-x64-portable.zip");
+
 export const BUILD_INFO = "BUILD-INFO.json";
 export const CHECKSUMS = "SHA256SUMS.txt";
 export const GUIDE = "使用前必读.txt";
+export const NOTICES = "THIRD-PARTY-NOTICES.txt";
 
 function git(...args) {
   return execFileSync("git", ["-C", root, ...args], { encoding: "utf8" }).trim();
