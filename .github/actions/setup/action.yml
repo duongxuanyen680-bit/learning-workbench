@@ -11,7 +11,7 @@ runs:
       uses: actions/checkout@v4
       with:
         repository: duongxuanyen680-bit/kaoyan-skills
-        ref: e054bf13b58a6d5a45309b2b208d2f60988bdd3f
+        ref: 85fdfd32ee9997fd2c48e1c7f5d8b291f0f93b5a
         path: kaoyan-skills
     - name: Setup Node.js
       uses: actions/setup-node@v4
