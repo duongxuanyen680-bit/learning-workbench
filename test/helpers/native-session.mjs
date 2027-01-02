@@ -15,6 +15,27 @@ export const nativeProgram = path.join(root, "rust", "target", "debug", process.
 // 端口由浏览器自己挑，几个窗口可以同时开。
 const DEBUG_ARGS = "--remote-debugging-port=0 --remote-allow-origins=*";
 
+// 同一个浏览器进程里的窗口要用同样的参数，所以有程序开着就不能撤销，否则恢复页打不开主窗口。
+let running = 0;
+let undoPolicy;
+function keepPolicy() {
+  if (running++ === 0) undoPolicy = debugPolicy(nativeProgram, DEBUG_ARGS);
+  let kept = true;
+  return () => {
+    if (kept && --running === 0) undoPolicy();
+    kept = false;
+  };
+}
+
+const alive = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 export async function launchNative({ userDataDir: given, env = {} } = {}) {
   if (process.platform !== "win32") throw new Error("Rust 版的窗口流程只能在 Windows 上测");
   if (!existsSync(nativeProgram)) throw new Error(`没有 ${nativeProgram}。先在 rust/ 里运行 cargo build -p workbench-app`);
@@ -24,7 +45,7 @@ export async function launchNative({ userDataDir: given, env = {} } = {}) {
   // 上次留下的端口已经没用了。
   await rm(portFile, { force: true });
 
-  const undoPolicy = debugPolicy(nativeProgram, DEBUG_ARGS);
+  const dropPolicy = keepPolicy();
   const child = spawn(nativeProgram, [`--user-data-dir=${userDataDir}`], {
     env: { WORKBENCH_DISABLE_EXTERNAL_OPEN: "1", ...process.env, ...env, WORKBENCH_TEST_DESK: desk, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: DEBUG_ARGS },
     stdio: ["ignore", "inherit", "inherit"],
@@ -50,10 +71,11 @@ export async function launchNative({ userDataDir: given, env = {} } = {}) {
   } catch (error) {
     await kill();
     await discard();
+    dropPolicy();
     throw error;
-  } finally {
-    undoPolicy();
   }
+  // 浏览器进程比程序晚退出，期间还占着数据目录里的文件。
+  const family = collectProcessTree(child.pid);
 
   const context = page.context();
   const write = (name, text) => writeFile(path.join(desk, name), text);
@@ -86,11 +108,14 @@ export async function launchNative({ userDataDir: given, env = {} } = {}) {
       try {
         if (!exited()) {
           await session.requestClose();
-          await until(exited, "发出关闭后程序没有退出", 20_000);
+          await until(exited, "发出关闭后程序没有退出", 20_000).catch((error) => {
+            throw new Error(`${error.message}；现有窗口 ${JSON.stringify(windows(child.pid))}`, { cause: error });
+          });
         }
-        await until(() => !browser.isConnected(), "程序退出后浏览器进程还在", 15_000);
+        await until(() => !family.some(alive), "程序退出后浏览器进程还在", 15_000);
       } finally {
         await kill();
+        dropPolicy();
         await browser.close().catch(() => undefined);
         await discard();
         if (!given) await rm(userDataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
