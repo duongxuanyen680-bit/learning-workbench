@@ -127,6 +127,10 @@ export const DESKTOP_CHANNELS = {
 /** 预加载脚本挂在 window.workbenchDesktop 上的对象。浏览器里没有它。 */
 export interface DesktopBridge extends DesktopCalls {
   available: true;
+  /** 页面对外的固定来源。没有时用 location.origin。 */
+  sharedOrigin?: string;
+  /** 展台网页的根地址，以斜杠结尾。没有时用 local-html 协议。 */
+  standUrl?(entryId: string): string;
   /** 主进程要求离开前保存时调用 save，取消离开时调用 resume。返回取消订阅的函数。 */
   onSaveRequest(save: () => Promise<boolean>, resume: () => void): () => void;
   onSetupChange(callback: (report: SetupReport) => void): () => void;

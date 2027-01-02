@@ -63,6 +63,19 @@
 
 只有直接操作窗口、菜单和协议的文件引用 Electron，清单在边界测试里。其余文件用普通 Node 就能测。
 
+## 原生版本
+
+`rust/` 是同一个桌面程序的 Rust 实现，界面仍用 `apps/web`。它读写同一个数据目录，表结构和接口不变。Electron 版保留，作为对照。
+
+| 目录 | 内容 | 对应 |
+|---|---|---|
+| `rust/core` | 业务规则、数据操作、接口、备份和镜像 | `packages/domain` 的服务端部分、`packages/dal`、`worker`、`packages/local-runtime` |
+| `rust/desktop` | 考研题库、离线网页、外部助手，以及 `workbench-mcp` 程序 | `apps/desktop` 里不碰窗口的文件 |
+| `rust/app` | 窗口、系统对话框和启动退出 | `apps/desktop` 里引用 Electron 的文件 |
+| `rust/server` | 只给接口测试用的 HTTP 服务 | `scripts/local-worker.mjs` |
+
+业务规则要两边一起改。规则的对照数据由 `rust/cases/` 下的脚本运行 TypeScript 实现生成。`npm run test:api:rust` 把 `test/api` 跑在 Rust 服务上。和 Electron 版有意不同的地方记在 `rust/DECISIONS.md`。
+
 ## 数据归谁写
 
 | 数据 | 唯一写入方 | 位置 |

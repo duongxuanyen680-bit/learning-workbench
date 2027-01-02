@@ -1,0 +1,13 @@
+[package]
+name = "workbench-server"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "Runs the core over HTTP for the API tests and benchmarks. Not shipped to users."
+
+[dependencies]
+tiny_http = "0.12"
+workbench-core = { path = "../core" }
+
+[lints]
+workspace = true

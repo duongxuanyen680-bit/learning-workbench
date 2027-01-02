@@ -1,0 +1,25 @@
+[workspace]
+members = ["app", "core", "desktop", "server"]
+# 窗口程序要装系统浏览器组件的开发包，平时只编译其余几个。
+default-members = ["core", "desktop", "server"]
+resolver = "3"
+
+[workspace.package]
+version = "0.2.0"
+edition = "2024"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "warn"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "unwind"
+strip = true

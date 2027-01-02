@@ -1,4 +1,5 @@
 // 对内容块的操作：转换类型、移动、复制、上色、取链接。
+import { desktopBridge } from "../platform/desktop";
 import { pageHref } from "../platform/nav";
 import { siblingsOf, placeBlocks, type BlockTree } from "@workbench/domain";
 import type { BlockNoteEditor } from "@blocknote/core";
@@ -105,13 +106,16 @@ function propsFor(type: string, level: number | undefined, block: LooseBlock): R
   return props;
 }
 
+/** 复制出去的地址用的来源。各平台的桌面版都一样，旧笔记里的链接才能继续打开。 */
+const ORIGIN = desktopBridge()?.sharedOrigin ?? location.origin;
+
 /** 可以贴到别处的完整地址。 */
 export function pageUrl(pageId: string, blockId?: string): string {
-  return `${location.origin}${location.pathname}${location.search}${pageHref(pageId, blockId)}`;
+  return `${ORIGIN}${location.pathname}${location.search}${pageHref(pageId, blockId)}`;
 }
 
 // 桌面版的页面地址用自己的协议。不加进来，编辑链接时前面会被补上 https://。
-VALID_LINK_PROTOCOLS.push(location.protocol.slice(0, -1));
+VALID_LINK_PROTOCOLS.push(new URL(ORIGIN, location.href).protocol.slice(0, -1));
 
 /** 能点开的链接。javascript: 这类协议不行。 */
 export function isSafeLink(href: string): boolean {
