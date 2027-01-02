@@ -37,3 +37,17 @@ jobs:
             timeout 900 node --test --test-reporter=spec "$file" || { status=1; echo "=== FAILED $file"; }
           done
           exit $status
+      - name: Rust tests on Windows
+        if: always()
+        working-directory: workbench/rust
+        run: cargo test --locked -p workbench-desktop --lib
+      - name: Package the native program
+        if: always()
+        working-directory: workbench
+        run: npm run pack:native
+      - name: Native pack tests
+        if: always()
+        working-directory: workbench
+        env:
+          WORKBENCH_REQUIRE_NATIVE_PACK: "1"
+        run: node --test --test-concurrency=1 test/pack/native-pack.test.mjs test/pack/native-window.test.mjs
