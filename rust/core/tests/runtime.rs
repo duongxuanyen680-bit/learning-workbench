@@ -233,10 +233,13 @@ fn scheduled_cleanup_counts_as_writes_only_when_something_expired() {
     let id = page(&runtime, "要删的页");
     assert_eq!(request(&runtime, "DELETE", &format!("/api/pages/{id}"), "").0, 200);
     let before = runtime.revision().unwrap();
+    let trashed = || request(&runtime, "GET", "/api/trash", "").1.contains(&id);
     runtime.run_scheduled(js::now_ms()).unwrap();
     assert_eq!(runtime.revision().unwrap(), before);
-    runtime.run_scheduled(js::now_ms() + 90 * DAY_MS).unwrap();
+    assert!(trashed());
+    runtime.run_scheduled(js::now_ms() + 31 * DAY_MS).unwrap();
     assert!(runtime.revision().unwrap() > before);
+    assert!(!trashed(), "超过 30 天的页面应从回收站清掉");
 }
 
 #[test]
@@ -483,6 +486,33 @@ fn backs_up_before_upgrading_and_does_not_upgrade_when_that_fails() {
     let kinds: Vec<_> = list_backups(backups.path()).unwrap().into_iter().map(|item| item.details.unwrap().kind).collect();
     assert_eq!(kinds, [BackupKind::Upgrade]);
     assert_eq!(with(&older, &RealIo).err().unwrap().code(), Some("VERSION_TOO_NEW"));
+}
+
+#[test]
+fn a_migration_that_fails_halfway_leaves_a_backup_and_a_usable_library() {
+    let (dir, backups, scratch) = (temp(), temp(), temp());
+    let with = |migrations: &PathBuf| {
+        let mut options = Options::new(dir.path(), dir.path(), migrations);
+        options.upgrade_backup = Some(UpgradeBackup { root: backups.path(), app_version: "2.0.0", io: &RealIo });
+        Runtime::open(options)
+    };
+    let good = migrations();
+    let runtime = with(&good).unwrap();
+    let id = page(&runtime, "升级前");
+    runtime.close().unwrap();
+
+    let broken = copy_migrations(&scratch.path().join("broken"));
+    fs::write(broken.join("9999_broken.sql"), "CREATE TABLE half (id TEXT);\nSELECT * FROM missing_table;\n").unwrap();
+    assert!(with(&broken).is_err());
+    let kinds: Vec<_> = list_backups(backups.path()).unwrap().into_iter().map(|item| item.details.unwrap().kind).collect();
+    assert_eq!(kinds, [BackupKind::Upgrade]);
+    let conn = rusqlite::Connection::open(dir.path().join(DATABASE_FILE)).unwrap();
+    let half: i64 = conn.query_row("SELECT count(*) FROM sqlite_master WHERE name = 'half'", [], |row| row.get(0)).unwrap();
+    assert_eq!(half, 0, "失败的迁移不能留下半张表");
+    drop(conn);
+
+    let runtime = with(&good).unwrap();
+    assert_eq!(request(&runtime, "GET", &format!("/api/pages/{id}"), "").0, 200);
 }
 
 #[test]

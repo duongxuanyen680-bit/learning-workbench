@@ -44,4 +44,18 @@ const bounds = many(250, () => {
   return { state, areas, result: sanitizeWindowBounds(state, areas) };
 });
 
-writeFileSync(path.join(root, "rust/desktop/src/window_state_cases.json"), `${JSON.stringify({ files, bounds })}\n`);
+// 生成器的低位几乎不变，上面的 bounds 因此一块屏幕都没有。这一组用高位，排在后面，不改动已有两组。
+const high = (limit) => Math.floor((seed = (seed * 1103515245 + 12345) % 2147483648) / 65536) % limit;
+const any = (list) => list[high(list.length)];
+const screen = () => ({ x: any([0, 1920, -1280]), y: any([0, 25, -1024]), width: any([300, 1280, 1920, 2560]), height: any([200, 984, 1040, 1440]) });
+const spot = () => any([-2000, -41, 0, 80, 1919, 4000, high(4000) - 1300]);
+const screens = many(250, () => {
+  const state = high(10) === 0 ? null : {
+    width: 400 + high(2600), height: 320 + high(1500), maximized: !high(3),
+    ...(high(5) ? { x: spot(), y: any([-1024, -40, -41, 0, 25, 500, 944, 1000, high(2000) - 500]) } : {}),
+  };
+  const areas = many(1 + high(3), screen);
+  return { state, areas, result: sanitizeWindowBounds(state, areas) };
+});
+
+writeFileSync(path.join(root, "rust/desktop/src/window_state_cases.json"), `${JSON.stringify({ files, bounds, screens })}\n`);

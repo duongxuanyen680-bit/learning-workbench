@@ -14,11 +14,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tempfile::TempDir;
 use workbench_core::dal::db::Db;
 use workbench_core::error::{AppError, Fault, Result};
+use workbench_core::http::{Body, Request};
+use workbench_core::js;
 use workbench_core::runtime::backup::*;
 use workbench_core::runtime::data_files::*;
 use workbench_core::runtime::externals::*;
 use workbench_core::runtime::migrate::{apply_migrations, list_migration_files};
 use workbench_core::runtime::object_store::ObjectStore;
+use workbench_core::runtime::open::{Options, Runtime};
 use workbench_core::runtime::restore::{RestoreOptions, restore_backup};
 use workbench_core::runtime::workspace_files::{FileIo, RealIo};
 use workbench_core::runtime::workspace_lock::{Acquire, acquire_workspace_lock};
@@ -234,6 +237,37 @@ fn restores_a_mixed_library_after_the_source_is_gone() {
     assert_eq!(fs::read(restored.path().join("blobs/big")).unwrap(), large);
     let placed: Vec<String> = names(restored.path()).into_iter().filter(|n| !n.starts_with("workbench.sqlite-")).collect();
     assert_eq!(placed, ["blobs", "restore-report.md", "workbench-restore.json", "workbench-workspace.json", "workbench.sqlite"]);
+}
+
+#[test]
+fn a_restored_library_gets_a_new_id_and_keeps_later_edits() {
+    let (source_dir, backups, target) = (temp(), temp(), temp());
+    let migrations = migrations();
+    let open = |dir: &Path| Runtime::open(Options::new(dir, dir, &migrations)).unwrap();
+    let send = |runtime: &Runtime, method: &str, path: &str, body: &str| {
+        let headers = vec![("content-type".to_owned(), "application/json".to_owned())];
+        let response = runtime.handle(&mut Request::new(method, path, headers, Box::new(body.as_bytes())).unwrap());
+        let Body::Bytes(bytes) = response.body else { panic!("{method} {path}") };
+        (response.status, js::parse_json(&String::from_utf8(bytes).unwrap()).unwrap())
+    };
+    let source = open(source_dir.path());
+    let created = summary_of(source.create_backup(&options(backups.path()), &|take| take()).unwrap());
+    let original = source.workspace_id().to_owned();
+    source.close().unwrap();
+    restore(&created.path, target.path()).unwrap();
+
+    let restored = open(target.path());
+    let id = restored.workspace_id().to_owned();
+    assert_ne!(id, original, "恢复出的资料库要有自己的编号");
+    let (status, page) = send(&restored, "POST", "/api/pages", r#"{"title":"恢复后新建"}"#);
+    assert_eq!(status, 201);
+    let path = format!("/api/pages/{}", page.get("id").and_then(js::Value::as_str).unwrap());
+    restored.close().unwrap();
+
+    let reopened = open(target.path());
+    assert_eq!(reopened.workspace_id(), id);
+    let (status, page) = send(&reopened, "GET", &path, "");
+    assert_eq!((status, page.get("title").and_then(js::Value::as_str)), (200, Some("恢复后新建")));
 }
 
 #[test]

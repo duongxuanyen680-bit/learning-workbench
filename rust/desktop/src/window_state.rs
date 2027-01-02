@@ -138,7 +138,8 @@ mod tests {
 
     #[test]
     fn chooses_the_same_bounds() {
-        for case in list(&cases(), "bounds") {
+        let cases = cases();
+        for case in list(&cases, "bounds").iter().chain(list(&cases, "screens")) {
             let state = case.get("state").and_then(|state| parse(&js::to_json(state)));
             let areas: Vec<WorkArea> = list(case, "areas")
                 .iter()
@@ -151,5 +152,16 @@ mod tests {
             let want = WindowState { width: number(want, "width"), height: number(want, "height"), maximized, position };
             assert_eq!(got, want, "{case:?}");
         }
+    }
+
+    #[test]
+    fn a_window_keeps_its_position_only_while_some_screen_shows_it() {
+        let state = WindowState { width: 2400.0, height: 1500.0, maximized: false, position: Some(Position { x: 4000.0, y: 200.0 }) };
+        let primary = WorkArea { x: 0.0, y: 0.0, width: 1920.0, height: 1040.0 };
+        let alone = sanitize_window_bounds(Some(state), &[primary]);
+        assert_eq!(alone, WindowState { width: 1920.0, height: 1040.0, position: None, ..state }, "原屏幕不在时收进主屏、不带位置");
+        let second = WorkArea { x: 1920.0, y: 0.0, width: 2560.0, height: 1440.0 };
+        let both = sanitize_window_bounds(Some(state), &[primary, second]);
+        assert_eq!(both, WindowState { height: 1440.0, ..state }, "第二块屏幕看得见时位置不变");
     }
 }
