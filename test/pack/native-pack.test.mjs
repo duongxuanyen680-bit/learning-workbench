@@ -10,12 +10,13 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { collectProcessTree, resolvePythonBin, stopProcessTree } from "../../scripts/desktop-session.mjs";
+import { collectProcessTree, queryListeningPortsForPids, resolvePythonBin, stopProcessTree } from "../../scripts/desktop-session.mjs";
 import {
   BUILD_INFO, CHECKSUMS, checksumsOf, GUIDE, listFiles, NATIVE_DIR, NATIVE_ZIP, NOTICES, packIsCurrent, readBuildInfo, sha256File,
 } from "../../scripts/pack-info.mjs";
 import { MIGRATIONS_DIR, root } from "../../scripts/repo.mjs";
 import { realTmpdir } from "../../scripts/test-helpers.mjs";
+import { powershell } from "../helpers/windows-desktop.mjs";
 
 const EXE = process.platform === "win32" ? ".exe" : "";
 const program = path.join(NATIVE_DIR, `workbench${EXE}`);
@@ -70,6 +71,8 @@ test("原生包：布局、校验清单和随包文件", { skip }, () => {
   assert.equal(info.databaseMigration, migrations.at(-1));
   assert.ok(!("electron" in info));
 
+  assert.deepEqual(readFileSync(path.join(NATIVE_DIR, GUIDE)), readFileSync(path.join(root, "docs", "TRIAL-GUIDE.md")));
+
   const notices = readFileSync(path.join(NATIVE_DIR, NOTICES), "utf8");
   for (const name of ["Rust 标准库", "- wry ", "- serde ", "- react ", "- pdfjs-dist ", "Apache License"]) {
     assert.ok(notices.includes(name), `${NOTICES} 缺少 ${name}`);
@@ -82,14 +85,34 @@ test("原生包：布局、校验清单和随包文件", { skip }, () => {
   }
 });
 
-test("原生包：不带用户数据和构建机器上的路径", { skip }, () => {
+test("原生包：不带用户数据、测试入口和构建机器上的路径", { skip }, () => {
   const files = listFiles(NATIVE_DIR);
   assert.deepEqual(files.filter((rel) => /\.(?:sqlite|db|log)(?:-|$)|(?:^|\/)(?:node_modules|__pycache__)\//.test(rel)), []);
   const local = [root, os.homedir()].flatMap((dir) => [dir, dir.replaceAll("\\", "/")]);
   for (const rel of files) {
     const bytes = readFileSync(path.join(NATIVE_DIR, rel));
+    for (const mark of ["x-workbench-test", "usr_test_", "WORKBENCH_TEST_DESK"]) assert.ok(!bytes.includes(mark), `${rel} 含有测试入口 ${mark}`);
     for (const dir of local) assert.ok(!bytes.includes(dir), `${rel} 含有本机路径 ${dir}`);
   }
+});
+
+/** 图标文件里每个尺寸的图像。 */
+function iconImages(ico) {
+  return Array.from({ length: ico.readUInt16LE(4) }, (_, index) => {
+    const entry = 6 + index * 16;
+    const start = ico.readUInt32LE(entry + 12);
+    return ico.subarray(start, start + ico.readUInt32LE(entry + 8));
+  });
+}
+
+test("原生包：Windows 程序带名称、版本和图标", { skip: skip || (process.platform !== "win32" && "只有 Windows 程序有这些属性") }, () => {
+  const quoted = program.replaceAll("'", "''");
+  const shown = powershell(`Out-Ascii ((Get-Item -LiteralPath '${quoted}').VersionInfo | Select-Object ProductName, FileDescription, ProductVersion)`);
+  assert.deepEqual(shown, { ProductName: "学习工作台", FileDescription: "学习工作台", ProductVersion: readBuildInfo(NATIVE_DIR).version });
+  const exe = readFileSync(program);
+  const images = iconImages(readFileSync(path.join(root, "rust", "app", "icon.ico")));
+  assert.ok(images.length > 0);
+  assert.ok(images.every((image) => exe.includes(image)), "程序应带上 icon.ico 里的每个尺寸");
 });
 
 test("原生包：助手程序能应答", { skip }, () => {
@@ -111,12 +134,14 @@ test("原生包：空目录首次启动建库，第二次启动直接退出", { 
     assert.deepEqual(appliedMigrations(path.join(userData, "workbench.sqlite")), migrations);
     // 浏览器组件是单独的进程，起来了说明窗口建成了。
     await until("浏览器组件启动", () => collectProcessTree(first.pid).length > 1);
+    assert.deepEqual(queryListeningPortsForPids(collectProcessTree(first.pid)).listeningLines, [], "程序不应监听端口");
 
     const second = spawnSync(program, args, { env, stdio: "inherit", timeout: 30_000 });
     assert.equal(second.status, 0);
     assert.equal(first.exitCode, null, "第一份应继续运行");
     const log = path.join(userData, "workbench-recovery.log");
     assert.ok(!existsSync(log) || !readFileSync(log, "utf8").includes('"status":"failed"'), "启动过程记录了失败");
+    assert.equal(readFileSync(path.join(NATIVE_DIR, CHECKSUMS), "utf8"), checksumsOf(NATIVE_DIR), "运行后程序目录不应有变化");
   } finally {
     await stopProcessTree(first, () => collectProcessTree(first.pid));
     await rm(userData, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
