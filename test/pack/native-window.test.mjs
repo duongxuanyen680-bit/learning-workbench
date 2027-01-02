@@ -57,7 +57,8 @@ public class Win {
   [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint message, IntPtr w, IntPtr l);
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
   [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr parent, Callback f, IntPtr l);
-  [DllImport("user32.dll")] static extern int GetDlgCtrlID(IntPtr h);
+  [DllImport("user32.dll")] public static extern int GetDlgCtrlID(IntPtr h);
+  [DllImport("user32.dll")] public static extern IntPtr GetParent(IntPtr h);
   [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SendMessageTimeoutW")]
   static extern IntPtr GetText(IntPtr h, uint message, IntPtr size, StringBuilder text, uint flags, uint timeout, out IntPtr result);
   [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SendMessageTimeoutW")]
@@ -176,6 +177,14 @@ if ($target) {
   $controls = [Win]::Children([IntPtr]$dialog.handle)
   $stage = '文件名框没有收下完整路径'
   if (-not ($controls | Where-Object { $_.handle -eq $edit.handle -and $_.text -eq $target })) { Fail }
+  # 对话框自己记着一份文件名，只在收到 CBN_EDITCHANGE 时更新。打字会发这条通知，WM_SETTEXT 不会。
+  $combo = [Win]::GetParent([IntPtr]$edit.handle)
+  $owner = [Win]::GetParent($combo)
+  $stage = '文件名框不在组合框里'
+  if ($owner -eq [IntPtr]::Zero) { Fail }
+  $change = (5 -shl 16) -bor ([Win]::GetDlgCtrlID($combo) -band 0xffff)
+  if (-not [Win]::PostMessageW($owner, 0x111, [IntPtr]$change, $combo)) { throw 'CBN_EDITCHANGE failed' }
+  Start-Sleep -Milliseconds 500
 }
 if (-not [Win]::PostMessageW([IntPtr]$dialog.handle, 0x111, [IntPtr]$id, [IntPtr]$button.handle)) { throw 'WM_COMMAND failed' }
 Out-Ascii @{ ok = $true }
@@ -435,10 +444,11 @@ async function dialogClosed(pid) {
   });
 }
 
-const downloaded = () => {
-  const folder = path.join(os.homedir(), "Downloads");
-  return existsSync(folder) ? readdirSync(folder).filter((name) => name.startsWith("导出")).sort() : [];
-};
+/** 用户文件夹里叫「导出…」的文件。文件没去选好的位置时，从这里看它存到了哪里。 */
+const exported = () => ["Downloads", "Documents", "Desktop"].flatMap((name) => {
+  const folder = path.join(os.homedir(), name);
+  return existsSync(folder) ? readdirSync(folder).filter((file) => file.startsWith("导出")).sort().map((file) => `${name}/${file}`) : [];
+});
 
 test("原生包：下载先问保存位置，取消不留文件", { skip, timeout: 240_000 }, () =>
   withDebugPage(async ({ child, main, port, root }) => {
@@ -446,7 +456,7 @@ test("原生包：下载先问保存位置，取消不留文件", { skip, timeou
     const folder = path.join(root, "另存到这里");
     const saved = path.join(folder, "记录.md");
     await mkdir(folder);
-    const before = downloaded();
+    const before = exported();
 
     const ask = async (target) => {
       await clickDownload(port, "导出.md", text);
@@ -458,7 +468,7 @@ test("原生包：下载先问保存位置，取消不留文件", { skip, timeou
     await ask(saved);
     let content = "（没有文件）";
     await until(() => (content = readFileSync(saved, "utf8")) === text, "保存的文件没有出现或内容不对").catch((error) => {
-      throw new Error(`${error.message}；文件内容 ${JSON.stringify(content)}；目录里有 ${JSON.stringify(readdirSync(folder))}；对话框 ${describeDialogs(child.pid)}`, { cause: error });
+      throw new Error(`${error.message}；文件内容 ${JSON.stringify(content)}；目录里有 ${JSON.stringify(readdirSync(folder))}；用户文件夹里有 ${JSON.stringify(exported())}；对话框 ${describeDialogs(child.pid)}`, { cause: error });
     });
 
     await ask(null);
@@ -466,7 +476,7 @@ test("原生包：下载先问保存位置，取消不留文件", { skip, timeou
     assert.deepEqual(readdirSync(folder), ["记录.md"], "取消后目录里不应多出文件");
     assert.equal(readFileSync(saved, "utf8"), text);
     assert.equal(await inPage(port, "1 + 1"), 2, "取消后页面应照常回应");
-    assert.deepEqual(downloaded(), before, "系统下载目录里不应出现建议的文件名");
+    assert.deepEqual(exported(), before, "用户文件夹里不应出现建议的文件名");
 
     await closeNormally(child, main.handle, 30_000);
   }));
