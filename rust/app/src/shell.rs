@@ -5,6 +5,7 @@
 use crate::address::{ENTRY, LOCAL_HTML, ORIGIN, RECOVERY_ENTRY, SHARED_ORIGIN, STAND, WORKBENCH, blob_owner, in_workbench, stand_id};
 use crate::downloads::Downloads;
 use crate::protocol::{self, Workers};
+use crate::rehearsal::{self, Picker};
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::ffi::OsStr;
@@ -181,12 +182,12 @@ impl Ui {
     }
 
     /// 在页面所在的窗口上打开选择框。窗口不在时用没有归属的选择框。
-    pub fn file_dialog(&self, page: PageId) -> rfd::FileDialog {
-        self.ask(move |shell| {
+    pub fn picker(&self, page: PageId) -> Picker {
+        let dialog = self.ask(move |shell| {
             let dialog = rfd::FileDialog::new();
             shell.find(page).map_or_else(|| dialog.clone(), |open| dialog.clone().set_parent(&open.window))
-        })
-        .unwrap_or_default()
+        });
+        Picker(dialog.unwrap_or_default())
     }
 
     /// 下载结束，问保存位置。
@@ -218,6 +219,9 @@ impl Ui {
 
     /// 在主窗口上请本人确认。主窗口不在时算拒绝。
     pub fn confirm(&self, question: &Question) -> bool {
+        if let Some(answer) = rehearsal::confirm(&question.detail) {
+            return answer;
+        }
         let Some(Some(dialog)) = self.ask(|shell| shell.main.as_ref().map(|open| rfd::MessageDialog::new().set_parent(&open.window)))
         else {
             return false;

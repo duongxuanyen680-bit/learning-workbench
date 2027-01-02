@@ -8,6 +8,7 @@ mod instance;
 mod links;
 mod paths;
 mod protocol;
+mod rehearsal;
 mod shell;
 
 use crate::app::App;
