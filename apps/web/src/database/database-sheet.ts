@@ -137,6 +137,7 @@ export function useDatabaseSheet(databaseId: string): SheetState {
     })();
     return () => {
       load.current += 1;
+      tail.current = { cursor: null, loading: false };
     };
   }, [databaseId, attempt]);
 
@@ -144,29 +145,42 @@ export function useDatabaseSheet(databaseId: string): SheetState {
   const needsAllRows = phase === "ready" && detail !== null && detail.type !== "table";
   useEffect(() => {
     if (needsAllRows) {
-      void loadMore();
+      void readRows(true);
     }
   }, [needsAllRows, detail, batch, rows.length]);
 
-  async function loadMore() {
+  /** 接着往下读。读到底时只在最后换一次行，不让界面每读一批就整个重画。 */
+  async function readRows(toEnd: boolean) {
     const from = tail.current;
     if (from.loading || from.cursor === null) {
       return;
     }
     from.loading = true;
-    try {
-      const page = await loadDatabaseRows(databaseId, from.cursor);
+    const added: DatabaseQueryRow[] = [];
+    let cursor: string | null = from.cursor;
+    let failed = false;
+    do {
+      try {
+        const page: RowPage = await loadDatabaseRows(databaseId, cursor);
+        added.push(...page.rows);
+        cursor = page.nextCursor;
+      } catch {
+        failed = true;
+      }
       if (tail.current !== from) {
         return;
       }
-      const known = new Set(latest.current.map((row) => row.id));
-      showRows({ rows: latest.current.concat(page.rows.filter((row) => !known.has(row.id))), nextCursor: page.nextCursor });
-    } catch {
+    } while (toEnd && !failed && cursor !== null && latest.current.length + added.length < CLIENT_ROW_CAP);
+    const known = new Set(latest.current.map((row) => row.id));
+    // 读的时候别处改了排序，同一行可能在两批里都出现。
+    const fresh = added.filter((row) => !known.has(row.id) && known.add(row.id));
+    // 读到一半断了就先显示读到的，行数一变会从断处再读一次。一行都没多出来才算读不下去。
+    if (failed && fresh.length === 0) {
       from.loading = false;
-      if (tail.current === from) {
-        setNotice("没能读取更多行");
-      }
+      setNotice("没能读取更多行");
+      return;
     }
+    showRows({ rows: latest.current.concat(fresh), nextCursor: cursor });
   }
 
   async function reloadRows() {
@@ -356,7 +370,7 @@ export function useDatabaseSheet(databaseId: string): SheetState {
       addingRow,
       addRow,
       deleteRow,
-      loadMore,
+      loadMore: () => readRows(false),
       reloadRows,
       refresh,
       addColumn,
