@@ -262,7 +262,7 @@ test("win32-x64 打包产物结构：workbench.exe 为 PE 文件，布局、语�
   assert.equal(strings.ProductName, "学习工作台");
   assert.equal(strings.FileDescription, "学习工作台");
   assert.equal(strings.ProductVersion, rootVersion);
-  const icons = Data.IconFile.from(readFileSync(path.join(root, "apps", "desktop", "assets", "icon.ico"))).icons;
+  const icons = Data.IconFile.from(readFileSync(path.join(root, "rust", "app", "icon.ico"))).icons;
   assert.deepEqual(Resource.IconGroupEntry.fromEntries(version.entries)[0].icons.map((item) => item.width), icons.map((item) => item.width));  if (process.platform !== "win32") {
     t.diagnostic("WINDOWS_RUNTIME_NOT_EXECUTED：win32-x64 产物仅做结构校验，未在 Windows 上运行。");
     console.log("WINDOWS_RUNTIME_NOT_EXECUTED");

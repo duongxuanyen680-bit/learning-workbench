@@ -77,7 +77,7 @@ async function main() {
       prune: false,
       overwrite: true,
       ...(options.platform === "win32" ? {
-        icon: path.join(root, "apps", "desktop", "assets", "icon.ico"),
+        icon: path.join(root, "rust", "app", "icon.ico"),
         win32metadata: { CompanyName: "learning-workbench", FileDescription: "学习工作台", ProductName: "学习工作台" },
       } : {}),
     });

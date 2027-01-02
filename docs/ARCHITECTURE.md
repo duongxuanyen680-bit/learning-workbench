@@ -20,7 +20,7 @@
 | `packages/dal` | SQL 和事务。按用户返回 `UserData`，调用方碰不到 userId | domain |
 | `worker` | `/api` 路由、读请求、把错误变成状态码 | domain、dal、modules |
 | `packages/local-runtime` | 本机运行环境：SQLite、迁移、锁、镜像、备份、HTTP | desktop-contract、domain、dal、worker |
-| `apps/desktop` | Electron 主进程、考研脚本、MCP | desktop-contract、domain、local-runtime |
+| `apps/desktop` | Electron 主进程、MCP | desktop-contract、domain、local-runtime |
 | `apps/web` | 界面 | desktop-contract、domain |
 
 ## 网页目录
@@ -70,7 +70,7 @@
 | 目录 | 内容 | 对应 |
 |---|---|---|
 | `rust/core` | 业务规则、数据操作、接口、备份和镜像 | `packages/domain` 的服务端部分、`packages/dal`、`worker`、`packages/local-runtime` |
-| `rust/desktop` | 考研题库、离线网页、外部助手，以及 `workbench-mcp` 程序 | `apps/desktop` 里不碰窗口的文件 |
+| `rust/desktop` | 考研题库和它的 Python 脚本、离线网页、外部助手，以及 `workbench-mcp` 程序 | `apps/desktop` 里不碰窗口的文件 |
 | `rust/app` | 窗口、系统对话框和启动退出 | `apps/desktop` 里引用 Electron 的文件 |
 | `rust/server` | 只给接口测试用的 HTTP 服务 | `scripts/local-worker.mjs` |
 

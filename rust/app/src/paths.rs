@@ -42,7 +42,7 @@ impl AppPaths {
             let source = Self {
                 assets: repo.join("apps/web/dist"),
                 migrations: repo.join("worker/migrations"),
-                bridge_script: repo.join("apps/desktop/src/kaoyan-bridge.py"),
+                bridge_script: repo.join("rust/desktop/python/kaoyan-bridge.py"),
                 program_dir,
                 packaged: false,
             };
