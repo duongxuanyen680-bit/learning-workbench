@@ -1,12 +1,14 @@
 /**
- * 原生包在真实 Windows 上的窗口行为：最大化不能盖掉平常的大小；页面卡死后「重新加载」要在原窗口里换出能用的页面。
+ * 原生包在真实 Windows 上的窗口行为：最大化不能盖掉平常的大小；页面卡死后「重新加载」要在原窗口里换出能用的页面；
+ * 下载先问保存位置。
  * 只在 Windows 上、且 dist-pack/ 里是当前提交的原生包时运行。
  */
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
+import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -38,6 +40,9 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
+public class Child {
+  public long handle; public string cls; public int id; public string text; public bool visible;
+}
 public class Win {
   public long handle; public string title; public string cls; public bool zoomed;
   delegate bool Callback(IntPtr h, IntPtr l);
@@ -51,6 +56,25 @@ public class Win {
   [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int width, int height, bool repaint);
   [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint message, IntPtr w, IntPtr l);
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr parent, Callback f, IntPtr l);
+  [DllImport("user32.dll")] static extern int GetDlgCtrlID(IntPtr h);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SendMessageTimeoutW")]
+  static extern IntPtr GetText(IntPtr h, uint message, IntPtr size, StringBuilder text, uint flags, uint timeout, out IntPtr result);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SendMessageTimeoutW")]
+  public static extern IntPtr SetText(IntPtr h, uint message, IntPtr w, string text, uint flags, uint timeout, out IntPtr result);
+  public static Child[] Children(IntPtr parent) {
+    var found = new List<Child>();
+    EnumChildWindows(parent, (h, l) => {
+      var cls = new StringBuilder(256);
+      GetClassNameW(h, cls, 256);
+      var text = new StringBuilder(1024);
+      IntPtr result;
+      GetText(h, 0x0D, (IntPtr)1024, text, 2, 1000, out result);
+      found.Add(new Child { handle = h.ToInt64(), cls = cls.ToString(), id = GetDlgCtrlID(h), text = text.ToString(), visible = IsWindowVisible(h) });
+      return true;
+    }, IntPtr.Zero);
+    return found.ToArray();
+  }
   public static Win[] Of(uint pid) {
     var found = new List<Win>();
     EnumWindows((h, l) => {
@@ -115,6 +139,46 @@ while ((Get-Date) -lt $deadline) {
   Start-Sleep -Milliseconds 500
 }
 Out-Ascii @{ pressed = $false; names = @($seen.Keys) }
+`);
+
+const describeDialogs = (pid) => JSON.stringify(powershell(`
+Out-Ascii @([Win]::Of(${pid}) | Where-Object { $_.cls -eq '${DIALOG}' } | ForEach-Object { @{ title = $_.title; controls = @([Win]::Children([IntPtr]$_.handle)) } })
+`));
+
+/** 等「另存为」对话框的控件出齐。给了 target 就填进文件名框并按「保存」，否则按「取消」。只发窗口消息。 */
+const answerSaveDialog = (pid, target) => powershell(`
+$target = '${(target ?? "").replaceAll("'", "''")}'
+$id = ${target ? 1 : 2}
+$stage = '没有标题为「另存为」的对话框'
+$controls = @()
+$edit = $null
+$button = $null
+function Fail { Out-Ascii @{ ok = $false; stage = $stage; controls = @($controls); windows = @([Win]::Of(${pid})) }; exit 0 }
+$deadline = (Get-Date).AddSeconds(30)
+while ((Get-Date) -lt $deadline) {
+  $dialog = [Win]::Of(${pid}) | Where-Object { $_.cls -eq '${DIALOG}' -and $_.title -eq '另存为' } | Select-Object -First 1
+  if ($dialog) {
+    $stage = '对话框里没有填着「导出」的文件名框，或没有要按的按钮'
+    $controls = [Win]::Children([IntPtr]$dialog.handle)
+    # 地址栏和搜索框里也有 Edit，按现有文字认出文件名框。
+    $edit = $controls | Where-Object { $_.cls -eq 'Edit' -and $_.visible -and $_.text.Contains('导出') } | Select-Object -First 1
+    $button = $controls | Where-Object { $_.cls -eq 'Button' -and $_.id -eq $id } | Select-Object -First 1
+    if ($edit -and $button) { break }
+  }
+  Start-Sleep -Milliseconds 500
+}
+if (-not ($edit -and $button)) { Fail }
+# 对话框初始化没做完时写进去的文字会被它盖掉。
+Start-Sleep -Milliseconds 1000
+if ($target) {
+  $result = [IntPtr]::Zero
+  [void][Win]::SetText([IntPtr]$edit.handle, 0x0C, [IntPtr]::Zero, $target, 2, 5000, [ref]$result)
+  $controls = [Win]::Children([IntPtr]$dialog.handle)
+  $stage = '文件名框没有收下完整路径'
+  if (-not ($controls | Where-Object { $_.handle -eq $edit.handle -and $_.text -eq $target })) { Fail }
+}
+if (-not [Win]::PostMessageW([IntPtr]$dialog.handle, 0x111, [IntPtr]$id, [IntPtr]$button.handle)) { throw 'WM_COMMAND failed' }
+Out-Ascii @{ ok = $true }
 `);
 
 /** 临时目录里放好用户数据和资料位置，启动时就不会出现首次选择。 */
@@ -236,20 +300,19 @@ function debugPolicy(args) {
   return () => execFileSync("reg.exe", ["delete", key, "/v", name, "/f"], { stdio: "ignore" });
 }
 
-async function evaluate(target, expression, ms) {
+async function command(target, method, params, ms) {
   const socket = new WebSocket(target.webSocketDebuggerUrl);
   let timer;
   try {
     return await new Promise((resolve, reject) => {
       timer = setTimeout(() => reject(new Error(`页面 ${ms} ms 内没有回应`)), ms);
       socket.onerror = () => reject(new Error("调试连接出错"));
-      socket.onopen = () => socket.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: { expression, awaitPromise: true, returnByValue: true } }));
+      socket.onopen = () => socket.send(JSON.stringify({ id: 1, method, params }));
       socket.onmessage = ({ data }) => {
         const message = JSON.parse(data);
         if (message.id !== 1) return;
-        const failed = message.error ?? message.result.exceptionDetails;
-        if (failed) reject(new Error(JSON.stringify(failed)));
-        else resolve(message.result.result.value);
+        if (message.error) reject(new Error(JSON.stringify(message.error)));
+        else resolve(message.result);
       };
     });
   } finally {
@@ -258,12 +321,21 @@ async function evaluate(target, expression, ms) {
   }
 }
 
+async function evaluate(target, expression, ms) {
+  const { result, exceptionDetails } = await command(target, "Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, ms);
+  if (exceptionDetails) throw new Error(JSON.stringify(exceptionDetails));
+  return result.value;
+}
+
+async function pageTargets(port) {
+  const response = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(2000) });
+  return (await response.json()).filter((target) => target.type === "page" && target.url.startsWith(ORIGIN));
+}
+
 /** 在能回应的页面里求值。重建后旧的调试目标可能还挂着，逐个试。 */
 async function inPage(port, expression, ms = 2000) {
-  const response = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(2000) });
-  const targets = (await response.json()).filter((target) => target.type === "page" && target.url.startsWith(ORIGIN));
   let last = new Error("没有工作台页面的调试目标");
-  for (const target of targets) {
+  for (const target of await pageTargets(port)) {
     try {
       return await evaluate(target, expression, ms);
     } catch (error) {
@@ -273,7 +345,8 @@ async function inPage(port, expression, ms = 2000) {
   throw last;
 }
 
-test("原生包：页面死循环时「重新加载」在原窗口里重建页面，之后能正常关闭", { skip, timeout: 240_000 }, async () => {
+/** 带调试端口启动，等页面载好后交给 run；结束时收掉进程、临时目录和策略。 */
+async function withDebugPage(run) {
   const { root, userData } = await profile();
   const port = await freePort();
   const args = `--remote-debugging-port=${port} --remote-allow-origins=*`;
@@ -286,7 +359,18 @@ test("原生包：页面死循环时「重新加载」在原窗口里重建页�
     moveWindow(main.handle, 900, 650);
     await until(() => inPage(port, "document.readyState === 'complete' && document.body.childElementCount > 0"),
       "连不上页面的调试端口（以管理员身份在 CI 之外运行时，WebView2 会忽略调试参数）", 60_000);
+    await run({ child, main, port, root });
+  } finally {
+    try {
+      await cleanup(child, root);
+    } finally {
+      undoPolicy();
+    }
+  }
+}
 
+test("原生包：页面死循环时「重新加载」在原窗口里重建页面，之后能正常关闭", { skip, timeout: 240_000 }, () =>
+  withDebugPage(async ({ child, main, port }) => {
     const id = await inPage(port, `(async () => {
       location.hash = "#/library";
       const response = await fetch("/api/pages", {
@@ -324,11 +408,65 @@ test("原生包：页面死循环时「重新加载」在原窗口里重建页�
 
     await sleep(1500);
     await closeNormally(child, main.handle, 10_000);
-  } finally {
-    try {
-      await cleanup(child, root);
-    } finally {
-      undoPolicy();
-    }
+  }));
+
+/** 用鼠标事件点下载链接：脚本自己连着触发的下载，第二次起会被浏览器拦下。 */
+async function clickDownload(port, name, text) {
+  await inPage(port, `(() => {
+    document.getElementById("test-download")?.remove();
+    const link = document.createElement("a");
+    link.id = "test-download";
+    link.download = ${JSON.stringify(name)};
+    link.href = URL.createObjectURL(new Blob([${JSON.stringify(text)}], { type: "text/markdown" }));
+    link.textContent = "download";
+    link.style.cssText = "position:fixed;left:0;top:0;width:160px;height:80px;z-index:2147483647;background:white";
+    document.body.append(link);
+    return true;
+  })()`);
+  const [target] = await pageTargets(port);
+  for (const type of ["mousePressed", "mouseReleased"]) {
+    await command(target, "Input.dispatchMouseEvent", { type, x: 60, y: 40, button: "left", clickCount: 1 }, 5000);
   }
-});
+}
+
+async function dialogClosed(pid) {
+  await until(() => windows(pid).every((window) => window.cls !== DIALOG), "对话框没有关掉").catch((error) => {
+    throw new Error(`${error.message}；还开着的对话框 ${describeDialogs(pid)}`, { cause: error });
+  });
+}
+
+const downloaded = () => {
+  const folder = path.join(os.homedir(), "Downloads");
+  return existsSync(folder) ? readdirSync(folder).filter((name) => name.startsWith("导出")).sort() : [];
+};
+
+test("原生包：下载先问保存位置，取消不留文件", { skip, timeout: 240_000 }, () =>
+  withDebugPage(async ({ child, main, port, root }) => {
+    const text = "# 导出内容\n先问保存到哪里。\n";
+    const folder = path.join(root, "另存到这里");
+    const saved = path.join(folder, "记录.md");
+    await mkdir(folder);
+    const before = downloaded();
+
+    const ask = async (target) => {
+      await clickDownload(port, "导出.md", text);
+      const answer = answerSaveDialog(child.pid, target);
+      assert.ok(answer.ok, `没能操作「另存为」对话框：${JSON.stringify(answer)}`);
+      await dialogClosed(child.pid);
+    };
+
+    await ask(saved);
+    let content = "（没有文件）";
+    await until(() => (content = readFileSync(saved, "utf8")) === text, "保存的文件没有出现或内容不对").catch((error) => {
+      throw new Error(`${error.message}；文件内容 ${JSON.stringify(content)}；目录里有 ${JSON.stringify(readdirSync(folder))}；对话框 ${describeDialogs(child.pid)}`, { cause: error });
+    });
+
+    await ask(null);
+    await sleep(1500);
+    assert.deepEqual(readdirSync(folder), ["记录.md"], "取消后目录里不应多出文件");
+    assert.equal(readFileSync(saved, "utf8"), text);
+    assert.equal(await inPage(port, "1 + 1"), 2, "取消后页面应照常回应");
+    assert.deepEqual(downloaded(), before, "系统下载目录里不应出现建议的文件名");
+
+    await closeNormally(child, main.handle, 30_000);
+  }));

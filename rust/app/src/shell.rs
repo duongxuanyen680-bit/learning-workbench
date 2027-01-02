@@ -3,10 +3,12 @@
 //! 窗口只能在主线程上操作，其他线程通过 `Ui` 把要做的事送过来。
 
 use crate::address::{ENTRY, LOCAL_HTML, ORIGIN, RECOVERY_ENTRY, SHARED_ORIGIN, STAND, WORKBENCH, blob_owner, in_workbench, stand_id};
+use crate::downloads::Downloads;
 use crate::protocol::{self, Workers};
 use parking_lot::Mutex;
 use std::collections::HashMap;
-use std::path::Path;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 use tao::dpi::{LogicalPosition, LogicalSize};
@@ -65,6 +67,7 @@ pub struct Task(Box<Step>);
 pub struct Ui {
     proxy: EventLoopProxy<Task>,
     tokens: Arc<Mutex<HashMap<String, PageId>>>,
+    downloads: Arc<Downloads>,
 }
 
 impl Ui {
@@ -186,6 +189,33 @@ impl Ui {
         .unwrap_or_default()
     }
 
+    /// 下载结束，问保存位置。
+    fn downloaded(&self, file: Option<PathBuf>) {
+        let result = match file {
+            Some(file) => self.downloads.finish(&file, |name| {
+                let dialog = self
+                    .ask(|shell| {
+                        let dialog = rfd::FileDialog::new();
+                        shell.shown().map_or_else(|| dialog.clone(), |open| dialog.clone().set_parent(&open.window))
+                    })
+                    .unwrap_or_default()
+                    .set_title("另存为")
+                    .set_file_name(name);
+                match Path::new(name).extension().and_then(OsStr::to_str) {
+                    Some(kind) => dialog.add_filter(format!("{} 文件", kind.to_uppercase()), &[kind]).add_filter("所有文件", &["*"]),
+                    None => dialog,
+                }
+                .save_file()
+            }),
+            None => Err("下载中断了。".into()),
+        };
+        if let (Err(error), Some(Some(dialog))) =
+            (result, self.ask(|shell| shell.shown().map(|open| rfd::MessageDialog::new().set_parent(&open.window))))
+        {
+            dialog.set_level(rfd::MessageLevel::Error).set_title("没能保存下载的文件").set_description(error).show();
+        }
+    }
+
     /// 在主窗口上请本人确认。主窗口不在时算拒绝。
     pub fn confirm(&self, question: &Question) -> bool {
         let Some(Some(dialog)) = self.ask(|shell| shell.main.as_ref().map(|open| rfd::MessageDialog::new().set_parent(&open.window)))
@@ -231,7 +261,10 @@ impl Ui {
 
     /// 收尾完成，结束事件循环。
     pub fn exit(&self) {
-        self.run(|shell, _| shell.exiting = true);
+        self.run(|shell, _| {
+            shell.ui.downloads.settle();
+            shell.exiting = true;
+        });
     }
 }
 
@@ -465,7 +498,7 @@ impl Shell {
             })
             .with_hotkeys_zoom(false)
             .with_url(address);
-        // Linux 上协议登记在整个浏览器上下文里，只能登记一次，后开的窗口沿用同一份。
+        // Linux 上协议和下载登记在整个浏览器上下文里，只能登记一次，后开的窗口沿用同一份。
         if cfg!(windows) || !std::mem::replace(&mut self.protocols_registered, true) {
             let (host, workers) = (Arc::clone(&self.host), Arc::clone(&self.workers));
             builder = builder.with_asynchronous_custom_protocol(WORKBENCH.into(), move |_, request, responder| {
@@ -474,6 +507,16 @@ impl Shell {
             let (host, workers) = (Arc::clone(&self.host), Arc::clone(&self.workers));
             builder = builder.with_asynchronous_custom_protocol(LOCAL_HTML.into(), move |_, request, responder| {
                 protocol::local_html(&host, &workers, request, responder);
+            });
+            let downloads = Arc::clone(&self.ui.downloads);
+            builder = builder.with_download_started_handler(move |_, path| downloads.begin(path));
+            let (host, ui) = (Arc::clone(&self.host), self.ui.clone());
+            builder = builder.with_download_completed_handler(move |_, file, _| {
+                let ui = ui.clone();
+                // 退出时中断的下载不用再提示。
+                if !host.quitting() {
+                    std::thread::spawn(move || ui.downloaded(file));
+                }
             });
         }
         #[cfg(not(windows))]
@@ -612,9 +655,9 @@ fn break_paths(text: &str) -> String {
 }
 
 /// 创建事件循环。在 `run` 之前就可以用 `Ui` 排入要做的事。
-pub fn prepare() -> (EventLoop<Task>, Ui) {
+pub fn prepare(downloads: Downloads) -> (EventLoop<Task>, Ui) {
     let event_loop = tao::event_loop::EventLoopBuilder::<Task>::with_user_event().build();
-    let ui = Ui { proxy: event_loop.create_proxy(), tokens: Arc::default() };
+    let ui = Ui { proxy: event_loop.create_proxy(), tokens: Arc::default(), downloads: Arc::new(downloads) };
     (event_loop, ui)
 }
 

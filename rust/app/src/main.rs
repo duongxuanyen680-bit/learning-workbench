@@ -3,6 +3,7 @@ mod address;
 mod app;
 mod bounds;
 mod calls;
+mod downloads;
 mod instance;
 mod links;
 mod paths;
@@ -11,12 +12,15 @@ mod shell;
 
 use crate::app::App;
 use crate::calls::Call;
+use crate::downloads::Downloads;
 use crate::instance::Instance;
 use crate::paths::{AppPaths, user_data_dir};
 use workbench_desktop::diagnostics::{Diagnostics, Phase};
 
 /// 浏览器组件自己的缓存，不和旧版的文件混在一起。
 const WEBVIEW_FOLDER: &str = "webview";
+/// 还没选好保存位置的下载。
+const DOWNLOADS_FOLDER: &str = "downloads";
 
 fn start() -> Result<(), String> {
     let paths = AppPaths::find()?;
@@ -32,7 +36,7 @@ fn start() -> Result<(), String> {
         }
     };
 
-    let (event_loop, ui) = shell::prepare();
+    let (event_loop, ui) = shell::prepare(Downloads::new(user_data.join(DOWNLOADS_FOLDER)));
     let app = App::new(&paths, &user_data, ui.clone())?;
     if let Some(listener) = only {
         let app = app.clone();
