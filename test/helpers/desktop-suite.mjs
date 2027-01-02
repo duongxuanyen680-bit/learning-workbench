@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { rm } from "node:fs/promises";
 import path from "node:path";
 import { desktopProcessMarker, listProcesses } from "../../scripts/desktop-session.mjs";
+import { NATIVE, standUrl } from "./desktop.mjs";
+import { nativeProgram } from "./native-session.mjs";
 import { recordsFor } from "./records.mjs";
 import { until } from "./wait.mjs";
 
@@ -79,16 +81,9 @@ export async function clickChangeAndWaitReload(page, buttonName) {
   await waitForShell(page);
 }
 
-/** 让接下来的系统选择框直接选中 filePath，null 表示用户取消。 */
-export function stubOpenDialog(app, filePath) {
-  return app.evaluate(({ dialog }, stub) => {
-    dialog.showOpenDialog = async () => stub;
-  }, filePath === null ? { canceled: true, filePaths: [] } : { canceled: false, filePaths: [filePath] });
-}
-
 /** 展台里正在显示某个登记项的子框架，没有时为 null。 */
 export function findLocalHtmlFrame(page, entryId) {
-  return page.frames().find((frame) => frame.url().startsWith(`local-html://${entryId}/`)) ?? null;
+  return page.frames().find((frame) => frame.url().startsWith(standUrl(entryId))) ?? null;
 }
 
 /** 在界面里新建笔记并写一段正文，返回页面 id。 */
@@ -144,23 +139,24 @@ export async function openRow(page, subject, id) {
   return drawer;
 }
 
+const programMarker = NATIVE ? nativeProgram : desktopProcessMarker;
 const checkout = path.resolve(import.meta.dirname, "../..");
 
 /** 从现在起，由本次检出的代码启动的桌面和桥接进程。先前已有的和用户自己打开的不算。 */
 export function trackProcesses() {
   const before = new Set(listProcesses("").map((item) => item.pid));
   const started = (pattern) => listProcesses(pattern).filter(({ pid, line }) =>
-    !before.has(pid) && [checkout, desktopProcessMarker].some((dir) => line.toLowerCase().includes(dir.toLowerCase())));
+    !before.has(pid) && [checkout, programMarker].some((dir) => line.toLowerCase().includes(dir.toLowerCase())));
   return {
     ownBridges: () => started("kaoyan-bridge.py"),
-    ownElectron: () => started(desktopProcessMarker),
+    ownPrograms: () => started(programMarker),
   };
 }
 
 /** 用例结束时关闭窗口、结束残留进程、删除临时目录。 */
 export async function cleanUp({ sessions, processes, dir }) {
   for (const session of sessions) await session.close().catch(() => undefined);
-  for (const { pid } of [...processes.ownBridges(), ...processes.ownElectron()]) {
+  for (const { pid } of [...processes.ownBridges(), ...processes.ownPrograms()]) {
     try { process.kill(pid, "SIGKILL"); } catch { /* 已经退出 */ }
   }
   await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });

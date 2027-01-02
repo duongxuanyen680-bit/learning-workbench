@@ -3,7 +3,7 @@ import { cp, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { launchDesktopSession } from "../../scripts/desktop-session.mjs";
+import { launchDesktop } from "../helpers/desktop.mjs";
 import { sha256File } from "../../scripts/pack-info.mjs";
 import { call, cleanUp, gotoHash, modelOf, openRow, openSkillsTab, overflow, trackProcesses, waitForShell } from "../helpers/desktop-suite.mjs";
 import { treeSha256 } from "../helpers/files.mjs";
@@ -15,13 +15,13 @@ test("桌面舱 2 写回界面：六类写回成功后按回读 model 刷新、�
   const sessions = [];
   const repoBefore = await treeSha256(KAOYAN_REPO);
   const processes = trackProcesses();
-  const { ownBridges, ownElectron } = processes;
+  const { ownBridges, ownPrograms } = processes;
   try {
     const fixture = await seedKaoyanWorkspace(path.join(tmp, "ws"));
     const skillsRoot = await copySkills(path.join(tmp, "kaoyan-skills-copy"));
     const userA = await prepareUserData(path.join(tmp, "user-a"));
     await bindKaoyan(userA, { profilePath: fixture.profilePath, skillsRoot });
-    let session = await launchDesktopSession({ userDataDir: userA, env: CLOCK_ENV });
+    let session = await launchDesktop({ userDataDir: userA, env: CLOCK_ENV });
     sessions.push(session);
     const { page } = session;
     await waitForShell(page);
@@ -47,9 +47,7 @@ test("桌面舱 2 写回界面：六类写回成功后按回读 model 刷新、�
     await settings.locator("[data-ky-verify]").waitFor({ timeout: 15000 });
     const previous = await modelOf(page);
     assert.equal(previous.binding.writable, false);
-    await session.app.evaluate(({ dialog }, file) => {
-      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [file] });
-    }, fixture.profilePath);
+    await session.picks(fixture.profilePath);
     await settings.getByText("手动配置", { exact: true }).click();
     await settings.getByRole("button", { name: "选择 profile.json", exact: true }).click();
     await settings.getByRole("button", { name: "预览路径", exact: true }).click();
@@ -65,9 +63,7 @@ test("桌面舱 2 写回界面：六类写回成功后按回读 model 刷新、�
     // 通过设置页选择独立恢复的副本。本次连接才有写权限。
     const backup = path.join(tmp, "recovered");
     await cp(fixture.workspace, backup, { recursive: true });
-    await session.app.evaluate(({ dialog }, file) => {
-      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [file] });
-    }, path.join(backup, "profile.json"));
+    await session.picks(path.join(backup, "profile.json"));
     await page.locator("[data-ky-verify]").click();
     await page.getByText("题库备份已核验，本次连接可写回评分（会改动原题库）。", { exact: true }).waitFor({ timeout: 15000 });
 
@@ -290,7 +286,7 @@ test("桌面舱 2 写回界面：六类写回成功后按回读 model 刷新、�
     const offSkills = await copySkills(path.join(tmp, "kaoyan-skills-copy-off"));
     const userOff = await prepareUserData(path.join(tmp, "user-off"));
     await bindKaoyan(userOff, { profilePath: off.profilePath, skillsRoot: offSkills });
-    session = await launchDesktopSession({ userDataDir: userOff, env: CLOCK_ENV });
+    session = await launchDesktop({ userDataDir: userOff, env: CLOCK_ENV });
     sessions.push(session);
     await waitForShell(session.page);
     await gotoHash(session.page, "#/skills");
@@ -302,7 +298,7 @@ test("桌面舱 2 写回界面：六类写回成功后按回读 model 刷新、�
     await session.close();
 
     await until(async () => ownBridges().length === 0, "退出后仍有桥接进程");
-    await until(async () => ownElectron().length === 0, "退出后仍有 Electron 进程");
+    await until(async () => ownPrograms().length === 0, "退出后仍有桌面进程");
     assert.deepEqual(await findPycache(skillsRoot), [], "副本 skillsRoot 新增了 __pycache__");
     assert.deepEqual(await findPycache(offSkills), [], "副本 skillsRoot 新增了 __pycache__");
     assert.deepEqual(await treeSha256(KAOYAN_REPO), repoBefore, "kaoyan-skills 发生变化");

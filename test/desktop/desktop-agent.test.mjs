@@ -5,7 +5,8 @@ import { test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { parse } from "smol-toml";
-import { launchDesktopSession, resolveKaoyanRepo } from "../../scripts/desktop-session.mjs";
+import { resolveKaoyanRepo } from "../../scripts/desktop-session.mjs";
+import { ELECTRON_ONLY, launchDesktop, NATIVE } from "../helpers/desktop.mjs";
 import { seedKaoyanWorkspace } from "../helpers/kaoyan.mjs";
 import { realTmpdir } from "../../scripts/test-helpers.mjs";
 import { loadSource } from "../../scripts/repo.mjs";
@@ -19,7 +20,7 @@ async function temp(t) {
   return dir;
 }
 
-test("自动发现遵循活动指针和显式配置，路径失效或多个候选时不会误绑定", async (t) => {
+test("自动发现遵循活动指针和显式配置，路径失效或多个候选时不会误绑定", { skip: ELECTRON_ONLY }, async (t) => {
   const home = await temp(t);
   const locations = {
     home, dataDir: path.join(home, "workbench"), documents: path.join(home, "docs"), appDir: path.join(home, "bin"),
@@ -47,7 +48,7 @@ test("自动发现遵循活动指针和显式配置，路径失效或多个候�
   assert.deepEqual(await discoverKaoyan(locations), { state: "invalid" });
 });
 
-test("Codex 配置保留注释和其他服务，可重复接入、迁移程序和撤销，拒绝覆盖自定义服务或损坏文件", async (t) => {
+test("Codex 配置保留注释和其他服务，可重复接入、迁移程序和撤销，拒绝覆盖自定义服务或损坏文件", { skip: ELECTRON_ONLY }, async (t) => {
   const home = await temp(t);
   const file = path.join(home, "config.toml");
   const old = '# 我的配置\n[mcp_servers.other]\ncommand = "other"\n';
@@ -83,10 +84,10 @@ test("从桌面一键接入实际 MCP 客户端，取消、只读绑定、重启
   const options = { userDataDir, env: {
     CODEX_HOME: codex, KAOYAN_PROFILE: profilePath, KAOYAN_SKILLS_REPO: resolveKaoyanRepo(),
   } };
-  let session = await launchDesktopSession(options);
+  let session = await launchDesktop(options);
   const client = new Client({ name: "workbench-integration", version: "1.0.0" });
   try {
-    const { page, app } = session;
+    const { page } = session;
     await page.locator("nav.side").waitFor();
     await page.evaluate(() => { window.location.hash = "#/settings"; });
     const card = page.locator("[data-quick-setup]");
@@ -100,7 +101,6 @@ test("从桌面一键接入实际 MCP 客户端，取消、只读绑定、重启
       await page.setViewportSize({ width: 1200, height: 920 });
       await page.screenshot({ animations: "disabled", path: path.join(process.env.WORKBENCH_SHOT_DIR, "setup-initial.png") });
     }
-    await app.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response: 1 }); });
     await button("一键配置").click();
     await card.getByText(/已跳过考研题库连接/).waitFor();
     await card.getByText(/已有可用备份/).waitFor();
@@ -112,15 +112,19 @@ test("从桌面一键接入实际 MCP 客户端，取消、只读绑定、重启
     const config = parse(await readFile(configFile, "utf8")).mcp_servers;
     assert.equal(config.other.command, "keep");
     const launch = config.learning_workbench;
-    assert.equal(launch.env.ELECTRON_RUN_AS_NODE, "1");
-    assert.equal(path.basename(launch.args[0]), "mcp.cjs");
+    if (NATIVE) {
+      assert.match(path.basename(launch.command), /^workbench-mcp(\.exe)?$/);
+    } else {
+      assert.equal(launch.env.ELECTRON_RUN_AS_NODE, "1");
+      assert.equal(path.basename(launch.args[0]), "mcp.cjs");
+    }
     await button("开启并复制 MCP 配置").click();
     await card.getByText(/已开启并复制本机 MCP 配置/).waitFor();
-    const copied = await app.evaluate(async ({ clipboard }) => JSON.parse(await clipboard.readText()));
+    const copied = JSON.parse(await session.readClipboard());
     assert.deepEqual(copied.mcpServers.learning_workbench, JSON.parse(JSON.stringify(launch)));
     await button("复制配置指令").click();
     await card.getByText(/已复制配置指令。把它发给/).waitFor();
-    assert.match(await app.evaluate(({ clipboard }) => clipboard.readText()), /workbench_setup/);
+    assert.match(await session.readClipboard(), /workbench_setup/);
     await client.connect(new StdioClientTransport(launch));
     assert.deepEqual((await client.listTools()).tools.map((tool) => tool.name).sort(), [
       "workbench_diagnostics", "workbench_setup", "workbench_status", "workbench_study_summary",
@@ -133,9 +137,7 @@ test("从桌面一键接入实际 MCP 客户端，取消、只读绑定、重启
     const declined = await call("workbench_setup", suggestion);
     assert.equal(declined.structuredContent.kaoyan, "cancelled");
     await assert.rejects(readFile(path.join(dataDir, "kaoyan-config.json")), { code: "ENOENT" });
-    await app.evaluate(({ dialog }) => {
-      dialog.showMessageBox = async (_win, options) => ({ response: options.detail.includes("个人题库") ? 0 : 1 });
-    });
+    await session.confirms("个人题库");
     const result = await call("workbench_setup", suggestion);
     assert.equal(result.structuredContent.kaoyan, "connected", JSON.stringify(result));
     assert.equal(result.structuredContent.backup, "ready");
@@ -163,12 +165,10 @@ test("从桌面一键接入实际 MCP 客户端，取消、只读绑定、重启
     }
     await session.close();
     assert.equal((await call("workbench_status")).isError, true);
-    session = await launchDesktopSession(options);
+    session = await launchDesktop(options);
     await session.page.locator("nav.side").waitFor();
     assert.equal((await call("workbench_status")).structuredContent.kaoyan, "configured");
-    await session.app.evaluate(({ dialog }, next) => {
-      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [next] });
-    }, other);
+    await session.picks(other);
     const navigation = session.page.waitForEvent("load");
     await session.page.evaluate(() => window.workbenchDesktop.pickDataDir());
     await navigation;

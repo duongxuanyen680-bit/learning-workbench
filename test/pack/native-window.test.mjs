@@ -4,7 +4,7 @@
  * 只在 Windows 上、且 dist-pack/ 里是当前提交的原生包时运行。
  */
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
@@ -17,11 +17,11 @@ import { collectProcessTree, stopProcessTree } from "../../scripts/desktop-sessi
 import { NATIVE_DIR, packIsCurrent } from "../../scripts/pack-info.mjs";
 import { realTmpdir } from "../../scripts/test-helpers.mjs";
 import { until } from "../helpers/wait.mjs";
+import { debugPolicy, DIALOG, postClose, powershell, windows } from "../helpers/windows-desktop.mjs";
 
 const program = path.join(NATIVE_DIR, "workbench.exe");
 const ORIGIN = "https://workbench.app.localhost/";
 const TITLE = "学习工作台";
-const DIALOG = "#32770";
 // rfd 给三个自定义按钮的编号依次是 1004、1008、1001。
 const RELOAD_BUTTON = 1008;
 const required = process.env.WORKBENCH_REQUIRE_NATIVE_PACK === "1";
@@ -32,91 +32,11 @@ const skip = process.platform !== "win32"
     ? "没有当前提交的原生包；运行 npm run pack:native，或设 WORKBENCH_REQUIRE_NATIVE_PACK=1"
     : false;
 
-const PRELUDE = `
-$ErrorActionPreference = 'Stop'
-$ProgressPreference = 'SilentlyContinue'
-Add-Type -TypeDefinition @'
-using System;
-using System.Collections.Generic;
-using System.Runtime.InteropServices;
-using System.Text;
-public class Child {
-  public long handle; public string cls; public int id; public string text; public bool visible;
-}
-public class Win {
-  public long handle; public string title; public string cls; public bool zoomed;
-  delegate bool Callback(IntPtr h, IntPtr l);
-  [DllImport("user32.dll")] static extern bool EnumWindows(Callback f, IntPtr l);
-  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
-  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
-  [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr h);
-  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowTextW(IntPtr h, StringBuilder s, int n);
-  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassNameW(IntPtr h, StringBuilder s, int n);
-  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int command);
-  [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int width, int height, bool repaint);
-  [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint message, IntPtr w, IntPtr l);
-  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
-  [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr parent, Callback f, IntPtr l);
-  [DllImport("user32.dll")] public static extern int GetDlgCtrlID(IntPtr h);
-  [DllImport("user32.dll")] public static extern IntPtr GetParent(IntPtr h);
-  [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SendMessageTimeoutW")]
-  static extern IntPtr GetText(IntPtr h, uint message, IntPtr size, StringBuilder text, uint flags, uint timeout, out IntPtr result);
-  [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SendMessageTimeoutW")]
-  public static extern IntPtr SetText(IntPtr h, uint message, IntPtr w, string text, uint flags, uint timeout, out IntPtr result);
-  public static Child[] Children(IntPtr parent) {
-    var found = new List<Child>();
-    EnumChildWindows(parent, (h, l) => {
-      var cls = new StringBuilder(256);
-      GetClassNameW(h, cls, 256);
-      var text = new StringBuilder(1024);
-      IntPtr result;
-      GetText(h, 0x0D, (IntPtr)1024, text, 2, 1000, out result);
-      found.Add(new Child { handle = h.ToInt64(), cls = cls.ToString(), id = GetDlgCtrlID(h), text = text.ToString(), visible = IsWindowVisible(h) });
-      return true;
-    }, IntPtr.Zero);
-    return found.ToArray();
-  }
-  public static Win[] Of(uint pid) {
-    var found = new List<Win>();
-    EnumWindows((h, l) => {
-      uint owner;
-      GetWindowThreadProcessId(h, out owner);
-      if (owner == pid && IsWindowVisible(h)) {
-        var title = new StringBuilder(256);
-        GetWindowTextW(h, title, 256);
-        var cls = new StringBuilder(256);
-        GetClassNameW(h, cls, 256);
-        found.Add(new Win { handle = h.ToInt64(), title = title.ToString(), cls = cls.ToString(), zoomed = IsZoomed(h) });
-      }
-      return true;
-    }, IntPtr.Zero);
-    return found.ToArray();
-  }
-}
-'@
-[void][Win]::SetProcessDPIAware()
-# 输出只用 ASCII，避开控制台代码页。
-function Out-Ascii($value) {
-  $json = ConvertTo-Json -InputObject $value -Compress -Depth 4
-  [regex]::Replace($json, '[^\\x20-\\x7e]', { param($m) '\\u{0:x4}' -f [int][char]$m.Value })
-}
-`;
-
-function powershell(body) {
-  const encoded = Buffer.from(PRELUDE + body, "utf16le").toString("base64");
-  const args = ["-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-EncodedCommand", encoded];
-  const out = execFileSync("powershell.exe", args, { encoding: "utf8", timeout: 90_000 }).trim();
-  return out ? JSON.parse(out) : null;
-}
-
-const windows = (pid) => [powershell(`Out-Ascii ([Win]::Of(${pid}))`)].flat();
 const showWindow = (handle, command) => powershell(`[void][Win]::ShowWindow([IntPtr]${handle}, ${command})`);
 const maximize = (handle) => showWindow(handle, 3);
 const restore = (handle) => showWindow(handle, 9);
 const moveWindow = (handle, width, height) =>
   powershell(`if (-not [Win]::MoveWindow([IntPtr]${handle}, 40, 30, ${width}, ${height}, $true)) { throw 'MoveWindow failed' }`);
-const postClose = (handle) =>
-  powershell(`if (-not [Win]::PostMessageW([IntPtr]${handle}, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)) { throw 'WM_CLOSE failed' }`);
 
 const pressReload = (pid) => powershell(`
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
@@ -297,18 +217,6 @@ async function freePort() {
   return port;
 }
 
-/**
- * CI 的 Windows 账户是管理员，新版 WebView2 不理会提权进程的 WEBVIEW2_* 环境变量，只认 HKLM 策略。
- * 只在一次性的 CI 机器上写注册表，返回撤销函数。
- */
-function debugPolicy(args) {
-  if (process.env.GITHUB_ACTIONS !== "true") return () => {};
-  const key = "HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge\\WebView2\\AdditionalBrowserArguments";
-  const name = path.basename(program);
-  execFileSync("reg.exe", ["add", key, "/v", name, "/t", "REG_SZ", "/d", args, "/f"], { stdio: "ignore" });
-  return () => execFileSync("reg.exe", ["delete", key, "/v", name, "/f"], { stdio: "ignore" });
-}
-
 async function command(target, method, params, ms) {
   const socket = new WebSocket(target.webSocketDebuggerUrl);
   let timer;
@@ -362,7 +270,7 @@ async function withDebugPage(run) {
   let child;
   let undoPolicy = () => {};
   try {
-    undoPolicy = debugPolicy(args);
+    undoPolicy = debugPolicy(program, args);
     child = launch(userData, { WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: args });
     const main = await mainWindow(child);
     moveWindow(main.handle, 900, 650);

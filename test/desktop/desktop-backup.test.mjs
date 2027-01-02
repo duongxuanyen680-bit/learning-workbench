@@ -3,7 +3,8 @@ import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { after, test } from "node:test";
-import { launchDesktopSession, packagedApp } from "../../scripts/desktop-session.mjs";
+import { packagedApp } from "../../scripts/desktop-session.mjs";
+import { launchDesktop } from "../helpers/desktop.mjs";
 import { textPdf } from "../../scripts/pdf-text-fixture.mjs";
 import { realTmpdir } from "../../scripts/test-helpers.mjs";
 
@@ -21,7 +22,7 @@ async function makeDir(name) {
 }
 
 async function launch(userDataDir, env) {
-  const session = await launchDesktopSession({ userDataDir, env });
+  const session = await launchDesktop({ userDataDir, env });
   sessions.push(session);
   return session;
 }
@@ -31,16 +32,6 @@ async function configured(name) {
   const data = await makeDir(name + "-data");
   await writeFile(path.join(userData, "desktop-settings.json"), JSON.stringify({ dataDir: data }));
   return { userData, data };
-}
-
-/** 依次返回每次目录选择的结果。 */
-function queueDialogs(app, paths) {
-  return app.evaluate(({ dialog }, queue) => {
-    dialog.showOpenDialog = async () => {
-      const next = queue.shift();
-      return next ? { canceled: false, filePaths: [next] } : { canceled: true, filePaths: [] };
-    };
-  }, paths);
 }
 
 const settings = async (page) => {
@@ -94,7 +85,7 @@ test("设置页备份、恢复到新目录、改用后确认外部资料并重�
     return reserved.id;
   }, [...textPdf()]);
 
-  await queueDialogs(session.app, [inside, backups]);
+  await session.picks(inside, backups);
   await panel.getByRole("button", { name: "更改备份位置" }).click();
   await panel.getByRole("alert").filter({ hasText: "不能保存在数据目录里面" }).waitFor();
   await panel.getByRole("button", { name: "更改备份位置" }).click();
@@ -112,13 +103,13 @@ test("设置页备份、恢复到新目录、改用后确认外部资料并重�
 
   const [name] = await readdir(backups);
   const rejected = await (async () => {
-    await queueDialogs(session.app, [path.join(backups, name, "data")]);
+    await session.picks(path.join(backups, name, "data"));
     return page.evaluate(() => window.workbenchDesktop.pickDataDir());
   })();
   assert.equal(rejected.status, "rejected");
   assert.match(rejected.message, /备份内的数据/);
 
-  await queueDialogs(session.app, [data, target]);
+  await session.picks(data, target);
   const restore = panel.getByRole("button", { name: "恢复到新目录" }).first();
   await restore.click();
   await panel.getByRole("alert").filter({ hasText: "数据目录和备份位置之外" }).waitFor();
@@ -185,14 +176,14 @@ test("原目录离线时可在恢复页从备份恢复并打开", async () => {
   const target = await makeDir("offline-restored");
 
   session = await launch(userData);
-  const { app, page } = session;
+  const { page } = session;
   await page.locator("[data-recovery-screen]").waitFor({ timeout: 15000 });
   await page.getByRole("button", { name: "从备份恢复", exact: true }).click();
   const panel = page.locator("[data-recovery-backup] [data-backup-panel]");
   await panel.waitFor();
   assert.equal(await panel.getByRole("button", { name: "立即备份" }).count(), 0);
   const damaged = await makeDir("not-a-backup");
-  await queueDialogs(app, [damaged, target, target]);
+  await session.picks(damaged, target, target);
   await panel.getByRole("button", { name: "从其他位置恢复" }).click();
   await panel.getByRole("alert").filter({ hasText: "不是工作台备份" }).waitFor();
   await panel.getByRole("button", { name: "恢复到新目录" }).click();
@@ -204,7 +195,7 @@ test("原目录离线时可在恢复页从备份恢复并打开", async () => {
   });
   assert.ok(edges.left >= 8 && Math.abs(edges.left - edges.right) <= 1, JSON.stringify(edges));
   await shot(page, "recovery-560");
-  const opened = app.waitForEvent("window");
+  const opened = session.nextPage();
   await panel.getByRole("button", { name: "改用恢复后的资料库" }).click();
   const main = await opened;
   await main.locator("nav.side").waitFor({ timeout: 15000 });

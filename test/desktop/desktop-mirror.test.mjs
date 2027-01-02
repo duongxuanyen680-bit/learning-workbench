@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { collectProcessTree, launchDesktopSession, stopProcessTree } from "../../scripts/desktop-session.mjs";
+import { launchDesktop, NATIVE, ORIGIN } from "../helpers/desktop.mjs";
 import { sha256File } from "../../scripts/pack-info.mjs";
 import { acceptDefaultDataDir, call, createNoteInUi, waitForShell } from "../helpers/desktop-suite.mjs";
 import { until } from "../helpers/wait.mjs";
@@ -19,7 +19,7 @@ test("桌面窗口：笔记与数据库 2 秒内镜像到 mirror/，再编辑自
   const dirB = await mkdtemp(path.join(os.tmpdir(), "workbench-mirror-desk-b-"));
   let session = null;
   try {
-    session = await launchDesktopSession({ userDataDir: dirA });
+    session = await launchDesktop({ userDataDir: dirA });
     let page = session.page;
     await acceptDefaultDataDir(page);
 
@@ -63,9 +63,7 @@ test("桌面窗口：笔记与数据库 2 秒内镜像到 mirror/，再编辑自
     }, "A 的 mirror manifest 未提交最新正文哈希", 3000);
 
     // 切到目录 B
-    await session.app.evaluate(({ dialog }, stub) => {
-      dialog.showOpenDialog = async () => stub;
-    }, { canceled: false, filePaths: [dirB] });
+    await session.picks(dirB);
     await page.evaluate(() => {
       window.location.hash = "#/settings";
     });
@@ -103,7 +101,7 @@ test("04 正文已保存时单独显示镜像故障，修复后解除提示，�
   try {
     await writeFile(target, "manual");
     await writeFile(path.join(userDataDir, "desktop-settings.json"), JSON.stringify({ dataDir: userDataDir }));
-    session = await launchDesktopSession({ userDataDir });
+    session = await launchDesktop({ userDataDir });
     const { page } = session;
     await waitForShell(page);
     const alert = page.locator("[data-mirror-pending]");
@@ -145,19 +143,25 @@ test("06 快速关窗、重载和强制终止后重开，已确认的正文和�
   let session;
   let id;
   async function open() {
-    session = await launchDesktopSession({ userDataDir });
+    session = await launchDesktop({ userDataDir });
     const { page } = session;
     await waitForShell(page);
     if (!id) {
       // A rejected navigation must not unregister the still-visible editor before close.
-      await session.app.evaluate(({ BrowserWindow }) => {
-        BrowserWindow.getAllWindows()[0].webContents.once("did-start-navigation", (event) => {
-          process.stdout.write("WO06_NAV " + event.url + "\n");
+      if (NATIVE) {
+        await page.evaluate(() => { location.assign("https://example.com/"); });
+        // 被拒绝的跳转不留下任何事件，等一会儿再看有没有离开。
+        await page.waitForTimeout(500);
+      } else {
+        await session.app.evaluate(({ BrowserWindow }) => {
+          BrowserWindow.getAllWindows()[0].webContents.once("did-start-navigation", (event) => {
+            process.stdout.write("WO06_NAV " + event.url + "\n");
+          });
         });
-      });
-      await page.evaluate(() => { location.assign("https://example.com/"); });
-      await until(() => session.stdoutLines.includes("WO06_NAV https://example.com/"), "已拦截外部跳转");
-      assert.equal(await page.evaluate(() => location.origin), "workbench://app");
+        await page.evaluate(() => { location.assign("https://example.com/"); });
+        await until(() => session.stdoutLines.includes("WO06_NAV https://example.com/"), "已拦截外部跳转");
+      }
+      assert.equal(await page.evaluate(() => location.origin), ORIGIN);
       const created = await call(page, "/api/pages", "POST", { title: "退出前" });
       assert.equal(created.status, 201, created.text);
       id = created.body.id;
@@ -170,10 +174,11 @@ test("06 快速关窗、重载和强制终止后重开，已确认的正文和�
     await page.keyboard.press("Control+End");
     await page.keyboard.type(text);
   }
-  // Playwright disposes the app handle on disconnect. Keep the child before triggering exit.
-  async function waitForExit(launcher) {
-    await until(() => launcher.exitCode !== null || launcher.signalCode !== null, "桌面进程应退出");
+  async function waitForExit() {
+    const closing = session;
+    await until(closing.exited, "桌面进程应退出");
     session = undefined;
+    await closing.close();
   }
   try {
     await writeFile(path.join(userDataDir, "desktop-settings.json"), JSON.stringify({ dataDir: userDataDir }));
@@ -183,9 +188,8 @@ test("06 快速关窗、重载和强制终止后重开，已确认的正文和�
       await type(page, text);
       await page.waitForTimeout(delay);
       if (delay === 800) await page.getByLabel("页面标题").fill("未失焦的标题");
-      const launcher = session.app.process();
-      await session.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
-      await waitForExit(launcher);
+      await session.requestClose();
+      await waitForExit();
       page = await open();
       await page.locator(".bn-editor").filter({ hasText: text }).waitFor();
     }
@@ -197,7 +201,9 @@ test("06 快速关窗、重载和强制终止后重开，已确认的正文和�
     await page.locator(".bn-editor").filter({ hasText: "快捷键末字" }).waitFor();
     await type(page, "刷新末字");
     const loaded = page.waitForEvent("load");
-    await session.app.evaluate(({ Menu }) => Menu.getApplicationMenu().items.find((item) => item.label === "视图").submenu.items[0].click());
+    // 原生版没有菜单栏。
+    if (NATIVE) await page.keyboard.press("F5");
+    else await session.app.evaluate(({ Menu }) => Menu.getApplicationMenu().items.find((item) => item.label === "视图").submenu.items[0].click());
     await loaded;
     await page.locator(".bn-editor").filter({ hasText: "刷新末字" }).waitFor();
     await page.evaluate(() => {
@@ -206,28 +212,20 @@ test("06 快速关窗、重载和强制终止后重开，已确认的正文和�
         ? Promise.resolve(new Response("{}", { status: 503 })) : original(url, init);
     });
     await type(page, "异常退出末字");
-    await session.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
+    await session.requestClose();
     await page.getByRole("button", { name: "重试保存", exact: true }).waitFor();
     await page.getByText(/已保留本地草稿/).waitFor();
     assert.equal(await page.evaluate(() => document.body.inert), false);
-    await session.app.evaluate(({ dialog }, dir) => {
-      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [dir] });
-    }, otherDir);
+    await session.picks(otherDir);
     const attempted = await page.evaluate(() => window.workbenchDesktop.pickDataDir());
     assert.equal(attempted.status, "rejected");
     assert.match(attempted.message, /未保存/);
     assert.equal(existsSync(path.join(otherDir, ".workbench.lock")), false);
     assert.equal(await page.evaluate(() => document.body.inert), false);
-    const electronPid = await session.app.evaluate(() => process.pid);
-    const launcher = session.app.process();
-    if (process.platform === "win32") {
-      // Playwright launches via cmd.exe on Windows. Killing only cmd leaves the profile locked.
-      await stopProcessTree(launcher, () => collectProcessTree(launcher.pid));
-    } else {
-      launcher.kill("SIGKILL");
-    }
-    await waitForExit(launcher);
-    assert.throws(() => process.kill(electronPid, 0), { code: "ESRCH" });
+    const { pid } = session;
+    await session.kill();
+    await waitForExit();
+    assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
     page = await open();
     await page.getByText(/最近写入时间/).waitFor();
     const persisted = await call(page, "/api/pages/" + id + "/blocks");

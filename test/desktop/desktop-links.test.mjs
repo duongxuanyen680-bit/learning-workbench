@@ -1,15 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { launchDesktopSession } from "../../scripts/desktop-session.mjs";
+import { launchDesktop } from "../helpers/desktop.mjs";
 import { acceptDefaultDataDir, gotoHash, recordsIn } from "../helpers/desktop-suite.mjs";
 import { paragraph, sortKey } from "../helpers/records.mjs";
 import { openPageMenu } from "../helpers/ui-suite.mjs";
 import { until } from "../helpers/wait.mjs";
 
 test("贴进来的块链接在同一个窗口里打开，停在那一块，没保存完的字不丢", async () => {
-  const session = await launchDesktopSession();
+  const session = await launchDesktop();
   try {
-    const { app, page } = session;
+    const { page } = session;
     await acceptDefaultDataDir(page);
     const records = recordsIn(page);
     const target = await records.createPage({ title: "被链接页" });
@@ -30,9 +30,9 @@ test("贴进来的块链接在同一个窗口里打开，停在那一块，没�
     assert.equal(await page.getByRole("menuitem", { name: "在新选项卡中打开", exact: true }).count(), 0);
     await page.getByRole("menuitem", { name: "拷贝链接", exact: true }).click();
     const pageUrl = `workbench://app/#/library/${target.id}`;
-    await until(async () => (await app.evaluate(({ clipboard }) => clipboard.readText())) === pageUrl, "剪贴板里是桌面版的页面链接");
+    await until(async () => (await session.readClipboard()) === pageUrl, "剪贴板里是桌面版的页面链接");
     const url = `${pageUrl}/linked-20`;
-    await app.evaluate(({ clipboard }, text) => clipboard.writeText(text), url);
+    await session.writeClipboard(url);
 
     await gotoHash(page, `#/library/${source.id}`);
     await page.getByText("看这里", { exact: true }).click({ clickCount: 3 });
@@ -47,7 +47,7 @@ test("贴进来的块链接在同一个窗口里打开，停在那一块，没�
     await page.keyboard.type("刚打的字");
     await link.click();
     await until(atTop, "停在第 20 段");
-    assert.equal(app.windows().length, 1);
+    assert.equal(session.windowCount(), 1);
     await until(async () => {
       const saved = JSON.stringify(await records.getBlocks(source.id));
       return saved.includes("刚打的字") && saved.includes(url);
@@ -59,7 +59,7 @@ test("贴进来的块链接在同一个窗口里打开，停在那一块，没�
     assert.equal(await page.evaluate((value) => window.open(value, "_blank") === null, url), true);
     await until(atTop, "再点一次又回到第 20 段");
     assert.equal(await page.evaluate(() => window.sameDocument), true);
-    assert.equal(app.windows().length, 1);
+    assert.equal(session.windowCount(), 1);
   } finally {
     await session.close();
   }

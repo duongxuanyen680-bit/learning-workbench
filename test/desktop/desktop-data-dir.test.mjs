@@ -4,13 +4,13 @@ import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:f
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { launchDesktopSession } from "../../scripts/desktop-session.mjs";
+import { launchDesktop } from "../helpers/desktop.mjs";
 import { startLocalWorker } from "../../scripts/local-worker.mjs";
 import { launchBrowser } from "../../scripts/browser.mjs";
 import { textPdf } from "../../scripts/pdf-text-fixture.mjs";
 import { realTmpdir } from "../../scripts/test-helpers.mjs";
 import { sha256File } from "../../scripts/pack-info.mjs";
-import { call, clickChangeAndWaitReload, listFiles, openDirectoryControls, recordsIn, shownDataDir, stubOpenDialog, waitForShell } from "../helpers/desktop-suite.mjs";
+import { call, clickChangeAndWaitReload, listFiles, openDirectoryControls, recordsIn, shownDataDir, waitForShell } from "../helpers/desktop-suite.mjs";
 import { loadSource } from "../../scripts/repo.mjs";
 
 const { inspectDataDir, validateDataDir, writeDataDir } = await loadSource("apps/desktop/src/data-dir.ts");
@@ -87,7 +87,7 @@ test("桌面数据目录：首次选择、切换到 B 重启为空、切回 A �
   const dirB = await mkdtemp(path.join(realTmpdir(), "workbench-dir-b-"));
   const sessions = [];
   const launch = async () => {
-    const session = await launchDesktopSession({ userDataDir: dirA });
+    const session = await launchDesktop({ userDataDir: dirA });
     sessions.push(session);
     await waitForShell(session.page);
     return session;
@@ -172,14 +172,14 @@ test("桌面数据目录：首次选择、切换到 B 重启为空、切回 A �
     await assertDirAContent(page, "目录 A 写入后");
 
     // 取消原生选择器：不切换
-    await stubOpenDialog(session.app, null);
+    await session.picks(null);
     await openDirectoryControls(page);
     await page.getByRole("button", { name: "更换目录", exact: true }).click();
     await page.waitForTimeout(500);
     assert.equal(await shownDataDir(page), dirA);
 
     // 切到目录 B：窗口重载，B 出现自己的 workbench.sqlite，A 的库仍在
-    await stubOpenDialog(session.app, dirB);
+    await session.picks(dirB);
     await openDirectoryControls(page);
     await clickChangeAndWaitReload(page, "更换目录");
     assert.equal(await shownDataDir(page), dirB);
@@ -202,7 +202,7 @@ test("桌面数据目录：首次选择、切换到 B 重启为空、切回 A �
     t.diagnostic(`目录 B 重启后页面数 ${bPages.length}，文件数 0`);
 
     // 切回目录 A 并重启：A 的数据完整
-    await stubOpenDialog(session.app, dirA);
+    await session.picks(dirA);
     await openDirectoryControls(session.page);
     await clickChangeAndWaitReload(session.page, "更换目录");
     assert.equal(await shownDataDir(session.page), dirA);
@@ -226,12 +226,12 @@ test("首次启动选择其他目录：直接以所选目录启动，重启后�
   const chosen = await mkdtemp(path.join(realTmpdir(), "workbench-first-chosen-"));
   const sessions = [];
   try {
-    let session = await launchDesktopSession({ userDataDir: userData });
+    let session = await launchDesktop({ userDataDir: userData });
     sessions.push(session);
     await waitForShell(session.page);
     const firstDialog = session.page.getByRole("dialog", { name: "选择数据目录" });
     await firstDialog.waitFor({ timeout: 15000 });
-    await stubOpenDialog(session.app, chosen);
+    await session.picks(chosen);
     await clickChangeAndWaitReload(session.page, "选择其他目录");
     assert.equal(await session.page.getByRole("dialog", { name: "选择数据目录" }).count(), 0);
     assert.equal(await shownDataDir(session.page), chosen);
@@ -239,7 +239,7 @@ test("首次启动选择其他目录：直接以所选目录启动，重启后�
     assert.deepEqual(JSON.parse(readFileSync(path.join(userData, "desktop-settings.json"), "utf8")), { dataDir: chosen });
     await session.close();
 
-    session = await launchDesktopSession({ userDataDir: userData });
+    session = await launchDesktop({ userDataDir: userData });
     sessions.push(session);
     await waitForShell(session.page);
     assert.equal(await shownDataDir(session.page), chosen);
@@ -287,7 +287,7 @@ test("A1 脱机恢复、损坏库与高版本库：保留原指针打开恢复�
       await mkdir(dir, { recursive: true });
     }
     await writeDataDir(userData, dataDir);
-    let session = await launchDesktopSession({ userDataDir: userData });
+    let session = await launchDesktop({ userDataDir: userData });
     sessions.push(session);
     await waitForShell(session.page);
     const created = await call(session.page, "/api/pages", "POST", { title: "脱机保留笔记", icon: null, parentId: null });
@@ -298,13 +298,13 @@ test("A1 脱机恢复、损坏库与高版本库：保留原指针打开恢复�
     await rename(dataDir, offlineDir);
     const wrongEmptyDir = path.join(tmp, "wrong-empty");
     await mkdir(wrongEmptyDir, { recursive: true });
-    session = await launchDesktopSession({ userDataDir: userData });
+    session = await launchDesktop({ userDataDir: userData });
     sessions.push(session);
     await session.page.locator('[data-recovery-screen][data-recovery-reason="missing-offline"]').waitFor({ timeout: 15000 });
     assert.equal((await session.page.locator("[data-recovery-pointer]").textContent())?.trim(), dataDir);
     assert.deepEqual(JSON.parse(await readFile(path.join(userData, "desktop-settings.json"), "utf8")), { dataDir });
 
-    await stubOpenDialog(session.app, wrongEmptyDir);
+    await session.picks(wrongEmptyDir);
     await session.page.getByRole("button", { name: "定位原库", exact: true }).click();
     const relocateAlert = session.page.locator(".recovery-feedback");
     await relocateAlert.waitFor({ timeout: 10000 });
@@ -313,7 +313,7 @@ test("A1 脱机恢复、损坏库与高版本库：保留原指针打开恢复�
     assert.deepEqual(JSON.parse(await readFile(path.join(userData, "desktop-settings.json"), "utf8")), { dataDir });
 
     await rename(offlineDir, dataDir);
-    const nextMainPromise = session.app.waitForEvent("window", { timeout: 15000 });
+    const nextMainPromise = session.nextPage();
     await session.page.getByRole("button", { name: "重试打开", exact: true }).click();
     const recoveredPage = await nextMainPromise;
     await recoveredPage.waitForLoadState("domcontentloaded");
@@ -325,7 +325,7 @@ test("A1 脱机恢复、损坏库与高版本库：保留原指针打开恢复�
     // 2. 损坏数据库：进入恢复窗口，不留锁文件，原指针不变
     await writeDataDir(corruptUser, corruptData);
     await writeFile(path.join(corruptData, "workbench.sqlite"), "NOT_A_VALID_SQLITE_FILE", "utf8");
-    session = await launchDesktopSession({ userDataDir: corruptUser });
+    session = await launchDesktop({ userDataDir: corruptUser });
     sessions.push(session);
     await session.page.locator('[data-recovery-screen][data-recovery-reason="corrupt-db"]').waitFor({ timeout: 15000 });
     assert.deepEqual(JSON.parse(await readFile(path.join(corruptUser, "desktop-settings.json"), "utf8")), { dataDir: corruptData });
@@ -336,7 +336,7 @@ test("A1 脱机恢复、损坏库与高版本库：保留原指针打开恢复�
 
     // 3. 高版本数据库：进入版本过高恢复窗口，原数据库字节不变，原指针不变
     await writeDataDir(futureUser, futureData);
-    session = await launchDesktopSession({ userDataDir: futureUser });
+    session = await launchDesktop({ userDataDir: futureUser });
     sessions.push(session);
     await waitForShell(session.page);
     await session.close();
@@ -349,7 +349,7 @@ test("A1 脱机恢复、损坏库与高版本库：保留原指针打开恢复�
       db.close();
     }
     const futureHashBefore = sha256File(futureDb);
-    session = await launchDesktopSession({ userDataDir: futureUser });
+    session = await launchDesktop({ userDataDir: futureUser });
     sessions.push(session);
     await session.page.locator('[data-recovery-screen][data-recovery-reason="version-too-new"]').waitFor({ timeout: 15000 });
     assert.ok((await session.page.locator("[data-recovery-version-info]").textContent())?.includes("9999_future_migration.sql"));
@@ -385,7 +385,7 @@ test("A1 同库互斥：不同 userData 及目录别名指向同一 dataDir 时�
     await writeDataDir(userC, aliasData);
     await writeDataDir(userD, otherData);
 
-    const sessionA = await launchDesktopSession({ userDataDir: userA });
+    const sessionA = await launchDesktop({ userDataDir: userA });
     sessions.push(sessionA);
     await waitForShell(sessionA.page);
     const lockJson = JSON.parse(await readFile(path.join(sharedData, ".workbench.lock"), "utf8"));
@@ -393,23 +393,23 @@ test("A1 同库互斥：不同 userData 及目录别名指向同一 dataDir 时�
     assert.ok(Number.isInteger(pidA) && pidA > 0);
 
     // 不同 userData 指向同一实际目录 -> 恢复窗口 locked
-    const sessionB = await launchDesktopSession({ userDataDir: userB });
+    const sessionB = await launchDesktop({ userDataDir: userB });
     sessions.push(sessionB);
     await sessionB.page.locator('[data-recovery-screen][data-recovery-reason="locked"]').waitFor({ timeout: 15000 });
     const holderText = (await sessionB.page.locator("[data-recovery-lock-holder]").textContent()) ?? "";
     assert.ok(holderText.includes(String(pidA)), `expected PID ${pidA} in ${JSON.stringify(holderText)}`);
 
     // junction / symlink 别名指向同一实际目录 -> 恢复窗口 locked
-    const sessionC = await launchDesktopSession({ userDataDir: userC });
+    const sessionC = await launchDesktop({ userDataDir: userC });
     sessions.push(sessionC);
     await sessionC.page.locator('[data-recovery-screen][data-recovery-reason="locked"]').waitFor({ timeout: 15000 });
     await sessionC.close();
 
     // 在设置页尝试切换到已被 A 占用的目录 -> 拒绝且保留 D 原目录
-    const sessionD = await launchDesktopSession({ userDataDir: userD });
+    const sessionD = await launchDesktop({ userDataDir: userD });
     sessions.push(sessionD);
     await waitForShell(sessionD.page);
-    await stubOpenDialog(sessionD.app, sharedData);
+    await sessionD.picks(sharedData);
     await openDirectoryControls(sessionD.page);
     await sessionD.page.getByRole("button", { name: "更换目录", exact: true }).click();
     const alert = sessionD.page.locator('[data-desktop-data-dir] [role="alert"]');
@@ -420,7 +420,7 @@ test("A1 同库互斥：不同 userData 及目录别名指向同一 dataDir 时�
 
     // 关闭 A 后，B 点击重试打开即可正常获取锁并进入主窗口
     await sessionA.close();
-    const recoveredWinPromise = sessionB.app.waitForEvent("window", { timeout: 15000 });
+    const recoveredWinPromise = sessionB.nextPage();
     await sessionB.page.getByRole("button", { name: "重试打开", exact: true }).click();
     const recoveredPage = await recoveredWinPromise;
     await recoveredPage.waitForLoadState("domcontentloaded");

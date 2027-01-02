@@ -5,10 +5,10 @@ import http from "node:http";
 import path from "node:path";
 import { test } from "node:test";
 import { launchBrowser } from "../../scripts/browser.mjs";
-import { launchDesktopSession, probeProductListeningPorts } from "../../scripts/desktop-session.mjs";
+import { ELECTRON_ONLY, launchDesktop, ORIGIN, probeListening, standUrl } from "../helpers/desktop.mjs";
 import { startLocalWorker } from "../../scripts/local-worker.mjs";
 import { realTmpdir } from "../../scripts/test-helpers.mjs";
-import { acceptDefaultDataDir, findLocalHtmlFrame, HTML_FIXTURES, stubOpenDialog, waitForShell } from "../helpers/desktop-suite.mjs";
+import { acceptDefaultDataDir, findLocalHtmlFrame, HTML_FIXTURES, waitForShell } from "../helpers/desktop-suite.mjs";
 import { until } from "../helpers/wait.mjs";
 import { loadSource } from "../../scripts/repo.mjs";
 
@@ -38,7 +38,7 @@ async function tryFileSymlink(target, linkPath) {
   }
 }
 
-test("html-registry 与 local-html 协议边界：损坏容错、越界 404、POST 405、A/B 隔离与子框导航限制", async () => {
+test("html-registry 与 local-html 协议边界：损坏容错、越界 404、POST 405、A/B 隔离与子框导航限制", { skip: ELECTRON_ONLY }, async () => {
   const tmp = await mkdtemp(path.join(realTmpdir(), "workbench-html-unit-"));
   const dataDir = path.join(tmp, "data");
   const dirA = path.join(tmp, "stand-a");
@@ -259,8 +259,8 @@ test("桌面端舱 3 展台：登记、相对脚本/CSS、跨源隔离、分组�
       path.join(conclusionsDir, "notes", "conclusion.css"),
     );
 
-    session = await launchDesktopSession({ userDataDir });
-    const { app, page } = session;
+    session = await launchDesktop({ userDataDir });
+    const { page } = session;
     await acceptDefaultDataDir(page);
 
     // 侧栏进入展台
@@ -271,7 +271,7 @@ test("桌面端舱 3 展台：登记、相对脚本/CSS、跨源隔离、分组�
     await page.getByRole("heading", { level: 1, name: "展台", exact: true }).waitFor({ timeout: 15000 });
 
     // 1. 登记单文件 考研驾驶舱.html（默认仅单文件，同目录 stamp.js 被拦截并提示）
-    await stubOpenDialog(app, cockpitFile);
+    await session.picks(cockpitFile);
     await page.getByRole("button", { name: "登记文件", exact: true }).click();
     const cockpitItem = page.locator("[data-html-entry-list] li").filter({ hasText: "考研驾驶舱" });
     await cockpitItem.waitFor({ timeout: 15000 });
@@ -287,12 +287,12 @@ test("桌面端舱 3 展台：登记、相对脚本/CSS、跨源隔离、分组�
       "allow-scripts allow-same-origin allow-downloads",
     );
     const iframeSrc = await iframeEl.getAttribute("src");
-    assert.ok(iframeSrc?.startsWith(`local-html://${cockpitId}/`), `unexpected src: ${iframeSrc}`);
+    assert.ok(iframeSrc?.startsWith(standUrl(cockpitId)), `unexpected src: ${iframeSrc}`);
     await page.locator("[data-html-blocked-banner]").waitFor({ timeout: 15000 });
     assert.match(await page.locator("[data-html-blocked-banner]").innerText(), /同目录未授权文件/);
 
     // 显式通过界面授权伴随文件 stamp.js
-    await stubOpenDialog(app, path.join(cockpitDir, "stamp.js"));
+    await session.picks(path.join(cockpitDir, "stamp.js"));
     await page.getByRole("button", { name: "授权附加文件", exact: true }).click();
     await until(async () => (await page.locator("[data-html-auth-badge]").textContent())?.trim() === "已授权附加资源", "授权状态更新");
 
@@ -325,7 +325,7 @@ test("桌面端舱 3 展台：登记、相对脚本/CSS、跨源隔离、分组�
 
     const activeCockpitFrame = findLocalHtmlFrame(page, cockpitId);
     assert.ok(activeCockpitFrame);
-    const isolationReport = await activeCockpitFrame.evaluate(async (marker) => {
+    const isolationReport = await activeCockpitFrame.evaluate(async ({ marker, origin }) => {
       const probeFetch = async (url, init) => {
         try {
           const res = await fetch(url, init);
@@ -339,14 +339,14 @@ test("桌面端舱 3 展台：登记、相对脚本/CSS、跨源隔离、分组�
       return {
         hasDesktopBridge: typeof window.workbenchDesktop !== "undefined",
         popupResult: window.open("https://example.com"),
-        apiModules: await probeFetch("workbench://app/api/modules"),
-        apiPagesGet: await probeFetch("workbench://app/api/pages"),
-        apiPagesPost: await probeFetch("workbench://app/api/pages", {
+        apiModules: await probeFetch(origin + "/api/modules"),
+        apiPagesGet: await probeFetch(origin + "/api/pages"),
+        apiPagesPost: await probeFetch(origin + "/api/pages", {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ title: "偷渡页", icon: null, parentId: null }),
         }),
-        apiDesktop: await probeFetch("workbench://app/api/desktop/html-registry"),
+        apiDesktop: await probeFetch(origin + "/api/desktop/html-registry"),
         dotdot: await probeFetch("../outside-secret.txt"),
         dotdotAllowed: await probeFetch("../outside-secret.html"),
         encodedDotdot: await probeFetch("/%2e%2e/outside-secret.txt"),
@@ -354,7 +354,7 @@ test("桌面端舱 3 展台：登记、相对脚本/CSS、跨源隔离、分组�
         symlinkEscape: await probeFetch("./escape.txt"),
         postLocalHtml: await probeFetch("./stamp.js", { method: "POST" }),
       };
-    }, SECRET_MARKER);
+    }, { marker: SECRET_MARKER, origin: ORIGIN });
 
     assert.equal(isolationReport.hasDesktopBridge, false, "iframe must not see workbenchDesktop");
     assert.equal(isolationReport.popupResult, null, "iframe must not open popup");
@@ -393,14 +393,14 @@ test("桌面端舱 3 展台：登记、相对脚本/CSS、跨源隔离、分组�
     assert.equal(pagesAfter.titles.includes("偷渡页"), false);
 
     // 3. 再登记复习计划 HTML 和二级结论目录
-    await stubOpenDialog(app, planFile);
+    await session.picks(planFile);
     await page.getByRole("button", { name: "登记文件", exact: true }).click();
     const planItem = page.locator("[data-html-entry-list] li").filter({ hasText: "plan" });
     await planItem.waitFor({ timeout: 15000 });
     const planId = await planItem.getAttribute("data-entry-id");
     assert.ok(planId && planId !== cockpitId);
 
-    await stubOpenDialog(app, conclusionsDir);
+    await session.picks(conclusionsDir);
     await page.getByRole("button", { name: "登记目录", exact: true }).click();
     const dirItem = page.locator("[data-html-entry-list] li").filter({ hasText: "conclusions" });
     await dirItem.waitFor({ timeout: 15000 });
@@ -426,14 +426,14 @@ test("桌面端舱 3 展台：登记、相对脚本/CSS、跨源隔离、分组�
     assert.equal(conclusionColor, "rgb(29, 78, 137)", "relative conclusion.css must apply");
 
     // A/B 跨登记项隔离：在目录框里无法读取 cockpit 的 stamp.js
-    const crossEntryAttempt = await dirFrame.evaluate(async (otherId) => {
+    const crossEntryAttempt = await dirFrame.evaluate(async (other) => {
       try {
-        const res = await fetch(`local-html://${otherId}/stamp.js`);
+        const res = await fetch(other);
         return { ok: res.ok, status: res.status };
       } catch (err) {
         return { ok: false, status: "FETCH_THREW", error: String(err) };
       }
-    }, cockpitId);
+    }, standUrl(cockpitId, "stamp.js"));
     assert.equal(crossEntryAttempt.ok, false, `cross-entry fetch must fail: ${JSON.stringify(crossEntryAttempt)}`);
 
     // 4. 分组、收藏置顶、搜索过滤
@@ -477,12 +477,6 @@ test("桌面端舱 3 展台：登记、相对脚本/CSS、跨源隔离、分组�
     assert.ok(boxAfter && boxAfter.width < viewport.width);
 
     // 6. 在文件管理器中定位（主进程拿到真实源路径）
-    await app.evaluate(({ shell }) => {
-      globalThis.__revealedPaths = [];
-      shell.showItemInFolder = (targetPath) => {
-        globalThis.__revealedPaths.push(targetPath);
-      };
-    });
     // 退出全屏后的几十毫秒里，浏览器可能还按全屏布局把指针事件分给内嵌页。等指针真正落在按钮上再点。
     const locate = page.getByRole("button", { name: "在文件管理器中定位", exact: true });
     await until(async () => {
@@ -490,12 +484,8 @@ test("桌面端舱 3 展台：登记、相对脚本/CSS、跨源隔离、分组�
       return locate.evaluate((node) => node.matches(":hover"));
     }, "退出全屏后指针没有回到工具栏按钮上");
     await locate.click();
-    await until(async () => {
-      const list = await app.evaluate(() => globalThis.__revealedPaths);
-      return list.length === 1;
-    }, "showItemInFolder was not called");
-    const revealedPaths = await app.evaluate(() => globalThis.__revealedPaths);
-    assert.equal(revealedPaths[0], planFile);
+    await until(async () => (await session.opened()).length === 1, "没有在文件管理器中定位");
+    assert.deepEqual(await session.opened(), [planFile]);
 
     // 6b. 重定位（迁移后保留 ID、标题、分组、收藏）
     const movedPlanDir = path.join(tmp, "plan-moved");
@@ -505,7 +495,7 @@ test("桌面端舱 3 展台：登记、相对脚本/CSS、跨源隔离、分组�
     const originalPlan = await readFile(planFile, "utf8");
     await writeFile(movedPlanFile, originalPlan.replace("PLAN_HTML_READY", "MOVED_PLAN_READY"), "utf8");
     assert.equal(await findLocalHtmlFrame(page, planId).locator("#plan-marker").textContent(), "PLAN_HTML_READY");
-    await stubOpenDialog(app, movedPlanFile);
+    await session.picks(movedPlanFile);
     await page.getByRole("button", { name: "重定位", exact: true }).click();
     await page.locator("[data-html-relocate-confirm]").waitFor({ timeout: 15000 });
     await page.getByRole("button", { name: "确认重定位", exact: true }).click();
@@ -525,7 +515,7 @@ test("桌面端舱 3 展台：登记、相对脚本/CSS、跨源隔离、分组�
     await session.close();
     session = null;
 
-    restarted = await launchDesktopSession({ userDataDir });
+    restarted = await launchDesktop({ userDataDir });
     await waitForShell(restarted.page);
     await restarted.page.locator('nav a[href="#/html"]').click();
     await restarted.page.getByRole("heading", { level: 1, name: "展台", exact: true }).waitFor({ timeout: 15000 });
@@ -562,7 +552,7 @@ test("浏览器模式下侧栏不渲染展台，产品启动零业务端口监�
     await server.stop();
   }
 
-  const probe = await probeProductListeningPorts();
+  const probe = await probeListening();
   assert.equal(probe.listeningLines.length, 0, `Unexpected listening sockets: ${probe.listeningLines.join("; ")}`);
 });
 
@@ -600,7 +590,7 @@ async function registerEntry(page, entryPath, kind) {
 }
 
 async function openEntry(page, entryId) {
-  await page.goto("workbench://app/#/html");
+  await page.goto(`${ORIGIN}/#/html`);
   const item = page.locator('[data-html-entry-list] li[data-entry-id="' + entryId + '"] .html-stand-item');
   await item.waitFor({ timeout: 15000 });
   await item.click();
@@ -678,7 +668,7 @@ test("B1.2 舱 3：local-html 离线 CSP、单文件/目录后缀白名单、展
       await symlink(outsideDir, path.join(dir, "escape-dir"), process.platform === "win32" ? "junction" : "dir");
     }
 
-    session = await launchDesktopSession({ userDataDir });
+    session = await launchDesktop({ userDataDir });
     const { page } = session;
     await acceptDefaultDataDir(page);
 
@@ -723,7 +713,7 @@ test("B1.2 舱 3：local-html 离线 CSP、单文件/目录后缀白名单、展
         await page.getByRole("button", { name: "刷新", exact: true }).click();
       } else {
         // 目录登记根路径返回目录下的页面；直接导航到 page.html
-        await frame.goto("local-html://" + entryId + "/page.html").catch(() => undefined);
+        await frame.goto(standUrl(entryId, "page.html")).catch(() => undefined);
       }
       await until(async () => {
         const f = findLocalHtmlFrame(page, entryId);

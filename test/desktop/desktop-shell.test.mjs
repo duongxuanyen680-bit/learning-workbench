@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { desktopLaunch, launchDesktopSession, probeProductListeningPorts } from "../../scripts/desktop-session.mjs";
+import { desktopCommand, ELECTRON_ONLY, launchDesktop, NATIVE, ORIGIN, probeListening } from "../helpers/desktop.mjs";
 import { TEXT_WORD, textPdf } from "../../scripts/pdf-text-fixture.mjs";
 import { until } from "../helpers/wait.mjs";
 import { loadSource, root } from "../../scripts/repo.mjs";
@@ -33,7 +33,7 @@ function walkTs(dir, files = []) {
   return files;
 }
 
-test("workbench:// 协议发起方校验：拒绝缺失、opaque \"null\" 与外源请求，放行 workbench://app", async () => {
+test("workbench:// 协议发起方校验：拒绝缺失、opaque \"null\" 与外源请求，放行 workbench://app", { skip: ELECTRON_ONLY }, async () => {
   assert.equal(isAllowedApiOrigin(WORKBENCH_ORIGIN, null), true);
   assert.equal(isAllowedApiOrigin(WORKBENCH_ORIGIN, WORKBENCH_ORIGIN), true);
   assert.equal(isAllowedApiOrigin(undefined, null), false);
@@ -98,7 +98,7 @@ test("workbench:// 协议发起方校验：拒绝缺失、opaque \"null\" 与外
   assert.equal(forwarded, 1);
 });
 
-test("apps/desktop 源码不引用 startHttpServer 且不硬编码个人路径", () => {
+test("apps/desktop 源码不引用 startHttpServer 且不硬编码个人路径", { skip: ELECTRON_ONLY }, () => {
   const files = walkTs(path.join(root, "apps", "desktop", "src"));
   assert.ok(files.length >= 4);
   for (const file of files) {
@@ -110,12 +110,12 @@ test("apps/desktop 源码不引用 startHttpServer 且不硬编码个人路径",
   }
 });
 
-test("Electron 真实窗口接通 workbench://app、/api/modules、hash 路由、中文 PDF 与安全边界", async (t) => {
-  const session = await launchDesktopSession({
+test("真实窗口接通工作台页面、/api/modules、hash 路由、中文 PDF 与安全边界", async (t) => {
+  const session = await launchDesktop({
     env: { WORKBENCH_LOG_API_ORIGIN: "1" },
   });
   try {
-    const { app, page, userDataDir, stdoutLines } = session;
+    const { page, userDataDir } = session;
     const responses = [];
     page.on("response", (response) => {
       responses.push({ url: response.url(), status: response.status() });
@@ -130,7 +130,7 @@ test("Electron 真实窗口接通 workbench://app、/api/modules、hash 路由�
       hasRequire: typeof window.require !== "undefined",
       hasProcess: typeof window.process !== "undefined",
     }));
-    assert.equal(envInfo.origin, "workbench://app");
+    assert.equal(envInfo.origin, ORIGIN);
     assert.equal(envInfo.desktopAvailable, true);
     assert.equal(envInfo.hasRequire, false);
     assert.equal(envInfo.hasProcess, false);
@@ -144,17 +144,19 @@ test("Electron 真实窗口接通 workbench://app、/api/modules、hash 路由�
     assert.equal(apiResult.status, 200);
     assert.equal(apiResult.hasModules, true);
 
-    await until(
-      () => stdoutLines.some((line) => line.startsWith("WORKBENCH_API_ORIGIN:") && line.includes("/api/modules")),
-      "等待主进程记录 /api/modules 的 initiatorOrigin",
-    );
-    const modulesObsLine = stdoutLines.find(
-      (line) => line.startsWith("WORKBENCH_API_ORIGIN:") && line.includes("/api/modules"),
-    );
-    const modulesObs = JSON.parse(modulesObsLine.slice("WORKBENCH_API_ORIGIN:".length));
-    t.diagnostic(`实测 /api/modules 发起方: ${JSON.stringify(modulesObs)}`);
-    assert.equal(modulesObs.initiatorOrigin, "workbench://app");
-    assert.equal(modulesObs.allowed, true);
+    if (!NATIVE) {
+      await until(
+        () => session.stdoutLines.some((line) => line.startsWith("WORKBENCH_API_ORIGIN:") && line.includes("/api/modules")),
+        "等待主进程记录 /api/modules 的 initiatorOrigin",
+      );
+      const modulesObsLine = session.stdoutLines.find(
+        (line) => line.startsWith("WORKBENCH_API_ORIGIN:") && line.includes("/api/modules"),
+      );
+      const modulesObs = JSON.parse(modulesObsLine.slice("WORKBENCH_API_ORIGIN:".length));
+      t.diagnostic(`实测 /api/modules 发起方: ${JSON.stringify(modulesObs)}`);
+      assert.equal(modulesObs.initiatorOrigin, "workbench://app");
+      assert.equal(modulesObs.allowed, true);
+    }
 
     // 临时数据目录下生成 workbench.sqlite 与 blobs/，仓库根目录未生成 workbench.sqlite
     assert.equal(existsSync(path.join(userDataDir, "workbench.sqlite")), true);
@@ -183,20 +185,20 @@ test("Electron 真实窗口接通 workbench://app、/api/modules、hash 路由�
     });
     assert.ok(assetChecks.length >= 2, `应加载至少一个 JS 和 CSS 资源: ${JSON.stringify(assetChecks)}`);
     for (const item of assetChecks) {
-      assert.ok(item.url.startsWith("workbench://app/"), item.url);
+      assert.ok(item.url.startsWith(`${ORIGIN}/`), item.url);
       assert.equal(item.status, 200, item.url);
     }
 
     // 安全边界：禁止新窗口与顶层外链跳转
     const popupOpened = await page.evaluate(() => window.open("https://example.com/", "_blank") !== null);
     assert.equal(popupOpened, false);
-    assert.equal(app.windows().length, 1);
+    assert.equal(session.windowCount(), 1);
 
     await page.evaluate(() => {
       window.location.assign("https://example.com/");
     });
     await new Promise((resolve) => setTimeout(resolve, 400));
-    assert.equal(await page.evaluate(() => window.location.origin), "workbench://app");
+    assert.equal(await page.evaluate(() => window.location.origin), ORIGIN);
 
     // 中文 PDF 渲染与 pdfjs worker / cmaps 加载验证
     const cmapStatus = await page.evaluate(async () => {
@@ -244,7 +246,7 @@ test("Electron 真实窗口接通 workbench://app、/api/modules、hash 路由�
         return false;
       }
       return canvas.evaluate((node) => node instanceof HTMLCanvasElement && node.width > 0 && node.height > 0);
-    }, "等待中文 PDF 在 workbench://app 下渲染出 canvas", 20000);
+    }, "等待中文 PDF 在工作台页面里渲染出 canvas", 20000);
 
     // 验证 pdf.worker 脚本返回 200 且中文文字抽取命中
     assert.ok(
@@ -265,7 +267,7 @@ test("Electron 真实窗口接通 workbench://app、/api/modules、hash 路由�
 });
 
 test("非 Playwright 产品启动不监听任何业务 TCP 端口（ss -ltnp 零监听证明）", async (t) => {
-  const probe = await probeProductListeningPorts();
+  const probe = await probeListening();
   t.diagnostic(`被检查的 Electron 进程树 PID: ${probe.treePids.join(", ")}`);
   t.diagnostic(`完整 ss -ltnp 输出:\n${probe.ssOutput.trim()}`);
   assert.ok(probe.treePids.length >= 1);
@@ -282,7 +284,7 @@ test("B1.2 单实例锁：同一 --user-data-dir 的第二实例快速退出且�
   delete env.ELECTRON_RUN_AS_NODE;
 
   function launchRaw(userDataDir) {
-    const { command, args } = desktopLaunch(userDataDir);
+    const { command, args } = desktopCommand(userDataDir);
     const child = spawn(command, args, {
       cwd: root,
       env,
@@ -318,7 +320,7 @@ test("B1.2 单实例锁：同一 --user-data-dir 的第二实例快速退出且�
   let primary = null;
   let other = null;
   try {
-    primary = await launchDesktopSession({ userDataDir: dirA });
+    primary = await launchDesktop({ userDataDir: dirA });
     await until(() => primary.page.locator("nav.side").count().then((c) => c > 0), "primary shell");
     const sqliteA = path.join(dirA, "workbench.sqlite");
     await until(() => existsSync(sqliteA), "primary sqlite");
@@ -333,7 +335,7 @@ test("B1.2 单实例锁：同一 --user-data-dir 的第二实例快速退出且�
     assert.equal(exit.code, 0, "second instance must exit with code 0: " + JSON.stringify(exit));
     assert.ok(elapsed < 8000, "second instance exit took too long: " + elapsed + "ms");
 
-    assert.equal(primary.app.process().exitCode, null, "primary instance must stay alive");
+    assert.equal(primary.exited(), false, "primary instance must stay alive");
     const pagesStatus = await primary.page.evaluate(async () => (await fetch("/api/pages")).status);
     assert.equal(pagesStatus, 200, "primary window must stay responsive");
     const db = new DatabaseSync(sqliteA, { readOnly: true });
@@ -350,10 +352,10 @@ test("B1.2 单实例锁：同一 --user-data-dir 的第二实例快速退出且�
     assert.ok(thirdExit !== null && thirdExit.code === 0, "third same-dir instance must exit 0: " + JSON.stringify(thirdExit));
 
     // 不同 userData 可并行
-    other = await launchDesktopSession({ userDataDir: dirB });
+    other = await launchDesktop({ userDataDir: dirB });
     await until(() => other.page.locator("nav.side").count().then((c) => c > 0), "other shell");
-    assert.equal(other.app.process().exitCode, null, "different --user-data-dir instance must stay alive");
-    assert.equal(primary.app.process().exitCode, null, "primary must stay alive alongside other dir");
+    assert.equal(other.exited(), false, "different --user-data-dir instance must stay alive");
+    assert.equal(primary.exited(), false, "primary must stay alive alongside other dir");
     assert.equal(await other.page.evaluate(async () => (await fetch("/api/pages")).status), 200);
     assert.equal(await primary.page.evaluate(async () => (await fetch("/api/pages")).status), 200);
     assert.equal(existsSync(path.join(dirB, "workbench.sqlite")), true);
@@ -367,11 +369,11 @@ test("B1.2 单实例锁：同一 --user-data-dir 的第二实例快速退出且�
   }
 });
 
-test("04 无响应可继续等待，渲染进程崩溃可重载；关闭中重复启动只排一次重启并释放写锁", async () => {
+test("04 无响应可继续等待，渲染进程崩溃可重载；关闭中重复启动只排一次重启并释放写锁", { skip: ELECTRON_ONLY }, async () => {
   const userDataDir = await mkdtemp(path.join(os.tmpdir(), "workbench-health-"));
   let session;
   try {
-    session = await launchDesktopSession({ userDataDir });
+    session = await launchDesktop({ userDataDir });
     await session.page.locator("nav.side").waitFor();
     const { app } = session;
     const first = await app.evaluate(async ({ BrowserWindow, dialog }) => {
@@ -404,7 +406,7 @@ test("04 无响应可继续等待，渲染进程崩溃可重载；关闭中重�
     assert.equal(session.stdoutLines.filter(l => l.includes("WO04_RELAUNCH")).length, 1);
     assert.equal(existsSync(path.join(userDataDir, ".workbench.lock")), false);
     assert.match(log(), /"phase":"restart","status":"scheduled"/);
-    session = await launchDesktopSession({ userDataDir });
+    session = await launchDesktop({ userDataDir });
     await session.page.locator("nav.side").waitFor();
   } finally {
     await session?.close();
