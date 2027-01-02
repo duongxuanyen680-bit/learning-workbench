@@ -8,7 +8,7 @@ import { createPythonAuditWrapper } from "../../scripts/test-helpers.mjs";
 
 export const KAOYAN_REPO = resolveKaoyanRepo();
 export const DASHBOARD_SCRIPTS = path.join(KAOYAN_REPO, "skills", "kaoyan-dashboard", "scripts");
-export const BRIDGE_PY = path.resolve(import.meta.dirname, "../../apps/desktop/src/kaoyan-bridge.py");
+export const BRIDGE_PY = path.resolve(import.meta.dirname, "../../rust/desktop/python/kaoyan-bridge.py");
 export const PYTHON_BIN = resolvePythonBin();
 export const PY_ENV = { PYTHONDONTWRITEBYTECODE: "1", PYTHONUTF8: "1" };
 

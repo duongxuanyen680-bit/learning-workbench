@@ -53,5 +53,5 @@ const notices = await Promise.all([...modules.keys()].sort().map(async (name) =>
   name + "\n" + await readFile(path.join(modules.get(name), "LICENSE"), "utf8")));
 await writeFile(path.join(distDir, "MCP-LICENSES.txt"), notices.join("\n\n"));
 
-await copyFile(path.join(desktopRoot, "src", "kaoyan-bridge.py"), path.join(distDir, "kaoyan-bridge.py"));
-await copyFile(path.join(desktopRoot, "src", "kaoyan_verify.py"), path.join(distDir, "kaoyan_verify.py"));
+const pythonDir = path.resolve(desktopRoot, "../../rust/desktop/python");
+for (const name of ["kaoyan-bridge.py", "kaoyan_verify.py"]) await copyFile(path.join(pythonDir, name), path.join(distDir, name));

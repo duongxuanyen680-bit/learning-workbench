@@ -31,7 +31,7 @@ pub fn under(base: &Path, relative: &str) -> PathBuf {
 }
 
 pub fn bridge_script() -> PathBuf {
-    root().join("apps/desktop/src/kaoyan-bridge.py")
+    root().join("rust/desktop/python/kaoyan-bridge.py")
 }
 
 /// 当前环境加上固定的测试时钟和 `extra`。

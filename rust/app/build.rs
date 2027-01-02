@@ -14,7 +14,7 @@ const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?
 </assembly>"#;
 
 fn main() -> std::io::Result<()> {
-    const ICON: &str = "../../apps/desktop/assets/icon.ico";
+    const ICON: &str = "icon.ico";
     println!("cargo:rerun-if-changed={ICON}");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return Ok(());

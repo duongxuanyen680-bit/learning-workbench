@@ -39,7 +39,7 @@ interface KaoyanBridgeRequestOptions {
 interface KaoyanBridgeOptions {
   /** Python 可执行文件，默认走 resolvePythonLaunch。测试可用不存在的路径模拟未安装。 */
   pythonBin?: string;
-  /** 桥接脚本路径，默认与本模块同目录的 kaoyan-bridge.py（构建后位于 dist/）。 */
+  /** 桥接脚本路径，默认是构建时拷到 dist/ 里的 kaoyan-bridge.py。 */
   scriptPath?: string;
   timeoutMs?: number;
 }

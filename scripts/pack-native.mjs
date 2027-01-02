@@ -65,7 +65,7 @@ async function main() {
   await stageWeb(path.join(resources, "web"));
   await cp(MIGRATIONS_DIR, path.join(resources, "migrations"), { recursive: true });
   for (const name of ["kaoyan-bridge.py", "kaoyan_verify.py"]) {
-    await cp(path.join(root, "apps", "desktop", "src", name), path.join(resources, name));
+    await cp(path.join(RUST_DIR, "desktop", "python", name), path.join(resources, name));
   }
   const notices = thirdPartyNotices(/^host: (\S+)$/m.exec(output("rustc", ["-vV"]))[1]);
   if (notices.missing.length) throw new Error(`这些包没有许可原文，请补到 rust/licenses：${notices.missing.join("、")}`);
