@@ -172,7 +172,8 @@ export function useDatabaseSheet(databaseId: string): SheetState {
       }
     } while (toEnd && !failed && cursor !== null && latest.current.length + added.length < CLIENT_ROW_CAP);
     const known = new Set(latest.current.map((row) => row.id));
-    const fresh = added.filter((row) => !known.has(row.id));
+    // 读的时候别处改了排序，同一行可能在两批里都出现。
+    const fresh = added.filter((row) => !known.has(row.id) && known.add(row.id));
     // 读到一半断了就先显示读到的，行数一变会从断处再读一次。一行都没多出来才算读不下去。
     if (failed && fresh.length === 0) {
       from.loading = false;

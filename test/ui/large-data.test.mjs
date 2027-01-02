@@ -62,6 +62,26 @@ test("看板后面的行一直读不到时，显示已经读到的行并提示�
   }
 });
 
+test("看板读到一半时别处改了排序，同一行出现在两批里也只显示一次", async () => {
+  const created = await longBoard("两批重复");
+  const page = await browser.newPage();
+  try {
+    let moved = null;
+    await page.route(/\/api\/databases\/[^/]+\/rows\?.*cursor=/, async (route) => {
+      const response = await route.fetch();
+      const body = await response.json();
+      if (moved) body.rows.unshift(moved);
+      moved = body.rows[0];
+      await route.fulfill({ response, json: body });
+    });
+    await openDatabasePage(page, created.id);
+    await page.getByRole("region", { name: "待办" }).getByText("120", { exact: true }).waitFor();
+    assert.equal(await page.getByText("行50", { exact: true }).count(), 1);
+  } finally {
+    await page.close();
+  }
+});
+
 test("页面很多时，方向键能走到屏幕外的行，行菜单完整显示并能用", async () => {
   const pages = [];
   for (let index = 0; index < 60; index += 1) {
