@@ -589,9 +589,9 @@ fn attach(builder: WebViewBuilder, window: &Window) -> Result<WebView, Box<dyn s
 /// 页面要求打开新窗口。只有一个窗口，工作台自己的链接就在这里打开，外部链接交给系统浏览器。
 fn open_window(host: &dyn Host, ui: &Ui, page: PageId, url: &str) {
     if let Some(rest) = in_workbench(url, ORIGIN).or_else(|| in_workbench(url, SHARED_ORIGIN)) {
-        // 由网页自己跳转，地址相同时也不会重新载入。
+        // 由网页自己跳转，地址相同时也不会重新载入。写 `location.hash` 的话，地址相同时什么也不发生，页面没法重新定位。
         if let Some(hash) = rest.find('#').and_then(|at| rest.get(at..)) {
-            let script = format!("window.location.hash = {}; undefined", to_json(hash));
+            let script = format!("window.location.href = {}; undefined", to_json(hash));
             ui.run(move |shell, _| {
                 if let Some(open) = shell.find(page) {
                     let _ = open.view.evaluate_script(&script);
