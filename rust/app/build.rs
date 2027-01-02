@@ -19,5 +19,10 @@ fn main() -> std::io::Result<()> {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return Ok(());
     }
-    winresource::WindowsResource::new().set_icon(ICON).set("ProductName", "学习工作台").set_manifest(MANIFEST).compile()
+    winresource::WindowsResource::new()
+        .set_icon(ICON)
+        .set("ProductName", "学习工作台")
+        .set("FileDescription", "学习工作台")
+        .set_manifest(MANIFEST)
+        .compile()
 }
