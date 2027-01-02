@@ -25,6 +25,14 @@ jobs:
       - name: Build the native program
         working-directory: workbench/rust
         run: cargo build --locked -p workbench-app -p workbench-desktop --bins
+      - name: Save latency of both versions
+        shell: bash
+        working-directory: workbench
+        run: |
+          npm run build -w @workbench/desktop
+          WORKBENCH_DESKTOP=native node test/latency-trial.mjs || true
+          node test/latency-trial.mjs || true
+          WORKBENCH_DESKTOP=native node test/latency-trial.mjs || true
       - name: Desktop flows
         shell: bash
         working-directory: workbench
