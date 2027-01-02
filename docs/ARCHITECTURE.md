@@ -42,6 +42,8 @@
 | `settings` | 设置、备份面板、恢复窗口 | 前三个、subjects、kaoyan |
 | `shell` | 窗口外框、边栏、搜索、地址解析 | 前三个、pages、files |
 
+首页用不到的页面在 `App.tsx` 里用 `ui/deferred` 引入，打开时才读代码。加新页面照此办理。
+
 样式和界面放在同一个目录。`main.tsx` 里的导入顺序就是层叠顺序。改界面前先读 [DESIGN.md](../DESIGN.md)。
 
 ## 桌面主进程

@@ -16,6 +16,12 @@
   color: var(--muted);
 }
 
+/* 看不见的行不排版也不绘制，几百页的边栏打开更快。行外要画东西时例外：菜单、提起的影子、焦点框。 */
+.tree-row:not(.menu-open, .is-lifted, :focus-within) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 32px;
+}
+
 .tree-branch { position: relative; }
 
 .tree-row.is-lifted {

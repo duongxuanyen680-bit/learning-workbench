@@ -1,11 +1,7 @@
 import { APP_NAME } from "@workbench/domain";
 import type { StartupState } from "@workbench/desktop-contract";
 import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
-import { FilesPage } from "./files/files";
-import { HtmlStandPage } from "./files/html-stand";
 import { useKaoyanData, type KaoyanData } from "./kaoyan/kaoyan-data";
-import { KaoyanSkillsPage, KaoyanTodayPage, KaoyanTrendsPage, KaoyanWeaknessPage } from "./kaoyan/kaoyan-views";
-import { LibraryPage } from "./library/library";
 import { PageProvider } from "./pages/page-store";
 import { TrashView } from "./pages/trash";
 import { desktopBridge } from "./platform/desktop";
@@ -28,7 +24,18 @@ import { ReviewRows, SubjectLibrary } from "./subjects/subjects";
 import { SchemeContext, useAppearance } from "./ui/appearance";
 import { ErrorBoundary } from "./ui/error-boundary";
 import { Icon } from "./ui/icon";
+import { deferred } from "./ui/deferred";
 import { useNarrow } from "./ui/narrow";
+
+// 首页用不到的页面单独成文件，打开时才读。
+const kaoyanViews = () => import("./kaoyan/kaoyan-views");
+const KaoyanTodayRoute = deferred(async () => (await kaoyanViews()).KaoyanTodayPage);
+const KaoyanTrendsRoute = deferred(async () => (await kaoyanViews()).KaoyanTrendsPage);
+const KaoyanWeaknessRoute = deferred(async () => (await kaoyanViews()).KaoyanWeaknessPage);
+const KaoyanSkillsRoute = deferred(async () => (await kaoyanViews()).KaoyanSkillsPage);
+const LibraryRoute = deferred(async () => (await import("./library/library")).LibraryPage);
+const FilesRoute = deferred(async () => (await import("./files/files")).FilesPage);
+const HtmlStandRoute = deferred(async () => (await import("./files/html-stand")).HtmlStandPage);
 
 function FaultPage(): ReactNode {
   throw new Error("shell fault");
@@ -77,27 +84,27 @@ function PageView({
     return <HomeBoard label={page.label} />;
   }
   if (page.kind === "library") {
-    return <LibraryPage hash={hash} />;
+    return <LibraryRoute hash={hash} />;
   }
   if (page.kind === "trash") {
     return <TrashView />;
   }
   if (page.kind === "files") {
-    return <FilesPage hash={hash} />;
+    return <FilesRoute hash={hash} />;
   }
   if (page.kind === "html") {
-    return desktopBridge() ? <HtmlStandPage /> : <MissingPage />;
+    return desktopBridge() ? <HtmlStandRoute /> : <MissingPage />;
   }
   if (page.kind === "empty") {
     if (desktopBridge()) {
-      if (page.id === "today") return <KaoyanTodayPage data={data} />;
-      if (page.id === "trend") return <KaoyanTrendsPage data={data} />;
-      if (page.id === "weak") return <KaoyanWeaknessPage data={data} hash={hash} />;
+      if (page.id === "today") return <KaoyanTodayRoute data={data} />;
+      if (page.id === "trend") return <KaoyanTrendsRoute data={data} />;
+      if (page.id === "weak") return <KaoyanWeaknessRoute data={data} hash={hash} />;
     }
     return <EmptyView page={page} />;
   }
   if (page.kind === "skills") {
-    return desktopBridge() ? <KaoyanSkillsPage data={data} hash={hash} /> : <MissingPage />;
+    return desktopBridge() ? <KaoyanSkillsRoute data={data} hash={hash} /> : <MissingPage />;
   }
   if (page.kind === "subjects") {
     return <SubjectLibrary />;
@@ -210,6 +217,11 @@ function WorkbenchShell({ hash, onScheme }: { hash: string; onScheme: () => void
   const navHidden = narrow ? !drawer.open : sidebar.hidden;
   const largeTitle = useLargeTitle(hash);
   usePageMotion(viewRef, hash);
+  useEffect(() => {
+    // 笔记页带着整个编辑器。首屏画完再备好，第一次点开笔记不用等。
+    const timer = window.setTimeout(LibraryRoute.prepare, 500);
+    return () => window.clearTimeout(timer);
+  }, []);
   useEffect(() => {
     document.title = title ? `${title} ${APP_NAME}` : APP_NAME;
   }, [title]);
