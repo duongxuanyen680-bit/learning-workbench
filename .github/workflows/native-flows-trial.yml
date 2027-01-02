@@ -1,0 +1,39 @@
+# 只在 test/native-flows 分支上试跑，开 PR 前删除。
+name: native-flows-trial
+on:
+  push:
+    branches: [test/native-flows]
+permissions:
+  contents: read
+concurrency:
+  group: native-flows-trial
+  cancel-in-progress: true
+jobs:
+  flows:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: workbench
+      - uses: ./workbench/.github/actions/setup
+        with:
+          rust: "true"
+      - name: Build web
+        working-directory: workbench
+        run: npm run build -w @workbench/web
+      - name: Build the native program
+        working-directory: workbench/rust
+        run: cargo build --locked -p workbench-app -p workbench-desktop --bins
+      - name: Desktop flows
+        shell: bash
+        working-directory: workbench
+        env:
+          WORKBENCH_DESKTOP: native
+        run: |
+          status=0
+          for file in ${FLOWS:-test/desktop/*.test.mjs}; do
+            echo "=== $file"
+            timeout 900 node --test --test-reporter=spec "$file" || { status=1; echo "=== FAILED $file"; }
+          done
+          exit $status
