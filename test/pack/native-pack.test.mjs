@@ -12,7 +12,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { collectProcessTree, queryListeningPortsForPids, resolvePythonBin, stopProcessTree } from "../../scripts/desktop-session.mjs";
 import {
-  BUILD_INFO, CHECKSUMS, checksumsOf, GUIDE, listFiles, NATIVE_DIR, NATIVE_ZIP, NOTICES, packIsCurrent, readBuildInfo, sha256File,
+  BUILD_INFO, CHECKSUMS, checksumsOf, GUIDE, listFiles, NATIVE_DIR, NATIVE_ZIP, WIN_ZIP, NOTICES, packIsCurrent, readBuildInfo, sha256File,
 } from "../../scripts/pack-info.mjs";
 import { MIGRATIONS_DIR, root } from "../../scripts/repo.mjs";
 import { realTmpdir } from "../../scripts/test-helpers.mjs";
@@ -71,7 +71,8 @@ test("原生包：布局、校验清单和随包文件", { skip }, () => {
   assert.equal(info.databaseMigration, migrations.at(-1));
   assert.ok(!("electron" in info));
 
-  assert.deepEqual(readFileSync(path.join(NATIVE_DIR, GUIDE)), readFileSync(path.join(root, "docs", "TRIAL-GUIDE.md")));
+  const guide = readFileSync(path.join(root, "docs", "TRIAL-GUIDE.md"), "utf8").replaceAll(path.basename(WIN_ZIP), path.basename(NATIVE_ZIP));
+  assert.equal(readFileSync(path.join(NATIVE_DIR, GUIDE), "utf8"), guide, "说明里的压缩包名应是这个版本的");
 
   const notices = readFileSync(path.join(NATIVE_DIR, NOTICES), "utf8");
   for (const name of ["Rust 标准库", "- wry ", "- serde ", "- react ", "- pdfjs-dist ", "Apache License"]) {

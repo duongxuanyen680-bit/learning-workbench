@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { chromium } from "playwright";
-import { collectProcessTree, stopProcessTree } from "../../scripts/desktop-session.mjs";
+import { collectProcessTree, listProcesses, stopProcessTree } from "../../scripts/desktop-session.mjs";
 import { root } from "../../scripts/repo.mjs";
 import { realTmpdir } from "../../scripts/test-helpers.mjs";
 import { until } from "./wait.mjs";
@@ -27,14 +27,9 @@ function keepPolicy() {
   };
 }
 
-const alive = (pid) => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-};
+/** 还在用这个数据目录的浏览器进程。按目录找，不按进程号，进程号会被系统重新分配。 */
+const browsersOf = (userDataDir) =>
+  listProcesses(path.join(path.basename(path.dirname(userDataDir)), path.basename(userDataDir), "webview")).filter((item) => /msedgewebview2/i.test(item.line));
 
 export async function launchNative({ userDataDir: given, env = {} } = {}) {
   if (process.platform !== "win32") throw new Error("Rust 版的窗口流程只能在 Windows 上测");
@@ -74,8 +69,6 @@ export async function launchNative({ userDataDir: given, env = {} } = {}) {
     dropPolicy();
     throw error;
   }
-  // 浏览器进程比程序晚退出，期间还占着数据目录里的文件。
-  const family = collectProcessTree(child.pid);
 
   const context = page.context();
   const write = (name, text) => writeFile(path.join(desk, name), text);
@@ -112,7 +105,10 @@ export async function launchNative({ userDataDir: given, env = {} } = {}) {
             throw new Error(`${error.message}；现有窗口 ${JSON.stringify(windows(child.pid))}`, { cause: error });
           });
         }
-        await until(() => !family.some(alive), "程序退出后浏览器进程还在", 15_000);
+        // 浏览器进程比程序晚退出，期间还占着数据目录里的文件。
+        await until(() => browsersOf(userDataDir).length === 0, "程序退出后浏览器进程还在", 15_000).catch((error) => {
+          throw new Error(`${error.message}：${JSON.stringify(browsersOf(userDataDir))}`, { cause: error });
+        });
       } finally {
         await kill();
         dropPolicy();
