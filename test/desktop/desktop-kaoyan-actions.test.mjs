@@ -3,8 +3,8 @@ import { copyFile, mkdir, mkdtemp } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { launchDesktopSession } from "../../scripts/desktop-session.mjs";
-import { call, cleanUp, HTML_FIXTURES, trackProcesses, waitForShell } from "../helpers/desktop-suite.mjs";
+import { launchDesktop, ORIGIN } from "../helpers/desktop.mjs";
+import { call, cleanUp, findLocalHtmlFrame, HTML_FIXTURES, trackProcesses, waitForShell } from "../helpers/desktop-suite.mjs";
 import { until } from "../helpers/wait.mjs";
 import {
   ACTIONS, bindKaoyan, boundBody, copySkills, findPycache, KAOYAN_REPO, mathManifest, prepareUserData, seedKaoyanWorkspace, verifyFixture,
@@ -32,7 +32,7 @@ test("桌面端舱 2 写回：主框七条 actions 可达、未配置 400 UNCONF
   const sessions = [];
   const repoBefore = await treeSha256(KAOYAN_REPO);
   const processes = trackProcesses();
-  const { ownBridges, ownElectron } = processes;
+  const { ownBridges, ownPrograms } = processes;
   try {
     BODIES["math-manifest"] = { manifest: mathManifest("m3|第3题") };
     const fixture = await seedKaoyanWorkspace(path.join(tmp, "ws"));
@@ -42,7 +42,7 @@ test("桌面端舱 2 写回：主框七条 actions 可达、未配置 400 UNCONF
     // 1. 未配置：七条 actions 在合法 Origin 下到达处理器并返回 400 UNCONFIGURED
     const userU = path.join(tmp, "user-unconfigured");
     await prepareUserData(userU);
-    let session = await launchDesktopSession({ userDataDir: userU });
+    let session = await launchDesktop({ userDataDir: userU });
     sessions.push(session);
     await waitForShell(session.page);
     for (const action of ACTIONS) {
@@ -57,9 +57,9 @@ test("桌面端舱 2 写回：主框七条 actions 可达、未配置 400 UNCONF
     const userA = path.join(tmp, "user-a");
     await prepareUserData(userA);
     await bindKaoyan(userA, { profilePath: fixture.profilePath, skillsRoot });
-    session = await launchDesktopSession({ userDataDir: userA });
+    session = await launchDesktop({ userDataDir: userA });
     sessions.push(session);
-    const { app, page } = session;
+    const { page } = session;
     await waitForShell(page);
     assert.equal((await call(page, "/api/kaoyan/status")).body.state, "ready");
 
@@ -89,9 +89,7 @@ test("桌面端舱 2 写回：主框七条 actions 可达、未配置 400 UNCONF
     await copyFile(path.join(HTML_FIXTURES, "stamp.js"), path.join(standDir, "stamp.js"));
     await page.locator('nav a[href="#/html"]').click();
     await page.getByRole("heading", { level: 1, name: "展台", exact: true }).waitFor({ timeout: 15000 });
-    await app.evaluate(({ dialog }, stub) => {
-      dialog.showOpenDialog = async () => stub;
-    }, { canceled: false, filePaths: [standFile] });
+    await session.picks(standFile);
     await page.getByRole("button", { name: "登记文件", exact: true }).click();
     const item = page.locator("[data-html-entry-list] li").filter({ hasText: "dashboard" });
     await item.waitFor({ timeout: 15000 });
@@ -99,14 +97,14 @@ test("桌面端舱 2 写回：主框七条 actions 可达、未配置 400 UNCONF
     assert.ok(entryId);
     let frame = null;
     await until(async () => {
-      frame = page.frames().find((f) => f.url().startsWith("local-html://" + entryId + "/")) ?? null;
+      frame = findLocalHtmlFrame(page, entryId);
       return frame !== null;
     }, "local-html iframe 未加载");
-    const probe = await frame.evaluate(async (bodies) => {
+    const probe = await frame.evaluate(async ({ bodies, origin }) => {
       const out = {};
       for (const [action, body] of Object.entries(bodies)) {
         try {
-          const res = await fetch("workbench://app/api/kaoyan/actions/" + action, {
+          const res = await fetch(origin + "/api/kaoyan/actions/" + action, {
             method: "POST",
             headers: { "content-type": "application/json" },
             body: JSON.stringify(body),
@@ -117,7 +115,7 @@ test("桌面端舱 2 写回：主框七条 actions 可达、未配置 400 UNCONF
         }
       }
       return out;
-    }, BODIES);
+    }, { bodies: BODIES, origin: ORIGIN });
     for (const action of ACTIONS) {
       assert.ok(probe[action].status === 403 || probe[action].status === "FETCH_THREW", action + " 从 local-html 应为 403 或 FETCH_THREW，实际 " + JSON.stringify(probe[action]));
       assert.equal(probe[action].text.includes("input_hash"), false);
@@ -131,7 +129,7 @@ test("桌面端舱 2 写回：主框七条 actions 可达、未配置 400 UNCONF
 
     await session.close();
     await until(async () => ownBridges().length === 0, "退出后仍有桥接进程");
-    await until(async () => ownElectron().length === 0, "退出后仍有 Electron 进程");
+    await until(async () => ownPrograms().length === 0, "退出后仍有桌面进程");
     assert.deepEqual(await findPycache(skillsRoot), [], "副本 skillsRoot 新增了 __pycache__");
     assert.deepEqual(await treeSha256(KAOYAN_REPO), repoBefore, "kaoyan-skills 发生变化");
   } finally {

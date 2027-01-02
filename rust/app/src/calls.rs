@@ -1,6 +1,7 @@
 //! 页面能调用的全部桌面能力。这里只管选择框、参数校验和窗口，工作区怎么更换由 `Workspace` 决定。
 
 use crate::app::App;
+use crate::rehearsal;
 use crate::shell::{Host, Zoom};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -129,7 +130,7 @@ impl App {
 
     fn desktop_call(&self, page: PageId, call: Call, args: &[Value]) -> Answer {
         let first = args.first();
-        let dialog = || self.parts.ui.file_dialog(page);
+        let dialog = || self.parts.ui.picker(page);
         match call {
             Call::QuickSetup => {
                 self.require_main(page)?;
@@ -174,7 +175,7 @@ impl App {
                 std::fs::create_dir_all(&self.user_data).map_err(message)?;
                 let log = self.parts.diagnostics.log_path();
                 // 打不开文件管理器时，页面上仍有日志位置。
-                let _ = opener::reveal(if log.exists() { &log } else { &self.user_data });
+                let _ = rehearsal::reveal(if log.exists() { &log } else { &self.user_data });
                 fields([("ok", true.into()), ("logPath", text(&log))])
             }
 
@@ -183,7 +184,7 @@ impl App {
             Call::PickBackupDir => self.pick_folder(page, "选择备份位置").map_or_else(cancelled, |dir| json(&self.backups.set_root(&dir))),
             Call::OpenBackupDir => {
                 let root = self.backups.root();
-                if root.is_dir() && opener::open(&root).is_ok() {
+                if root.is_dir() && rehearsal::open(&root).is_ok() {
                     json(&ActionResult::Done)
                 } else {
                     rejected("备份位置还不存在或暂时无法打开")
@@ -228,7 +229,7 @@ impl App {
             Call::ConfirmDefaultDataDir => self.queued(|| json(&self.switch_to(page, &self.user_data, false)?)),
             Call::PickDataDir => {
                 let migrate = flag(first, "migrate");
-                let Some(chosen) = dialog().pick_folder() else { return cancelled() };
+                let Some(chosen) = dialog().folder() else { return cancelled() };
                 let Some(valid) = validate_data_dir(&chosen.to_string_lossy()) else {
                     return rejected("所选位置不是可用的目录");
                 };
@@ -236,25 +237,23 @@ impl App {
                 moved.map_or_else(|message| rejected(&message), switched)
             }
 
-            Call::PickHtmlFile => picked(dialog().add_filter("HTML 文件", &["html", "htm"]).pick_file()),
-            Call::PickHtmlAssetFiles => dialog().pick_files().map_or_else(cancelled, |paths| {
+            Call::PickHtmlFile => picked(dialog().filter("HTML 文件", &["html", "htm"]).file()),
+            Call::PickHtmlAssetFiles => dialog().files().map_or_else(cancelled, |paths| {
                 fields([("status", "picked".into()), ("paths", Value::Array(paths.iter().map(|path| text(path)).collect()))])
             }),
-            Call::PickHtmlDirectory | Call::PickKaoyanSkillsRoot => picked(dialog().pick_folder()),
+            Call::PickHtmlDirectory | Call::PickKaoyanSkillsRoot => picked(dialog().folder()),
             Call::RevealHtmlEntry => match first.and_then(Value::as_str).and_then(|id| self.parts.html.get(id)) {
                 Some(entry) => {
                     // 文件已经不在时，页面自己会显示失效。
-                    let _ = opener::reveal(&entry.path);
+                    let _ = rehearsal::reveal(Path::new(&entry.path));
                     fields([("status", "revealed".into()), ("path", entry.path.into())])
                 }
                 None => fields([("status", "not-found".into())]),
             },
 
-            Call::PickKaoyanProfile => picked(dialog().add_filter("profile.json", &["json"]).pick_file()),
-            Call::PickKaoyanPython if cfg!(windows) => {
-                picked(dialog().add_filter("Python", &["exe"]).add_filter("All Files", &["*"]).pick_file())
-            }
-            Call::PickKaoyanPython => picked(dialog().pick_file()),
+            Call::PickKaoyanProfile => picked(dialog().filter("profile.json", &["json"]).file()),
+            Call::PickKaoyanPython if cfg!(windows) => picked(dialog().filter("Python", &["exe"]).filter("All Files", &["*"]).file()),
+            Call::PickKaoyanPython => picked(dialog().file()),
             Call::GetKaoyanConfig => json(&self.parts.kaoyan.config_state()),
             Call::PreviewKaoyanConfig => self.queued(|| self.preview_kaoyan(first.unwrap_or(&Value::Null))),
             // 保存即用户确认：校验通过后写入当前数据目录，并结束旧桥，下次请求按新配置启动。
@@ -287,7 +286,7 @@ impl App {
     }
 
     fn pick_folder(&self, page: PageId, title: &str) -> Option<PathBuf> {
-        self.parts.ui.file_dialog(page).set_title(title).pick_folder().filter(|_| !self.quitting())
+        self.parts.ui.picker(page).title(title).folder().filter(|_| !self.quitting())
     }
 
     fn open_instead(&self, dir: &Path, existing: bool) -> Answer {
@@ -302,7 +301,7 @@ impl App {
         if !self.workspace.in_recovery() {
             return rejected("当前不在恢复模式");
         }
-        let Some(chosen) = self.parts.ui.file_dialog(page).pick_folder().filter(|_| !self.quitting()) else { return cancelled() };
+        let Some(chosen) = self.parts.ui.picker(page).folder().filter(|_| !self.quitting()) else { return cancelled() };
         match validate_data_dir(&chosen.to_string_lossy()) {
             Some(valid) => self.open_instead(&valid, !create),
             None => rejected("所选位置不是可用的目录"),

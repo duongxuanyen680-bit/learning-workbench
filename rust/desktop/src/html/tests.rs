@@ -427,6 +427,9 @@ fn a_stand_page_cannot_leave_what_was_registered() {
     for path in ["/stamp.js", "/assets/helper.js", "/data.json", "/caption.vtt"] {
         assert_eq!(status(&first, path), 200, "{path}");
     }
+    let captions = serve(&request("GET", &format!("local-html://{first}/caption.vtt"), None, b""), |id| registry.get(id), &blocked);
+    let kind = &captions.headers.iter().find(|(name, _)| *name == "content-type").unwrap().1;
+    assert!(kind.starts_with("text/vtt"), "字幕类型不对时播放器不加载：{kind}");
     assert_eq!(status(&first, "/sibling.pdf"), 403);
     let ranged = |range| {
         let response = serve(&request("GET", &format!("local-html://{first}/clip.mp4"), Some(range), b""), |id| registry.get(id), &blocked);

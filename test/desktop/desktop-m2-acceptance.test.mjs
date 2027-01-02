@@ -3,10 +3,10 @@ import { existsSync, readFileSync } from "node:fs";
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { test } from "node:test";
-import { launchDesktopSession } from "../../scripts/desktop-session.mjs";
+import { launchDesktop, NATIVE } from "../helpers/desktop.mjs";
 import { TEXT_WORD, textPdf } from "../../scripts/pdf-text-fixture.mjs";
 import { createTestArtifactsDir, realTmpdir, shouldKeepTestArtifacts } from "../../scripts/test-helpers.mjs";
-import { call, cleanUp, createNoteInUi, findLocalHtmlFrame, gotoHash, HTML_FIXTURES, overflow, stubOpenDialog, trackProcesses, waitForShell } from "../helpers/desktop-suite.mjs";
+import { call, cleanUp, createNoteInUi, findLocalHtmlFrame, gotoHash, HTML_FIXTURES, overflow, trackProcesses, waitForShell } from "../helpers/desktop-suite.mjs";
 import { treeSha256 } from "../helpers/files.mjs";
 import { auditedPythonEnv, bindKaoyan, cliInspect, KAOYAN_REPO, pidAlive, prepareUserData, seedWithoutPolitics, SUBJECTS } from "../helpers/kaoyan.mjs";
 import { canvasHasInk } from "../helpers/ui-suite.mjs";
@@ -67,7 +67,7 @@ test("M2 硬验收 1+2+5：舱 2 与 CLI 逐项一致、全树 SHA-256 零变化
     await prepareUserData(userA, dataA);
     await bindKaoyan(dataA, fixture);
 
-    const session = await launchDesktopSession({ userDataDir: userA, env: auditEnv });
+    const session = await launchDesktop({ userDataDir: userA, env: auditEnv });
     sessions.push(session);
     const { page } = session;
     await waitForShell(page);
@@ -221,7 +221,7 @@ test("M2 硬验收 1+2+5：舱 2 与 CLI 逐项一致、全树 SHA-256 零变化
     const dataC = path.join(tmp, "data-control");
     await prepareUserData(userC, dataC);
     await bindKaoyan(dataC, { profilePath: allEnabled });
-    const control = await launchDesktopSession({ userDataDir: userC, env: auditEnv });
+    const control = await launchDesktop({ userDataDir: userC, env: auditEnv });
     sessions.push(control);
     await waitForShell(control.page);
     assert.equal((await call(control.page, "/api/kaoyan/status")).body.state, "ready");
@@ -250,21 +250,27 @@ test("M2 硬验收 3：拦截全部外部 http(s) 请求后，数学公式、PDF
     await copyFile(path.join(HTML_FIXTURES, "dashboard.html"), cockpitFile);
     await copyFile(path.join(HTML_FIXTURES, "stamp.js"), path.join(cockpitDir, "stamp.js"));
 
-    const session = await launchDesktopSession({ userDataDir: userA });
+    const session = await launchDesktop({ userDataDir: userA });
     sessions.push(session);
-    const { app, page } = session;
+    const { page } = session;
     await waitForShell(page);
 
-    // 主进程侧记录所有发往网络栈的请求；渲染进程侧拦截并中止所有 http(s) 请求
-    await app.evaluate(({ session: electronSession }) => {
-      globalThis.__m2Requests = [];
-      electronSession.defaultSession.webRequest.onBeforeRequest((details, callback) => {
-        globalThis.__m2Requests.push(details.url);
-        callback({});
+    // Electron 还在主进程侧记录所有发往网络栈的请求。页面侧拦截并中止所有离开本机的 http(s) 请求；
+    // 原生版在 Windows 上的页面和展台都在 .localhost 下，由程序自己应答。
+    if (!NATIVE) {
+      await session.app.evaluate(({ session: electronSession }) => {
+        globalThis.__m2Requests = [];
+        electronSession.defaultSession.webRequest.onBeforeRequest((details, callback) => {
+          globalThis.__m2Requests.push(details.url);
+          callback({});
+        });
       });
-    });
+    }
+    const pageRequests = [];
+    page.on("request", (request) => pageRequests.push(request.url()));
+    const external = (url) => /^https?:$/.test(new URL(url).protocol) && !new URL(url).hostname.endsWith(".localhost");
     const blocked = [];
-    await page.route(/^https?:\/\//, async (route) => {
+    await page.route((url) => external(url.href), async (route) => {
       blocked.push(route.request().url());
       await route.abort("internetdisconnected");
     });
@@ -336,7 +342,7 @@ test("M2 硬验收 3：拦截全部外部 http(s) 请求后，数学公式、PDF
     // HTML 展台：登记并点击打开驾驶舱，相对 stamp.js 生效
     await page.locator('nav a[href="#/html"]').click();
     await page.getByRole("heading", { level: 1, name: "展台", exact: true }).waitFor({ timeout: 15000 });
-    await stubOpenDialog(app, cockpitFile);
+    await session.picks(cockpitFile);
     await page.getByRole("button", { name: "登记文件", exact: true }).click();
     const item = page.locator("[data-html-entry-list] > li").filter({ hasText: "考研驾驶舱" });
     await item.waitFor({ timeout: 15000 });
@@ -350,14 +356,14 @@ test("M2 硬验收 3：拦截全部外部 http(s) 请求后，数学公式、PDF
       return frame !== null && (await frame.locator("#stamp").textContent()) === "STAMP_JS_LOADED";
     }, "离线下驾驶舱相对 stamp.js 未生效");
 
-    const mainRequests = await app.evaluate(() => globalThis.__m2Requests);
-    const mainExternal = mainRequests.filter((url) => /^https?:\/\//.test(url));
+    const mainRequests = NATIVE ? pageRequests : await session.app.evaluate(() => globalThis.__m2Requests);
+    const mainExternal = mainRequests.filter(external);
     const schemes = [...new Set(mainRequests.map((url) => url.split(":")[0]))].sort();
     t.diagnostic("硬验收 3：渲染进程被拦截的外部请求 " + blocked.length + " 个 " + JSON.stringify(blocked) + "；主进程网络栈看到的外部请求 " + mainExternal.length + " 个；主进程请求协议 " + JSON.stringify(schemes) + "，共 " + mainRequests.length + " 个");
     t.diagnostic("硬验收 3：抽屉 .katex " + drawerKatex + " 个，字体 " + katexFont + "；舱 1 .katex " + cabin1Katex + " 个；PDF 命中 " + pdfHit + "，canvas " + JSON.stringify(pdfCanvas));
     assert.deepEqual(blocked, [], "出现外部 http(s) 请求");
     assert.deepEqual(mainExternal, [], "主进程出现外部 http(s) 请求");
-    assert.ok(mainRequests.some((url) => url.startsWith("workbench://")), "主进程应记录到本地 workbench:// 请求，证明记录器有效");
+    assert.ok(mainRequests.some((url) => url.startsWith(NATIVE ? "https://local-html." : "workbench://")), "应记录到本地请求，证明记录器有效");
     assert.ok(drawerKatex >= 2 && cabin1Katex >= 1);
     await session.close();
   } finally {
@@ -386,7 +392,7 @@ test("M2 硬验收 4：保存不阻塞、mirror 2 秒内更新且无 BOM、切�
     await mkdir(dirB, { recursive: true });
     await bindKaoyan(dirA, fixture);
     await bindKaoyan(dirB, fixture);
-    const session = await launchDesktopSession({ userDataDir: userA });
+    const session = await launchDesktop({ userDataDir: userA });
     sessions.push(session);
     let page = session.page;
     await waitForShell(page);
@@ -481,7 +487,7 @@ test("M2 硬验收 4：保存不阻塞、mirror 2 秒内更新且无 BOM、切�
 
     // 切换到目录 B
     const beforeA = await treeSha256(path.join(dirA, "mirror"));
-    await stubOpenDialog(session.app, dirB);
+    await session.picks(dirB);
     await gotoHash(page, "#/settings");
     await page.getByRole("heading", { level: 1, name: "设置", exact: true }).waitFor({ timeout: 15000 });
     const navigated = page.waitForEvent("framenavigated", { predicate: (frame) => frame === page.mainFrame(), timeout: 15000 });

@@ -101,7 +101,7 @@ test("M3 硬验收 1：七类写回只经白名单原生 CLI、写后界面回�
   const tmp = await mkdtemp(path.join(realTmpdir(), "workbench-m3-accept-write-"));
   const sessions = [];
   const processes = trackProcesses();
-  const { ownBridges, ownElectron } = processes;
+  const { ownBridges, ownPrograms } = processes;
   try {
     BODIES["math-manifest"] = { manifest: mathManifest("m3|第3题") };
     const fixture = await seedKaoyanWorkspace(path.join(tmp, "ws"));
@@ -413,7 +413,7 @@ test("M3 硬验收 1：七类写回只经白名单原生 CLI、写后界面回�
     }
 
     await until(async () => ownBridges().length === 0, "退出后仍有桥接进程");
-    await until(async () => ownElectron().length === 0, "退出后仍有 Electron 进程");
+    await until(async () => ownPrograms().length === 0, "退出后仍有桌面进程");
     assert.deepEqual(await findPycache(skillsRoot), [], "副本 skillsRoot 新增了 __pycache__");
     assert.deepEqual(await findPycache(offSkills), [], "停用副本 skillsRoot 新增了 __pycache__");
     assert.deepEqual(await treeSha256(KAOYAN_REPO), repoBaseline, "kaoyan-skills 发生变化");

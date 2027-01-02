@@ -3,6 +3,7 @@
 use crate::bounds::Bounds;
 use crate::links::{AssistantLink, BackupLink, Backups, Parts};
 use crate::paths::{AppPaths, is_test_variable};
+use crate::rehearsal;
 use crate::shell::{EditorLink, Host, Mode, Ui};
 use parking_lot::Mutex;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -268,7 +269,7 @@ impl Host for App {
     fn open_external(&self, url: &str) {
         if std::env::var_os("WORKBENCH_DISABLE_EXTERNAL_OPEN").is_none_or(|value| value != "1") {
             // 没有默认浏览器时没什么可做的。
-            let _ = opener::open(url);
+            let _ = rehearsal::open(url);
         }
     }
 }

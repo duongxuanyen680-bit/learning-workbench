@@ -150,6 +150,15 @@ jobs:
         run: cargo build --locked -p workbench-server
       - name: API tests against the Rust server
         run: npm run test:api:rust
+      - name: Build the native program for the window flows
+        if: runner.os == 'Windows'
+        working-directory: workbench/rust
+        run: cargo build --locked -p workbench-app -p workbench-desktop --bins
+      - name: Window flows against the native program
+        if: runner.os == 'Windows'
+        env:
+          WORKBENCH_DESKTOP: native
+        run: npm run test:desktop
       - name: Package the native program
         run: npm run pack:native
       - name: Native pack and window tests

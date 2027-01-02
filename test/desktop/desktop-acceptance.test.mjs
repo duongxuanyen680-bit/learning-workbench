@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import { copyFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { test } from "node:test";
-import { launchDesktopSession, probeProductListeningPorts } from "../../scripts/desktop-session.mjs";
+import { launchDesktop, ORIGIN, probeListening, standUrl } from "../helpers/desktop.mjs";
 import { TEXT_WORD, textPdf } from "../../scripts/pdf-text-fixture.mjs";
 import { createDirSymlink, realTmpdir, tryCreateFileSymlink } from "../../scripts/test-helpers.mjs";
-import { acceptDefaultDataDir, call, clickChangeAndWaitReload, findLocalHtmlFrame, gotoHash, HTML_FIXTURES, listFiles, openDirectoryControls, recordsIn, shownDataDir, stubOpenDialog, waitForShell } from "../helpers/desktop-suite.mjs";
+import { acceptDefaultDataDir, call, clickChangeAndWaitReload, findLocalHtmlFrame, gotoHash, HTML_FIXTURES, listFiles, openDirectoryControls, recordsIn, shownDataDir, waitForShell } from "../helpers/desktop-suite.mjs";
 import { until } from "../helpers/wait.mjs";
 
 const NOTE_TITLE = "M1 验收笔记";
@@ -48,7 +48,7 @@ async function searchHitsFile(page, word) {
 }
 
 test("硬验收 1：单命令产品启动出现独立窗口，进程树在 ss -ltnp 中零业务监听", async (t) => {
-  const probe = await probeProductListeningPorts();
+  const probe = await probeListening();
   t.diagnostic(`产品启动根 PID: ${probe.rootPid}`);
   t.diagnostic(`被检查的 Electron 进程树 PID: ${probe.treePids.join(", ")}`);
   t.diagnostic(`完整 ss -ltnp 输出:\n${probe.ssOutput.trim()}`);
@@ -61,7 +61,7 @@ test("硬验收 2：桌面窗口新建笔记、公式库切换表格/看板、PD
   const dirB = await mkdtemp(path.join(realTmpdir(), "workbench-accept-b-"));
   const sessions = [];
   const launch = async () => {
-    const session = await launchDesktopSession({ userDataDir: dirA });
+    const session = await launchDesktop({ userDataDir: dirA });
     sessions.push(session);
     await waitForShell(session.page);
     return session;
@@ -70,7 +70,7 @@ test("硬验收 2：桌面窗口新建笔记、公式库切换表格/看板、PD
     let session = await launch();
     await acceptDefaultDataDir(session.page);
     let page = session.page;
-    assert.equal(await page.evaluate(() => window.location.origin), "workbench://app");
+    assert.equal(await page.evaluate(() => window.location.origin), ORIGIN);
 
     // 1. 界面新建笔记：标题与正文
     await page.locator('nav a[href="#/library"]').click();
@@ -162,7 +162,7 @@ test("硬验收 2：桌面窗口新建笔记、公式库切换表格/看板、PD
     await until(() => searchHitsFile(page, TEXT_WORD), `搜索命中 PDF 正文「${TEXT_WORD}」`, 30000);
 
     // 4. 切到目录 B：B 为空
-    await stubOpenDialog(session.app, dirB);
+    await session.picks(dirB);
     await openDirectoryControls(page);
     await clickChangeAndWaitReload(page, "更换目录");
     assert.equal(await shownDataDir(page), dirB);
@@ -177,7 +177,7 @@ test("硬验收 2：桌面窗口新建笔记、公式库切换表格/看板、PD
     assert.deepEqual(await listFiles(page), []);
 
     // 6. 切回目录 A，再退出重启
-    await stubOpenDialog(session.app, dirA);
+    await session.picks(dirA);
     await openDirectoryControls(page);
     await clickChangeAndWaitReload(page, "更换目录");
     assert.equal(await shownDataDir(page), dirA);
@@ -248,15 +248,15 @@ test("硬验收 3+4：点击打开三份本地 HTML 且相对资源生效，展�
     await copyFile(path.join(HTML_FIXTURES, "notes", "conclusion.html"), path.join(conclusionsDir, "notes", "二级结论.html"));
     await copyFile(path.join(HTML_FIXTURES, "notes", "conclusion.css"), path.join(conclusionsDir, "notes", "conclusion.css"));
 
-    session = await launchDesktopSession({ userDataDir });
-    const { app, page } = session;
+    session = await launchDesktop({ userDataDir });
+    const { page } = session;
     await acceptDefaultDataDir(page);
     await page.locator('nav a[href="#/html"]').click();
     await page.getByRole("heading", { level: 1, name: "展台", exact: true }).waitFor({ timeout: 15000 });
 
     async function register(buttonName, target) {
       const before = await page.locator("[data-html-entry-list] > li").count();
-      await stubOpenDialog(app, target);
+      await session.picks(target);
       await page.getByRole("button", { name: buttonName, exact: true }).click();
       await until(async () => (await page.locator("[data-html-entry-list] > li").count()) === before + 1, `登记 ${target}`);
     }
@@ -335,7 +335,7 @@ test("硬验收 3+4：点击打开三份本地 HTML 且相对资源生效，展�
     assert.ok(cockpitFrame);
 
     const pagesBefore = (await recordsIn(page).listPages()).length;
-    const report = await cockpitFrame.evaluate(async ({ marker, planId, checkFileLink, tempDir }) => {
+    const report = await cockpitFrame.evaluate(async ({ marker, origin, other, checkFileLink, tempDir }) => {
       const probe = async (url, init) => {
         try {
           const res = await fetch(url, init);
@@ -347,14 +347,14 @@ test("硬验收 3+4：点击打开三份本地 HTML 且相对资源生效，展�
       };
       return {
         bridge: typeof window.workbenchDesktop !== "undefined",
-        apiPagesGet: await probe("workbench://app/api/pages"),
-        apiPagesPost: await probe("workbench://app/api/pages", {
+        apiPagesGet: await probe(origin + "/api/pages"),
+        apiPagesPost: await probe(origin + "/api/pages", {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ title: "展台偷渡页", icon: null, parentId: null }),
         }),
-        apiDesktopGet: await probe("workbench://app/api/desktop/html-registry"),
-        apiDesktopPost: await probe("workbench://app/api/desktop/html-registry/entries", {
+        apiDesktopGet: await probe(origin + "/api/desktop/html-registry"),
+        apiDesktopPost: await probe(origin + "/api/desktop/html-registry/entries", {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ path: tempDir, kind: "directory" }),
@@ -368,9 +368,9 @@ test("硬验收 3+4：点击打开三份本地 HTML 且相对资源生效，展�
         dirSymlinkEscapeAllowed: await probe("./escape-dir/escape-allowed.css"),
         symlinkEscape: checkFileLink ? await probe("./escape.txt") : null,
         postLocalHtml: await probe("./stamp.js", { method: "POST" }),
-        crossEntry: await probe(`local-html://${planId}/复习计划.html`),
+        crossEntry: await probe(other),
       };
-    }, { marker: SECRET_MARKER, planId, checkFileLink: fileLink.created, tempDir: realTmpdir() });
+    }, { marker: SECRET_MARKER, origin: ORIGIN, other: standUrl(planId, "复习计划.html"), checkFileLink: fileLink.created, tempDir: realTmpdir() });
     t.diagnostic(`隔离探测结果: ${JSON.stringify(report)}`);
 
     assert.equal(report.bridge, false, "iframe 不应看到 workbenchDesktop");
@@ -407,11 +407,11 @@ test("硬验收 3+4：点击打开三份本地 HTML 且相对资源生效，展�
       nested.id = "nested-blank";
       document.body.appendChild(nested);
       nested.src = target;
-    }, `local-html://${planId}/复习计划.html`);
+    }, standUrl(planId, "复习计划.html"));
     await page.waitForTimeout(1000);
     assert.equal(
-      page.frames().some((frame) => frame.url().startsWith(`local-html://${planId}/`)),
-      false,
+      findLocalHtmlFrame(page, planId),
+      null,
       "驾驶舱内嵌套的 about:blank 子框不应跳到复习计划登记项",
     );
 
@@ -430,12 +430,12 @@ test("硬验收 3+4：点击打开三份本地 HTML 且相对资源生效，展�
       inner.id = "nested-blank-inner";
       document.body.appendChild(inner);
       inner.src = target;
-    }, `local-html://${planId}/复习计划.html`);
+    }, standUrl(planId, "复习计划.html"));
     await page.waitForTimeout(1000);
     t.diagnostic("两层嵌套后的框: " + JSON.stringify(page.frames().map((frame) => frame.url())));
     assert.equal(
-      page.frames().some((frame) => frame.url().startsWith(`local-html://${planId}/`)),
-      false,
+      findLocalHtmlFrame(page, planId),
+      null,
       "驾驶舱内两层嵌套的 about:blank 子框不应跳到复习计划登记项",
     );
     await clickEntry(planId);

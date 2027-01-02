@@ -295,6 +295,28 @@ mod tests {
         assert_eq!(validate_data_dir(text(&other)), Some(other));
     }
 
+    #[test]
+    fn concurrent_writes_leave_one_whole_pointer_and_no_temporary_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let user = real_path(temp.path()).unwrap();
+        // 长短不一，两次写入混在一起时文件解析不出来。
+        let targets: Vec<PathBuf> = (0..16).map(|i| user.join("x".repeat(1 + i * 7))).collect();
+        let start = std::sync::Barrier::new(targets.len());
+        std::thread::scope(|scope| {
+            for target in &targets {
+                let (user, start) = (&user, &start);
+                scope.spawn(move || {
+                    start.wait();
+                    write_data_dir(user, target).unwrap();
+                });
+            }
+        });
+        let stored = js::parse_json(&fs::read_to_string(user.join(DESKTOP_SETTINGS_FILE)).unwrap()).unwrap();
+        let chosen = stored.get("dataDir").and_then(Value::as_str).unwrap();
+        assert!(targets.iter().any(|target| text(target) == chosen), "{chosen}");
+        assert_eq!(names(&user), [DESKTOP_SETTINGS_FILE]);
+    }
+
     #[cfg(unix)]
     #[test]
     fn settings_match_the_recorded_files() {

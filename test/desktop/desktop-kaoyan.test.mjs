@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { copyFile, mkdir, mkdtemp } from "node:fs/promises";
 import path from "node:path";
 import { test } from "node:test";
-import { launchDesktopSession } from "../../scripts/desktop-session.mjs";
+import { launchDesktop, ORIGIN } from "../helpers/desktop.mjs";
 import { realTmpdir } from "../../scripts/test-helpers.mjs";
-import { call, cleanUp, HTML_FIXTURES, trackProcesses, waitForShell } from "../helpers/desktop-suite.mjs";
+import { call, cleanUp, findLocalHtmlFrame, HTML_FIXTURES, trackProcesses, waitForShell } from "../helpers/desktop-suite.mjs";
 import { treeSha256 } from "../helpers/files.mjs";
 import { bindKaoyan, cliInspect, CLOCK_ENV, KAOYAN_REPO, pidAlive, prepareUserData, seedWithoutPolitics } from "../helpers/kaoyan.mjs";
 import { until } from "../helpers/wait.mjs";
@@ -22,7 +22,7 @@ test("桌面端舱 2：未配置与 Python 缺失降级、inspect 一致、local
     // 1. 未配置
     const userU = path.join(tmp, "user-unconfigured");
     await prepareUserData(userU);
-    let session = await launchDesktopSession({ userDataDir: userU });
+    let session = await launchDesktop({ userDataDir: userU });
     sessions.push(session);
     await waitForShell(session.page);
     const unconfigured = await call(session.page, "/api/kaoyan/status");
@@ -41,7 +41,7 @@ test("桌面端舱 2：未配置与 Python 缺失降级、inspect 一致、local
     await bindKaoyan(dataM, { profilePath: fixture.profilePath });
     const emptyBin = path.join(tmp, "empty-bin");
     await mkdir(emptyBin, { recursive: true });
-    session = await launchDesktopSession({ userDataDir: userM, env: { PATH: emptyBin, } });
+    session = await launchDesktop({ userDataDir: userM, env: { PATH: emptyBin, } });
     sessions.push(session);
     await waitForShell(session.page);
     const missing = await call(session.page, "/api/kaoyan/status");
@@ -58,12 +58,12 @@ test("桌面端舱 2：未配置与 Python 缺失降级、inspect 一致、local
     await prepareUserData(userA, dirA);
     await mkdir(dirB, { recursive: true });
     await bindKaoyan(dirA, { profilePath: fixture.profilePath });
-    session = await launchDesktopSession({
+    session = await launchDesktop({
       userDataDir: userA,
       env: CLOCK_ENV,
     });
     sessions.push(session);
-    const { app, page } = session;
+    const { page } = session;
     await waitForShell(page);
 
     const status = await call(page, "/api/kaoyan/status");
@@ -99,9 +99,7 @@ test("桌面端舱 2：未配置与 Python 缺失降级、inspect 一致、local
     await copyFile(path.join(HTML_FIXTURES, "stamp.js"), path.join(standDir, "stamp.js"));
     await page.locator('nav a[href="#/html"]').click();
     await page.getByRole("heading", { level: 1, name: "展台", exact: true }).waitFor({ timeout: 15000 });
-    await app.evaluate(({ dialog }, stub) => {
-      dialog.showOpenDialog = async () => stub;
-    }, { canceled: false, filePaths: [standFile] });
+    await session.picks(standFile);
     await page.getByRole("button", { name: "登记文件", exact: true }).click();
     const item = page.locator("[data-html-entry-list] li").filter({ hasText: "dashboard" });
     await item.waitFor({ timeout: 15000 });
@@ -109,15 +107,15 @@ test("桌面端舱 2：未配置与 Python 缺失降级、inspect 一致、local
     assert.ok(entryId);
     let frame = null;
     await until(async () => {
-      frame = page.frames().find((f) => f.url().startsWith("local-html://" + entryId + "/")) ?? null;
+      frame = findLocalHtmlFrame(page, entryId);
       return frame !== null;
     }, "local-html iframe 未加载");
-    const probe = await frame.evaluate(async () => {
+    const probe = await frame.evaluate(async (origin) => {
       const out = {};
       for (const [key, url, init] of [
-        ["status", "workbench://app/api/kaoyan/status", undefined],
-        ["model", "workbench://app/api/kaoyan/model", undefined],
-        ["refresh", "workbench://app/api/kaoyan/refresh", { method: "POST" }],
+        ["status", origin + "/api/kaoyan/status", undefined],
+        ["model", origin + "/api/kaoyan/model", undefined],
+        ["refresh", origin + "/api/kaoyan/refresh", { method: "POST" }],
       ]) {
         try {
           const res = await fetch(url, init);
@@ -127,7 +125,7 @@ test("桌面端舱 2：未配置与 Python 缺失降级、inspect 一致、local
         }
       }
       return out;
-    });
+    }, ORIGIN);
     for (const key of ["status", "model", "refresh"]) {
       assert.ok(probe[key].status === 403 || probe[key].status === "FETCH_THREW", key + " 应为 403 或 FETCH_THREW，实际 " + JSON.stringify(probe[key]));
       assert.equal(probe[key].text.includes("input_hash"), false);
@@ -135,9 +133,7 @@ test("桌面端舱 2：未配置与 Python 缺失降级、inspect 一致、local
     assert.equal((await call(page, "/api/kaoyan/status")).body.state, "ready", "主框架仍可访问");
 
     // 5. 切换到未配置的目录 B：status 反映 B，A 的桥接进程退出
-    await app.evaluate(({ dialog }, stub) => {
-      dialog.showOpenDialog = async () => stub;
-    }, { canceled: false, filePaths: [dirB] });
+    await session.picks(dirB);
     await page.evaluate(() => {
       window.location.hash = "#/settings";
     });

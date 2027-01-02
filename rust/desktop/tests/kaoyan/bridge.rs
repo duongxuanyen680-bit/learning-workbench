@@ -111,6 +111,8 @@ fn dashboard_matches_the_cli_degrades_and_survives_a_crash() {
         let rows = at(&model, &format!("tables.{table}")).and_then(Value::as_array).unwrap();
         assert_eq!(Some(rows.len() as f64), count.as_f64(), "{table}");
     }
+    let sheets = at(&model, "weekly.sheets").and_then(Value::as_array).unwrap();
+    assert_eq!(Some(sheets.len() as f64), at(&expected, "weekly_sheets").and_then(Value::as_f64), "weekly.sheets");
     assert_eq!(at(&model, "binding.writable"), Some(&Value::Bool(false)));
     let (status_code, refreshed) = call(&first, "POST", "/api/kaoyan/refresh", "");
     assert_eq!((status_code, text(&refreshed, "input_hash")), (200, text(&expected, "input_hash")));
@@ -162,6 +164,26 @@ fn dashboard_matches_the_cli_degrades_and_survives_a_crash() {
     bad.close();
     assert!(pids.into_iter().flatten().all(|pid| !alive(pid)));
     assert_eq!((tree(profile.parent().unwrap()), tree(&skills())), before);
+}
+
+#[test]
+fn a_changed_ledger_returns_the_new_model_for_an_old_hash() {
+    let tmp = tempfile::tempdir().unwrap();
+    let profile = seed_without_politics(tmp.path());
+    let data = tmp.path().join("data");
+    write_binding(&data, &profile, &skills());
+    let service = service(setup(&[]), &data);
+    let first = get(&service, "/api/kaoyan/model");
+    let old = text(&first, "input_hash");
+
+    let ledger = profile.with_file_name("data").join("vocab").join("vocab.csv");
+    let mut rows = fs::read_to_string(&ledger).unwrap();
+    rows.push('\n');
+    fs::write(&ledger, rows).unwrap();
+    let (status, changed) = call(&service, "POST", "/api/kaoyan/refresh", &format!(r#"{{"knownHash":"{old}"}}"#));
+    assert_eq!((status, at(&changed, "unchanged")), (200, None), "{}", js::to_json(&changed));
+    assert!(at(&changed, "tables").is_some());
+    assert_ne!(text(&changed, "input_hash"), old);
 }
 
 #[test]

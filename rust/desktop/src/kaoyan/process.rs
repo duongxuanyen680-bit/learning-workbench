@@ -339,4 +339,45 @@ mod tests {
         assert_eq!(resolve_launch(None, None, &env).map(|launch| launch.command), Ok("/from/env".to_owned()));
         assert_eq!(resolve_launch(Some(" /explicit "), Some(&bad), &env).map(|launch| launch.command), Ok("/explicit".to_owned()));
     }
+
+    #[cfg(windows)]
+    #[test]
+    fn batch_wrappers_are_not_interpreters() {
+        let tmp = tempfile::tempdir().unwrap();
+        for name in ["python.bat", "python.CMD"] {
+            let file = tmp.path().join(name);
+            fs::write(&file, "@echo off\r\nexit /b 0\r\n").unwrap();
+            assert!(!is_executable_candidate(&file), "{name}");
+            let error = resolve_launch(None, file.to_str(), &Env::new()).unwrap_err();
+            assert!(error.contains("不支持直接启动 .bat 或 .cmd"), "{error}");
+        }
+    }
+
+    /// 没装应用执行别名的机器上什么也不查。
+    #[cfg(windows)]
+    #[test]
+    fn the_store_alias_is_accepted() {
+        let Some(local) = std::env::var_os("LOCALAPPDATA") else { return };
+        let alias = Path::new(&local).join(r"Microsoft\WindowsApps\python3.exe");
+        if fs::symlink_metadata(&alias).is_ok() {
+            assert!(is_executable_candidate(&alias), "{}", alias.display());
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_path_search_skips_empty_stubs_and_batch_wrappers() {
+        let found = Command::new("python").args(["-c", "import sys; print(sys.executable)"]).env("PYTHONUTF8", "1").output().unwrap();
+        let real_dir = Path::new(String::from_utf8(found.stdout).unwrap().trim()).parent().unwrap().to_owned();
+        let tmp = tempfile::tempdir().unwrap();
+        let (empty, batch) = (tmp.path().join("empty"), tmp.path().join("batch"));
+        fs::create_dir_all(&empty).unwrap();
+        fs::create_dir_all(&batch).unwrap();
+        fs::write(empty.join("python.exe"), "").unwrap();
+        fs::write(batch.join("python.bat"), "@echo off\r\nexit /b 0\r\n").unwrap();
+        let mut env: Env = std::env::vars_os().filter(|(key, _)| !key.eq_ignore_ascii_case("PATH")).collect();
+        env.insert("PATH".into(), std::env::join_paths([&empty, &batch, &real_dir]).unwrap());
+        let command = real_dir.join("python.exe").to_string_lossy().into_owned();
+        assert_eq!(search_path(&env, true), Some(Launch { command, prefix_args: &[] }));
+    }
 }

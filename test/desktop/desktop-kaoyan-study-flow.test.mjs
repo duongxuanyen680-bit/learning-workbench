@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { test } from "node:test";
-import { launchDesktopSession } from "../../scripts/desktop-session.mjs";
+import { launchDesktop } from "../helpers/desktop.mjs";
 import { bindKaoyan, copySkills, openWritableVocabTab, prepareUserData, seedKaoyanWorkspace, verifyFixture } from "../helpers/kaoyan.mjs";
 import { realTmpdir } from "../../scripts/test-helpers.mjs";
 import { gotoHash, waitForShell } from "../helpers/desktop-suite.mjs";
@@ -26,7 +26,7 @@ async function setup(t, prepare) {
   const user = await prepareUserData(path.join(tmp, "user"));
   await bindKaoyan(user, { profilePath, skillsRoot });
   const open = async () => {
-    const session = await launchDesktopSession({ userDataDir: user });
+    const session = await launchDesktop({ userDataDir: user });
     sessions.push(session);
     await waitForShell(session.page);
     return session;

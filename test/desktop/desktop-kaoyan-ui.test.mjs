@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { appendFile, mkdtemp, readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { test } from "node:test";
-import { launchDesktopSession } from "../../scripts/desktop-session.mjs";
+import { launchDesktop } from "../helpers/desktop.mjs";
 import { realTmpdir } from "../../scripts/test-helpers.mjs";
 import { call, cleanUp, gotoHash, overflow, trackProcesses, waitForShell } from "../helpers/desktop-suite.mjs";
 import { treeSha256 } from "../helpers/files.mjs";
@@ -27,7 +27,7 @@ test("桌面舱 2 界面：未配置引导、四视图、薄弱点下钻、KaTeX
     // 1. 未配置：显示配置引导，舱 1 仍可用
     const userU = path.join(tmp, "user-unconfigured");
     await prepareUserData(userU);
-    let session = await launchDesktopSession({ userDataDir: userU });
+    let session = await launchDesktop({ userDataDir: userU });
     sessions.push(session);
     await waitForShell(session.page);
     await session.page.locator('nav a[href="#/today"]').click();
@@ -61,7 +61,7 @@ test("桌面舱 2 界面：未配置引导、四视图、薄弱点下钻、KaTeX
     const dataA = path.join(tmp, "data-a");
     await prepareUserData(userA, dataA);
     await bindKaoyan(dataA, { profilePath: fixture.profilePath });
-    session = await launchDesktopSession({ userDataDir: userA });
+    session = await launchDesktop({ userDataDir: userA });
     sessions.push(session);
     const { page } = session;
     await waitForShell(page);

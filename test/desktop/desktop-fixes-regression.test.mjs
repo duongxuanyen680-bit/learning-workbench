@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { test } from "node:test";
-import { launchDesktopSession } from "../../scripts/desktop-session.mjs";
+import { ELECTRON_ONLY, launchDesktop, NATIVE } from "../helpers/desktop.mjs";
 import { textPdf } from "../../scripts/pdf-text-fixture.mjs";
 import { realTmpdir } from "../../scripts/test-helpers.mjs";
 import { until } from "../helpers/wait.mjs";
@@ -21,7 +21,7 @@ const { migrateDataDir } = await loadSource("apps/desktop/src/data-dir.ts");
 const { readWindowState, sanitizeWindowBounds, writeWindowState } = await loadSource("apps/desktop/src/window-state.ts");
 const { openLocalRuntime } = await loadSource("packages/local-runtime/src/index.ts");
 
-test("Batch-1 Python 修复：拒绝 .bat/.cmd、不缓存失败结果、WindowsApps 别名可达、major-feedback plan_id 校验", async () => {
+test("Batch-1 Python 修复：拒绝 .bat/.cmd、不缓存失败结果、WindowsApps 别名可达、major-feedback plan_id 校验", { skip: ELECTRON_ONLY }, async () => {
   const tmp = await mkdtemp(path.join(realTmpdir(), "workbench-fix-py-"));
   try {
     const batFile = path.join(tmp, "python.bat");
@@ -100,7 +100,7 @@ test("Batch-1 Python 修复：拒绝 .bat/.cmd、不缓存失败结果、Windows
   }
 });
 
-test("Batch-2 桥接 knownHash 缓存：未变化返回 unchanged 跳过整包，文件变化后回传新 model", async () => {
+test("Batch-2 桥接 knownHash 缓存：未变化返回 unchanged 跳过整包，文件变化后回传新 model", { skip: ELECTRON_ONLY }, async () => {
   const tmp = await mkdtemp(path.join(realTmpdir(), "workbench-fix-hash-"));
   const services = [];
   try {
@@ -168,7 +168,7 @@ test("Batch-2 桥接 knownHash 缓存：未变化返回 unchanged 跳过整包�
   }
 });
 
-test("Batch-2 LocalRuntime.runScheduled 定期清理 30 天过期废纸篓页面", async () => {
+test("Batch-2 LocalRuntime.runScheduled 定期清理 30 天过期废纸篓页面", { skip: ELECTRON_ONLY }, async () => {
   const tmp = await mkdtemp(path.join(realTmpdir(), "workbench-fix-sched-"));
   const runtime = await openLocalRuntime({
     dataDir: tmp,
@@ -202,7 +202,7 @@ test("Batch-2 LocalRuntime.runScheduled 定期清理 30 天过期废纸篓页面
   }
 });
 
-test("Batch-2 window-state 与 migrateDataDir 单元边界", async () => {
+test("Batch-2 window-state 与 migrateDataDir 单元边界", { skip: ELECTRON_ONLY }, async () => {
   const tmp = await mkdtemp(path.join(realTmpdir(), "workbench-fix-winmig-"));
   try {
     const userData = path.join(tmp, "user");
@@ -251,7 +251,7 @@ test("Batch-2 window-state 与 migrateDataDir 单元边界", async () => {
   }
 });
 
-test("Batch-2 Electron 实机：中文菜单、外链 openExternal 白名单、窗口尺寸记忆与「迁移并更换目录」", async () => {
+test("Batch-2 实机：中文菜单、外链 openExternal 白名单、窗口尺寸记忆与「迁移并更换目录」", async () => {
   const tmp = await mkdtemp(path.join(realTmpdir(), "workbench-fix-e2e-"));
   const dirA = path.join(tmp, "dir-a");
   const dirC = path.join(tmp, "dir-c");
@@ -261,34 +261,26 @@ test("Batch-2 Electron 实机：中文菜单、外链 openExternal 白名单、�
     await mkdir(dirC, { recursive: true });
     await writeFile(path.join(dirA, "desktop-settings.json"), JSON.stringify({ dataDir: dirA }, null, 2) + "\n", "utf8");
 
-    let session = await launchDesktopSession({
+    let session = await launchDesktop({
       userDataDir: dirA,
       env: { WORKBENCH_DISABLE_EXTERNAL_OPEN: "0" },
     });
     sessions.push(session);
-    const { app, page } = session;
+    const { page } = session;
     await page.locator("nav.side").waitFor({ timeout: 15000 });
 
-    const menuLabels = await app.evaluate(({ Menu }) =>
-      (Menu.getApplicationMenu()?.items ?? []).map((item) => item.label),
-    );
-    assert.deepEqual(menuLabels, ["文件", "编辑", "视图", "窗口"]);
+    if (!NATIVE) {
+      const menuLabels = await session.app.evaluate(({ Menu }) =>
+        (Menu.getApplicationMenu()?.items ?? []).map((item) => item.label),
+      );
+      assert.deepEqual(menuLabels, ["文件", "编辑", "视图", "窗口"]);
+    }
 
-    await app.evaluate(({ shell }) => {
-      globalThis.__openedExternals = [];
-      shell.openExternal = async (url) => {
-        globalThis.__openedExternals.push(url);
-      };
-    });
     assert.equal(await page.evaluate(() => window.open("https://example.com/study", "_blank") === null), true);
     assert.equal(await page.evaluate(() => window.open("file:///C:/Windows/win.ini", "_blank") === null), true);
-    assert.equal(app.windows().length, 1);
-    await until(
-      async () => (await app.evaluate(() => globalThis.__openedExternals.length)) >= 1,
-      "shell.openExternal should be called for https link",
-    );
-    const opened = await app.evaluate(() => globalThis.__openedExternals);
-    assert.deepEqual(opened, ["https://example.com/study"]);
+    assert.equal(session.windowCount(), 1);
+    await until(async () => (await session.opened()).length >= 1, "https 链接应交给系统浏览器");
+    assert.deepEqual(await session.opened(), ["https://example.com/study"]);
 
     const noteRes = await page.evaluate(async () => {
       const res = await fetch("/api/pages", {
@@ -319,9 +311,7 @@ test("Batch-2 Electron 实机：中文菜单、外链 openExternal 白名单、�
     });
     await page.getByText("管理目录和镜像", { exact: true }).click();
     await page.getByRole("button", { name: "迁移并更换目录", exact: true }).waitFor({ timeout: 15000 });
-    await app.evaluate(({ dialog }, target) => {
-      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [target] });
-    }, dirC);
+    await session.picks(dirC);
     const navigated = page.waitForEvent("framenavigated", {
       predicate: (frame) => frame === page.mainFrame(),
       timeout: 15000,
@@ -351,37 +341,40 @@ test("Batch-2 Electron 实机：中文菜单、外链 openExternal 白名单、�
     });
     await page.getByText("管理目录和镜像", { exact: true }).click();
     await page.getByRole("button", { name: "迁移并更换目录", exact: true }).waitFor({ timeout: 15000 });
-    await app.evaluate(({ dialog }, target) => {
-      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [target] });
-    }, dirA);
+    await session.picks(dirA);
     await page.getByRole("button", { name: "迁移并更换目录", exact: true }).click();
     const alert = page.locator('[data-desktop-data-dir] [role="alert"]');
     await alert.waitFor({ timeout: 15000 });
     assert.match(await alert.innerText(), /workbench\.sqlite/);
     assert.equal((await page.locator("[data-desktop-data-dir] .data-dir-path").innerText()).trim(), dirC);
 
-    await app.evaluate(({ BrowserWindow }) => {
-      const win = BrowserWindow.getAllWindows()[0];
-      win.setBounds({ x: 140, y: 90, width: 1020, height: 700 });
-    });
+    if (!NATIVE) {
+      await session.app.evaluate(({ BrowserWindow }) => {
+        const win = BrowserWindow.getAllWindows()[0];
+        win.setBounds({ x: 140, y: 90, width: 1020, height: 700 });
+      });
+    }
     await page.waitForTimeout(450);
     await session.close();
 
     const savedSettings = JSON.parse(readFileSync(path.join(dirA, "desktop-settings.json"), "utf8"));
     assert.deepEqual(savedSettings, { dataDir: dirC }, "desktop-settings.json 必须保持纯净");
-    const savedWinState = JSON.parse(readFileSync(path.join(dirA, "window-state.json"), "utf8"));
-    assert.ok(Math.abs(savedWinState.width - 1020) <= 20, JSON.stringify(savedWinState));
-    assert.ok(Math.abs(savedWinState.height - 700) <= 20, JSON.stringify(savedWinState));
+    // 原生版的窗口大小和位置由 test/pack/native-window.test.mjs 检查。
+    if (!NATIVE) {
+      const savedWinState = JSON.parse(readFileSync(path.join(dirA, "window-state.json"), "utf8"));
+      assert.ok(Math.abs(savedWinState.width - 1020) <= 20, JSON.stringify(savedWinState));
+      assert.ok(Math.abs(savedWinState.height - 700) <= 20, JSON.stringify(savedWinState));
 
-    session = await launchDesktopSession({ userDataDir: dirA });
-    sessions.push(session);
-    await session.page.locator("nav.side").waitFor({ timeout: 15000 });
-    const restoredBounds = await session.app.evaluate(({ BrowserWindow }) =>
-      BrowserWindow.getAllWindows()[0].getNormalBounds(),
-    );
-    assert.ok(Math.abs(restoredBounds.width - savedWinState.width) <= 20, JSON.stringify(restoredBounds));
-    assert.ok(Math.abs(restoredBounds.height - savedWinState.height) <= 20, JSON.stringify(restoredBounds));
-    await session.close();
+      session = await launchDesktop({ userDataDir: dirA });
+      sessions.push(session);
+      await session.page.locator("nav.side").waitFor({ timeout: 15000 });
+      const restoredBounds = await session.app.evaluate(({ BrowserWindow }) =>
+        BrowserWindow.getAllWindows()[0].getNormalBounds(),
+      );
+      assert.ok(Math.abs(restoredBounds.width - savedWinState.width) <= 20, JSON.stringify(restoredBounds));
+      assert.ok(Math.abs(restoredBounds.height - savedWinState.height) <= 20, JSON.stringify(restoredBounds));
+      await session.close();
+    }
   } finally {
     for (const s of sessions) await s.close().catch(() => undefined);
     await rm(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
@@ -412,7 +405,7 @@ test("Batch-2 舱 2 M3 写回体验修复：vocab 错因+repair 修复轮、majo
     await writeFile(path.join(userDir, "desktop-settings.json"), JSON.stringify({ dataDir: userDir }, null, 2) + "\n", "utf8");
     await bindKaoyan(userDir, { profilePath: ws.profilePath, skillsRoot: skillsCopy });
 
-    const session = await launchDesktopSession({ userDataDir: userDir });
+    const session = await launchDesktop({ userDataDir: userDir });
     sessions.push(session);
     const { page } = session;
     await page.locator("nav.side").waitFor({ timeout: 15000 });
